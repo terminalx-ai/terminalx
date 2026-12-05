@@ -74,4 +74,34 @@ describe("stopping a dictation that is still starting (a key held to talk, relea
     });
     expect(result.current.phase).toBe("listening");
   });
+
+  it("preserves a structured microphone permission error event when dictation_start also rejects", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      calls.push(command);
+      if (command === "dictation_start") {
+        handlers[0]?.({
+          payload: {
+            kind: "error",
+            settings: "microphone",
+            message: "Turn TerminalX on in System Settings.",
+          } as { kind: string },
+        });
+        throw { message: "raw rejection" };
+      }
+      return undefined;
+    });
+    const { startDictation, useDictation } = await import("./dictation");
+    const { renderHook, act } = await import("@testing-library/react");
+    const { result } = renderHook(() => useDictation());
+
+    await act(async () => {
+      startDictation("tab-1");
+      await flush();
+    });
+
+    expect(result.current.phase).toBe("idle");
+    expect(result.current.settings).toBe("microphone");
+    expect(result.current.error).toBe("Turn TerminalX on in System Settings.");
+  });
 });

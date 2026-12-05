@@ -21,7 +21,8 @@ vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { childr
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   // Only what the composer hands it: whether dictating into this composer is off.
-  MicButton: ({ disabled }: { disabled?: boolean }) => (disabled === undefined ? null : <button aria-label="Dictate" disabled={disabled} />),
+  MicButton: ({ disabled }: { disabled?: boolean }) =>
+    disabled === undefined ? null : <button data-testid="composer-mic-button" aria-label="Dictate" disabled={disabled} />,
   useDictationInto: () => ({ dictating: false, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
   useDictationShortcuts: vi.fn(),
 }));
@@ -702,10 +703,12 @@ describe("a shared cloud tab's limits (PRO-30 review)", () => {
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
-  it("turns Attach files and Dictate off with the composer for someone who may not send (a viewer)", async () => {
+  it("turns Attach files, Bypass and Dictate off with the composer for someone who may not send (a viewer)", async () => {
     const base = { tab, busy: false, draft: "", onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onSetModel: vi.fn(), onSetEffort: vi.fn(), onSetMode: vi.fn() };
     const { rerender } = render(<Composer {...base} disabled disabledReason="You can view this workspace; ask an admin for driver access" />);
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("composer-mic-button") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("composer-bypass-toggle") as HTMLButtonElement).disabled).toBe(true);
     await openPlusMenu();
     expect((screen.getByTestId("composer-overflow-attach") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("composer-overflow-dictate") as HTMLButtonElement).disabled).toBe(true);
@@ -713,6 +716,8 @@ describe("a shared cloud tab's limits (PRO-30 review)", () => {
     fireEvent.click(screen.getByTestId("composer-overflow-attach"));
     expect(openDialog).not.toHaveBeenCalled();
     rerender(<Composer {...base} />);
+    expect((screen.getByTestId("composer-mic-button") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("composer-bypass-toggle") as HTMLButtonElement).disabled).toBe(false);
     await openPlusMenu();
     expect((screen.getByTestId("composer-overflow-attach") as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByTestId("composer-overflow-dictate") as HTMLButtonElement).disabled).toBe(false);
@@ -1889,12 +1894,13 @@ describe("the composer's model picker (PRO-397)", () => {
     listed.models = [];
   });
 
-  it("keeps the default toolbar minimal (+, Model, Send) and tucks permissions, context, slash, mention, attach, mic and voice into the + popover", async () => {
+  it("surfaces +, Model, Bypass on the left and Mic, Send on the right while tucking secondary controls into the + popover", async () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["composer-options-menu", "model-picker", "Send"]);
+    expect(order).toEqual(["composer-options-menu", "model-picker", "composer-bypass-toggle", "composer-mic-button", "Send"]);
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
+    expect(screen.getByTestId("composer-bypass-toggle").textContent).toBe("Bypass");
 
     const popover = await openPlusMenu();
     expect(within(popover).getByTestId("permission-mode-label").textContent).toBe("Auto");
@@ -1904,6 +1910,69 @@ describe("the composer's model picker (PRO-397)", () => {
     expect(within(popover).getByTestId("composer-overflow-mention")).toBeTruthy();
     expect(within(popover).getByTestId("composer-overflow-dictate")).toBeTruthy();
     expect(within(popover).getByTestId("composer-option-voice-mode")).toBeTruthy();
+  });
+
+  it("toggles bypassPermissions directly from the toolbar Bypass pill and returns to the prior guarded mode", async () => {
+    const { chooseMode } = await import("@/lib/dialogs");
+    vi.mocked(chooseMode).mockImplementation((_harness, mode, apply) => apply(mode));
+    const onSetMode = vi.fn();
+    const { rerender } = show({ onSetMode, tab: { ...onOpus, permissionMode: "auto" } });
+
+    const toggle = screen.getByTestId("composer-bypass-toggle");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-bypass-active")).toBe("false");
+
+    fireEvent.click(toggle);
+    expect(chooseMode).toHaveBeenCalledWith("claude", "bypassPermissions", onSetMode);
+    expect(onSetMode).toHaveBeenLastCalledWith("bypassPermissions");
+
+    rerender(
+      <Composer
+        tab={{ ...onOpus, permissionMode: "bypassPermissions" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+      />,
+    );
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("data-bypass-active")).toBe("true");
+
+    fireEvent.click(toggle);
+    expect(onSetMode).toHaveBeenLastCalledWith("auto");
+    vi.mocked(chooseMode).mockReset();
+  });
+
+  it("disables the Bypass pill when permission mode is locked and reflects pending bypass switches", () => {
+    const onSetMode = vi.fn();
+    const { rerender } = show({
+      onSetMode,
+      tab: { ...onOpus, permissionMode: "manual", requestedPermissionMode: "bypassPermissions" },
+    });
+    const toggle = screen.getByTestId("composer-bypass-toggle") as HTMLButtonElement;
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.disabled).toBe(false);
+
+    rerender(
+      <Composer
+        tab={{ ...onOpus, permissionMode: "manual" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+        modeLockedReason="Started in the terminal"
+      />,
+    );
+    expect(toggle.disabled).toBe(true);
+    expect(toggle.getAttribute("title")).toBe("Started in the terminal");
   });
 
   it("opens slash commands from the + popover menu and uses a circular Send button", async () => {

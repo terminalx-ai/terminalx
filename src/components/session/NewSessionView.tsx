@@ -27,8 +27,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
-import { DictationStatus, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
+import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
 import { insertNewLine } from "@/components/chat/Composer";
+import { ComposerBypassToggle } from "@/components/chat/ComposerBypassToggle";
 import { AttachButton, DropHint, useAttachments } from "@/components/chat/useImageAttachments";
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
 import { isRoleRefusal, refreshAccountRoles } from "@/lib/accountRoles";
@@ -49,7 +50,7 @@ import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
-import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
+import { BYPASS_MODE, EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
 import { AccountRadioItems } from "./SessionAgentControls";
@@ -451,7 +452,7 @@ export function NewSessionView({
     }
   };
 
-  const dictationContext = useDictationContext(NEW_SESSION_TARGET, remote ? undefined : preset?.cwd ?? project?.path ?? quickCwd ?? undefined, remote, text);
+  const dictationContext = useDictationContext(NEW_SESSION_TARGET, remote ? undefined : preset?.cwd ?? project?.path ?? quickCwd ?? undefined, remote, text, caret);
   const dictation = useDictationInto(NEW_SESSION_TARGET, text, setText, ref, dictationContext);
   useDictationShortcuts(dictation);
   const keymap = useKeymap();
@@ -1086,6 +1087,14 @@ export function NewSessionView({
   const permission = PERMISSION_MODES.find((m) => m.id === menuSelection.mode);
   const modeText = permission?.label ?? menuSelection.mode;
   const bypass = modeIsUnguarded(menuSelection.mode);
+  const lastNonBypassMode = useRef<string>(bypass ? FIRST_RUN_PERMISSION_MODE : menuSelection.mode);
+  useEffect(() => {
+    if (!modeIsUnguarded(menuSelection.mode)) lastNonBypassMode.current = menuSelection.mode;
+  }, [menuSelection.mode]);
+  const toggleBypass = () => {
+    if (busy) return;
+    menuSelection.selectMode(bypass ? lastNonBypassMode.current : BYPASS_MODE);
+  };
 
   if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
@@ -1286,7 +1295,12 @@ export function NewSessionView({
             </div>
 
             {/* Inner rounded textarea box (16px, 0.5px rim). */}
-            <div className="relative rounded-[16px] border-[0.5px] border-hairline bg-composer transition-[border-color,box-shadow] focus-within:border-foreground/20 dark:bg-[#15151A]">
+            <div
+              className={cn(
+                "relative rounded-[16px] border-[0.5px] border-hairline bg-composer transition-[border-color,box-shadow] focus-within:border-foreground/20 dark:bg-[#15151A]",
+                dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
+              )}
+            >
               <div className="relative px-3.5 pb-1.5 pt-3">
                 {prMention.menu}
                 {picker.menu}
@@ -1345,8 +1359,8 @@ export function NewSessionView({
                 )}
               </div>
 
-              {/* Quiet bottom row: ONLY + menu and Model selector on the left, circular → submit on the right. */}
-              <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-1">
+              {/* Clean bottom row: +, Model selector, and Bypass toggle on the left; Mic and circular → submit on the right. */}
+              <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-1" data-testid="new-session-toolbar">
                 {!remote && <AttachButton attach={attach} disabled={busy} hideButton />}
                 <Popover.Root open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
                   <WithTooltip label="Add context and options" side="top">
@@ -1706,29 +1720,39 @@ export function NewSessionView({
                   </DropdownMenuContent>
                 </DropdownMenu>
 
+                <ComposerBypassToggle
+                  active={bypass}
+                  disabled={busy}
+                  onToggle={toggleBypass}
+                  testId="new-session-bypass-toggle"
+                />
+
                 {!remote && harness && !available && (
                   <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
                     {harness.name} isn't installed
                   </span>
                 )}
 
-                {/* Clean circular → submit button on the right. */}
-                <button
-                  type="button"
-                  disabled={!canSend}
-                  onClick={() => void create()}
-                  aria-label={createLabel}
-                  data-testid="new-session-create"
-                  title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
-                  className={cn(
-                    "ml-auto flex size-7 shrink-0 items-center justify-center rounded-full transition-colors [&_svg]:size-3.5",
-                    canSend
-                      ? "bg-accent text-accent-foreground shadow-button hover:bg-accent/90"
-                      : "bg-veil-strong text-muted-foreground opacity-70",
-                  )}
-                >
-                  {busy ? <Loader2 className="animate-spin" /> : <ArrowRight aria-hidden />}
-                </button>
+                <div className="ml-auto flex shrink-0 items-center gap-1">
+                  <MicButton dictation={dictation} disabled={busy} />
+                  {/* Clean circular → submit button on the right. */}
+                  <button
+                    type="button"
+                    disabled={!canSend}
+                    onClick={() => void create()}
+                    aria-label={createLabel}
+                    data-testid="new-session-create"
+                    title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
+                    className={cn(
+                      "flex size-7 shrink-0 items-center justify-center rounded-full transition-colors [&_svg]:size-3.5",
+                      canSend
+                        ? "bg-accent text-accent-foreground shadow-button hover:bg-accent/90"
+                        : "bg-veil-strong text-muted-foreground opacity-70",
+                    )}
+                  >
+                    {busy ? <Loader2 className="animate-spin" /> : <ArrowRight aria-hidden />}
+                  </button>
+                </div>
               </div>
             </div>
 

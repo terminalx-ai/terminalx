@@ -78,7 +78,7 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
   const learnable = useRef(true);
   const request = useRef<DictationContext | null>(null);
   const dictating = state.target === target && state.phase !== "idle";
-  const [available, setAvailable] = useState<boolean | null>(null);
+  const [available, setAvailable] = useState<boolean | null>(() => state.available);
   useEffect(() => {
     void dictationAvailable().then(setAvailable);
   }, []);
@@ -402,16 +402,25 @@ export function DictationStatus({ dictation }: { dictation: Dictation }) {
         </div>
       )}
       {dictating && (
-        <div className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
-          <span className={cn("size-2 rounded-full", state.phase === "listening" ? "bg-destructive animate-pulse-soft" : "bg-faint")} />
-          {listeningLabel(state, dictation.held)}
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="dictation-status"
+          data-dictation-phase={state.phase}
+          className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground"
+        >
+          <span
+            aria-hidden
+            className={cn("size-2 shrink-0 rounded-full", state.phase === "listening" ? "bg-destructive animate-pulse-soft" : "bg-faint")}
+          />
+          <span>{listeningLabel(state, dictation.held)}</span>
         </div>
       )}
     </>
   );
 }
 
-/** Nothing while the availability check is out or dictation is unsupported. */
+/** Nothing when dictation is unsupported; calm ghost mic button beside Send when supported. */
 export function MicButton({ dictation, disabled = false }: { dictation: Dictation; disabled?: boolean }) {
   const { state, dictating, available, toggle } = dictation;
   const input = useTranscriptionInput();
@@ -422,15 +431,24 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
     <div className="flex shrink-0 items-center">
       <WithTooltip label={dictating ? "Stop dictating" : `Dictate · ${state.engine}`} keys={keys}>
         <Button
+          type="button"
           variant="ghost"
           size="icon-sm"
           aria-label={dictating ? "Stop dictating" : "Dictate"}
           aria-pressed={dictating}
+          aria-busy={dictating && (state.phase === "starting" || state.phase === "finishing")}
           onClick={toggle}
           disabled={(disabled && !dictating) || input.saving || (state.phase !== "idle" && !dictating)}
-          className={cn("shrink-0", dictating && "bg-destructive/15 text-destructive hover:bg-destructive/25 hover:text-destructive")}
+          data-testid="composer-mic-button"
+          data-dictation-phase={dictating ? state.phase : "idle"}
+          className={cn(
+            "size-7 shrink-0 rounded-full transition-colors",
+            dictating
+              ? "bg-destructive/15 text-destructive ring-1 ring-destructive/30 hover:bg-destructive/25 hover:text-destructive"
+              : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+          )}
         >
-          <Mic className={cn(dictating && state.phase === "listening" && "animate-pulse-soft")} />
+          <Mic className={cn("size-3.5", dictating && state.phase === "listening" && "animate-pulse-soft")} aria-hidden />
         </Button>
       </WithTooltip>
     </div>

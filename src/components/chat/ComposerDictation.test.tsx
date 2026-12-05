@@ -180,3 +180,54 @@ it("rechecks the current privacy surface before preparing an edited send", async
 it.each(["api key: hidden", "access token = hidden", "one.time.code: hidden"])("retains frontend prompt protection for %s", text => {
   expect(sensitiveSurface(text)).toBe(true);
 });
+
+it("starts live voice transcription directly from the toolbar Mic button and stops cleanly", async () => {
+  await mount(vi.fn().mockResolvedValue(undefined));
+  const mic = screen.getByTestId("composer-mic-button");
+  expect(mic.getAttribute("aria-label")).toBe("Dictate");
+  expect(mic.getAttribute("aria-pressed")).toBe("false");
+
+  await act(async () => fireEvent.click(mic));
+  await event({ kind: "listening" });
+  expect(mic.getAttribute("aria-label")).toBe("Stop dictating");
+  expect(mic.getAttribute("aria-pressed")).toBe("true");
+  expect(mic.getAttribute("data-dictation-phase")).toBe("listening");
+  expect(screen.getByTestId("dictation-status").textContent).toContain("Listening. Speak, then press the mic again.");
+
+  await event({ kind: "partial", text: "deploy the fix", raw: "deploy the fix", segment: 0 });
+  expect(box().value).toBe("deploy the fix");
+
+  await act(async () => fireEvent.click(mic));
+  expect(mocks.invoke).toHaveBeenCalledWith("dictation_stop");
+  await event({ kind: "final", text: "Deploy the fix.", raw: "deploy the fix", segment: 0 });
+  await event({ kind: "stopped" });
+  expect(box().value).toBe("Deploy the fix.");
+  expect(mic.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.queryByTestId("dictation-status")).toBeNull();
+});
+
+it("preserves microphone permission recovery UI when dictation_start emits a privacy error and rejects", async () => {
+  mocks.invoke.mockImplementation(async cmd => {
+    if (cmd === "dictation_available") return true;
+    if (cmd === "transcription_personalization_load") return { options, entries: [] };
+    if (cmd === "transcription_preferences") return { model: "apple" };
+    if (cmd === "transcription_models") return [];
+    if (cmd === "dictation_start") {
+      deliver({
+        kind: "error",
+        settings: "microphone",
+        message: "Dictation needs it. Turn TerminalX on in System Settings › Privacy & Security › Microphone, then press the dictation shortcut again.",
+      });
+      throw new Error("Dictation needs it.");
+    }
+    return undefined;
+  });
+
+  await mount(vi.fn().mockResolvedValue(undefined));
+  await act(async () => fireEvent.click(screen.getByTestId("composer-mic-button")));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Microphone access is off for TerminalX");
+  expect(screen.getByRole("button", { name: "Open System Settings" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
