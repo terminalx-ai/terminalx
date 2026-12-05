@@ -102,10 +102,10 @@ try {
     await chat.getByTestId('turn-fold').first().waitFor({ timeout: 120_000 });
     await page.evaluate(() => document.fonts.ready);
 
-    // The folded header leads with its chevron and ends with the kinds of tools used.
+    // The folded header shows a calm "Worked for <duration>" toggle with trailing chevron above the reply.
     const fold = chat.getByTestId('turn-fold').first();
-    assert.equal(await fold.locator('svg').first().evaluate((el) => el === el.parentElement.firstElementChild), true, 'chevron leads');
-    assert.ok(await fold.getByTestId('tool-kinds').locator('svg').count() >= 3, 'tool kinds after the summary');
+    assert.equal((await fold.innerText()).trim(), 'Worked for 1m 12s', 'calm Worked for <duration> label');
+    assert.equal(await fold.locator('svg').last().evaluate((el) => el === el.parentElement.lastElementChild), true, 'chevron trails the label');
 
     // The reader's bubble: hairline border, right-aligned, about 560 wide at most, its time inside.
     const bubble = chat.getByTestId('reader-message').first().locator('> div').first();
@@ -116,9 +116,11 @@ try {
     assert.equal(await bubble.locator('time').count(), 1, 'time inside the bubble');
     assert.equal(await chat.getByTestId('turn-divider').count(), 0, 'no day divider');
 
-    // The footer: duration · time, cache hit, tokens/s, copy and Second opinion.
+    // The footer: quiet timestamp (without repeating Worked/duration), cache hit, tokens/s, copy and Second opinion.
     const footer = chat.getByTestId('turn-footer').first();
-    assert.match(await footer.innerText(), /1m 12s · .*cache hit 72%.*1[45] tok\/s.*Second opinion/s);
+    const footerText = await footer.innerText();
+    assert.ok(!footerText.includes('Worked'), 'no duplicate Worked label in footer');
+    assert.match(footerText, /cache hit 72%.*1[45] tok\/s.*Second opinion/s);
 
     // One error card with Retry for the failed turn; its error said once.
     assert.equal(await chat.getByText('Anthropic error: overloaded (529)', { exact: true }).count(), 1, 'error said once');

@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { CheckCircle2, Check, LoaderCircle, Monitor, X } from "@/icons";
+import { CheckCircle2, Check, LoaderCircle, Monitor, SquareTerminal, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 import { MACHINE_CODE_PREFIX, type MachineRoute, type PairedMachine } from "@/types/machines";
 import { AccountTab } from "./AccountTab";
 import { HeadlessServerTab } from "./HeadlessServerTab";
+import { OpenSshHostDialog } from "./OpenSshHostDialog";
 import { FingerprintBox, PlatformIcon, machineSummary, sectionLabel, soft } from "./machineText";
 import { failureCopy, useMachinePairing, type MachinePairing } from "./useMachinePairing";
 
@@ -28,8 +29,22 @@ export function routeHint(route: MachineRoute, name: string): string {
 
 /** Screens 21.03 (On your account), 21.04 (Pairing code) and 21.06 (Headless server). */
 export function AddMachineDialog({ open, onOpenChange, onPaired }: { open: boolean; onOpenChange: (open: boolean) => void; onPaired?: (machine: PairedMachine) => void }) {
+  const [sshOpen, setSshOpen] = useState(false);
+  useEffect(() => {
+    if (!open) setSshOpen(false);
+  }, [open]);
   if (!open) return null;
-  return <AddMachine onClose={() => onOpenChange(false)} onPaired={onPaired} />;
+  if (sshOpen) {
+    return (
+      <OpenSshHostDialog
+        open
+        onOpenChange={(next) => {
+          if (!next) setSshOpen(false);
+        }}
+      />
+    );
+  }
+  return <AddMachine onClose={() => onOpenChange(false)} onPaired={onPaired} onOpenSshHost={() => setSshOpen(true)} />;
 }
 
 type AddTab = "account" | "pairingCode" | "headless";
@@ -39,7 +54,7 @@ const TABS: { value: AddTab; label: string }[] = [
   { value: "headless", label: "Headless server" },
 ];
 
-function AddMachine({ onClose, onPaired }: { onClose: () => void; onPaired?: (machine: PairedMachine) => void }) {
+function AddMachine({ onClose, onPaired, onOpenSshHost }: { onClose: () => void; onPaired?: (machine: PairedMachine) => void; onOpenSshHost: () => void }) {
   const [tab, setTab] = useState<AddTab>("account");
   // Each tab keeps its own code; leaving a tab cancels a pairing it is waiting on.
   const byAccount = useMachinePairing({ askOnRead: true, onPaired });
@@ -84,7 +99,7 @@ function AddMachine({ onClose, onPaired }: { onClose: () => void; onPaired?: (ma
             </Button>
           </DialogClose>
         </header>
-        <div className="px-5 pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4">
           <div role="tablist" aria-label="How to add the machine" className="inline-flex max-w-full rounded-md border border-hairline bg-raised p-0.5" onKeyDown={onTabKey}>
             {TABS.map((t) => (
               <button
@@ -108,6 +123,19 @@ function AddMachine({ onClose, onPaired }: { onClose: () => void; onPaired?: (ma
               </button>
             ))}
           </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            onClick={() => {
+              byAccount.cancel();
+              byCode.cancel();
+              headless.cancel();
+              onOpenSshHost();
+            }}
+          >
+            <SquareTerminal /> Open SSH Host
+          </Button>
         </div>
         <div role="tabpanel" id={`add-machine-panel-${tab}`}>
           {tab === "account" ? (

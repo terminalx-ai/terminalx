@@ -83,11 +83,14 @@ try {
     await page.evaluate(() => window.__PW_STUB__.answers.update_user_preferences({ patch: { secondOpinionButton: true }, migrate: false }));
     await opinion.waitFor();
 
-    // The footer: the duration and time chip, then copy, read aloud, "…" and Second opinion.
+    // Above the reply: the collapsible Worked for <duration> toggle; in the footer: quiet timestamp chip, copy, read aloud, "…" and Second opinion.
+    const workedToggle = page.getByTestId("turn-fold").first();
+    await workedToggle.waitFor();
     await first.hover();
-    const chip = first.getByRole("button", { name: /^Turn details: 1m 12s · / });
+    const chip = first.getByRole("button", { name: /^Turn details: \d{1,2}:\d{2}/ });
     failed += report(`footer ${colorScheme}`, {
-      "the chip says how long and when": /^1m 12s · /.test(await chip.textContent()),
+      "top Worked for toggle is shown": (await workedToggle.textContent())?.trim() === "Worked for 1m 12s",
+      "the chip says when without duplicating duration": /^\d{1,2}:\d{2}/.test((await chip.textContent()) ?? ""),
       "no Reset to here button": (await first.getByRole("button", { name: "Reset to here" }).count()) === 0,
       "a turn menu": (await first.getByRole("button", { name: "Turn actions" }).count()) === 1,
       "Second opinion with its icon": (await first.getByRole("button", { name: /Second opinion/ }).locator("svg").count()) === 1,

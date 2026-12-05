@@ -33,6 +33,7 @@ beforeEach(() => {
     if (command === "machines_cancel_pairing") return null;
     if (command === "machines_set_route") return null;
     if (command === "machines_account_list") return { signedIn: false };
+    if (command === "discover_ssh_hosts") return [];
     if (command === "machine_name") return { name: "Paresh’s MacBook Pro", chosen: false, computerName: "Paresh’s MacBook Pro" };
     throw new Error(`unexpected ${command}`);
   });
@@ -191,5 +192,16 @@ describe("Add a machine (screen 21.04)", () => {
     await within(second.dialog).findByText("Waiting for approval on Mac mini…");
     fireEvent.click(within(second.dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("machines_cancel_pairing"));
+  });
+
+  it("opens the Open SSH Host modal in one click and returns to Add a machine on close", async () => {
+    const { dialog } = open();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open SSH Host" }));
+
+    const sshDialog = await screen.findByRole("dialog", { name: "Open SSH Host" });
+    expect(within(sshDialog).getByPlaceholderText("user@host:port")).toBeTruthy();
+
+    fireEvent.click(within(sshDialog).getByRole("button", { name: "Close" }));
+    expect(await screen.findByRole("dialog", { name: "Add a machine" })).toBeTruthy();
   });
 });
