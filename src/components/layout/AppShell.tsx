@@ -6,7 +6,7 @@ import { SettingsLeaveBoundaryContext, useSettingsLeaveBoundary } from "@/compon
 import { bootDataPrivacy } from "@/lib/dataPrivacy";
 import { bootSelfUi } from "@/lib/selfUi";
 import { SelfUiAccess } from "@/components/computer/SelfUiAccess";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { WorktreeCopyNotices } from "@/components/ui/WorktreeCopyNotices";
 import { onOpenOrganizationSettings, onOpenSettingRow, onStatsSettingsRequest, type OrganizationSettingsRow } from "@/lib/settingsLinks";
 import { onOpenCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
@@ -168,12 +168,83 @@ const MAIN = "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip";
 export const TITLEBAR_INSET = isMac ? 78 : 8;
 
 /**
+ * Visibility switches for outer shell chrome.
+ *
+ * The bottom StatusBar stays intact in code and hidden by default so the window
+ * keeps a clean floating inset-sheet silhouette; it can be re-enabled from
+ * Advanced settings or tests via `setShellVisibility({ showStatusBar: true })`.
+ */
+export interface ShellVisibilityConfig {
+  showStatusBar: boolean;
+}
+
+export const DEFAULT_SHELL_VISIBILITY: Readonly<ShellVisibilityConfig> = {
+  showStatusBar: false,
+};
+
+const SHELL_VISIBILITY_STORAGE_KEY = "terminalx.shell.visibility";
+let storedShellVisibility: Partial<ShellVisibilityConfig> = readStoredShellVisibility();
+const shellVisibilityListeners = new Set<() => void>();
+
+function readStoredShellVisibility(): Partial<ShellVisibilityConfig> {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(SHELL_VISIBILITY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Partial<ShellVisibilityConfig>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getShellVisibility(): ShellVisibilityConfig {
+  return Object.keys(storedShellVisibility).length
+    ? { ...DEFAULT_SHELL_VISIBILITY, ...storedShellVisibility }
+    : { ...DEFAULT_SHELL_VISIBILITY };
+}
+
+export function setShellVisibility(patch: Partial<ShellVisibilityConfig> | null): void {
+  storedShellVisibility = patch ? { ...storedShellVisibility, ...patch } : {};
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      if (Object.keys(storedShellVisibility).length === 0) {
+        window.localStorage.removeItem(SHELL_VISIBILITY_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(SHELL_VISIBILITY_STORAGE_KEY, JSON.stringify(storedShellVisibility));
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+  for (const listener of shellVisibilityListeners) listener();
+}
+
+function subscribeShellVisibility(listener: () => void): () => void {
+  shellVisibilityListeners.add(listener);
+  return () => shellVisibilityListeners.delete(listener);
+}
+
+export function useShellVisibility(overrides?: Partial<ShellVisibilityConfig>): ShellVisibilityConfig {
+  const stored = useSyncExternalStore(
+    subscribeShellVisibility,
+    () => storedShellVisibility,
+    () => storedShellVisibility,
+  );
+  return useMemo(
+    () => ({ ...DEFAULT_SHELL_VISIBILITY, ...stored, ...overrides }),
+    [stored, overrides],
+  );
+}
+
+/**
  * Main content between one navigation sidebar and the optional right panel.
  * The title bar is ours (overlay style), so every column draws its own strip of
  * height --titlebar-h and the whole strip is a deep drag region.
  */
-export function AppShell() {
+export function AppShell({ shellVisibility: shellVisibilityOverrides }: { shellVisibility?: Partial<ShellVisibilityConfig> } = {}) {
   const prefs = usePrefs();
+  const shellVisibility = useShellVisibility(shellVisibilityOverrides);
   const statusBarVisible = useStatusSelector((s) => s.settings.visible);
   // PRO-154: the organization's shared prompts and snippets, kept current.
   useSharedSetupsSync();
@@ -598,15 +669,15 @@ export function AppShell() {
               data-inset-sheet-frame
               className={cn(
                 "flex min-h-0 min-w-0 flex-1",
-                !zenMode && (sidebarOpen ? "py-(--card-gap,8px) pr-(--card-gap,8px)" : "p-(--card-gap,8px)"),
+                !zenMode && "p-(--card-gap,8px)",
               )}
             >
               <div
                 data-inset-sheet
                 className={cn(
-                  "flex min-h-0 min-w-0 flex-1 overflow-clip bg-background",
+                  "relative flex min-h-0 min-w-0 flex-1 overflow-clip bg-background",
                   !zenMode &&
-                    "rounded-[var(--card-radius,12px)] shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))]",
+                    "rounded-[var(--card-radius,12px)] shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))] after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[var(--card-radius,12px)] after:shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))]",
                 )}
               >
             {machineSession ? (
@@ -692,7 +763,7 @@ export function AppShell() {
       </div>
 
       <div className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden">
-        {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
+        {((shellVisibility.showStatusBar && statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>
               <Suspense fallback={statusBarFallback}>
@@ -786,12 +857,21 @@ function UnselectedWorkspace({
           {!sidebarOpen && <AppMenu />}
           {!sidebarOpen && (
             <WithTooltip label="Show sidebar" shortcut="app.toggleSidebar">
-              <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={onToggleSidebar}>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Show sidebar"
+                onClick={(event) => {
+                  if (event.detail > 0) event.currentTarget.blur();
+                  onToggleSidebar();
+                }}
+                className="focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40"
+              >
                 <PanelLeft />
               </Button>
             </WithTooltip>
           )}
-          <NavigationButtons />
+          {(!sidebarOpen || (!startScreen && view !== "welcome")) && <NavigationButtons />}
           {/* The dashboard draws its own title, so the strip stays quiet for it. */}
           <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"

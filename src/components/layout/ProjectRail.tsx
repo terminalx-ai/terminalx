@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
-import { useMemo, useState, type ReactNode } from "react";
-import { Bot as BotIcon, CalendarClock, CircleDot, Folder, Home, Search, Sliders, SquarePen } from "@/icons";
+import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Bot as BotIcon, CalendarClock, CircleDot, Folder, Home, Plus, Search, Sliders } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -30,11 +30,13 @@ import { SessionSidebar } from "./SessionSidebar";
 import { ChatListSidebar } from "./ChatListSidebar";
 
 /**
- * Visibility switches for sidebar navigation entries and behaviors.
+ * Visibility switches for sidebar navigation entries, row density, and chrome.
  *
  * Features hidden from the default streamlined sidebar (Overview, Issues, Bots,
- * top-level worker sessions, project-header overview navigation) stay intact in
- * code and can be re-enabled through this config at any time.
+ * top-level worker sessions, project-header overview navigation, row spinners/pills,
+ * draft preview lines, legacy row extras, nav keycaps, pinned header card, and the
+ * extra account footer bar) stay intact in code and can be re-enabled through this
+ * config or persisted overrides at any time.
  */
 export interface SidebarVisibilityConfig {
   showOverview: boolean;
@@ -43,6 +45,13 @@ export interface SidebarVisibilityConfig {
   showCustomizations: boolean;
   showWorkerSessions: boolean;
   projectHeaderOpensOverview: boolean;
+  showStatusMarks: boolean;
+  showStatusPills: boolean;
+  showDraftPreview: boolean;
+  showRowExtras: boolean;
+  showNavKeycaps: boolean;
+  showPinnedHeader: boolean;
+  showAccountFooter: boolean;
 }
 
 export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
@@ -52,6 +61,13 @@ export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showCustomizations: true,
   showWorkerSessions: false,
   projectHeaderOpensOverview: false,
+  showStatusMarks: false,
+  showStatusPills: false,
+  showDraftPreview: false,
+  showRowExtras: false,
+  showNavKeycaps: false,
+  showPinnedHeader: false,
+  showAccountFooter: false,
 };
 
 const LEGACY_DESTINATION_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
@@ -61,10 +77,79 @@ const LEGACY_DESTINATION_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showCustomizations: false,
   showWorkerSessions: true,
   projectHeaderOpensOverview: true,
+  showStatusMarks: true,
+  showStatusPills: true,
+  showDraftPreview: true,
+  showRowExtras: true,
+  showNavKeycaps: true,
+  showPinnedHeader: true,
+  showAccountFooter: true,
 };
 
+const SIDEBAR_VISIBILITY_STORAGE_KEY = "terminalx.sidebar.visibility";
+let storedSidebarVisibility: Partial<SidebarVisibilityConfig> = readStoredSidebarVisibility();
+const sidebarVisibilityListeners = new Set<() => void>();
+
+function readStoredSidebarVisibility(): Partial<SidebarVisibilityConfig> {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(SIDEBAR_VISIBILITY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Partial<SidebarVisibilityConfig>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getSidebarVisibilityOverrides(): Partial<SidebarVisibilityConfig> {
+  return storedSidebarVisibility;
+}
+
+export function setSidebarVisibilityOverrides(patch: Partial<SidebarVisibilityConfig> | null): void {
+  storedSidebarVisibility = patch ? { ...storedSidebarVisibility, ...patch } : {};
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      if (Object.keys(storedSidebarVisibility).length === 0) {
+        window.localStorage.removeItem(SIDEBAR_VISIBILITY_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(SIDEBAR_VISIBILITY_STORAGE_KEY, JSON.stringify(storedSidebarVisibility));
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+  for (const listener of sidebarVisibilityListeners) listener();
+}
+
+function subscribeSidebarVisibility(listener: () => void): () => void {
+  sidebarVisibilityListeners.add(listener);
+  return () => sidebarVisibilityListeners.delete(listener);
+}
+
 export function resolveSidebarVisibility(overrides?: Partial<SidebarVisibilityConfig>): SidebarVisibilityConfig {
-  return overrides ? { ...DEFAULT_SIDEBAR_VISIBILITY, ...overrides } : { ...DEFAULT_SIDEBAR_VISIBILITY };
+  const base = Object.keys(storedSidebarVisibility).length
+    ? { ...DEFAULT_SIDEBAR_VISIBILITY, ...storedSidebarVisibility }
+    : DEFAULT_SIDEBAR_VISIBILITY;
+  return overrides ? { ...base, ...overrides } : { ...base };
+}
+
+export function useResolvedSidebarVisibility(overrides?: Partial<SidebarVisibilityConfig>): SidebarVisibilityConfig {
+  const stored = useSyncExternalStore(
+    subscribeSidebarVisibility,
+    getSidebarVisibilityOverrides,
+    getSidebarVisibilityOverrides,
+  );
+  return useMemo(
+    () => ({ ...DEFAULT_SIDEBAR_VISIBILITY, ...stored, ...overrides }),
+    [stored, overrides],
+  );
+}
+
+export const SidebarVisibilityContext = createContext<Readonly<SidebarVisibilityConfig>>(DEFAULT_SIDEBAR_VISIBILITY);
+
+export function useSidebarVisibility(): Readonly<SidebarVisibilityConfig> {
+  return useContext(SidebarVisibilityContext);
 }
 
 export interface RailProps {
@@ -111,9 +196,10 @@ export function AppDestinations({
   visibility?: Partial<SidebarVisibilityConfig>;
 }) {
   const legacyCall = !visibilityOverrides && onOpenSkills === undefined;
+  const resolved = useResolvedSidebarVisibility(visibilityOverrides);
   const visibility: SidebarVisibilityConfig = legacyCall
     ? LEGACY_DESTINATION_VISIBILITY
-    : resolveSidebarVisibility(visibilityOverrides);
+    : resolved;
   const store = useSessionStore();
   const automationStore = useAutomationStore();
   // The overview's totals count cloud sessions too (PRO-23 CS-19), like the overview itself.
@@ -131,7 +217,7 @@ export function AppDestinations({
   // A destination looks active only while it is what the main slot shows: no session and no cloud workspace selected.
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
   const active = onNavView ? store.view : null;
-  const newSession = { id: "new", label: "New session", shortcut: "app.newSession", kbd: true, primary: true, icon: <SquarePen />, onOpen: onNewSession } satisfies Destination;
+  const newSession = { id: "new", label: "New session", shortcut: "app.newSession", kbd: true, primary: true, icon: <Plus />, onOpen: onNewSession } satisfies Destination;
   const home = { id: "home", label: "Home", shortcut: "app.home", kbd: true, icon: <Home />, onOpen: onOpenHome } satisfies Destination;
   const overview = { id: "agents", label: "Overview", shortcut: "app.agentDashboard", kbd: true, icon: <Home />, onOpen: onOpenAgents, ...dashboardStatus(dashboardBuckets) } satisfies Destination;
   const search = { id: "search", label: "Search", shortcut: "app.commandPalette", kbd: true, icon: <Search />, onOpen: onSearch } satisfies Destination;
@@ -165,17 +251,17 @@ export function AppDestinations({
     ...(visibility.showCustomizations && customizations ? [customizations] : []),
     ...(visibility.showIssues ? [issues] : []),
   ];
-  return <DestinationList active={active} destinations={destinations} />;
+  return <DestinationList active={active} destinations={destinations} showKeycaps={visibility.showNavKeycaps} />;
 }
 
 /**
  * `status` is read out with the label; `dot` marks it when something there wants a look; `count` is shown beside it
- * in a list; `kbd` shows its shortcut's keys at the row's end.
+ * in a list; `kbd` shows its shortcut's keys at the row's end when `showKeycaps` is enabled.
  */
 type Destination = { id: string; label: string; shortcut: ShortcutId; kbd?: boolean; primary?: boolean; icon: ReactNode; onOpen: () => void; status?: string; dot?: Dot; count?: number };
 
-/** The destinations as named rows, inset and rounded, each with its count or dot, then its shortcut, on the right. */
-function DestinationList({ active, destinations }: { active: string | null; destinations: Destination[] }) {
+/** The destinations as named rows: subtle bordered New session pill above clean flat borderless nav rows. */
+function DestinationList({ active, destinations, showKeycaps = false }: { active: string | null; destinations: Destination[]; showKeycaps?: boolean }) {
   const keycaps = useShortcutKeycaps();
   const keymap = useKeymap();
   return (
@@ -183,43 +269,54 @@ function DestinationList({ active, destinations }: { active: string | null; dest
       {destinations.map((destination) => {
         const status = destination.status ?? destination.dot?.label;
         const pressed = active === destination.id;
-        const keys = destination.kbd ? keycaps(destination.shortcut) : [];
+        const keys = showKeycaps && destination.kbd ? keycaps(destination.shortcut) : [];
         return (
           <Button
             key={destination.id}
             variant="ghost"
             className={cn(
-              "h-[34px] justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors [&_svg]:size-4",
-              pressed
-                ? "bg-selected font-medium text-foreground ring-1 ring-inset ring-hairline"
-                : destination.primary
-                  ? "font-medium text-foreground/95 hover:bg-surface-hover hover:text-foreground"
-                  : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+              "justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40 [&_svg]:size-4",
+              destination.primary
+                ? cn(
+                    "mb-1 h-[34px] border border-border bg-raised/60 font-medium text-foreground/95 hover:bg-surface-hover hover:text-foreground",
+                    pressed && "bg-selected text-foreground",
+                  )
+                : cn(
+                    "h-[32px] border-transparent",
+                    pressed
+                      ? "bg-selected font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                  ),
             )}
             aria-label={status ? `${destination.label}, ${status}` : destination.label}
             aria-keyshortcuts={keymap[destination.shortcut].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined}
             aria-pressed={pressed}
             title={status}
-            onClick={destination.onOpen}
+            onClick={(event) => {
+              if (event.detail > 0) event.currentTarget.blur();
+              destination.onOpen();
+            }}
           >
             {destination.icon}
             {destination.label}
-            <span className="ml-auto flex items-center gap-2">
-              {destination.count ? (
-                <span
-                  aria-hidden
-                  className={cn(
-                    "min-w-4 rounded-full px-1.5 text-center text-xs font-medium tabular-nums",
-                    destination.dot?.tone === "warning" ? "bg-warning/15 text-warning" : "bg-info/15 text-info",
-                  )}
-                >
-                  {destination.count}
-                </span>
-              ) : destination.dot ? (
-                <span aria-hidden className={cn("size-1.5 rounded-full", destination.dot.tone === "warning" ? "bg-warning" : "bg-info animate-pulse-soft")} />
-              ) : null}
-              {keys.length > 0 && <Kbd className="text-faint">{joinKeycaps(keys)}</Kbd>}
-            </span>
+            {(destination.count || destination.dot || keys.length > 0) && (
+              <span className="ml-auto flex items-center gap-2">
+                {destination.count ? (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "min-w-4 rounded-full px-1.5 text-center text-xs font-medium tabular-nums",
+                      destination.dot?.tone === "warning" ? "bg-warning/15 text-warning" : "bg-info/15 text-info",
+                    )}
+                  >
+                    {destination.count}
+                  </span>
+                ) : destination.dot ? (
+                  <span aria-hidden className={cn("size-1.5 rounded-full", destination.dot.tone === "warning" ? "bg-warning" : "bg-info animate-pulse-soft")} />
+                ) : null}
+                {keys.length > 0 && <Kbd className="text-faint">{joinKeycaps(keys)}</Kbd>}
+              </span>
+            )}
           </Button>
         );
       })}

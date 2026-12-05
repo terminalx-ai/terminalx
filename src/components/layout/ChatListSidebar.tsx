@@ -2,11 +2,7 @@ import { useMemo, useState } from "react";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
 import { LocalSidebarSections } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
-import { Settings, SquarePen } from "@/icons";
-import { Button } from "@/components/ui/button";
-import { UpdateButton } from "./UpdateNotice";
-import { WithTooltip } from "@/components/ui/tooltip";
-import { AccountSidebarEntry } from "@/components/account/AccountSidebarEntry";
+import { SquarePen } from "@/icons";
 import { AnnouncementCard } from "./AnnouncementCard";
 import { SidebarTitlebar, ViewMenu } from "./SidebarTitlebar";
 import { errorMessage } from "@/lib/api";
@@ -14,8 +10,8 @@ import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
-import { AppDestinations, resolveSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, RemovedWorkspaces, archivedConversations, conversationLink, isHiddenWorkerSession, locationOf, orderConversations } from "./SessionSidebar";
+import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
+import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, isHiddenWorkerSession, locationOf, orderConversations } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -33,7 +29,7 @@ const canon = (path: string) => path.replace(/\/+$/, "");
  * PR, line counts or age.
  */
 export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenAutomations, onOpenSkills, visibility: visibilityOverrides }: RailProps) {
-  const visibility = resolveSidebarVisibility(visibilityOverrides);
+  const visibility = useResolvedSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
   const { sidebarLayout, sidebarSort } = usePrefs();
@@ -119,6 +115,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
       {error && <div className="mx-2 mt-1 shrink-0 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error}</div>}
 
       <SidebarOrderError />
+      <SidebarVisibilityContext.Provider value={visibility}>
       <nav className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-visible px-2 pb-2" aria-label="Conversations" data-testid="conversation-list">
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
         {visibility.showBots && <BotsSidebarSection />}
@@ -165,22 +162,15 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         <MachinesSection />
         <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
       </nav>
+      </SidebarVisibilityContext.Provider>
 
       <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} />
-      <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2.5 py-2" data-testid="sidebar-account-row">
-        {/* The account; Settings keeps the far end. */}
-        <div className="min-w-0 max-w-[70%]">
-          <AccountSidebarEntry onOpenAccount={onOpenAccount} />
-        </div>
-        <div className="flex-1" />
-        <UpdateButton />
-        <WithTooltip label="Settings" shortcut="app.settings" side="top">
-          <Button variant="ghost" size="icon-sm" className="shrink-0" aria-label="Settings" onClick={() => onOpenSettings()}>
-            <Settings />
-          </Button>
-        </WithTooltip>
-      </div>
+      <SidebarFooter
+        showAccountFooter={visibility.showAccountFooter}
+        onOpenAccount={onOpenAccount}
+        onOpenSettings={onOpenSettings}
+      />
     </div>
   );
 }

@@ -126,10 +126,25 @@ export function DraftPreview({ text }: { text: string }) {
  * row's `status`, the first is the one item 02.04 draws there instead: the
  * open PR's number, the line counts, or the time since `at` (see `rowMeta`).
  */
-export function SessionRowExtras({ sessions, selected, status, at }: { sessions: readonly SessionEntry[]; selected: boolean; status?: StatusDescription; at?: string }) {
+export function SessionRowExtras({
+  sessions,
+  selected,
+  status,
+  at,
+  mode = "full",
+}: {
+  sessions: readonly SessionEntry[];
+  selected: boolean;
+  status?: StatusDescription;
+  at?: string;
+  mode?: "age" | "full";
+}) {
   const { workspaces } = useSessionStore();
   const { colourLineCounts } = usePrefs();
   const running = useContext(RunningSessions);
+  if (mode === "age") {
+    return at ? <span data-row-meta="time" className="text-xs"><RowTime at={at} className="text-xs" /></span> : null;
+  }
   const byPath = getWorkspaceByPath(workspaces);
   const seen = new Set<string>();
   let additions = 0;

@@ -110,7 +110,8 @@ describe("Home navigation (#1103)", () => {
     render(<HomeShortcut />);
     const home = screen.getByRole("button", { name: "Home" });
     expect(home.getAttribute("aria-pressed")).toBe("false");
-    expect(home.textContent).toContain("Ctrl+Alt+0");
+    expect(home.getAttribute("aria-keyshortcuts")).toBe("Control+Alt+0");
+    expect(home.querySelector("kbd")).toBeNull();
     fireEvent.click(home);
     expect(store.getSessionStore().view).toBe("home");
     expect(store.getSessionStore().selectedSessionId).toBeNull();
@@ -533,8 +534,10 @@ describe("the conversation list", () => {
     // Not a count with the sessions under it: one row, read out by its branch and named by its latest session, that opens it.
     const main = within(web).getByRole("button", { name: "main, Talk m1" });
     expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
-    // The row's state is the most pressing among them: its mark, with no label on the row.
-    expect(main.querySelector("[data-session-status]")?.getAttribute("data-status-label")).toBe("Needs you");
+    // Accessible status still exposes the most pressing state, while noisy visual status marks stay hidden by default.
+    const descId = main.getAttribute("aria-describedby")!;
+    expect(document.getElementById(descId)?.textContent).toContain("Needs you");
+    expect(main.querySelector("[data-session-status]")).toBeNull();
     expect(within(main).queryByText("Needs you")).toBeNull();
     fireEvent.click(main);
     expect(within(web).getByRole("button", { name: "main, Talk m1" }).getAttribute("aria-current")).toBe("true");
@@ -577,8 +580,11 @@ describe("the conversation list", () => {
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });
     const ownText = (button: HTMLElement) => [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
     expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Home", "Search", "Automations", "Customizations"]);
-    // A key chip on the first three, as bound now; none on the others.
-    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([true, true, true, false, false]);
+    // Boxed shortcut keycaps are hidden on default top nav rows; aria-keyshortcuts remain wired.
+    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false, false]);
+    expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
+    expect(screen.getByTestId("sidebar-footer").textContent).toContain("Settings");
+    expect(screen.queryByTestId("sidebar-account-row")).toBeNull();
     expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
     expect(destinations.compareDocumentPosition(screen.getByTestId("conversation-list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -1148,7 +1154,17 @@ describe("row extras and unread reminders (PRO-179)", () => {
     row.tabs[0].status = "in_progress";
     await boot([row]);
     prefs.setPrefs({ sidebarLayout, colourLineCounts: false });
-    mount();
+    // Default clean rows omit diff counts and draft preview lines.
+    const { unmount } = mount();
+    await waitFor(() => expect(document.querySelector('[data-row-meta="time"]')).toBeTruthy());
+    act(() => setDraft("background-tab", "Finish the\nregression test"));
+    expect(screen.queryByTestId("row-draft")).toBeNull();
+    expect(screen.queryByText("+12")).toBeNull();
+    act(() => clearDrafts((id) => id === "background-tab"));
+    unmount();
+
+    // Opting in restores legacy diff counts and live draft previews.
+    mount({ showRowExtras: true, showDraftPreview: true });
     // A working row ends in its time, as 02.04 draws it, in either layout; its lines show once it stops.
     await waitFor(() => expect(document.querySelector('[data-row-meta="time"]')).toBeTruthy());
     expect(screen.queryByText("+12")).toBeNull();
@@ -1452,7 +1468,15 @@ describe("calm sidebar status pills", () => {
       return prevInvoke(command, args);
     });
     await boot([active, waitingWithDiff, waitingNoDiff, idle]);
-    mount();
+    // Default streamlined sidebar omits status spinners/circles and Working/Waiting pills across all rows.
+    const { unmount } = mount();
+    const defaultList = screen.getByTestId("conversation-list");
+    expect(defaultList.querySelectorAll('[data-testid="row-status-pill"]')).toHaveLength(0);
+    expect(defaultList.querySelectorAll("[data-session-status]")).toHaveLength(0);
+    unmount();
+
+    // Opting in restores legacy status pills, leading marks, and diff-stat pill suppression.
+    mount({ showStatusPills: true, showStatusMarks: true, showRowExtras: true });
 
     const list = screen.getByTestId("conversation-list");
     const workingRow = list.querySelector('[data-row-sessions="working-1"]') as HTMLElement;

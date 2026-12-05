@@ -675,8 +675,8 @@ describe("settings page navigation", () => {
   });
 
   it("opens the section an action asks for, and General again on the next general open", async () => {
-    render(<AppShell />);
-    fireEvent.click(screen.getByRole("button", { name: "Agent settings" }));
+    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Agent settings" }));
     expect(await section()).toBe("agents");
     close();
     expect(screen.queryByTestId("settings-page")).toBeNull();
@@ -696,7 +696,7 @@ describe("settings page navigation", () => {
   });
 
   it("opens Storage from the corner's clean-up indicator, wherever the app is", async () => {
-    render(<AppShell />);
+    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
     fireEvent.click(screen.getByRole("button", { name: "Show the leftover clean-up" }));
     expect(await section()).toBe("storage");
     // The indicator sits above Settings too: asked again from another section, it comes back to Storage.
@@ -708,7 +708,7 @@ describe("settings page navigation", () => {
   });
 
   it("tells Settings each time it is asked for, so a section picked by hand gives way to the one asked for", async () => {
-    render(<AppShell />);
+    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
     pressSettingsShortcut();
     const first = Number((await screen.findByTestId("settings-page")).dataset.openRequest);
     // Same section as before (General): only the request count tells Settings to go back to it.
@@ -723,7 +723,7 @@ describe("settings page navigation", () => {
 
   // PRO-463: Stats & usage is a page of Settings; every way in opens it there.
   it("opens Stats & usage in Settings from the usage menu, a session's cost, the shortcut and the palette's entry", async () => {
-    render(<AppShell />);
+    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
     fireEvent.click(screen.getByRole("button", { name: "Open Stats & Usage" }));
     expect(await section()).toBe("stats");
     close();
@@ -736,7 +736,7 @@ describe("settings page navigation", () => {
   });
 
   it("goes from a named section straight to General when the shortcut is pressed with Settings open", async () => {
-    render(<AppShell />);
+    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings" }));
     expect(await section()).toBe("agents");
     pressSettingsShortcut();
@@ -966,18 +966,32 @@ it("docks NotificationsOffCard in-flow above the status bar rather than overlapp
   act(() => resetNotificationsOffForTest());
 });
 
+it("hides the bottom StatusBar by default and restores it when opted in via shell visibility", async () => {
+  const { setShellVisibility } = await import("./AppShell");
+  act(() => setShellVisibility(null));
+  const { rerender } = render(<AppShell />);
+  expect(screen.queryByRole("button", { name: "Agent settings" })).toBeNull();
+
+  act(() => setShellVisibility({ showStatusBar: true }));
+  rerender(<AppShell />);
+  expect(await screen.findByRole("button", { name: "Agent settings" })).toBeTruthy();
+
+  act(() => setShellVisibility(null));
+});
+
 it("frames the main workspace inside a calm rounded inset sheet and drops the frame in zen mode", () => {
   sessionStore.view = "welcome";
   const { container, rerender } = render(<AppShell />);
   const frame = container.querySelector("[data-inset-sheet-frame]");
   const sheet = container.querySelector("[data-inset-sheet]");
-  expect(frame?.className).toContain("py-(--card-gap,8px)");
+  expect(frame?.className).toContain("p-(--card-gap,8px)");
   expect(sheet?.className).toContain("rounded-[var(--card-radius,12px)]");
   expect(sheet?.className).toContain("shadow-[var(--shadow-sheet");
+  expect(sheet?.className).toContain("after:shadow-[var(--shadow-sheet");
 
   act(() => setPrefs({ zenMode: true }));
   rerender(<AppShell />);
-  expect(container.querySelector("[data-inset-sheet-frame]")?.className).not.toContain("py-(--card-gap,8px)");
+  expect(container.querySelector("[data-inset-sheet-frame]")?.className).not.toContain("p-(--card-gap,8px)");
   expect(container.querySelector("[data-inset-sheet]")?.className).not.toContain("rounded-[var(--card-radius,12px)]");
   act(() => setPrefs({ zenMode: false }));
 });

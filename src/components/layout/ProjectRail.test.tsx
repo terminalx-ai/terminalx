@@ -27,8 +27,12 @@ it("shows streamlined default destinations (New session, Home, Search, Automatio
       onOpenSkills={onOpenSkills}
     />,
   );
-  const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+  const buttons = screen.getAllByRole("button");
+  const labels = buttons.map((button) => button.getAttribute("aria-label"));
   expect(labels).toEqual(["New session", "Home", "Search", "Automations", "Customizations"]);
+  // Default top nav rows hide noisy boxed keycaps while keeping aria-keyshortcuts intact.
+  expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
+  expect(screen.getByRole("button", { name: "New session" }).className).toContain("border-border");
   expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Issues/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Bots/ })).toBeNull();
@@ -37,7 +41,7 @@ it("shows streamlined default destinations (New session, Home, Search, Automatio
   expect(onOpenSkills).toHaveBeenCalledOnce();
 });
 
-it("keeps Overview keycaps and ARIA in sync when Overview visibility is enabled", () => {
+it("keeps Overview keycaps and ARIA in sync when Overview and nav keycaps visibility are enabled", () => {
   render(
     <AppDestinations
       onOpenHome={vi.fn()}
@@ -47,7 +51,7 @@ it("keeps Overview keycaps and ARIA in sync when Overview visibility is enabled"
       onOpenAgents={vi.fn()}
       onOpenAutomations={vi.fn()}
       onOpenSkills={vi.fn()}
-      visibility={{ showOverview: true }}
+      visibility={{ showOverview: true, showNavKeycaps: true }}
     />,
   );
   const overview = screen.getByRole("button", { name: /^Overview/ });

@@ -3,7 +3,7 @@ import { useRef, useState, type PointerEvent } from "react";
 import { useCloudProjectChoices } from "@/components/session/CloudNewSession";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { canonicalProject, sidebarProjectOf } from "@/lib/sidebarView";
-import { Check, ChevronDown, CircleDot, Folder, Layers, ListFilter, PanelLeft } from "@/icons";
+import { Check, CircleDot, Folder, Layers, ListFilter, PanelLeft } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -25,7 +25,16 @@ export function SidebarTitlebar({ onHide }: { onHide: () => void }) {
     <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 pr-2" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }} data-testid="sidebar-titlebar">
       <AppMenu />
       <WithTooltip label="Hide sidebar" shortcut="app.toggleSidebar">
-        <Button variant="ghost" size="icon-sm" aria-label="Hide sidebar" onClick={onHide} className="text-faint hover:text-foreground">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Hide sidebar"
+          onClick={(event) => {
+            if (event.detail > 0) event.currentTarget.blur();
+            onHide();
+          }}
+          className="text-faint hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
           <PanelLeft />
         </Button>
       </WithTooltip>
@@ -63,13 +72,14 @@ export function ViewMenu() {
       <DropdownMenuTrigger asChild {...menu.trigger}>
         <Button
           variant="ghost"
-          size="xs"
+          size="icon-xs"
           aria-label={label}
-          className={cn("h-6 gap-1 px-1.5 text-xs font-normal normal-case tracking-normal", filter.active || showArchived ? "bg-veil-raised text-foreground" : "text-faint hover:text-foreground")}
+          title={label}
+          className={cn("rounded-md focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40", filter.active || showArchived ? "bg-veil-raised text-foreground" : "text-faint hover:text-foreground")}
           data-testid="sidebar-filter"
           data-filter={filter.filter}
         >
-          <ListFilter className="size-3.5" /> View <ChevronDown className="size-3" />
+          <ListFilter className="size-3.5" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
