@@ -1,26 +1,31 @@
 /**
- * Swarm Hive Honeycomb Grid & Directed `@mention` Network Graph (PRO-624).
+ * Swarm Hive Honeycomb Map, Directed `@mention` Network Graph, and Pixel Bee
+ * Avatars (PRO-624).
  *
- * Original React/SVG visualizations for the Swarm Graph tab:
- * - `SwarmHoneycombGraph`: clean honeycomb SVG worker grid with centered labels
- *   and live state rings arranged organically around the coordinator cell.
- * - `SwarmHiveGraph`: directed `@mention` traffic network graph with weighted
- *   Bezier edges derived from live board messages.
- * - `SwarmMascotAvatar`: crisp pixel-art bee mascot avatar for swarm roster
- *   cards, headers, and member rows.
+ * Original React/SVG visualizations for the Swarm panel:
+ * - `SwarmMascotAvatar` & `SwarmAllAvatar`: deterministic pixel-art bee tiles
+ *   used across Overview, Board, Members, and Graph views.
+ * - `SwarmHoneycombGraph`: hexagonal hive map grouping workstreams/threads and
+ *   members with perimeter completion arcs, live bee markers, and zoom controls.
+ * - `SwarmHiveGraph`: directed `@mention` communication graph with pill nodes,
+ *   weighted curved arrows, `@all` expansion, and inactive-member filtering.
  *
- * Uses semantic Onyx theme tokens so both light and dark modes adapt cleanly.
+ * Built with Onyx semantic tokens so light and dark themes remain balanced.
  */
 import { useMemo, useState } from "react";
+import { Maximize2, Minus, Plus } from "@/icons";
 import { cn } from "@/lib/cn";
 import {
   getMessageMentions,
   getWorkerEffectiveModel,
   normalizeHandle,
+  type SwarmGoalThread,
   type SwarmMessage,
+  type SwarmOverview,
   type SwarmWorker,
   type SwarmWorkerState,
 } from "@/lib/swarmBoard";
+import type { SwarmPlanTask } from "@/lib/swarmClient";
 
 export interface SwarmMentionEdge {
   id: string;
@@ -36,122 +41,238 @@ export interface SwarmHiveGraphProps {
   messages: readonly SwarmMessage[];
   selectedWorker?: string | null;
   onSelectWorker?: (worker: SwarmWorker) => void;
+  hideInactive?: boolean;
+  expandAll?: boolean;
   className?: string;
 }
 
 export interface SwarmHoneycombGraphProps {
   workers: readonly SwarmWorker[];
   messages?: readonly SwarmMessage[];
+  threads?: readonly SwarmGoalThread[];
+  tasks?: readonly SwarmPlanTask[];
+  overview?: SwarmOverview | null;
   selectedWorker?: string | null;
   onSelectWorker?: (worker: SwarmWorker) => void;
   className?: string;
 }
 
-const VIEW_WIDTH = 460;
-const VIEW_HEIGHT = 286;
-const CENTER_X = VIEW_WIDTH / 2;
-const CENTER_Y = VIEW_HEIGHT / 2;
-const RING_RADIUS = 96;
+interface BeePalette {
+  bg: string;
+  body: string;
+  stripe: string;
+  wing: string;
+  accent: string;
+  tileBgClass: string;
+}
 
-const STATE_RING_CLASS: Record<SwarmWorkerState, string> = {
-  working: "stroke-accent text-accent",
-  waiting: "stroke-muted-foreground text-muted-foreground",
-  blocked: "stroke-destructive text-destructive",
-  done: "stroke-add text-add",
-  stopped: "stroke-faint text-faint",
-  killed: "stroke-faint/60 text-faint",
+const COORDINATOR_PALETTE: BeePalette = {
+  bg: "#231c15",
+  body: "#f2b84b",
+  stripe: "#2b2117",
+  wing: "#f7e3b5",
+  accent: "#ffd66b",
+  tileBgClass: "bg-warning/15 border-warning/35",
 };
 
-const STATE_DOT_CLASS: Record<SwarmWorkerState, string> = {
-  working: "fill-accent",
-  waiting: "fill-muted-foreground",
-  blocked: "fill-destructive",
-  done: "fill-add",
-  stopped: "fill-faint",
-  killed: "fill-faint/60",
-};
+const WORKER_PALETTES: readonly BeePalette[] = [
+  {
+    bg: "#162038",
+    body: "#60a5fa",
+    stripe: "#172554",
+    wing: "#dbeafe",
+    accent: "#93c5fd",
+    tileBgClass: "bg-accent/15 border-accent/30",
+  },
+  {
+    bg: "#14291e",
+    body: "#4ade80",
+    stripe: "#14532d",
+    wing: "#dcfce7",
+    accent: "#86efac",
+    tileBgClass: "bg-add/15 border-add/30",
+  },
+  {
+    bg: "#1c1b36",
+    body: "#818cf8",
+    stripe: "#1e1b4b",
+    wing: "#e0e7ff",
+    accent: "#a5b4fc",
+    tileBgClass: "bg-accent/12 border-hairline-strong",
+  },
+  {
+    bg: "#13292b",
+    body: "#2dd4bf",
+    stripe: "#134e4a",
+    wing: "#ccfbf1",
+    accent: "#5eead4",
+    tileBgClass: "bg-add/12 border-hairline-strong",
+  },
+  {
+    bg: "#2b1929",
+    body: "#f472b6",
+    stripe: "#500724",
+    wing: "#fce7f3",
+    accent: "#f9a8d4",
+    tileBgClass: "bg-well border-hairline-strong",
+  },
+  {
+    bg: "#292018",
+    body: "#fb923c",
+    stripe: "#431407",
+    wing: "#ffedd5",
+    accent: "#fdba74",
+    tileBgClass: "bg-warning/12 border-hairline-strong",
+  },
+];
 
-const STATE_LABEL: Record<SwarmWorkerState, string> = {
-  working: "working",
-  waiting: "waiting",
-  blocked: "blocked",
-  done: "done",
-  stopped: "stopped",
-  killed: "killed",
-};
+function hashHandle(name: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < name.length; i++) {
+    h ^= name.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
 
-const STATE_HEX_FILL_CLASS: Record<SwarmWorkerState, string> = {
-  working: "fill-accent/12",
-  waiting: "fill-card",
-  blocked: "fill-destructive/12",
-  done: "fill-add/12",
-  stopped: "fill-well",
-  killed: "fill-well/60",
-};
+export function getBeePalette(name?: string, isCoordinator = false): BeePalette {
+  const handle = name ? normalizeHandle(name) : "";
+  if (isCoordinator || handle === "coordinator") return COORDINATOR_PALETTE;
+  if (!handle) return WORKER_PALETTES[0];
+  return WORKER_PALETTES[hashHandle(handle) % WORKER_PALETTES.length];
+}
+
+/** Pure SVG pixel-art bee glyph (16x16 viewBox) suitable for inline HTML and SVG canvases. */
+function PixelBeeGlyph({
+  palette,
+  isCoordinator = false,
+  x = 0,
+  y = 0,
+  size = 16,
+  sleeping = false,
+}: {
+  palette: BeePalette;
+  isCoordinator?: boolean;
+  x?: number;
+  y?: number;
+  size?: number;
+  sleeping?: boolean;
+}) {
+  const scale = size / 16;
+  return (
+    <g transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) scale(${scale.toFixed(4)})`} shapeRendering="crispEdges">
+      {/* Wings */}
+      <rect x="4" y="2" width="3" height="2" fill={palette.wing} opacity={0.82} />
+      <rect x="9" y="2" width="3" height="2" fill={palette.wing} opacity={0.82} />
+      <rect x="5" y="4" width="2" height="1" fill={palette.wing} opacity={0.55} />
+      <rect x="9" y="4" width="2" height="1" fill={palette.wing} opacity={0.55} />
+      {/* Crown accent for coordinator */}
+      {isCoordinator && <rect x="7" y="1" width="2" height="1" fill={palette.accent} />}
+      {/* Antenna */}
+      <rect x="11" y="4" width="1" height="1" fill={palette.accent} />
+      <rect x="12" y="3" width="1" height="1" fill={palette.accent} />
+      {/* Body */}
+      <rect x="3" y="6" width="10" height="6" fill={palette.body} />
+      <rect x="4" y="5" width="8" height="1" fill={palette.body} />
+      <rect x="4" y="12" width="8" height="1" fill={palette.body} />
+      {/* Stripes */}
+      <rect x="5" y="5" width="2" height="8" fill={palette.stripe} />
+      <rect x="9" y="5" width="2" height="8" fill={palette.stripe} />
+      {/* Stinger & Eye */}
+      <rect x="2" y="8" width="1" height="2" fill={palette.stripe} />
+      <rect x="12" y="7" width="1" height="2" fill="#0f1115" />
+      {sleeping && (
+        <g opacity={0.75}>
+          <rect x="1" y="1" width="2" height="1" fill={palette.wing} />
+          <rect x="2" y="2" width="1" height="1" fill={palette.wing} />
+          <rect x="1" y="3" width="2" height="1" fill={palette.wing} />
+        </g>
+      )}
+    </g>
+  );
+}
 
 /**
- * Crisp pixel-art bee mascot avatar used across Swarm Overview, Members, and
- * header identity badges.
+ * Crisp pixel-art bee avatar tile used across Swarm Overview, Board, Members,
+ * and header/drawer badges.
  */
 export function SwarmMascotAvatar({
+  name,
   state,
   isCoordinator = false,
   size = 24,
+  variant = "tile",
   className,
 }: {
+  name?: string;
   state?: SwarmWorkerState;
   isCoordinator?: boolean;
   size?: number;
+  variant?: "tile" | "inline";
   className?: string;
 }) {
-  const ringTone =
-    state === "working"
-      ? "border-accent/45 bg-accent/10"
-      : state === "blocked"
-        ? "border-destructive/45 bg-destructive/10"
-        : state === "done"
-          ? "border-add/45 bg-add/10"
-          : isCoordinator
-            ? "border-warning/45 bg-warning/10"
-            : "border-hairline bg-well/80";
+  const coord = isCoordinator || normalizeHandle(name ?? "") === "coordinator";
+  const palette = getBeePalette(name, coord);
+  const sleeping = state === "waiting" || state === "stopped";
+  const glyphSize =
+    variant === "inline" ? Math.max(12, size) : Math.max(12, Math.round(size * 0.72));
 
+  if (variant === "inline") {
+    return (
+      <svg
+        aria-hidden
+        viewBox="0 0 16 16"
+        width={glyphSize}
+        height={glyphSize}
+        className={cn("shrink-0", state === "killed" && "opacity-50 grayscale", className)}
+      >
+        <PixelBeeGlyph palette={palette} isCoordinator={coord} size={16} sleeping={sleeping} />
+      </svg>
+    );
+  }
+
+  return (
+    <span
+      aria-hidden
+      style={{
+        width: size,
+        height: size,
+        backgroundColor: palette.bg,
+      }}
+      className={cn(
+        "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-hairline-strong/80",
+        state === "killed" && "opacity-50 grayscale",
+        className,
+      )}
+    >
+      <svg viewBox="0 0 16 16" width={glyphSize} height={glyphSize}>
+        <PixelBeeGlyph palette={palette} isCoordinator={coord} size={16} sleeping={sleeping} />
+      </svg>
+    </span>
+  );
+}
+
+/** 3-bee mini cluster tile for the "All" filter tile in Overview's "The team" section. */
+export function SwarmAllAvatar({
+  size = 44,
+  className,
+}: {
+  size?: number;
+  className?: string;
+}) {
   return (
     <span
       aria-hidden
       style={{ width: size, height: size }}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-lg border shadow-surface",
-        ringTone,
-        state === "killed" && "opacity-55 grayscale",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-hairline-strong bg-well",
         className,
       )}
     >
-      <svg
-        viewBox="0 0 16 16"
-        width={Math.max(12, Math.round(size * 0.68))}
-        height={Math.max(12, Math.round(size * 0.68))}
-        shapeRendering="crispEdges"
-      >
-        {/* Wings */}
-        <rect x="4" y="2" width="3" height="2" className="fill-foreground/65" />
-        <rect x="9" y="2" width="3" height="2" className="fill-foreground/65" />
-        <rect x="5" y="4" width="2" height="1" className="fill-foreground/45" />
-        <rect x="9" y="4" width="2" height="1" className="fill-foreground/45" />
-        {/* Antennae */}
-        <rect x="11" y="4" width="1" height="1" className="fill-foreground/80" />
-        <rect x="12" y="3" width="1" height="1" className="fill-foreground/80" />
-        {/* Body base (amber/gold) */}
-        <rect x="3" y="6" width="10" height="6" className="fill-warning" />
-        <rect x="4" y="5" width="8" height="1" className="fill-warning" />
-        <rect x="4" y="12" width="8" height="1" className="fill-warning" />
-        {/* Stripes */}
-        <rect x="5" y="5" width="2" height="8" className="fill-background/90" />
-        <rect x="9" y="5" width="2" height="8" className="fill-background/90" />
-        {/* Stinger & Eye */}
-        <rect x="2" y="8" width="1" height="2" className="fill-foreground/75" />
-        <rect x="12" y="7" width="1" height="2" className="fill-background" />
-        {/* Coordinator crown pixel accent */}
-        {isCoordinator && <rect x="7" y="1" width="2" height="1" className="fill-warning" />}
+      <svg viewBox="0 0 36 36" width={Math.round(size * 0.84)} height={Math.round(size * 0.84)}>
+        <PixelBeeGlyph palette={WORKER_PALETTES[0]} x={2} y={4} size={15} />
+        <PixelBeeGlyph palette={WORKER_PALETTES[1]} x={18} y={3} size={15} />
+        <PixelBeeGlyph palette={COORDINATOR_PALETTE} isCoordinator x={10} y={17} size={16} />
       </svg>
     </span>
   );
@@ -172,6 +293,7 @@ function resolveMentionTargets(handle: string, rosterHandles: readonly string[])
 export function buildMentionGraphEdges(
   workers: readonly SwarmWorker[],
   messages: readonly SwarmMessage[],
+  includeBroadcast = true,
 ): SwarmMentionEdge[] {
   const rosterHandles = workers.map((w) => normalizeHandle(w.name)).filter(Boolean);
   const rosterSet = new Set(rosterHandles);
@@ -203,6 +325,7 @@ export function buildMentionGraphEdges(
     const mentions = getMessageMentions(msg);
     for (const mention of mentions) {
       if (mention === "all") {
+        if (!includeBroadcast) continue;
         for (const target of rosterHandles) {
           if (target !== sender) bump(sender, target, true);
         }
@@ -217,195 +340,302 @@ export function buildMentionGraphEdges(
   return [...edges.values()].sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id));
 }
 
-interface PositionedNode {
-  worker: SwarmWorker;
-  handle: string;
-  x: number;
-  y: number;
-  radius: number;
-  isCoordinator: boolean;
-}
-
-function layoutNodes(workers: readonly SwarmWorker[]): PositionedNode[] {
-  if (workers.length === 0) return [];
-  const coordinatorIdx = workers.findIndex((w) => normalizeHandle(w.name) === "coordinator");
-
-  if (coordinatorIdx === -1) {
-    if (workers.length === 1) {
-      const w = workers[0];
-      return [{ worker: w, handle: normalizeHandle(w.name), x: CENTER_X, y: CENTER_Y, radius: 22, isCoordinator: false }];
-    }
-    return workers.map((worker, i) => {
-      const angle = (2 * Math.PI * i) / workers.length - Math.PI / 2;
-      return {
-        worker,
-        handle: normalizeHandle(worker.name),
-        x: CENTER_X + RING_RADIUS * Math.cos(angle),
-        y: CENTER_Y + RING_RADIUS * Math.sin(angle),
-        radius: 19,
-        isCoordinator: false,
-      };
-    });
-  }
-
-  const coordinator = workers[coordinatorIdx];
-  const others = workers.filter((_, idx) => idx !== coordinatorIdx);
-  const nodes: PositionedNode[] = [
-    {
-      worker: coordinator,
-      handle: normalizeHandle(coordinator.name),
-      x: others.length === 1 ? CENTER_X - 96 : CENTER_X,
-      y: CENTER_Y,
-      radius: 23,
-      isCoordinator: true,
-    },
-  ];
-
-  if (others.length === 1) {
-    const w = others[0];
-    nodes.push({
-      worker: w,
-      handle: normalizeHandle(w.name),
-      x: CENTER_X + 96,
-      y: CENTER_Y,
-      radius: 19,
-      isCoordinator: false,
-    });
-    return nodes;
-  }
-
-  others.forEach((worker, idx) => {
-    const angle = (2 * Math.PI * idx) / others.length - Math.PI / 2;
-    nodes.push({
-      worker,
-      handle: normalizeHandle(worker.name),
-      x: CENTER_X + RING_RADIUS * Math.cos(angle),
-      y: CENTER_Y + RING_RADIUS * Math.sin(angle),
-      radius: 19,
-      isCoordinator: false,
-    });
-  });
-
-  return nodes;
-}
-
-/** Generate spiral axial hex coordinates `(q, r)` starting from the center cell `(0, 0)`. */
-function generateHexSpiralCoords(count: number): Array<{ q: number; r: number }> {
-  const coords: Array<{ q: number; r: number }> = [{ q: 0, r: 0 }];
-  if (count <= 1) return coords.slice(0, count);
-
-  const directions: Array<[number, number]> = [
-    [1, 0],
-    [0, 1],
-    [-1, 1],
-    [-1, 0],
-    [0, -1],
-    [1, -1],
-  ];
-
-  let radius = 1;
-  while (coords.length < count) {
-    let q = -radius;
-    let r = radius;
-    for (let side = 0; side < 6 && coords.length < count; side++) {
-      const [dq, dr] = directions[side];
-      for (let step = 0; step < radius && coords.length < count; step++) {
-        coords.push({ q, r });
-        q += dq;
-        r += dr;
-      }
-    }
-    radius += 1;
-  }
-  return coords;
-}
-
-/** Compute vertices for a pointy-top hexagon centered at `(cx, cy)` with circumradius `r`. */
-function hexPolygonPoints(cx: number, cy: number, r: number): string {
-  const pts: string[] = [];
-  for (let i = 0; i < 6; i++) {
-    const angle = ((60 * i - 30) * Math.PI) / 180;
-    pts.push(`${(cx + r * Math.cos(angle)).toFixed(1)},${(cy + r * Math.sin(angle)).toFixed(1)}`);
-  }
-  return pts.join(" ");
-}
-
-function shortHandle(handle: string, maxLen = 13): string {
+function shortHandle(handle: string, maxLen = 14): string {
   return handle.length > maxLen ? `${handle.slice(0, maxLen - 1)}…` : handle;
 }
 
+/** Compute vertices for a flat-top hexagon centered at `(cx, cy)` with circumradius `r`. */
+function flatHexVertices(cx: number, cy: number, r: number): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < 6; i++) {
+    const angle = (Math.PI / 3) * i;
+    pts.push([cx + r * Math.cos(angle), cy + r * Math.sin(angle)]);
+  }
+  return pts;
+}
+
+function pointsToString(pts: ReadonlyArray<[number, number]>): string {
+  return pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+}
+
+function wrapHexTitle(title: string, maxChars = 15): string[] {
+  const words = title.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return ["Swarm"];
+  const lines: string[] = [];
+  let cur = "";
+  for (const word of words) {
+    if (!cur) {
+      cur = word.length > maxChars ? `${word.slice(0, maxChars - 1)}…` : word;
+    } else if (cur.length + 1 + word.length <= maxChars) {
+      cur = `${cur} ${word}`;
+    } else {
+      lines.push(cur);
+      cur = word.length > maxChars ? `${word.slice(0, maxChars - 1)}…` : word;
+      if (lines.length === 1) break;
+    }
+  }
+  if (cur && lines.length < 2) lines.push(cur);
+  return lines;
+}
+
+interface HiveClusterCell {
+  id: string;
+  title: string;
+  subtitle: string;
+  progressRatio: number;
+  isHub: boolean;
+  workers: SwarmWorker[];
+  x: number;
+  y: number;
+  r: number;
+}
+
+function buildHiveClusterCells(
+  workers: readonly SwarmWorker[],
+  threads: readonly SwarmGoalThread[] | undefined,
+  tasks: readonly SwarmPlanTask[] | undefined,
+  overview: SwarmOverview | null | undefined,
+): { cells: HiveClusterCell[]; viewBox: string } {
+  const hexR = 72;
+  const workerByHandle = new Map(workers.map((w) => [normalizeHandle(w.name), w]));
+  const coordinator =
+    workers.find((w) => normalizeHandle(w.name) === "coordinator") ?? workers[0] ?? null;
+  const nonCoordWorkers = workers.filter((w) => w !== coordinator);
+
+  const overviewTasks = overview?.tasks ?? [];
+  const overviewThreads = overview?.threads ?? [];
+
+  // Derive workstream cells from overview threads or board threads when present
+  const workstreams: Array<{
+    id: string;
+    title: string;
+    done: number;
+    total: number;
+    workers: SwarmWorker[];
+  }> = [];
+
+  if (overviewThreads.length > 0) {
+    const taskMap = new Map(overviewTasks.map((t) => [t.id, t]));
+    const assignedHandles = new Set<string>();
+
+    for (const th of overviewThreads) {
+      const thTasks = th.tasks
+        .map((id) => taskMap.get(id))
+        .filter((t): t is NonNullable<typeof t> => Boolean(t));
+      const done = thTasks.filter((t) => t.state === "done").length;
+      const total = thTasks.length;
+      const ownerSet = new Set<string>();
+      for (const t of thTasks) {
+        for (const o of t.owners) {
+          const h = normalizeHandle(o);
+          if (h && h !== "coordinator" && workerByHandle.has(h)) {
+            ownerSet.add(h);
+            assignedHandles.add(h);
+          }
+        }
+      }
+      workstreams.push({
+        id: th.id,
+        title: th.title,
+        done,
+        total,
+        workers: [...ownerSet].map((h) => workerByHandle.get(h)!),
+      });
+    }
+
+    // Place any unassigned non-coordinator workers into the first workstream
+    const remaining = nonCoordWorkers.filter(
+      (w) => !assignedHandles.has(normalizeHandle(w.name)),
+    );
+    if (remaining.length > 0 && workstreams.length > 0) {
+      workstreams[0].workers.push(...remaining);
+    }
+  } else if (threads && threads.length > 0) {
+    const remaining = [...nonCoordWorkers];
+    for (const th of threads) {
+      const thTasks = (tasks ?? []).filter((t) => (t.threadId ?? "general") === th.id);
+      const done = thTasks.filter((t) => t.status === "done" || t.status === "skipped").length;
+      const total = thTasks.length;
+      const matched: SwarmWorker[] = [];
+      for (const w of nonCoordWorkers) {
+        const handle = normalizeHandle(w.name);
+        const ownsThread =
+          w.activeThreadId === th.id ||
+          normalizeHandle(th.ownerWorker ?? "") === handle ||
+          thTasks.some((t) => normalizeHandle(t.owner ?? "") === handle);
+        if (ownsThread) {
+          matched.push(w);
+          const idx = remaining.indexOf(w);
+          if (idx >= 0) remaining.splice(idx, 1);
+        }
+      }
+      workstreams.push({
+        id: th.id,
+        title: th.title,
+        done,
+        total: total || (th.status === "completed" ? 1 : 0),
+        workers: matched,
+      });
+    }
+    if (remaining.length > 0 && workstreams.length > 0) {
+      workstreams[0].workers.push(...remaining);
+    }
+  }
+
+  // Total tasks across swarm for the Coordinator hub cell
+  const totalTasksCount =
+    overviewTasks.length > 0 ? overviewTasks.length : (tasks?.length ?? 0);
+  const doneTasksCount =
+    overviewTasks.length > 0
+      ? overviewTasks.filter((t) => t.state === "done").length
+      : (tasks ?? []).filter((t) => t.status === "done" || t.status === "skipped").length;
+
+  const rawCells: HiveClusterCell[] = [];
+
+  if (workstreams.length > 0) {
+    // Organic honeycomb positioning matching reference:
+    // Hub sits bottom-center (or center when 3+ streams), streams flank upper-left / upper-right / around
+    const dx = hexR * 1.54;
+    const dy = hexR * Math.sqrt(3) * 0.52;
+
+    const hubSubtitle =
+      totalTasksCount > 0
+        ? `${doneTasksCount} of ${totalTasksCount} tasks done`
+        : `${workers.length} ${workers.length === 1 ? "member" : "members"}`;
+
+    const slotCoords: Array<[number, number]> =
+      workstreams.length === 1
+        ? [[-dx, -dy]]
+        : workstreams.length === 2
+          ? [
+              [-dx, -dy],
+              [dx, -dy],
+            ]
+          : [
+              [-dx, -dy],
+              [dx, -dy],
+              [0, -dy * 2],
+              [-dx, dy],
+              [dx, dy],
+              [0, dy * 2],
+            ];
+
+    workstreams.forEach((ws, idx) => {
+      const [x, y] = slotCoords[idx] ?? [
+        dx * 1.8 * Math.cos((idx * Math.PI) / 3),
+        dy * 2 * Math.sin((idx * Math.PI) / 3),
+      ];
+      rawCells.push({
+        id: ws.id,
+        title: ws.title,
+        subtitle: ws.total > 0 ? `${ws.done}/${ws.total}` : `${ws.workers.length} active`,
+        progressRatio: ws.total > 0 ? ws.done / ws.total : 0,
+        isHub: false,
+        workers: ws.workers,
+        x,
+        y,
+        r: hexR,
+      });
+    });
+
+    rawCells.push({
+      id: "coordinator-hub",
+      title: coordinator ? "Coordinator" : "Swarm",
+      subtitle: hubSubtitle,
+      progressRatio: totalTasksCount > 0 ? doneTasksCount / totalTasksCount : 0,
+      isHub: true,
+      workers: coordinator ? [coordinator] : [],
+      x: 0,
+      y: workstreams.length <= 2 ? dy * 0.65 : 0,
+      r: hexR,
+    });
+  } else {
+    // Fallback when no threads exist: clean 1-cell-per-worker honeycomb
+    const dx = hexR * 1.54;
+    const dy = hexR * Math.sqrt(3) * 0.52;
+    const ordered = coordinator ? [coordinator, ...nonCoordWorkers] : [...workers];
+    const coords: Array<[number, number]> = [
+      [0, 0],
+      [-dx, -dy],
+      [dx, -dy],
+      [0, -dy * 2],
+      [-dx, dy],
+      [dx, dy],
+      [0, dy * 2],
+    ];
+    ordered.forEach((w, idx) => {
+      const handle = normalizeHandle(w.name);
+      const [x, y] = coords[idx] ?? [
+        dx * 1.9 * Math.cos((idx * Math.PI) / 3),
+        dy * 2.1 * Math.sin((idx * Math.PI) / 3),
+      ];
+      rawCells.push({
+        id: `worker-${handle}`,
+        title: handle === "coordinator" ? "Coordinator" : `@${shortHandle(handle, 12)}`,
+        subtitle: w.state,
+        progressRatio: w.state === "done" ? 1 : w.state === "working" ? 0.5 : 0,
+        isHub: handle === "coordinator",
+        workers: [w],
+        x,
+        y,
+        r: hexR * 0.88,
+      });
+    });
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const c of rawCells) {
+    minX = Math.min(minX, c.x - c.r - 16);
+    maxX = Math.max(maxX, c.x + c.r + 16);
+    minY = Math.min(minY, c.y - c.r - 16);
+    maxY = Math.max(maxY, c.y + c.r + 16);
+  }
+  const width = Math.max(380, maxX - minX);
+  const height = Math.max(230, maxY - minY);
+  const offsetX = (width - (maxX - minX)) / 2 - minX;
+  const offsetY = (height - (maxY - minY)) / 2 - minY;
+
+  return {
+    cells: rawCells.map((c) => ({ ...c, x: c.x + offsetX, y: c.y + offsetY })),
+    viewBox: `0 0 ${width.toFixed(0)} ${height.toFixed(0)}`,
+  };
+}
+
 /**
- * Clean honeycomb SVG worker grid with centered labels and live state rings.
- * Coordinator sits at the center cell surrounded by spiral rings of workers.
+ * Hexagonal Hive map: workstream/thread cells with green completion perimeter
+ * strokes and live pixel-bee worker icons inside each cell.
  */
 export function SwarmHoneycombGraph({
   workers,
   messages = [],
+  threads,
+  tasks,
+  overview,
   selectedWorker = null,
   onSelectWorker,
   className,
 }: SwarmHoneycombGraphProps) {
+  const [zoom, setZoom] = useState(1);
   const [hoveredHandle, setHoveredHandle] = useState<string | null>(null);
   const activeHandle = hoveredHandle ?? (selectedWorker ? normalizeHandle(selectedWorker) : null);
 
-  const postCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const msg of messages) {
-      const sender = normalizeHandle(msg.sender);
-      map.set(sender, (map.get(sender) ?? 0) + 1);
-    }
-    return map;
+  const { cells, viewBox } = useMemo(
+    () => buildHiveClusterCells(workers, threads, tasks, overview),
+    [workers, threads, tasks, overview],
+  );
+
+  // Determine the latest message sender -> target for subtle live message beam
+  const latestBeam = useMemo(() => {
+    const last = messages[messages.length - 1];
+    if (!last) return null;
+    const from = normalizeHandle(last.sender);
+    const mentions = getMessageMentions(last).filter((m) => m !== "all" && m !== from);
+    if (!from || mentions.length === 0) return null;
+    return { from, to: mentions[0] };
   }, [messages]);
-
-  const orderedWorkers = useMemo(() => {
-    const coordIdx = workers.findIndex((w) => normalizeHandle(w.name) === "coordinator");
-    if (coordIdx <= 0) return workers;
-    return [workers[coordIdx], ...workers.slice(0, coordIdx), ...workers.slice(coordIdx + 1)];
-  }, [workers]);
-
-  const cells = useMemo(() => {
-    const hexRadius = orderedWorkers.length > 7 ? 38 : 48;
-    const hexSpacing = hexRadius + 6;
-    const spiral = generateHexSpiralCoords(orderedWorkers.length);
-    const raw = orderedWorkers.map((worker, idx) => {
-      const { q, r } = spiral[idx];
-      const x = hexSpacing * Math.sqrt(3) * (q + r / 2);
-      const y = hexSpacing * 1.5 * r;
-      const handle = normalizeHandle(worker.name);
-      return {
-        worker,
-        handle,
-        x,
-        y,
-        r: hexRadius,
-        isCoordinator: handle === "coordinator",
-      };
-    });
-
-    if (raw.length === 0) {
-      return { items: [], viewBox: `0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}` };
-    }
-
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const c of raw) {
-      minX = Math.min(minX, c.x - c.r - 18);
-      maxX = Math.max(maxX, c.x + c.r + 18);
-      minY = Math.min(minY, c.y - c.r - 18);
-      maxY = Math.max(maxY, c.y + c.r + 18);
-    }
-    const width = Math.max(VIEW_WIDTH, maxX - minX);
-    const height = Math.max(VIEW_HEIGHT, maxY - minY);
-    const offsetX = (width - (maxX - minX)) / 2 - minX;
-    const offsetY = (height - (maxY - minY)) / 2 - minY;
-
-    return {
-      items: raw.map((c) => ({ ...c, x: c.x + offsetX, y: c.y + offsetY })),
-      viewBox: `0 0 ${width.toFixed(0)} ${height.toFixed(0)}`,
-    };
-  }, [orderedWorkers]);
 
   if (workers.length === 0) {
     return (
@@ -424,151 +654,343 @@ export function SwarmHoneycombGraph({
   return (
     <div
       data-testid="swarm-hive-honeycomb"
-      className={cn("flex h-full min-h-0 flex-col gap-2.5 p-3", className)}
+      className={cn("flex min-h-0 flex-1 flex-col gap-2", className)}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs font-medium text-foreground">Hive Honeycomb</div>
-        <div className="flex flex-wrap items-center gap-2.5 text-2xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-full bg-accent" />
-            Working
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-full bg-muted-foreground" />
-            Waiting
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-full bg-destructive" />
-            Blocked
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-full bg-add" />
-            Done
-          </span>
-          <span className="font-mono tabular-nums text-faint">
-            {workers.length} {workers.length === 1 ? "cell" : "cells"}
-          </span>
-        </div>
+      {/* Subtle zoom controls aligned top-right like reference */}
+      <div className="flex items-center justify-end gap-0.5 text-muted-foreground">
+        <button
+          type="button"
+          onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.15).toFixed(2))))}
+          aria-label="Zoom out"
+          title="Zoom out"
+          className="inline-flex size-6 items-center justify-center rounded-md transition-colors hover:bg-well hover:text-foreground"
+        >
+          <Minus aria-hidden className="size-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.15).toFixed(2))))}
+          aria-label="Zoom in"
+          title="Zoom in"
+          className="inline-flex size-6 items-center justify-center rounded-md transition-colors hover:bg-well hover:text-foreground"
+        >
+          <Plus aria-hidden className="size-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoom(1)}
+          aria-label="Reset zoom"
+          title="Reset zoom"
+          className="inline-flex size-6 items-center justify-center rounded-md transition-colors hover:bg-well hover:text-foreground"
+        >
+          <Maximize2 aria-hidden className="size-3" />
+        </button>
       </div>
 
-      <div className="relative flex min-h-60 flex-1 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-well/30">
+      {/* Honeycomb SVG stage */}
+      <div className="relative flex min-h-56 flex-1 items-center justify-center overflow-auto scrollbar-thin">
         <svg
           role="img"
           aria-label="Swarm hive honeycomb grid"
-          viewBox={cells.viewBox}
-          className="h-full max-h-96 w-full select-none"
+          viewBox={viewBox}
+          style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
+          className="h-full max-h-80 w-full select-none transition-transform duration-150"
         >
           <g data-testid="swarm-honeycomb-cells">
-            {cells.items.map((cell) => {
-              const stateRing = STATE_RING_CLASS[cell.worker.state];
-              const stateFill = STATE_HEX_FILL_CLASS[cell.worker.state];
-              const stateDot = STATE_DOT_CLASS[cell.worker.state];
-              const isSelected = activeHandle === cell.handle;
-              const effectiveModel = getWorkerEffectiveModel(cell.worker);
-              const posts = postCounts.get(cell.handle) ?? 0;
+            {cells.map((cell) => {
+              const pts = flatHexVertices(cell.x, cell.y, cell.r);
+              const perimeter = cell.r * 6;
+              const progressLen = Math.max(0, Math.min(1, cell.progressRatio)) * perimeter;
+              const titleLines = wrapHexTitle(cell.title, 15);
+              const hasSelectedWorker = cell.workers.some(
+                (w) => normalizeHandle(w.name) === activeHandle,
+              );
 
               return (
-                <g
-                  key={cell.worker.id}
-                  data-testid={`swarm-honeycomb-cell-${cell.handle}`}
-                  data-worker-state={cell.worker.state}
-                  className="cursor-pointer"
-                  onMouseEnter={() => setHoveredHandle(cell.handle)}
-                  onMouseLeave={() => setHoveredHandle(null)}
-                  onClick={() => onSelectWorker?.(cell.worker)}
-                >
-                  <title>
-                    @{cell.worker.name} ({cell.worker.state}
-                    {effectiveModel ? ` · ${effectiveModel}` : ""}
-                    {posts > 0 ? ` · ${posts} posts` : ""})
-                  </title>
+                <g key={cell.id} data-testid={`swarm-honeycomb-group-${cell.id}`}>
+                  {/* Hex base polygon */}
+                  <polygon
+                    points={pointsToString(pts)}
+                    className={cn(
+                      cell.progressRatio >= 1 ? "fill-add/10" : "fill-card/90",
+                      hasSelectedWorker ? "stroke-accent" : "stroke-hairline-strong",
+                    )}
+                    strokeWidth={hasSelectedWorker ? 1.8 : 1.25}
+                  />
 
-                  {/* Outer live state ring for active / selected cells */}
-                  {(cell.worker.state === "working" || isSelected) && (
+                  {/* Green completion progress perimeter */}
+                  {progressLen > 0 && (
                     <polygon
-                      points={hexPolygonPoints(cell.x, cell.y, cell.r + 4)}
+                      points={pointsToString(pts)}
                       fill="none"
-                      className={cn(stateRing, "opacity-45")}
-                      strokeWidth={1.25}
-                      strokeDasharray={cell.worker.state === "working" ? "4 3" : undefined}
+                      className="stroke-add"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={`${progressLen.toFixed(1)} ${perimeter.toFixed(1)}`}
                     />
                   )}
 
-                  {/* Main hexagon cell */}
-                  <polygon
-                    points={hexPolygonPoints(cell.x, cell.y, cell.r)}
-                    className={cn(
-                      stateFill,
-                      stateRing,
-                      "transition-all",
-                      cell.worker.state === "killed" && "opacity-55",
-                    )}
-                    strokeWidth={isSelected ? 2.4 : cell.isCoordinator ? 2 : 1.5}
-                    strokeDasharray={cell.worker.state === "killed" ? "3 2" : undefined}
-                  />
+                  {/* Cell title & counter */}
+                  {cell.isHub ? (
+                    <>
+                      <text
+                        x={cell.x}
+                        y={cell.y + 24}
+                        textAnchor="middle"
+                        fontSize={11}
+                        className="fill-foreground font-semibold"
+                      >
+                        {cell.title}
+                      </text>
+                      <text
+                        x={cell.x}
+                        y={cell.y + 38}
+                        textAnchor="middle"
+                        fontSize={9.5}
+                        className="fill-muted-foreground"
+                      >
+                        {cell.subtitle}
+                      </text>
+                    </>
+                  ) : (
+                    <>
+                      {titleLines.map((line, i) => (
+                        <text
+                          key={line + i}
+                          x={cell.x}
+                          y={cell.y - cell.r * 0.45 + i * 12}
+                          textAnchor="middle"
+                          fontSize={10.5}
+                          className="fill-foreground font-semibold"
+                        >
+                          {line}
+                        </text>
+                      ))}
+                      <text
+                        x={cell.x}
+                        y={cell.y - cell.r * 0.45 + titleLines.length * 12 + 1}
+                        textAnchor="middle"
+                        fontSize={9.5}
+                        className="fill-muted-foreground"
+                      >
+                        {cell.subtitle}
+                      </text>
+                    </>
+                  )}
 
-                  {/* Live status dot near top vertex */}
-                  <circle
-                    cx={cell.x}
-                    cy={cell.y - cell.r * 0.52}
-                    r={3.5}
-                    className={cn("stroke-background", stateDot)}
-                    strokeWidth={1.25}
-                  />
+                  {/* Bees placed neatly inside the cell */}
+                  {cell.workers.map((w, idx) => {
+                    const handle = normalizeHandle(w.name);
+                    const isCoord = handle === "coordinator";
+                    const beeSize = cell.isHub ? 32 : cell.workers.length > 3 ? 18 : 22;
+                    const cols = Math.min(2, cell.workers.length);
+                    const row = Math.floor(idx / cols);
+                    const col = idx % cols;
+                    const rowCount = Math.min(cols, cell.workers.length - row * cols);
+                    const bx = cell.isHub
+                      ? cell.x - beeSize / 2
+                      : cell.x + (col - (rowCount - 1) / 2) * (beeSize + 8) - beeSize / 2;
+                    const by = cell.isHub
+                      ? cell.y - 22
+                      : cell.y + 2 + row * (beeSize + 2);
+                    const palette = getBeePalette(w.name, isCoord);
+                    const isSelected = activeHandle === handle;
+                    const model = getWorkerEffectiveModel(w);
+                    const isBeamSource = latestBeam?.from === handle;
 
-                  {/* Centered handle label */}
-                  <text
-                    x={cell.x}
-                    y={cell.y - 1}
-                    textAnchor="middle"
-                    fontSize={cell.r < 42 ? 9.5 : 10.5}
-                    className={cn(
-                      "fill-foreground font-mono font-semibold",
-                      cell.worker.state === "killed" && "fill-faint line-through",
-                    )}
-                  >
-                    @{shortHandle(cell.handle, cell.r < 42 ? 10 : 12)}
-                  </text>
-
-                  {/* State subtitle */}
-                  <text
-                    x={cell.x}
-                    y={cell.y + 13}
-                    textAnchor="middle"
-                    fontSize={9}
-                    className="fill-muted-foreground font-medium"
-                  >
-                    {STATE_LABEL[cell.worker.state]}
-                    {posts > 0 ? ` · ${posts}` : ""}
-                  </text>
+                    return (
+                      <g
+                        key={w.id}
+                        data-testid={`swarm-honeycomb-cell-${handle}`}
+                        data-worker-state={w.state}
+                        className="cursor-pointer"
+                        onMouseEnter={() => setHoveredHandle(handle)}
+                        onMouseLeave={() => setHoveredHandle(null)}
+                        onClick={() => onSelectWorker?.(w)}
+                      >
+                        <title>
+                          @{w.name} ({w.state}
+                          {model ? ` · ${model}` : ""})
+                        </title>
+                        {(isSelected || isBeamSource) && (
+                          <circle
+                            cx={bx + beeSize / 2}
+                            cy={by + beeSize / 2}
+                            r={beeSize * 0.62}
+                            fill="none"
+                            className="stroke-accent/70"
+                            strokeWidth={1.25}
+                          />
+                        )}
+                        <PixelBeeGlyph
+                          palette={palette}
+                          isCoordinator={isCoord}
+                          x={bx}
+                          y={by}
+                          size={beeSize}
+                          sleeping={w.state === "waiting" || w.state === "stopped"}
+                        />
+                        {w.state === "working" && (
+                          <circle
+                            cx={bx + beeSize}
+                            cy={by + 2}
+                            r={3}
+                            className="fill-add stroke-card"
+                            strokeWidth={1}
+                          />
+                        )}
+                        {w.state === "blocked" && (
+                          <circle
+                            cx={bx + beeSize}
+                            cy={by + 2}
+                            r={3}
+                            className="fill-warning stroke-card"
+                            strokeWidth={1}
+                          />
+                        )}
+                      </g>
+                    );
+                  })}
                 </g>
               );
             })}
           </g>
         </svg>
       </div>
+
+      {/* Quiet bottom legend matching reference */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-2xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-full bg-add" />
+          Tasks done
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-full bg-accent" />
+          Message just sent
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="inline-block h-0 w-3.5 border-t border-dashed border-warning" />
+          Waiting on
+        </span>
+      </div>
     </div>
   );
 }
 
+interface PillNode {
+  worker: SwarmWorker;
+  handle: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isCoordinator: boolean;
+  postedWithoutMention: boolean;
+}
+
+const MENTION_VIEW_W = 460;
+const MENTION_VIEW_H = 260;
+
+function layoutMentionPillNodes(
+  workers: readonly SwarmWorker[],
+  noMentionSenders: ReadonlySet<string>,
+): PillNode[] {
+  if (workers.length === 0) return [];
+  const cx = MENTION_VIEW_W / 2;
+  const cy = MENTION_VIEW_H / 2;
+  const rx = 148;
+  const ry = 84;
+
+  const coordIdx = workers.findIndex((w) => normalizeHandle(w.name) === "coordinator");
+  const ordered =
+    coordIdx >= 0
+      ? [workers[coordIdx], ...workers.slice(0, coordIdx), ...workers.slice(coordIdx + 1)]
+      : [...workers];
+
+  return ordered.map((worker, i) => {
+    const handle = normalizeHandle(worker.name);
+    const labelLen = Math.min(14, handle.length);
+    const width = Math.max(82, 38 + labelLen * 7.2);
+    const height = 28;
+    if (ordered.length === 1) {
+      return {
+        worker,
+        handle,
+        x: cx,
+        y: cy,
+        width,
+        height,
+        isCoordinator: handle === "coordinator",
+        postedWithoutMention: noMentionSenders.has(handle),
+      };
+    }
+    // Place coordinator at right (angle 0) and others evenly around the ellipse, matching reference
+    const angle = (2 * Math.PI * i) / ordered.length;
+    return {
+      worker,
+      handle,
+      x: cx + rx * Math.cos(angle),
+      y: cy + ry * Math.sin(angle),
+      width,
+      height,
+      isCoordinator: handle === "coordinator",
+      postedWithoutMention: noMentionSenders.has(handle),
+    };
+  });
+}
+
+/**
+ * Directed `@mention` communication graph with dark pill nodes, curved weighted
+ * edges, `@all` broadcast expansion, and quiet bottom legend.
+ */
 export function SwarmHiveGraph({
   workers,
   messages,
   selectedWorker = null,
   onSelectWorker,
+  hideInactive = false,
+  expandAll = true,
   className,
 }: SwarmHiveGraphProps) {
   const [hoveredHandle, setHoveredHandle] = useState<string | null>(null);
   const activeHandle = hoveredHandle ?? (selectedWorker ? normalizeHandle(selectedWorker) : null);
 
-  const nodes = useMemo(() => layoutNodes(workers), [workers]);
+  const visibleWorkers = useMemo(() => {
+    if (!hideInactive) return workers;
+    const filtered = workers.filter((w) => w.state !== "killed" && w.state !== "stopped");
+    return filtered.length > 0 ? filtered : workers;
+  }, [workers, hideInactive]);
+
+  const { noMentionSenders, broadcastCount } = useMemo(() => {
+    const senders = new Set<string>();
+    let bcast = 0;
+    for (const msg of messages) {
+      const mentions = getMessageMentions(msg);
+      if (mentions.length === 0) {
+        const s = normalizeHandle(msg.sender);
+        if (s) senders.add(s);
+      } else if (mentions.includes("all")) {
+        bcast += 1;
+      }
+    }
+    return { noMentionSenders: senders, broadcastCount: bcast };
+  }, [messages]);
+
+  const nodes = useMemo(
+    () => layoutMentionPillNodes(visibleWorkers, noMentionSenders),
+    [visibleWorkers, noMentionSenders],
+  );
   const nodeByHandle = useMemo(() => {
-    const map = new Map<string, PositionedNode>();
+    const map = new Map<string, PillNode>();
     for (const n of nodes) map.set(n.handle, n);
     return map;
   }, [nodes]);
 
-  const edges = useMemo(() => buildMentionGraphEdges(workers, messages), [workers, messages]);
+  const edges = useMemo(
+    () => buildMentionGraphEdges(visibleWorkers, messages, expandAll),
+    [visibleWorkers, messages, expandAll],
+  );
   const edgeKeys = useMemo(() => new Set(edges.map((e) => e.id)), [edges]);
   const maxWeight = useMemo(() => edges.reduce((m, e) => Math.max(m, e.weight), 1), [edges]);
 
@@ -589,77 +1011,39 @@ export function SwarmHiveGraph({
   return (
     <div
       data-testid="swarm-hive-graph"
-      className={cn("flex h-full min-h-0 flex-col gap-2.5 p-3", className)}
+      className={cn("flex min-h-0 flex-1 flex-col gap-2", className)}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs font-medium text-foreground">Mention Traffic Graph</div>
-        <div className="flex flex-wrap items-center gap-2.5 text-2xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-full bg-accent" />
-            Working
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-full bg-muted-foreground" />
-            Waiting
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-full bg-destructive" />
-            Blocked
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-full bg-add" />
-            Done
-          </span>
-          <span className="font-mono tabular-nums text-faint">
-            {edges.length} {edges.length === 1 ? "edge" : "edges"}
-          </span>
-        </div>
-      </div>
-
-      <div className="relative flex min-h-60 flex-1 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-well/30">
+      <div className="relative flex min-h-56 flex-1 items-center justify-center overflow-hidden">
         <svg
           role="img"
           aria-label="Swarm hive mention graph"
-          viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
-          className="h-full max-h-80 w-full select-none"
+          viewBox={`0 0 ${MENTION_VIEW_W} ${MENTION_VIEW_H}`}
+          className="h-full max-h-72 w-full select-none"
         >
           <defs>
             <marker
               id="swarm-hive-arrow-direct"
               viewBox="0 0 10 10"
-              refX="8"
+              refX="8.5"
               refY="5"
               markerWidth="5.5"
               markerHeight="5.5"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 9 5 L 0 9 z" className="fill-accent" />
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" className="fill-muted-foreground" />
             </marker>
             <marker
               id="swarm-hive-arrow-muted"
               viewBox="0 0 10 10"
-              refX="8"
+              refX="8.5"
               refY="5"
               markerWidth="5"
               markerHeight="5"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 9 5 L 0 9 z" className="fill-muted-foreground" />
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" className="fill-faint" />
             </marker>
           </defs>
-
-          {/* Subtle radial guide ring when >= 3 nodes */}
-          {nodes.length >= 3 && (
-            <circle
-              cx={CENTER_X}
-              cy={CENTER_Y}
-              r={RING_RADIUS}
-              fill="none"
-              className="stroke-hairline"
-              strokeDasharray="3 4"
-              strokeWidth={1}
-            />
-          )}
 
           {/* Weighted directed @mention edges */}
           <g data-testid="swarm-hive-edges">
@@ -674,59 +1058,60 @@ export function SwarmHiveGraph({
               const ux = dx / dist;
               const uy = dy / dist;
 
-              const startX = source.x + ux * (source.radius + 3);
-              const startY = source.y + uy * (source.radius + 3);
-              const endX = target.x - ux * (target.radius + 6);
-              const endY = target.y - uy * (target.radius + 6);
+              // Elliptical boundary inset for pill nodes
+              const srcInset = Math.hypot(ux * (source.width / 2 + 4), uy * (source.height / 2 + 4));
+              const dstInset = Math.hypot(ux * (target.width / 2 + 7), uy * (target.height / 2 + 7));
+              const startX = source.x + ux * Math.min(srcInset, dist * 0.38);
+              const startY = source.y + uy * Math.min(srcInset, dist * 0.38);
+              const endX = target.x - ux * Math.min(dstInset, dist * 0.38);
+              const endY = target.y - uy * Math.min(dstInset, dist * 0.38);
 
               const hasReverse = edgeKeys.has(`${edge.to}->${edge.from}`);
-              const curveOffset = hasReverse ? 22 : 10;
+              const curveOffset = hasReverse ? 24 : 10;
               const nx = -uy;
               const ny = ux;
               const midX = (startX + endX) / 2 + nx * curveOffset;
               const midY = (startY + endY) / 2 + ny * curveOffset;
 
-              // Quadratic Bezier point at t = 0.5 for weight label
               const labelX = 0.25 * startX + 0.5 * midX + 0.25 * endX;
               const labelY = 0.25 * startY + 0.5 * midY + 0.25 * endY;
 
               const isBroadcastOnly = edge.directCount === 0 && edge.broadcastCount > 0;
               const isHighlighted =
                 !activeHandle || edge.from === activeHandle || edge.to === activeHandle;
-              const strokeWidth = 1.2 + (edge.weight / Math.max(maxWeight, 1)) * 2.2;
+              const strokeWidth = 1.1 + (edge.weight / Math.max(maxWeight, 1)) * 1.9;
 
               return (
                 <g
                   key={edge.id}
                   data-testid={`swarm-hive-edge-${edge.from}-${edge.to}`}
                   data-weight={edge.weight}
-                  opacity={isHighlighted ? 0.92 : 0.2}
+                  opacity={isHighlighted ? 0.9 : 0.2}
                 >
                   <path
                     d={`M ${startX.toFixed(1)} ${startY.toFixed(1)} Q ${midX.toFixed(1)} ${midY.toFixed(1)} ${endX.toFixed(1)} ${endY.toFixed(1)}`}
                     fill="none"
-                    className={isBroadcastOnly ? "stroke-muted-foreground" : "stroke-accent"}
+                    className={
+                      isBroadcastOnly
+                        ? "stroke-faint"
+                        : activeHandle && (edge.from === activeHandle || edge.to === activeHandle)
+                          ? "stroke-foreground/75"
+                          : "stroke-muted-foreground/65"
+                    }
                     strokeWidth={strokeWidth}
-                    strokeDasharray={isBroadcastOnly ? "4 3" : undefined}
+                    strokeDasharray={isBroadcastOnly ? "4 4" : undefined}
                     markerEnd={
                       isBroadcastOnly
                         ? "url(#swarm-hive-arrow-muted)"
                         : "url(#swarm-hive-arrow-direct)"
                     }
                   />
-                  <circle
-                    cx={labelX}
-                    cy={labelY}
-                    r={8}
-                    className="fill-background stroke-hairline"
-                    strokeWidth={1}
-                  />
                   <text
                     x={labelX}
-                    y={labelY + 3}
+                    y={labelY - 3}
                     textAnchor="middle"
-                    fontSize={9}
-                    className="fill-foreground font-mono font-medium"
+                    fontSize={9.5}
+                    className="fill-muted-foreground font-mono font-medium"
                   >
                     {edge.weight}
                   </text>
@@ -735,13 +1120,13 @@ export function SwarmHiveGraph({
             })}
           </g>
 
-          {/* Roster nodes */}
+          {/* Pill member nodes */}
           <g data-testid="swarm-hive-nodes">
             {nodes.map((node) => {
-              const stateRing = STATE_RING_CLASS[node.worker.state];
-              const stateDot = STATE_DOT_CLASS[node.worker.state];
               const isSelected = activeHandle === node.handle;
               const effectiveModel = getWorkerEffectiveModel(node.worker);
+              const palette = getBeePalette(node.worker.name, node.isCoordinator);
+              const rx = node.height / 2;
 
               return (
                 <g
@@ -758,56 +1143,93 @@ export function SwarmHiveGraph({
                     @{node.worker.name} ({node.worker.state}
                     {effectiveModel ? ` · ${effectiveModel}` : ""})
                   </title>
-                  <circle
-                    r={node.radius}
+
+                  {/* Outer dashed ring if member posted without mentioning anyone */}
+                  {node.postedWithoutMention && (
+                    <rect
+                      x={-node.width / 2 - 4}
+                      y={-node.height / 2 - 4}
+                      width={node.width + 8}
+                      height={node.height + 8}
+                      rx={rx + 4}
+                      fill="none"
+                      className="stroke-muted-foreground/35"
+                      strokeWidth={1}
+                      strokeDasharray="2 3"
+                    />
+                  )}
+
+                  {/* Main pill box */}
+                  <rect
+                    x={-node.width / 2}
+                    y={-node.height / 2}
+                    width={node.width}
+                    height={node.height}
+                    rx={rx}
                     className={cn(
                       "fill-background transition-all",
-                      stateRing,
+                      isSelected ? "stroke-foreground" : "stroke-hairline-strong",
                       node.worker.state === "killed" && "opacity-55",
                     )}
-                    strokeWidth={isSelected ? 2.8 : node.isCoordinator ? 2.2 : 1.75}
+                    strokeWidth={isSelected ? 1.5 : 1}
                     strokeDasharray={node.worker.state === "killed" ? "3 2" : undefined}
                   />
-                  {/* Live status dot on upper-right rim */}
-                  <circle
-                    cx={node.radius * 0.68}
-                    cy={-node.radius * 0.68}
-                    r={4}
-                    className={cn("stroke-background", stateDot)}
-                    strokeWidth={1.5}
+
+                  {/* Pixel bee icon inside left of pill */}
+                  <PixelBeeGlyph
+                    palette={palette}
+                    isCoordinator={node.isCoordinator}
+                    x={-node.width / 2 + 7}
+                    y={-8}
+                    size={16}
+                    sleeping={node.worker.state === "waiting"}
                   />
+
+                  {/* Member handle text */}
                   <text
-                    y={3.5}
-                    textAnchor="middle"
-                    fontSize={node.isCoordinator ? 9.5 : 9}
-                    className={cn(
-                      "fill-foreground font-mono font-semibold",
-                      node.worker.state === "killed" && "fill-faint",
-                    )}
-                  >
-                    {node.isCoordinator ? "coord" : shortHandle(node.handle).slice(0, 7)}
-                  </text>
-                  <text
-                    y={node.radius + 13}
-                    textAnchor="middle"
-                    fontSize={10}
+                    x={-node.width / 2 + 27}
+                    y={4}
+                    fontSize={11}
                     className={cn(
                       "fill-foreground font-medium",
                       node.worker.state === "killed" && "fill-faint line-through",
                     )}
                   >
-                    @{shortHandle(node.handle)}
+                    {shortHandle(node.handle, 12)}
                   </text>
                 </g>
               );
             })}
           </g>
         </svg>
+      </div>
 
-        {edges.length === 0 && (
-          <p className="pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 rounded-md border border-hairline bg-background/90 px-2.5 py-1 text-2xs text-muted-foreground">
-            Post `@mentions` on the Board to populate live traffic edges.
-          </p>
+      {/* Quiet bottom legend matching 09_swarm_graph_mentions.png */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-2xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="font-mono text-xs leading-none">
+            →
+          </span>
+          @mention, width = count
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="inline-block w-3.5 border-t border-dashed border-muted-foreground" />
+          via @all
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            aria-hidden
+            className="inline-block h-2.5 w-3.5 rounded-full border border-dashed border-muted-foreground"
+          />
+          posted with no mention
+        </span>
+        {broadcastCount > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="rounded-full bg-well px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
+              @all {broadcastCount}
+            </span>
+            <span>@all posts{expandAll ? "" : ", drawn by Expand @all"}</span>
+          </span>
         )}
       </div>
     </div>
