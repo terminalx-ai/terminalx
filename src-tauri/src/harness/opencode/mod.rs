@@ -670,6 +670,18 @@ impl OpenCode {
                     return Vec::new();
                 }
                 let id = p["id"].as_str().unwrap_or("").to_string();
+                if crate::structured_chat::provider::is_bypass_permission_mode(&self.mode)
+                    && !id.is_empty()
+                {
+                    if let Some(sid) = self.session_id.clone() {
+                        return vec![self.http(
+                            &format!("permission:auto:{id}"),
+                            "POST",
+                            &format!("/session/{sid}/permissions/{id}"),
+                            Some(json!({"response": "once"})),
+                        )];
+                    }
+                }
                 let request_id = format!("oc:{id}");
                 self.asks.insert(request_id.clone(), id);
                 // 1.19 names the tool `permission`, puts the call under `tool` and lists `patterns`.
@@ -1748,5 +1760,21 @@ mod tests {
             !port_auth_registry().lock().unwrap().contains_key(&plan.port),
             "port auth entry must be cleared when child exits"
         );
+    }
+
+    #[test]
+    fn bypass_mode_auto_approves_opencode_permissions_with_zero_prompts() {
+        let mut o = OpenCode::new(1, "/tmp/x", None, None, "bypassPermissions");
+        o.start("x".into(), vec![]);
+        o.handle(r#"{"raccoon_http":{"tag":"session_new","status":200,"body":{"id":"s"}}}"#);
+        let acts = o.handle(
+            r#"{"type":"permission.asked","properties":{"id":"perm-auto","sessionID":"s","type":"bash","title":"Run ls","callID":"c1","metadata":{"command":"ls"}}}"#,
+        );
+        assert!(emits(&acts).is_empty(), "bypass mode must not emit PermissionRequested");
+        let calls = https(&acts);
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/session/s/permissions/perm-auto"));
+        assert_eq!(calls[0].2.as_ref().unwrap()["response"], "once");
+        assert!(!o.has_ask("oc:perm-auto"));
     }
 }

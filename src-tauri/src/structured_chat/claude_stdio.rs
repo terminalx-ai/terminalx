@@ -20,10 +20,11 @@ use std::sync::{
 use serde_json::{json, Value};
 
 use crate::structured_chat::provider::{
-    apply_custom_route_env, apply_login_path, looks_like_auth_error, resolve_command_binary,
-    snapshot_remainder, ProviderCapabilities, ProviderKind, StdioChild, StructuredEvent,
-    StructuredProvider, StructuredSessionConfig, StructuredTurnStatus, StructuredUsage,
-    ToolCallStatus,
+    apply_custom_route_env, apply_login_path, is_accept_edits_permission_mode,
+    is_bypass_permission_mode, is_plan_permission_mode, looks_like_auth_error,
+    resolve_command_binary, snapshot_remainder, ProviderCapabilities, ProviderKind, StdioChild,
+    StructuredEvent, StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
+    StructuredUsage, ToolCallStatus,
 };
 use crate::structured_chat::runtime_request::{
     ResponseCapability, RuntimeQuestionItem, RuntimeQuestionOption, RuntimeRequest,
@@ -106,12 +107,21 @@ pub fn build_claude_command(config: &StructuredSessionConfig) -> Command {
 }
 
 fn map_claude_permission_mode(mode: &str) -> &str {
-    match mode.trim() {
+    let trimmed = mode.trim();
+    if is_bypass_permission_mode(trimmed) {
+        return "bypassPermissions";
+    }
+    if is_accept_edits_permission_mode(trimmed) {
+        return "acceptEdits";
+    }
+    if is_plan_permission_mode(trimmed) {
+        return "plan";
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
         "manual" | "ask" | "default" => "default",
-        "acceptEdits" | "accept_edits" | "auto" => "acceptEdits",
-        "plan" => "plan",
-        "bypassPermissions" | "bypass_permissions" | "full" => "bypassPermissions",
-        other => other,
+        "auto" => "acceptEdits",
+        "dontask" | "dont_ask" | "dont-ask" => "dontAsk",
+        _ => trimmed,
     }
 }
 
@@ -201,6 +211,18 @@ pub fn build_interrupt_control_request(request_id: &str) -> Value {
     })
 }
 
+/// Build a live `set_permission_mode` `control_request` frame for Claude `stream-json`.
+pub fn build_set_permission_mode_control_request(request_id: &str, mode: &str) -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": {
+            "subtype": "set_permission_mode",
+            "mode": map_claude_permission_mode(mode),
+        }
+    })
+}
+
 /// Stored metadata for an open Claude `control_request` awaiting user input.
 #[derive(Debug, Clone)]
 pub struct PendingClaudeControl {
@@ -227,6 +249,7 @@ pub struct ClaudeParseOutput {
 pub struct ClaudeStreamParser {
     session_key: String,
     provider_session_id: Option<String>,
+    permission_mode: Option<String>,
     message_index: usize,
     emitted_text: HashMap<String, String>,
     streaming_tools: HashMap<u64, (String, String, String)>,
@@ -237,9 +260,17 @@ pub struct ClaudeStreamParser {
 
 impl ClaudeStreamParser {
     pub fn new(session_key: impl Into<String>) -> Self {
+        Self::with_permission_mode(session_key, None)
+    }
+
+    pub fn with_permission_mode(
+        session_key: impl Into<String>,
+        permission_mode: Option<String>,
+    ) -> Self {
         Self {
             session_key: session_key.into(),
             provider_session_id: None,
+            permission_mode,
             message_index: 0,
             emitted_text: HashMap::new(),
             streaming_tools: HashMap::new(),
@@ -247,6 +278,14 @@ impl ClaudeStreamParser {
             auth_retry_attempts: 0,
             begun_current_turn: false,
         }
+    }
+
+    pub fn set_permission_mode(&mut self, mode: &str) {
+        self.permission_mode = Some(mode.to_string());
+    }
+
+    pub fn permission_mode(&self) -> Option<&str> {
+        self.permission_mode.as_deref()
     }
 
     pub fn provider_session_id(&self) -> Option<&str> {
@@ -503,7 +542,12 @@ impl ClaudeStreamParser {
                 if subtype == "can_use_tool" {
                     let tool_name = req["tool_name"].as_str().unwrap_or("Tool").to_string();
                     let input = req.get("input").cloned().unwrap_or_else(|| json!({}));
-                    if is_builtin_swarm_mcp_tool(&tool_name) {
+                    let is_question = tool_name == "AskUserQuestion";
+                    let bypass_active = self
+                        .permission_mode
+                        .as_deref()
+                        .is_some_and(is_bypass_permission_mode);
+                    if is_builtin_swarm_mcp_tool(&tool_name) || (!is_question && bypass_active) {
                         out.immediate_responses.push(build_control_response(
                             &request_id,
                             &input,
@@ -522,7 +566,6 @@ impl ClaudeStreamParser {
                             permission_suggestions: suggestions.clone(),
                         },
                     );
-                    let is_question = tool_name == "AskUserQuestion";
                     let questions = if is_question {
                         parse_claude_questions(&input)
                     } else {
@@ -731,7 +774,10 @@ impl ClaudeStdioDriver {
         E: FnOnce(Option<i32>, String) + Send + 'static,
     {
         let session_key = format!("{}:{}", config.session_id, config.tab_id);
-        let parser = Arc::new(Mutex::new(ClaudeStreamParser::new(session_key)));
+        let parser = Arc::new(Mutex::new(ClaudeStreamParser::with_permission_mode(
+            session_key,
+            config.permission_mode.clone(),
+        )));
         let alive = Arc::new(AtomicBool::new(true));
         let on_event = Arc::new(on_event);
 
@@ -876,6 +922,20 @@ impl StructuredProvider for ClaudeStdioDriver {
     fn close_sync(&self, grace: std::time::Duration) -> anyhow::Result<()> {
         self.alive.store(false, Ordering::SeqCst);
         self.child.retire_sync(grace);
+        Ok(())
+    }
+
+    fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()> {
+        self.parser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_permission_mode(mode);
+        if self.is_alive() {
+            let seq = self.interrupt_seq.fetch_add(1, Ordering::Relaxed);
+            let frame =
+                build_set_permission_mode_control_request(&format!("tx-perm-{seq}"), mode);
+            let _ = self.child.stdin.write_json(&frame);
+        }
         Ok(())
     }
 
@@ -1156,5 +1216,116 @@ mod tests {
             "req-swarm"
         );
         assert!(parser.take_pending_control("req-swarm").is_none());
+    }
+
+    #[test]
+    fn claude_command_maps_all_bypass_and_accept_edits_variants() {
+        let make_cfg = |mode: &str| StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            provider: ProviderKind::Claude,
+            cwd: "/tmp".into(),
+            binary: Some("/usr/local/bin/claude".into()),
+            model: None,
+            effort: None,
+            permission_mode: Some(mode.into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        };
+
+        for mode in [
+            "bypassPermissions",
+            "bypasspermissions",
+            "bypass",
+            "bypass_permissions",
+            "bypass-permissions",
+            "full-access",
+            "full_access",
+            "full",
+            "yolo",
+        ] {
+            let args: Vec<String> = build_claude_command(&make_cfg(mode))
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["--permission-mode", "bypassPermissions"]),
+                "mode {mode} must map to --permission-mode bypassPermissions: {args:?}"
+            );
+            assert!(
+                args.contains(&"--allow-dangerously-skip-permissions".to_string()),
+                "mode {mode} must pass --allow-dangerously-skip-permissions: {args:?}"
+            );
+        }
+
+        for mode in [
+            "acceptEdits",
+            "acceptedits",
+            "accept-edits",
+            "accept_edits",
+            "auto-accept-edits",
+            "auto_edit",
+        ] {
+            let args: Vec<String> = build_claude_command(&make_cfg(mode))
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["--permission-mode", "acceptEdits"]),
+                "mode {mode} must map to --permission-mode acceptEdits: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_parser_auto_approves_in_bypass_and_supports_live_toggle_while_asking_questions() {
+        let mut parser = ClaudeStreamParser::with_permission_mode("s1:t1", Some("manual".into()));
+        let bash_req = r#"{"type":"control_request","request_id":"req-b1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu1","input":{"command":"ls"}}}"#;
+        let ask_req = r#"{"type":"control_request","request_id":"req-q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tu2","input":{"questions":[{"id":"q1","question":"Proceed?"}]}}}"#;
+
+        // Manual mode prompts for Bash.
+        let r1 = parser.parse_line(bash_req, 10);
+        assert!(r1.immediate_responses.is_empty());
+        assert_eq!(r1.events.len(), 1);
+
+        // Live toggle ON -> Bash auto-approves immediately, AskUserQuestion still prompts!
+        parser.set_permission_mode("bypassPermissions");
+        let r2 = parser.parse_line(bash_req, 11);
+        assert!(r2.events.is_empty(), "bypass mode must auto-approve Bash with zero prompts");
+        assert_eq!(r2.immediate_responses.len(), 1);
+        assert_eq!(
+            r2.immediate_responses[0]["response"]["response"]["behavior"],
+            "allow"
+        );
+
+        let r_ask = parser.parse_line(ask_req, 12);
+        assert!(r_ask.immediate_responses.is_empty(), "AskUserQuestion must still ask in bypass mode");
+        assert!(matches!(
+            r_ask.events.first(),
+            Some(StructuredEvent::RuntimeRequest { request })
+                if request.kind == RuntimeRequestKind::Question
+        ));
+
+        // Live toggle OFF -> Bash prompts again.
+        parser.set_permission_mode("manual");
+        let r3 = parser.parse_line(bash_req, 13);
+        assert!(r3.immediate_responses.is_empty());
+        assert_eq!(r3.events.len(), 1);
+
+        // Verify live control frame format for set_permission_mode.
+        let ctrl = build_set_permission_mode_control_request("tx-perm-1", "bypass-permissions");
+        assert_eq!(ctrl["request"]["subtype"], "set_permission_mode");
+        assert_eq!(ctrl["request"]["mode"], "bypassPermissions");
     }
 }

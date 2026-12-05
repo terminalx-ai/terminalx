@@ -57,6 +57,7 @@ pub struct AcpProtocol {
     supports_load_session: bool,
     supports_resume_session: bool,
     advertised_modes: Vec<String>,
+    active_native_mode: Option<String>,
     discovered_models: Vec<DiscoveredModel>,
     last_assistant_text: String,
     turn_usage: Option<StructuredUsage>,
@@ -83,6 +84,7 @@ impl AcpProtocol {
             supports_load_session: false,
             supports_resume_session: false,
             advertised_modes: Vec::new(),
+            active_native_mode: None,
             discovered_models: Vec::new(),
             last_assistant_text: String::new(),
             turn_usage: None,
@@ -99,6 +101,31 @@ impl AcpProtocol {
 
     pub fn dialect(&self) -> &Arc<dyn AcpDialect> {
         &self.dialect
+    }
+
+    pub fn permission_mode(&self) -> Option<&str> {
+        self.config.permission_mode.as_deref()
+    }
+
+    /// Update the active permission mode live without restarting the child.
+    ///
+    /// Immediately updates `config.permission_mode` so inbound
+    /// `session/request_permission` checks reflect the new policy right away,
+    /// and returns a `session/set_mode` JSON-RPC request if the session is
+    /// already open and the dialect maps this mode to a different native ACP mode.
+    pub fn set_permission_mode(&mut self, mode: &str) -> Option<Value> {
+        self.config.permission_mode = Some(mode.to_string());
+        if self.session_id.is_none() || mode.trim().is_empty() {
+            return None;
+        }
+        let native_mode = self
+            .dialect
+            .map_permission_mode(mode, &self.advertised_modes)?;
+        if self.active_native_mode.as_deref() == Some(native_mode.as_str()) {
+            return None;
+        }
+        self.active_native_mode = Some(native_mode.clone());
+        self.build_set_mode(&native_mode)
     }
 
     fn alloc_id(&mut self) -> u64 {
@@ -449,6 +476,9 @@ impl AcpProtocol {
                                 .flatten()
                                 .filter_map(|m| m["id"].as_str().map(str::to_owned))
                                 .collect();
+                            self.active_native_mode = result["modes"]["currentModeId"]
+                                .as_str()
+                                .map(str::to_owned);
 
                             let models = self.dialect.extract_models(result);
                             let cfg_opts = result["configOptions"]
@@ -520,8 +550,13 @@ impl AcpProtocol {
                                     .dialect
                                     .map_permission_mode(&desired_mode, &self.advertised_modes)
                                 {
-                                    if let Some(frame) = self.build_set_mode(&native_mode) {
-                                        out.outbound_frames.push(frame);
+                                    if self.active_native_mode.as_deref()
+                                        != Some(native_mode.as_str())
+                                    {
+                                        self.active_native_mode = Some(native_mode.clone());
+                                        if let Some(frame) = self.build_set_mode(&native_mode) {
+                                            out.outbound_frames.push(frame);
+                                        }
                                     }
                                 }
                             }
@@ -738,6 +773,11 @@ impl AcpProtocol {
                             modes: self.advertised_modes.clone(),
                         });
                     }
+                    "current_mode_update" => {
+                        if let Some(mode_id) = update["currentModeId"].as_str() {
+                            self.active_native_mode = Some(mode_id.to_string());
+                        }
+                    }
                     "usage_update" => {
                         let usage = StructuredUsage {
                             input_tokens: update["inputTokens"]
@@ -808,6 +848,14 @@ impl AcpProtocol {
                                 wire_id,
                                 &dialect_req,
                                 &RuntimeRequestResolution::AllowOnce,
+                            ));
+                            return out;
+                        }
+                        PermissionDisposition::AllowAlways => {
+                            out.outbound_frames.push(encode_request_response(
+                                wire_id,
+                                &dialect_req,
+                                &RuntimeRequestResolution::AllowSession,
                             ));
                             return out;
                         }

@@ -21,9 +21,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::structured_chat::provider::{
-    apply_login_path, looks_like_auth_error, resolve_command_binary, snapshot_remainder,
-    ProviderCapabilities, ProviderKind, StdioChild, StructuredEvent, StructuredProvider,
-    StructuredSessionConfig, StructuredTurnStatus, StructuredUsage, ToolCallStatus,
+    apply_login_path, is_bypass_permission_mode, is_plan_permission_mode, looks_like_auth_error,
+    resolve_command_binary, snapshot_remainder, ProviderCapabilities, ProviderKind, StdioChild,
+    StructuredEvent, StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
+    StructuredUsage, ToolCallStatus,
 };
 use crate::structured_chat::runtime_request::{
     ResponseCapability, RuntimeQuestionItem, RuntimeQuestionOption, RuntimeRequest,
@@ -499,6 +500,18 @@ impl CodexProtocol {
         self.active_turn_id.as_deref()
     }
 
+    pub fn permission_mode(&self) -> Option<&str> {
+        self.permission_mode.as_deref()
+    }
+
+    /// Update the active permission mode live without restarting the pooled
+    /// `codex app-server`. Subsequent `turn/start` requests immediately carry
+    /// the updated `approvalPolicy` / `sandboxPolicy`, and any in-flight
+    /// approval prompts are auto-approved while bypass mode is active.
+    pub fn set_permission_mode(&mut self, mode: &str) {
+        self.permission_mode = Some(mode.to_string());
+    }
+
     fn alloc_id(&mut self) -> u64 {
         if let Some(shared) = &self.shared_rpc_ids {
             return shared.fetch_add(1, Ordering::Relaxed);
@@ -605,58 +618,19 @@ impl CodexProtocol {
         resolution: &RuntimeRequestResolution,
     ) -> Option<Value> {
         let (wire_id, method, request) = self.pending_requests.remove(request_id)?;
-        if method == "item/tool/requestUserInput" {
-            let answers = match resolution {
-                RuntimeRequestResolution::Answers { answers } => answers.clone(),
-                _ => HashMap::new(),
-            };
-            let formatted: serde_json::Map<String, Value> = answers
-                .into_iter()
-                .map(|(k, v)| (k, json!({ "answers": [v] })))
-                .collect();
-            return Some(json!({
-                "id": wire_id,
-                "result": { "answers": Value::Object(formatted) },
-            }));
-        }
-
-        let allow = matches!(
-            resolution,
-            RuntimeRequestResolution::AllowOnce | RuntimeRequestResolution::AllowSession
-        );
-        let session = matches!(resolution, RuntimeRequestResolution::AllowSession);
-        let result = if method.contains("permissions") {
-            json!({
-                "permissions": if allow { request["permissions"].clone() } else { json!({}) },
-                "scope": if session { "session" } else { "turn" },
-            })
-        } else if method == "execCommandApproval" || method == "applyPatchApproval" {
-            json!({
-                "decision": if !allow {
-                    "denied"
-                } else if session {
-                    "approved_for_session"
-                } else {
-                    "approved"
-                }
-            })
-        } else {
-            json!({
-                "decision": if allow { "accept" } else { "decline" }
-            })
-        };
-        Some(json!({
-            "id": wire_id,
-            "result": result,
-        }))
+        Some(encode_codex_request_response(
+            wire_id, &method, &request, resolution,
+        ))
     }
 
     fn access_policy(&self) -> (&'static str, &'static str) {
-        match self.permission_mode.as_deref().unwrap_or("default").trim() {
-            "bypassPermissions" | "full" => ("never", "danger-full-access"),
-            "plan" | "readOnly" => ("never", "read-only"),
-            "acceptEdits" | "auto" => ("on-request", "workspace-write"),
-            _ => ("on-request", "workspace-write"),
+        let mode = self.permission_mode.as_deref().unwrap_or("default").trim();
+        if is_bypass_permission_mode(mode) {
+            ("never", "danger-full-access")
+        } else if is_plan_permission_mode(mode) {
+            ("never", "read-only")
+        } else {
+            ("on-request", "workspace-write")
         }
     }
 
@@ -970,6 +944,19 @@ impl CodexProtocol {
                     || matches!(m, "execCommandApproval" | "applyPatchApproval")) =>
             {
                 let wire_id = v["id"].clone();
+                if self
+                    .permission_mode
+                    .as_deref()
+                    .is_some_and(is_bypass_permission_mode)
+                {
+                    out.outbound_frames.push(encode_codex_request_response(
+                        wire_id,
+                        m,
+                        p,
+                        &RuntimeRequestResolution::AllowOnce,
+                    ));
+                    return out;
+                }
                 let req_id = wire_id
                     .as_str()
                     .map(str::to_owned)
@@ -1022,6 +1009,58 @@ impl CodexProtocol {
 
         out
     }
+}
+
+fn encode_codex_request_response(
+    wire_id: Value,
+    method: &str,
+    request: &Value,
+    resolution: &RuntimeRequestResolution,
+) -> Value {
+    if method == "item/tool/requestUserInput" {
+        let answers = match resolution {
+            RuntimeRequestResolution::Answers { answers } => answers.clone(),
+            _ => HashMap::new(),
+        };
+        let formatted: serde_json::Map<String, Value> = answers
+            .into_iter()
+            .map(|(k, v)| (k, json!({ "answers": [v] })))
+            .collect();
+        return json!({
+            "id": wire_id,
+            "result": { "answers": Value::Object(formatted) },
+        });
+    }
+
+    let allow = matches!(
+        resolution,
+        RuntimeRequestResolution::AllowOnce | RuntimeRequestResolution::AllowSession
+    );
+    let session = matches!(resolution, RuntimeRequestResolution::AllowSession);
+    let result = if method.contains("permissions") {
+        json!({
+            "permissions": if allow { request["permissions"].clone() } else { json!({}) },
+            "scope": if session { "session" } else { "turn" },
+        })
+    } else if method == "execCommandApproval" || method == "applyPatchApproval" {
+        json!({
+            "decision": if !allow {
+                "denied"
+            } else if session {
+                "approved_for_session"
+            } else {
+                "approved"
+            }
+        })
+    } else {
+        json!({
+            "decision": if allow { "accept" } else { "decline" }
+        })
+    };
+    json!({
+        "id": wire_id,
+        "result": result,
+    })
 }
 
 fn parse_codex_questions(p: &Value) -> Vec<RuntimeQuestionItem> {
@@ -1404,6 +1443,14 @@ impl StructuredProvider for PooledCodexDriver {
             self.pool
                 .release_at(&self.lease.key, self.lease.server_id, Instant::now());
         }
+        Ok(())
+    }
+
+    fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()> {
+        self.protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_permission_mode(mode);
         Ok(())
     }
 
@@ -1795,5 +1842,112 @@ mod tests {
         });
         assert!(p1.parse_frame(&delta_for_2, 102).events.is_empty());
         assert_eq!(p2.parse_frame(&delta_for_2, 102).events.len(), 1);
+    }
+
+    #[test]
+    fn codex_protocol_handles_all_bypass_variants_and_live_mid_session_toggle() {
+        let make_cfg = |mode: &str| StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: "t1".into(),
+            provider: ProviderKind::Codex,
+            cwd: "/tmp".into(),
+            binary: None,
+            model: Some("gpt-5.4".into()),
+            effort: None,
+            permission_mode: Some(mode.into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        };
+
+        for mode in [
+            "bypassPermissions",
+            "bypasspermissions",
+            "bypass",
+            "bypass_permissions",
+            "bypass-permissions",
+            "full-access",
+            "full_access",
+            "full",
+            "yolo",
+        ] {
+            let mut proto = CodexProtocol::new(&make_cfg(mode));
+            let open = proto.build_open_thread(None);
+            assert_eq!(
+                open["params"]["approvalPolicy"], "never",
+                "mode {mode} must open Codex thread with approvalPolicy=never"
+            );
+            assert_eq!(
+                open["params"]["sandbox"], "danger-full-access",
+                "mode {mode} must open Codex thread with sandbox=danger-full-access"
+            );
+        }
+
+        // Start in manual mode and toggle live to bypassPermissions and back.
+        let mut proto = CodexProtocol::new(&make_cfg("manual"));
+        proto.initialized = true;
+        let open = proto.build_open_thread(None);
+        assert_eq!(open["params"]["approvalPolicy"], "on-request");
+        let _ = proto.parse_frame(
+            &json!({"id": open["id"], "result": {"thread": {"id": "th-live"}}}),
+            100,
+        );
+
+        let approval_req = json!({
+            "id": "appr-1",
+            "method": "item/commandExecution/requestApproval",
+            "params": { "threadId": "th-live", "itemId": "cmd-1", "command": "cargo test" }
+        });
+        let user_input_req = json!({
+            "id": "ask-1",
+            "method": "item/tool/requestUserInput",
+            "params": {
+                "threadId": "th-live",
+                "itemId": "q-1",
+                "questions": [{ "id": "q1", "question": "Pick target?" }]
+            }
+        });
+
+        // Manual mode prompts for command approval.
+        let r_manual = proto.parse_frame(&approval_req, 101);
+        assert!(r_manual.outbound_frames.is_empty());
+        assert_eq!(r_manual.events.len(), 1);
+
+        // Live toggle ON -> next turn/start uses never + danger-full-access, and
+        // in-flight approval requests auto-approve immediately while questions still ask!
+        proto.set_permission_mode("bypassPermissions");
+        assert_eq!(proto.permission_mode(), Some("bypassPermissions"));
+        let turn_bypass = proto.build_turn_start("Run tests").unwrap();
+        assert_eq!(turn_bypass["params"]["approvalPolicy"], "never");
+        assert_eq!(turn_bypass["params"]["sandboxPolicy"]["type"], "danger-full-access");
+
+        let r_bypass = proto.parse_frame(&approval_req, 102);
+        assert!(r_bypass.events.is_empty(), "bypass mode must auto-approve with zero prompts");
+        assert_eq!(r_bypass.outbound_frames.len(), 1);
+        assert_eq!(r_bypass.outbound_frames[0]["result"]["decision"], "accept");
+
+        let r_q = proto.parse_frame(&user_input_req, 103);
+        assert!(r_q.outbound_frames.is_empty(), "requestUserInput must still prompt in bypass mode");
+        assert!(matches!(
+            r_q.events.first(),
+            Some(StructuredEvent::RuntimeRequest { request })
+                if request.kind == RuntimeRequestKind::Question
+        ));
+
+        // Live toggle OFF -> next turn/start returns to on-request and prompts again.
+        proto.set_permission_mode("manual");
+        let turn_manual = proto.build_turn_start("Check status").unwrap();
+        assert_eq!(turn_manual["params"]["approvalPolicy"], "on-request");
+        let r_off = proto.parse_frame(&approval_req, 104);
+        assert!(r_off.outbound_frames.is_empty());
+        assert_eq!(r_off.events.len(), 1);
     }
 }

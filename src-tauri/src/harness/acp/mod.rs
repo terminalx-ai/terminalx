@@ -494,10 +494,13 @@ impl Acp {
     }
 
     fn requires_write_approval(&self) -> bool {
-        !matches!(
-            self.mode.trim(),
-            "auto" | "acceptEdits" | "accept_edits" | "bypassPermissions" | "bypass" | "dontAsk" | "dont_ask"
-        )
+        let trimmed = self.mode.trim();
+        !(crate::structured_chat::provider::is_bypass_permission_mode(trimmed)
+            || crate::structured_chat::provider::is_accept_edits_permission_mode(trimmed)
+            || matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "auto" | "dontask" | "dont_ask" | "dont-ask"
+            ))
     }
 
     fn finish_fs_write(&self, raw_id: &Value, path: &str, content: &str, allowed: bool) -> String {
@@ -614,10 +617,12 @@ impl Acp {
 
     /// Our permission modes onto the agent's own, by name.
     fn mode_id_for(&self, mode: &str) -> Option<String> {
-        let want: &[&str] = match mode {
-            "plan" => &["plan"],
-            "bypassPermissions" => &["yolo", "bypass", "auto", "full"],
-            _ => &["agent", "default", "code", "build", "normal"],
+        let want: &[&str] = if crate::structured_chat::provider::is_plan_permission_mode(mode) {
+            &["plan"]
+        } else if crate::structured_chat::provider::is_bypass_permission_mode(mode) {
+            &["yolo", "bypass", "auto", "full"]
+        } else {
+            &["agent", "default", "code", "build", "normal"]
         };
         for w in want {
             if let Some((id, _)) = self.modes.iter().find(|(id, name)| id.to_lowercase().contains(w) || name.to_lowercase().contains(w)) {
@@ -850,6 +855,21 @@ impl Acp {
         let fail = |code: i64, message: String| Action::Write(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string());
         match method {
             "session/request_permission" => {
+                let tc = &params["toolCall"];
+                let tool_use_id = tc["toolCallId"].as_str().unwrap_or("").to_string();
+                if crate::structured_chat::provider::is_bypass_permission_mode(&self.mode)
+                    && !tool_use_id.starts_with("interaction_")
+                {
+                    let raw_options = params["options"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                    if let Some(opt_id) = crate::structured_chat::acp::dialect::find_permission_option_id(
+                        raw_options,
+                        &["allow_once", "allow", "allow_always"],
+                    ) {
+                        return vec![reply(json!({
+                            "outcome": { "outcome": "selected", "optionId": opt_id }
+                        }))];
+                    }
+                }
                 let rid = id.as_u64().unwrap_or(0);
                 let request_id = format!("acp:{}", id);
                 let mut options: Vec<PermissionOption> = params["options"]
@@ -884,9 +904,7 @@ impl Acp {
                     choices.entry("raccoon:cancel".into()).or_insert(Some(false));
                     options.push(PermissionOption { id: "raccoon:cancel".into(), label: "Deny".into(), kind: PermissionOptionKind::Deny });
                 }
-                let tc = &params["toolCall"];
                 let kind = tc["kind"].as_str().unwrap_or("other");
-                let tool_use_id = tc["toolCallId"].as_str().unwrap_or("").to_string();
                 let input = if tc["rawInput"].is_null() { json!({"locations": tc["locations"]}) } else { tc["rawInput"].clone() };
                 if let Some(old) = self.carriers.answers.remove(&request_id) { old.context.withdraw(); }
                 self.asks.insert(request_id.clone(), PermissionRequest { id: rid, choices, fs_write: None });
@@ -1743,5 +1761,47 @@ mod tests {
         let acts3 = a.handle(&req3);
         assert!(writes(&acts3)[0].get("error").is_some());
         assert!(emits(&acts3).is_empty());
+    }
+
+    #[test]
+    fn bypass_mode_auto_approves_tool_permissions_but_still_asks_interaction_questions() {
+        let mut a = Acp::new("/tmp/x", None, None, "bypassPermissions");
+        let tool_req = json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": { "toolCallId": "call-50", "kind": "execute", "title": "Run tests" },
+                "options": [
+                    { "optionId": "allow_opt", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject_opt", "name": "Reject", "kind": "reject_once" }
+                ]
+            }
+        })
+        .to_string();
+        let acts = a.handle(&tool_req);
+        assert!(emits(&acts).is_empty(), "bypass mode must auto-approve without emitting UI card");
+        let w = writes(&acts);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0]["id"], 50);
+        assert_eq!(w[0]["result"]["outcome"]["optionId"], "allow_opt");
+
+        // `interaction_*` questions must still surface to the user.
+        let q_req = json!({
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": { "toolCallId": "interaction_51", "title": "Choose branch" },
+                "options": [
+                    { "optionId": "main", "name": "main", "kind": "allow_once" },
+                    { "optionId": "dev", "name": "dev", "kind": "reject_once" }
+                ]
+            }
+        })
+        .to_string();
+        let q_acts = a.handle(&q_req);
+        assert!(writes(&q_acts).is_empty());
+        assert!(matches!(emits(&q_acts).first(), Some(Payload::PermissionRequested { .. })));
     }
 }

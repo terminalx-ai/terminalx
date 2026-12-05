@@ -11,7 +11,9 @@ use std::process::Command;
 use serde_json::{json, Value};
 
 use crate::structured_chat::acp::dialect::{AcpDialect, AcpLaunchSpec};
-use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
+use crate::structured_chat::provider::{
+    is_bypass_permission_mode, is_plan_permission_mode, ProviderKind, StructuredSessionConfig,
+};
 
 /// Cursor CLI (`cursor-agent acp`) with parameterized model picker capability.
 pub struct CursorDialect;
@@ -77,12 +79,8 @@ impl AcpDialect for GrokDialect {
 
     fn build_args(&self, config: &StructuredSessionConfig) -> Vec<String> {
         let mut args = vec!["--no-auto-update".to_string()];
-        let mode = config
-            .permission_mode
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if mode == "plan" || mode == "read_only" {
+        let mode = config.permission_mode.as_deref().unwrap_or("");
+        if is_plan_permission_mode(mode) {
             args.extend(["--permission-mode".to_string(), "plan".to_string()]);
         }
         args.extend(["agent".to_string(), "--no-leader".to_string()]);
@@ -92,7 +90,7 @@ impl AcpDialect for GrokDialect {
         if let Some(effort) = config.effort.as_deref().filter(|e| !e.trim().is_empty()) {
             args.extend(["--reasoning-effort".to_string(), effort.to_string()]);
         }
-        if matches!(mode.as_str(), "full-access" | "full_access" | "yolo") {
+        if is_bypass_permission_mode(mode) {
             args.push("--always-approve".to_string());
         }
         args.push("stdio".to_string());

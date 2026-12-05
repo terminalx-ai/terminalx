@@ -32,11 +32,16 @@ pub mod stdio;
 /// `on-request` plus the `PreToolUse` gate in `pty.rs`, which is the only way
 /// to be asked about a tool Codex would have run without asking.
 pub fn stance(mode: &str) -> (&'static str, &'static str) {
-    match mode.trim() {
-        "plan" => ("on-request", "read-only"),
+    let trimmed = mode.trim();
+    if trimmed.is_empty()
+        || crate::structured_chat::provider::is_bypass_permission_mode(trimmed)
+    {
         // No mode at all is the product default launch mode.
-        "bypassPermissions" | "bypass" | "" => (pty::BYPASS, NO_SANDBOX),
-        _ => ("on-request", "workspace-write"),
+        (pty::BYPASS, NO_SANDBOX)
+    } else if crate::structured_chat::provider::is_plan_permission_mode(trimmed) {
+        ("on-request", "read-only")
+    } else {
+        ("on-request", "workspace-write")
     }
 }
 
@@ -57,7 +62,15 @@ pub fn mode_reported(approval: &str, sandbox: &str, current: &str) -> String {
     let reported = if (approval, sandbox) == ("never", NO_SANDBOX) { (pty::BYPASS, NO_SANDBOX) } else { (approval, sandbox) };
     // `stance` launches a mode it does not know as `on-request` in the
     // workspace; that is not what such a tab is in.
-    let known = matches!(current.trim(), "" | "plan" | "manual" | "default" | "ask" | "auto" | "acceptEdits" | "bypassPermissions" | "bypass");
+    let trimmed = current.trim();
+    let known = trimmed.is_empty()
+        || crate::structured_chat::provider::is_bypass_permission_mode(trimmed)
+        || crate::structured_chat::provider::is_accept_edits_permission_mode(trimmed)
+        || crate::structured_chat::provider::is_plan_permission_mode(trimmed)
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "manual" | "default" | "ask" | "auto"
+        );
     if known && stance(current) == reported {
         return current.to_string();
     }

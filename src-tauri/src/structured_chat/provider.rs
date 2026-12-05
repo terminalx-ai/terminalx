@@ -694,11 +694,56 @@ pub trait StructuredProvider: Send + Sync {
         self.close()
     }
 
+    /// Update the active permission mode live without restarting the child process.
+    fn set_permission_mode(&self, _mode: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Current provider-assigned session/thread identifier if established.
     fn provider_session_id(&self) -> Option<String>;
 
     /// Whether the underlying process/transport is still alive.
     fn is_alive(&self) -> bool;
+}
+
+/// Return `true` when `mode` requests full bypass / auto-approve permissions
+/// under any frontend or provider spelling.
+pub fn is_bypass_permission_mode(mode: &str) -> bool {
+    matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "bypasspermissions"
+            | "bypass"
+            | "bypass_permissions"
+            | "bypass-permissions"
+            | "full-access"
+            | "full_access"
+            | "full"
+            | "yolo"
+    )
+}
+
+/// Return `true` when `mode` requests automatic approval of read/search/edit/write
+/// operations while still asking for command execution.
+pub fn is_accept_edits_permission_mode(mode: &str) -> bool {
+    matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "acceptedits"
+            | "accept-edits"
+            | "accept_edits"
+            | "auto-accept-edits"
+            | "auto_accept_edits"
+            | "auto_edit"
+            | "auto-edit"
+            | "autoedit"
+    )
+}
+
+/// Return `true` when `mode` requests read-only / planning permissions.
+pub fn is_plan_permission_mode(mode: &str) -> bool {
+    matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "plan" | "readonly" | "read_only" | "read-only"
+    )
 }
 
 /// Compute the non-duplicate suffix when a provider sends a full snapshot after

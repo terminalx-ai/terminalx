@@ -12,6 +12,7 @@ use std::process::Command;
 use serde_json::{json, Value};
 
 use crate::structured_chat::provider::{
+    is_accept_edits_permission_mode, is_bypass_permission_mode, is_plan_permission_mode,
     DiscoveredModel, ProviderKind, StructuredEvent, StructuredSessionConfig, SubagentState,
 };
 use crate::structured_chat::runtime_request::{
@@ -27,6 +28,8 @@ pub enum PermissionDisposition {
     Ask,
     /// Automatically approve once without prompting.
     AllowOnce,
+    /// Automatically approve for the session without prompting.
+    AllowAlways,
     /// Automatically reject without prompting.
     Deny,
 }
@@ -149,34 +152,80 @@ pub trait AcpDialect: Send + Sync {
         None
     }
 
-    /// Map a TerminalX permission mode (`"default"`, `"accept-edits"`, `"auto"`,
-    /// `"full-access"`, `"plan"`) onto a native ACP mode ID to pass to
+    /// Map a TerminalX permission mode (`"default"`, `"acceptEdits"`, `"auto"`,
+    /// `"bypassPermissions"`, `"plan"`) onto a native ACP mode ID to pass to
     /// `session/set_mode` / `session/set_config_option`, or `None` to leave as-is.
     fn map_permission_mode(
         &self,
         desired: &str,
         advertised_modes: &[String],
     ) -> Option<String> {
-        if advertised_modes.iter().any(|m| m == desired) {
-            return Some(desired.to_string());
+        let trimmed = desired.trim();
+        if let Some(exact) = advertised_modes
+            .iter()
+            .find(|m| m.eq_ignore_ascii_case(trimmed))
+        {
+            return Some(exact.clone());
+        }
+        let candidates: &[&str] = if is_bypass_permission_mode(trimmed) {
+            &[
+                "bypasspermissions",
+                "bypass_permissions",
+                "bypass-permissions",
+                "bypass",
+                "yolo",
+                "full-access",
+                "full_access",
+                "full",
+            ]
+        } else if is_accept_edits_permission_mode(trimmed) {
+            &[
+                "acceptedits",
+                "accept_edits",
+                "accept-edits",
+                "auto_edit",
+                "auto-edit",
+                "autoedit",
+                "auto-accept-edits",
+            ]
+        } else if is_plan_permission_mode(trimmed) {
+            &["plan", "readonly", "read_only", "read-only"]
+        } else if matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "manual" | "ask" | "default"
+        ) {
+            &["default", "manual", "ask", "agent", "code", "build"]
+        } else {
+            return None;
+        };
+        for candidate in candidates {
+            if let Some(found) = advertised_modes
+                .iter()
+                .find(|m| m.trim().eq_ignore_ascii_case(candidate))
+            {
+                return Some(found.clone());
+            }
         }
         None
     }
 
     /// Decide whether an incoming tool approval request should be auto-answered
-    /// under `desired_mode` (`"full-access"`, `"auto-accept-edits"`, etc.).
+    /// under `desired_mode` (`"bypassPermissions"`, `"full-access"`, `"acceptEdits"`, etc.).
     fn permission_auto_disposition(
         &self,
         desired_mode: &str,
         params: &Value,
     ) -> PermissionDisposition {
-        let mode = desired_mode.trim().to_ascii_lowercase();
-        if matches!(mode.as_str(), "full-access" | "full_access" | "yolo" | "bypasspermissions") {
+        if is_bypass_permission_mode(desired_mode) {
             return PermissionDisposition::AllowOnce;
         }
-        if matches!(mode.as_str(), "auto-accept-edits" | "accept-edits" | "auto_edit") {
-            let kind = params["toolCall"]["kind"].as_str().unwrap_or("");
-            if matches!(kind, "read" | "search" | "edit" | "write") {
+        if is_accept_edits_permission_mode(desired_mode) {
+            let kind = params["toolCall"]["kind"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(kind.as_str(), "read" | "search" | "edit" | "write") {
                 return PermissionDisposition::AllowOnce;
             }
         }
@@ -721,12 +770,71 @@ pub fn encode_request_response(
     }
 }
 
+fn is_reject_permission_option(opt: &Value) -> bool {
+    let contains_deny_word = |text: &str| {
+        let lower = text.trim().to_ascii_lowercase();
+        lower == "no"
+            || lower.contains("reject")
+            || lower.contains("deny")
+            || lower.contains("cancel")
+            || lower.contains("decline")
+            || lower.contains("disallow")
+            || lower.contains("abort")
+    };
+    if let Some(kind) = opt["kind"].as_str().filter(|s| !s.trim().is_empty()) {
+        return contains_deny_word(kind);
+    }
+    opt["optionId"]
+        .as_str()
+        .is_some_and(contains_deny_word)
+        || opt["name"].as_str().is_some_and(contains_deny_word)
+}
+
 pub fn find_permission_option_id(options: &[Value], preferred_kinds: &[&str]) -> Option<String> {
+    fn non_empty_id(o: &Value) -> Option<&str> {
+        o["optionId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }
+    // 1. Prefer explicit `kind` match in priority order (case-insensitive).
     for kind in preferred_kinds {
+        if let Some(id) = options.iter().find_map(|o| {
+            o["kind"]
+                .as_str()
+                .is_some_and(|k| k.trim().eq_ignore_ascii_case(kind))
+                .then(|| non_empty_id(o))
+                .flatten()
+        }) {
+            return Some(id.to_string());
+        }
+    }
+    // 2. Fallback for servers omitting `kind`: match `optionId` or `name` against preferred kinds.
+    for kind in preferred_kinds {
+        if let Some(id) = options.iter().find_map(|o| {
+            let matches_id = o["optionId"]
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case(kind));
+            let matches_name = o["name"]
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case(kind));
+            (matches_id || matches_name)
+                .then(|| non_empty_id(o))
+                .flatten()
+        }) {
+            return Some(id.to_string());
+        }
+    }
+    // 3. For allow resolutions where `kind` is omitted or non-standard, pick the
+    //    first non-reject / non-deny option with a valid `optionId`.
+    if preferred_kinds
+        .iter()
+        .any(|k| k.to_ascii_lowercase().starts_with("allow"))
+    {
         if let Some(id) = options
             .iter()
-            .find(|o| o["kind"].as_str() == Some(*kind))
-            .and_then(|o| o["optionId"].as_str())
+            .filter(|o| !is_reject_permission_option(o))
+            .find_map(non_empty_id)
         {
             return Some(id.to_string());
         }

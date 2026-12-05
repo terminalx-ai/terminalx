@@ -287,6 +287,16 @@ impl StructuredChatEngine {
 
         // Fast path: reuse existing live driver if already started.
         if let Some(info) = Self::live_info(&key, &entry) {
+            if let Some(mode) = config.permission_mode.as_deref() {
+                if let Some(driver) = entry
+                    .driver
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    let _ = driver.set_permission_mode(mode);
+                }
+            }
             return Ok(info);
         }
 
@@ -627,6 +637,45 @@ impl StructuredChatEngine {
             Some(d) => d.cancel_turn(),
             None => Ok(false),
         }
+    }
+
+    /// Update the active permission mode live for a structured session (updating
+    /// both its saved launch config and any currently running provider driver
+    /// without restarting the tab).
+    pub fn set_permission_mode(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        mode: &str,
+    ) -> anyhow::Result<bool> {
+        let key = tab_key(session_id, tab_id);
+        let entry = match self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            Some(e) => e,
+            None => return Ok(false),
+        };
+        entry
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .permission_mode = Some(mode.to_string());
+        let driver = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(d) = driver {
+            if d.is_alive() {
+                d.set_permission_mode(mode)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Stop and remove a structured session cleanly.
@@ -1243,5 +1292,143 @@ sleep 60
         let pid = pids[0];
         let alive = unsafe { libc::kill(pid, 0) == 0 };
         assert!(!alive, "pooled codex process {pid} leaked after shutdown_all()");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_acp_neon_mid_session_bypass_toggle_auto_approves_without_restart() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("agy-pids.log");
+        let fake_agy = dir.path().join("fake-agy.sh");
+        // Fake `agy acp` server that records its PID, completes ACP handshake,
+        // sends a `session/request_permission` on each prompt, waits for the
+        // client's response, and completes the turn.
+        std::fs::write(
+            &fake_agy,
+            format!(
+                r#"#!/bin/sh
+echo "$$" >> "{}"
+turn=0
+prompt_id=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":2,"agentInfo":{{"name":"agy-fake","version":"1.5.17"}},"agentCapabilities":{{}},"authMethods":[]}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"agy-live-ses\",\"modes\":{{\"currentModeId\":\"default\",\"availableModes\":[{{\"id\":\"default\"}},{{\"id\":\"auto\"}}]}}}}}}"
+      ;;
+    *'"method":"session/set_config_option"'*|*'"method":"session/set_mode"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      turn=$((turn + 1))
+      prompt_id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":\"perm-$turn\",\"method\":\"session/request_permission\",\"params\":{{\"toolCall\":{{\"toolCallId\":\"call-$turn\",\"kind\":\"execute\",\"title\":\"Run step $turn\"}},\"options\":[{{\"optionId\":\"allow_once_opt\",\"name\":\"Allow once\",\"kind\":\"allow_once\"}},{{\"optionId\":\"reject_once_opt\",\"name\":\"Reject\",\"kind\":\"reject_once\"}}]}}}}"
+      ;;
+    *'"outcome":"selected"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$prompt_id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done
+"#,
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let engine = StructuredChatEngine::new();
+        let cfg = StructuredSessionConfig {
+            session_id: "s-neon".into(),
+            tab_id: "t-neon".into(),
+            provider: ProviderKind::Antigravity,
+            cwd: dir.path().to_path_buf(),
+            binary: Some(fake_agy),
+            model: Some("gemini-4-neon".into()),
+            effort: None,
+            permission_mode: Some("manual".into()),
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        };
+
+        engine.start_session(cfg, None).unwrap();
+
+        // Turn 1 (manual mode): permission prompt must surface to user.
+        engine.send_prompt("s-neon", "t-neon", "Run turn 1").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if !engine.pending_requests("s-neon", "t-neon").is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for manual permission prompt");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        engine
+            .respond_request("s-neon", "t-neon", "perm-1", StructuredDecision::AllowOnce)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let completed = engine
+                .replay_events("s-neon", "t-neon", 0, None)
+                .events
+                .iter()
+                .filter(|e| matches!(e.event, StructuredEvent::TurnCompleted { .. }))
+                .count();
+            if completed >= 1 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for turn 1 completion");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Toggle Bypass mode ON live mid-session (without restarting the child!).
+        assert!(engine
+            .set_permission_mode("s-neon", "t-neon", "bypassPermissions")
+            .unwrap());
+
+        // Turn 2 (bypass mode): permission request must auto-approve with ZERO UI prompts!
+        engine.send_prompt("s-neon", "t-neon", "Run turn 2").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(
+                engine.pending_requests("s-neon", "t-neon").is_empty(),
+                "turn 2 in bypass mode must never surface a pending permission prompt"
+            );
+            let completed = engine
+                .replay_events("s-neon", "t-neon", 0, None)
+                .events
+                .iter()
+                .filter(|e| matches!(e.event, StructuredEvent::TurnCompleted { .. }))
+                .count();
+            if completed >= 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for turn 2 auto-approval");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Verify the exact same child PID served both turns (zero restart).
+        let pids: Vec<String> = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(pids.len(), 1, "live bypass toggle must not restart the ACP child process");
+
+        engine.stop_session("s-neon", "t-neon").unwrap();
     }
 }
