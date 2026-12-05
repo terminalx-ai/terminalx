@@ -46,11 +46,11 @@ export const SparseCheckoutRow = forwardRef<HTMLDivElement, { project: Project }
 
   const choice = value === undefined || folders === null ? null : describeChoice(folders, value);
   return (
-    <div ref={ref} {...anchor} className={className ?? "min-w-0 border-b border-hairline py-4 outline-none"}>
+    <div ref={ref} {...anchor} className={className ?? "min-w-0 px-4 py-3.5 outline-none"}>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
-          <h4 className="text-sm font-medium">{setting.title}</h4>
-          <p className="text-xs leading-relaxed text-muted-foreground">{setting.description}</p>
+          <h4 className="text-sm font-medium text-foreground">{setting.title}</h4>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{setting.description}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="whitespace-nowrap text-xs text-muted-foreground" data-sparse-choice>{choice ?? (error ? "" : "Reading folders…")}</span>

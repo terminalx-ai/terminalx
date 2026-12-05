@@ -56,18 +56,38 @@ export function projectPageForRow(row: string | null | undefined): ProjectPage {
   return "general";
 }
 
+const CARD_HEADING = "mb-2 text-xs font-medium text-foreground";
+const CARD_CLASS = "divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40";
+const DANGER_CARD_CLASS = "divide-y divide-hairline overflow-hidden rounded-xl border border-destructive/30 bg-veil-card/40";
+const PROJECT_ACCOUNTS_CARD_CLASS = cn(
+  CARD_CLASS,
+  "[&>[aria-labelledby='project-agent-accounts']]:border-b-0 [&>[aria-labelledby='project-agent-accounts']]:px-4 [&>[aria-labelledby='project-agent-accounts']]:py-3.5",
+);
+
 export function RepositoriesTab({ projectPath, page = "general" }: { projectPath?: string; page?: ProjectPage }) {
   const { projects } = useSessionStore();
   const project = projects.find((project) => !project.archived && project.path === projectPath);
   const orchestratorRuns = useExperimentalSettings()?.orchestratorRuns === true;
   if (!project) return <p className="text-sm text-muted-foreground">Choose a project to view its settings.</p>;
   // A folder project has its icon and default account too (#980): shown only once an agent has several.
-  if (project.kind === "folder") return <>
-    <RegisteredSetting setting="repositories.icon" instance={project.path}><ProjectIconRow project={project} /></RegisteredSetting>
-    <ProjectAgentAccounts projectPath={project.path} />
-    <MergedCleanupSettings projectPath={project.path} />
-    <RemoveProjectRow project={project} />
-  </>;
+  if (project.kind === "folder") return (
+    <div className="flex flex-col gap-6">
+      <section aria-label="Project">
+        <h3 className={CARD_HEADING}>Project</h3>
+        <div className={PROJECT_ACCOUNTS_CARD_CLASS}>
+          <RegisteredSetting setting="repositories.icon" instance={project.path}><ProjectIconRow project={project} /></RegisteredSetting>
+          <ProjectAgentAccounts projectPath={project.path} />
+        </div>
+      </section>
+      <section aria-label="Cleanup">
+        <h3 className={CARD_HEADING}>Cleanup</h3>
+        <div className={CARD_CLASS}>
+          <MergedCleanupSettings projectPath={project.path} />
+        </div>
+      </section>
+      <RemoveProjectSection project={project} />
+    </div>
+  );
   const general = page === "general";
   return <>
     {general && <RepositorySettingsPage key={project.path} project={project} />}
@@ -76,16 +96,28 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
     {page === "environment" && <RegisteredSetting setting="repositories.environment" instance={project.path}><div><RepositoryEnvironmentSettings key={project.path} projectPath={project.path} /></div></RegisteredSetting>}
     {page === "git" && <RepositoryGitPage key={project.path} project={project} />}
     {page === "settingsFiles" && <ProjectSettingsFiles key={project.path} projectPath={project.path} />}
-    <div hidden={!general}>
-      <div className="border-b border-hairline py-4"><MergedCleanupSettings projectPath={project.path} /></div>
-      {orchestratorRuns && <div className="border-b border-hairline py-4"><RepositoryOrchestratorSettings projectPath={project.path} /></div>}
-      <RemoveProjectRow project={project} />
+    <div hidden={!general} className="mt-6 flex flex-col gap-6">
+      <section aria-label="Cleanup">
+        <h3 className={CARD_HEADING}>Cleanup</h3>
+        <div className={CARD_CLASS}>
+          <MergedCleanupSettings projectPath={project.path} />
+        </div>
+      </section>
+      {orchestratorRuns && (
+        <section aria-label="Orchestrator">
+          <h3 className={CARD_HEADING}>Orchestrator</h3>
+          <div className={CARD_CLASS}>
+            <div className="px-4 py-3.5"><RepositoryOrchestratorSettings projectPath={project.path} /></div>
+          </div>
+        </section>
+      )}
+      <RemoveProjectSection project={project} />
     </div>
   </>;
 }
 
-/** The last row of General (design 11.02): the sidebar menu's Remove project, with what it leaves in place. */
-function RemoveProjectRow({ project }: { project: Project }) {
+/** The last card of General (design 11.02): Danger Zone with the sidebar menu's Remove project. */
+function RemoveProjectSection({ project }: { project: Project }) {
   const store = useSessionStore();
   const remove = () => {
     const chatsPath = store.chatsPath ? canon(store.chatsPath) : null;
@@ -96,18 +128,28 @@ function RemoveProjectRow({ project }: { project: Project }) {
     });
     void confirmRemoveProject({ path: project.path, name: project.name, project, sessions, archived: [], branches: {} });
   };
-  return <ProjectRow title="Remove project" description={`Takes ${project.name} out of TerminalX and archives its conversations. The folder on disk stays.`} last
-    action={<Button size="sm" variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={remove}><Trash2 />Remove project</Button>} />;
+  return (
+    <section aria-label="Danger Zone">
+      <h3 className={CARD_HEADING}>Danger Zone</h3>
+      <div className={DANGER_CARD_CLASS}>
+        <ProjectRow
+          title="Remove project"
+          description={`Takes ${project.name} out of TerminalX and archives its conversations. The folder on disk stays.`}
+          action={<Button size="sm" variant="danger" onClick={remove}><Trash2 />Remove project</Button>}
+        />
+      </div>
+    </section>
+  );
 }
 
 const canon = (path: string) => path.replace(/\/+$/, "");
 
-/** One row of a project page: a 14px title, a 12.5px description, an optional action on the right and content below. */
-function ProjectRow({ title, description, action, children, last }: { title: string; description: ReactNode; action?: ReactNode; children?: ReactNode; last?: boolean }) {
-  return <div className={cn("min-w-0 py-4", !last && "border-b border-hairline")}>
+/** One row inside a project card: a 14px title, a 12px description, an optional action on the right and content below. */
+function ProjectRow({ title, description, action, children }: { title: string; description: ReactNode; action?: ReactNode; children?: ReactNode }) {
+  return <div className="min-w-0 px-4 py-3.5">
     <div className="flex items-center gap-6">
       <div className="min-w-0 flex-1">
-        <h4 className="text-sm font-medium">{title}</h4>
+        <h4 className="text-sm font-medium text-foreground">{title}</h4>
         <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">{description}</div>
       </div>
       {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
@@ -233,36 +275,45 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
   const hasCustomWorktreeDir = !!project.repositorySettings?.worktreeDir?.trim();
 
   return (
-    <div className="min-w-0">
-      <RegisteredSetting setting="repositories.icon" instance={project.path}>
-        <ProjectIconRow project={project} />
-      </RegisteredSetting>
-      <RegisteredSetting setting="repositories.rootPath" instance={project.path}>
-        <div className="outline-none"><ProjectRow title="Root path" description={<>{warn}Don’t move or delete this folder; remove the project here instead.</>}>
-          <PathMenu label="Root path" path={project.path} onError={report} />
-        </ProjectRow></div>
-      </RegisteredSetting>
-      {preview && <RegisteredSetting setting="repositories.workspacesPath" instance={project.path}>
-        <div className="outline-none"><ProjectRow
-          title="Worktree folder"
-          description={<>{warn}New workspaces are created here. Remove workspaces in TerminalX rather than deleting folders.</>}
-          action={<>
-            <Button type="button" size="sm" variant="outline" disabled={worktreeSaving} onClick={() => void changeWorktreeDir()}>Change…</Button>
-            {hasCustomWorktreeDir && <Button type="button" size="sm" variant="ghost" disabled={worktreeSaving} onClick={() => void saveWorktreeDir(null)}><RotateCcw />Reset</Button>}
-          </>}
-        >
-          <PathMenu label="Worktree folder" path={preview.workspacesPath} onError={report} />
-          {worktreeError && <p role="alert" className="mt-1.5 text-xs text-destructive">{worktreeError}</p>}
-        </ProjectRow></div>
-      </RegisteredSetting>}
-      <RegisteredSetting setting="repositories.sparseCheckout" instance={project.path}><SparseCheckoutRow project={project} /></RegisteredSetting>
-      <ProjectAgentAccounts projectPath={project.path} />
-      <RegisteredSetting setting="repositories.previewUrls" instance={project.path}>
-        <div className="border-b border-hairline py-4"><RepositoryPreviewUrlsPage projectPath={project.path} /></div>
-      </RegisteredSetting>
-      <RegisteredSetting setting="repositories.filesToCopy" instance={project.path}>
-        <section aria-label="Files to copy" className="border-b border-hairline py-4">
-          <h4 className="text-sm font-medium"><label htmlFor="repository-copy-patterns">Files to copy</label></h4>
+    <div className="flex min-w-0 flex-col gap-6">
+      <section aria-label="Project">
+        <h3 className={CARD_HEADING}>Project</h3>
+        <div className={PROJECT_ACCOUNTS_CARD_CLASS}>
+          <RegisteredSetting setting="repositories.icon" instance={project.path}>
+            <ProjectIconRow project={project} />
+          </RegisteredSetting>
+          <RegisteredSetting setting="repositories.rootPath" instance={project.path}>
+            <div className="outline-none"><ProjectRow title="Root path" description={<>{warn}Don’t move or delete this folder; remove the project here instead.</>}>
+              <PathMenu label="Root path" path={project.path} onError={report} />
+            </ProjectRow></div>
+          </RegisteredSetting>
+          {preview && <RegisteredSetting setting="repositories.workspacesPath" instance={project.path}>
+            <div className="outline-none"><ProjectRow
+              title="Worktree folder"
+              description={<>{warn}New workspaces are created here. Remove workspaces in TerminalX rather than deleting folders.</>}
+              action={<>
+                <Button type="button" size="sm" variant="outline" disabled={worktreeSaving} onClick={() => void changeWorktreeDir()}>Change…</Button>
+                {hasCustomWorktreeDir && <Button type="button" size="sm" variant="ghost" disabled={worktreeSaving} onClick={() => void saveWorktreeDir(null)}><RotateCcw />Reset</Button>}
+              </>}
+            >
+              <PathMenu label="Worktree folder" path={preview.workspacesPath} onError={report} />
+              {worktreeError && <p role="alert" className="mt-1.5 text-xs text-destructive">{worktreeError}</p>}
+            </ProjectRow></div>
+          </RegisteredSetting>}
+          <ProjectAgentAccounts projectPath={project.path} />
+        </div>
+      </section>
+
+      <section aria-label="Workspace Setup">
+        <h3 className={CARD_HEADING}>Workspace Setup</h3>
+        <div className={CARD_CLASS}>
+          <RegisteredSetting setting="repositories.sparseCheckout" instance={project.path}><SparseCheckoutRow project={project} /></RegisteredSetting>
+          <RegisteredSetting setting="repositories.previewUrls" instance={project.path}>
+            <div className="px-4 py-3.5"><RepositoryPreviewUrlsPage projectPath={project.path} /></div>
+          </RegisteredSetting>
+          <RegisteredSetting setting="repositories.filesToCopy" instance={project.path}>
+            <section aria-label="Files to copy" className="px-4 py-3.5">
+              <h4 className="text-sm font-medium text-foreground"><label htmlFor="repository-copy-patterns">Files to copy</label></h4>
           <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground">Ignored files copied into each new workspace, one pattern per line.</p>
           {preview?.fromIncludeFile && <p role="status" className="mt-1 text-xs text-muted-foreground">Patterns come from this repository's .worktreeinclude</p>}
           <textarea
@@ -320,7 +371,9 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
           {!loading && (!preview || preview.error) && <Button size="sm" variant="outline" className="mt-2" onClick={recheck}>Refresh preview</Button>}
         </section>
       </RegisteredSetting>
-      {error && <p role="alert" className="mt-3 break-words text-sm text-destructive">{error}</p>}
+        </div>
+      </section>
+      {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
     </div>
   );
 }

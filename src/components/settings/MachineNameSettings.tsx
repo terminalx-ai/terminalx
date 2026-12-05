@@ -55,12 +55,12 @@ export function MachineNameSettings() {
     else void save(typed);
   };
   return (
-    <RegisteredSetting setting="account.machineName"><div className="py-1" data-testid="machine-name-settings">
-      <div className="flex items-center justify-between gap-4 py-2">
+    <RegisteredSetting setting="account.machineName"><div className="px-4 py-3.5" data-testid="machine-name-settings">
+      <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <label id="machine-name-label" htmlFor="machine-name" className="text-xs font-medium">{ThisComputer}’s name</label>
+          <label id="machine-name-label" htmlFor="machine-name" className="text-sm font-medium text-foreground">{ThisComputer}’s name</label>
           {machine && (
-            <p className="text-xs leading-relaxed text-muted-foreground">
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
               Your other computers show work started here as “You · on {machine.name}”.{" "}
               {!machine.chosen
                 ? (profile.aboutSettingsPath ? `It is the name in ${profile.aboutSettingsPath}, and changes with it.` : "It is the system’s own name for it, and changes with it.")
@@ -102,7 +102,7 @@ export function MachineNameSettings() {
           {saving && <Loader2 className="absolute top-2 right-2 size-4 animate-spin text-faint" aria-label={`Saving ${thisComputer}’s name`} />}
         </div>
       </div>
-      {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
     </div></RegisteredSetting>
   );
 }

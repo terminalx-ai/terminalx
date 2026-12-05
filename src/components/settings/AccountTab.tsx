@@ -1,5 +1,5 @@
 import { useDataPrivacy } from "@/lib/dataPrivacy";
-import { profile, thisComputer } from "@/lib/platform";
+import { ThisComputer, profile, thisComputer } from "@/lib/platform";
 import { DataPrivacySettings } from "./DataPrivacySettings";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -66,6 +66,9 @@ function IdentityHeader({
   );
 }
 
+const CARD_HEADING = "mb-2 text-xs font-medium text-foreground";
+const CARD_CLASS = "divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40";
+
 /** GitHub row on Settings › Account (09.06, 09.07, 09.41): shows active GitHub account and opens Manage sheet. */
 function AccountGitHubRow({
   identity,
@@ -80,10 +83,10 @@ function AccountGitHubRow({
   const connected = !!identity?.login;
   const methodLabel = identity?.source === "pat" ? "personal access token" : "GitHub CLI";
   return (
-    <div className="py-3" data-testid="account-github-row">
+    <div className="px-4 py-3.5" data-testid="account-github-row">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs font-medium">
+          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
             <span>GitHub</span>
             {connected && (
               <span className="inline-flex items-center gap-1 text-2xs font-normal text-add">
@@ -120,14 +123,14 @@ function AccountListingRow({ listing, email }: { listing: AccountListing; email:
   if (listing.state === "off") return null;
   const listed = listing.state === "listed";
   return (
-    <div className="py-3" data-testid="account-listing" data-state={listing.state}>
-      <div className="text-xs font-medium">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
+    <div className="px-4 py-3.5" data-testid="account-listing" data-state={listing.state}>
+      <div className="text-sm font-medium text-foreground">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
       {listed ? (
-        <p className="text-xs leading-relaxed text-muted-foreground">
+        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
           Your other computers signed in as {email} find {thisComputer} under Add a machine → On your account.
         </p>
       ) : (
-        <p role="status" className={listing.state === "refused" ? "text-xs leading-relaxed text-warning" : "text-xs leading-relaxed text-muted-foreground"}>
+        <p role="status" className={listing.state === "refused" ? "mt-0.5 text-xs leading-relaxed text-warning" : "mt-0.5 text-xs leading-relaxed text-muted-foreground"}>
           Your other computers signed in as {email} cannot find {thisComputer} yet. {listing.reason}
         </p>
       )}
@@ -167,19 +170,29 @@ export function AccountTab() {
 
   // Data privacy mode turns the account's features off: who is signed in, and the card that says what is off.
   if (privacy.enabled) return (
-    <div className="flex flex-col">
+    <div className="flex flex-col gap-6">
       {account.status.identity && <IdentityHeader identity={account.status.identity} />}
-      <DataPrivacySettings />
+      <section aria-label="Privacy">
+        <h3 className={CARD_HEADING}>Privacy</h3>
+        <div className={CARD_CLASS}>
+          <DataPrivacySettings inCard />
+        </div>
+      </section>
     </div>
   );
 
   if (!account.ready) {
     return (
-      <div className="flex flex-col">
-        <div className="flex items-center gap-2 pb-4 text-sm text-muted-foreground">
+      <div className="flex flex-col gap-6">
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="size-4 animate-spin" /> Loading account…
         </div>
-        <DataPrivacySettings />
+        <section aria-label="Privacy">
+          <h3 className={CARD_HEADING}>Privacy</h3>
+          <div className={CARD_CLASS}>
+            <DataPrivacySettings inCard />
+          </div>
+        </section>
       </div>
     );
   }
@@ -198,83 +211,100 @@ export function AccountTab() {
             </AccountDisplayName>
           ) : <IdentityHeader identity={identity} githubLogin={githubIdentity?.login} />}
         </div></RegisteredSetting>
-        <div className="flex flex-col divide-y divide-hairline border-t border-hairline">
-          <RegisteredSetting setting="account.github"><div>
-            <AccountGitHubRow
-              identity={githubIdentity}
-              activeOrganizationId={activeId}
-              onIdentityChanged={() => loadGithubIdentity(true)}
-            />
-          </div></RegisteredSetting>
-          <RegisteredSetting setting="account.linear"><div>
-            <LinearAccountRow variant="account" />
-          </div></RegisteredSetting>
-          <MachineNameSettings />
-          <AccountListingRow listing={pairing.status.accountListing} email={identity.email} />
-          <WorkStatusSettings />
-          {/* An organization's own settings, agent logins among them, are on its page (PRO-107); creating one is under Organizations. */}
-          {identity.organization && activeId && (
-            <RegisteredSetting setting="account.organizationSettings"><div className="flex items-center justify-between gap-4 py-3" data-testid="account-organization-settings">
-              <div className="min-w-0">
-                <div className="truncate text-xs font-medium">{identity.organization} settings</div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Members, compute, agent logins, GitHub and the other settings of {identity.organization} are on its own page in Settings → Organizations, with each organization you belong to.
-                </p>
-              </div>
-              <Button size="sm" variant="outline" className="shrink-0" onClick={() => openOrganizationSettings(activeId)}>
-                Open
-              </Button>
-            </div></RegisteredSetting>
-          )}
-          <div className="py-1"><DataPrivacySettings /></div>
-          {pairing.status.host && (
-            <RegisteredSetting setting="account.sharing"><details className="py-3">
-              <summary className="cursor-pointer text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Advanced</summary>
-              <div className="mt-3 text-xs font-medium">What {thisComputer} shares</div>
-              <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
-                The account directory receives exactly the seven binding fields below so your signed-in phone can find {thisComputer}. Sessions, projects, worktrees, transcripts, paths, scrollback, and device credentials never leave through account binding. The work status above names, for each session linked to an issue, only the issue, the session’s title and branch, its state and when it was last active.
-              </p>
-              <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-2xs">
-                <dt className="text-faint">Host ID</dt><dd className="truncate font-mono">{pairing.status.host.hostId}</dd>
-                <dt className="text-faint">Public key</dt><dd className="truncate font-mono">{pairing.status.host.publicKey}</dd>
-                <dt className="text-faint">Generation</dt><dd>{pairing.status.host.bindingGeneration}</dd>
-                <dt className="text-faint">Display name</dt>
-                <dd className="truncate">{pairing.status.host.displayName}</dd>
-                <dt className="text-faint">Platform</dt><dd>{pairing.status.host.platform}</dd>
-                <dt className="text-faint">Environment</dt><dd>{pairing.status.host.environmentKind}</dd>
-                <dt className="text-faint">Capability</dt><dd className="truncate font-mono">{pairing.status.host.capabilities.join(", ")}</dd>
-              </dl>
-              <p className="mt-3 text-2xs leading-relaxed text-faint">
-                Relay proof also sends app version {pairing.status.host.appVersion}; the directory derives liveness from the last heartbeat{pairing.status.host.lastSeenAt ? ` at ${new Date(pairing.status.host.lastSeenAt).toLocaleString()}` : ""}.
-              </p>
-            </details></RegisteredSetting>
-          )}
-          <RegisteredSetting setting="account.signOut"><div className="py-3" data-testid="account-sign-out">
-            <div className="flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <div className="text-xs font-medium">Sign out</div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Signs out of TerminalX on {thisComputer}. Local sessions keep working; cloud workspaces and pairing need an account.{profile.secretStore ? ` Your session is kept in ${profile.secretStore} until then.` : null}
-                </p>
-              </div>
-              <Button variant="outline" size="sm" className="shrink-0" disabled={account.busy} onClick={() => setConfirmingSignOut(true)}>
-                <LogOut /> Sign out
-              </Button>
+        <div className="mt-2 flex flex-col gap-6">
+          <section aria-label="Connected Accounts">
+            <h3 className={CARD_HEADING}>Connected Accounts</h3>
+            <div className={CARD_CLASS}>
+              <RegisteredSetting setting="account.github"><div>
+                <AccountGitHubRow
+                  identity={githubIdentity}
+                  activeOrganizationId={activeId}
+                  onIdentityChanged={() => loadGithubIdentity(true)}
+                />
+              </div></RegisteredSetting>
+              <RegisteredSetting setting="account.linear"><div>
+                <LinearAccountRow variant="account" />
+              </div></RegisteredSetting>
             </div>
-            {status.lastError && <p className="mt-2 text-xs text-warning">{status.lastError}</p>}
-            {/* Design 17.01: what signing out does, then Cancel and a red Sign out. A failure closes it and is said in the row. */}
-            <ConfirmDialog
-              open={confirmingSignOut}
-              title="Sign out of TerminalX?"
-              action={<>{account.busy ? <Loader2 className="animate-spin" /> : null} Sign out</>}
-              destructive
-              busy={account.busy}
-              onAction={() => void signOut().finally(() => setConfirmingSignOut(false))}
-              onCancel={() => setConfirmingSignOut(false)}
-            >
-              Phones paired through your account disconnect. QR and code pairings keep working, and running agents are untouched.
-            </ConfirmDialog>
-          </div></RegisteredSetting>
+          </section>
+
+          <section aria-label={`${ThisComputer} and Team`}>
+            <h3 className={CARD_HEADING}>{ThisComputer} &amp; Team</h3>
+            <div className={CARD_CLASS}>
+              <MachineNameSettings />
+              <AccountListingRow listing={pairing.status.accountListing} email={identity.email} />
+              <WorkStatusSettings />
+              {/* An organization's own settings, agent logins among them, are on its page (PRO-107); creating one is under Organizations. */}
+              {identity.organization && activeId && (
+                <RegisteredSetting setting="account.organizationSettings"><div className="flex items-center justify-between gap-4 px-4 py-3.5" data-testid="account-organization-settings">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-foreground">{identity.organization} settings</div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      Members, compute, agent logins, GitHub and the other settings of {identity.organization} are on its own page in Settings → Organizations, with each organization you belong to.
+                    </p>
+                  </div>
+                  <Button size="sm" variant="outline" className="shrink-0" onClick={() => openOrganizationSettings(activeId)}>
+                    Open
+                  </Button>
+                </div></RegisteredSetting>
+              )}
+            </div>
+          </section>
+
+          <section aria-label="Privacy and Session">
+            <h3 className={CARD_HEADING}>Privacy &amp; Session</h3>
+            <div className={CARD_CLASS}>
+              <DataPrivacySettings inCard />
+              {pairing.status.host && (
+                <RegisteredSetting setting="account.sharing"><details className="px-4 py-3.5">
+                  <summary className="cursor-pointer text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Advanced</summary>
+                  <div className="mt-3 text-xs font-medium">What {thisComputer} shares</div>
+                  <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
+                    The account directory receives exactly the seven binding fields below so your signed-in phone can find {thisComputer}. Sessions, projects, worktrees, transcripts, paths, scrollback, and device credentials never leave through account binding. The work status above names, for each session linked to an issue, only the issue, the session’s title and branch, its state and when it was last active.
+                  </p>
+                  <dl className="mt-3 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-2xs">
+                    <dt className="text-faint">Host ID</dt><dd className="truncate font-mono">{pairing.status.host.hostId}</dd>
+                    <dt className="text-faint">Public key</dt><dd className="truncate font-mono">{pairing.status.host.publicKey}</dd>
+                    <dt className="text-faint">Generation</dt><dd>{pairing.status.host.bindingGeneration}</dd>
+                    <dt className="text-faint">Display name</dt>
+                    <dd className="truncate">{pairing.status.host.displayName}</dd>
+                    <dt className="text-faint">Platform</dt><dd>{pairing.status.host.platform}</dd>
+                    <dt className="text-faint">Environment</dt><dd>{pairing.status.host.environmentKind}</dd>
+                    <dt className="text-faint">Capability</dt><dd className="truncate font-mono">{pairing.status.host.capabilities.join(", ")}</dd>
+                  </dl>
+                  <p className="mt-3 text-2xs leading-relaxed text-faint">
+                    Relay proof also sends app version {pairing.status.host.appVersion}; the directory derives liveness from the last heartbeat{pairing.status.host.lastSeenAt ? ` at ${new Date(pairing.status.host.lastSeenAt).toLocaleString()}` : ""}.
+                  </p>
+                </details></RegisteredSetting>
+              )}
+              <RegisteredSetting setting="account.signOut"><div className="px-4 py-3.5" data-testid="account-sign-out">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground">Sign out</div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      Signs out of TerminalX on {thisComputer}. Local sessions keep working; cloud workspaces and pairing need an account.{profile.secretStore ? ` Your session is kept in ${profile.secretStore} until then.` : null}
+                    </p>
+                  </div>
+                  <Button variant="outline" size="sm" className="shrink-0" disabled={account.busy} onClick={() => setConfirmingSignOut(true)}>
+                    <LogOut /> Sign out
+                  </Button>
+                </div>
+                {status.lastError && <p className="mt-2 text-xs text-warning">{status.lastError}</p>}
+                {/* Design 17.01: what signing out does, then Cancel and a red Sign out. A failure closes it and is said in the row. */}
+                <ConfirmDialog
+                  open={confirmingSignOut}
+                  title="Sign out of TerminalX?"
+                  action={<>{account.busy ? <Loader2 className="animate-spin" /> : null} Sign out</>}
+                  destructive
+                  busy={account.busy}
+                  onAction={() => void signOut().finally(() => setConfirmingSignOut(false))}
+                  onCancel={() => setConfirmingSignOut(false)}
+                >
+                  Phones paired through your account disconnect. QR and code pairings keep working, and running agents are untouched.
+                </ConfirmDialog>
+              </div></RegisteredSetting>
+            </div>
+          </section>
         </div>
       </div>
     );
@@ -320,20 +350,30 @@ export function AccountTab() {
         </Button>
       </div>
       {/* Design 09.41: GitHub and Linear rows stay visible and connected even while signed out of TerminalX. */}
-      <div className="flex flex-col divide-y divide-hairline border-t border-hairline">
-        <RegisteredSetting setting="account.github"><div>
-          <AccountGitHubRow
-            identity={githubIdentity}
-            activeOrganizationId={null}
-            onIdentityChanged={() => loadGithubIdentity(true)}
-          />
-        </div></RegisteredSetting>
-        <RegisteredSetting setting="account.linear"><div>
-          <LinearAccountRow variant="account" />
-        </div></RegisteredSetting>
+      <div className="mt-2 flex flex-col gap-6">
+        <section aria-label="Connected Accounts">
+          <h3 className={CARD_HEADING}>Connected Accounts</h3>
+          <div className={CARD_CLASS}>
+            <RegisteredSetting setting="account.github"><div>
+              <AccountGitHubRow
+                identity={githubIdentity}
+                activeOrganizationId={null}
+                onIdentityChanged={() => loadGithubIdentity(true)}
+              />
+            </div></RegisteredSetting>
+            <RegisteredSetting setting="account.linear"><div>
+              <LinearAccountRow variant="account" />
+            </div></RegisteredSetting>
+          </div>
+        </section>
+        {/* Data privacy mode works without an account. */}
+        <section aria-label="Privacy">
+          <h3 className={CARD_HEADING}>Privacy</h3>
+          <div className={CARD_CLASS}>
+            <DataPrivacySettings inCard />
+          </div>
+        </section>
       </div>
-      {/* Data privacy mode works without an account. */}
-      <div className="border-t border-hairline pt-2"><DataPrivacySettings /></div>
     </div></RegisteredSetting>
   );
 }

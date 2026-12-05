@@ -348,10 +348,10 @@ export function LinearAccountRow({
       : "Connect your Linear workspace with OAuth to open issues as sessions.";
 
   return (
-    <div className="py-3" data-testid={`linear-row-${variant}`}>
+    <div className={variant === "account" ? "px-4 py-3.5" : "py-3"} data-testid={`linear-row-${variant}`}>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs font-medium">
+          <div className={variant === "account" ? "flex items-center gap-2 text-sm font-medium text-foreground" : "flex items-center gap-2 text-xs font-medium"}>
             <span>Linear</span>
             {linear.connected ? (
               <span className="inline-flex items-center gap-1 text-2xs font-normal text-add">
@@ -370,7 +370,7 @@ export function LinearAccountRow({
           {linear.connected ? (
             <>
               {isApiKey && (
-                <Button size="sm" variant="accent" disabled={busy !== null} onClick={() => void startOAuth()}>
+                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void startOAuth()}>
                   {busy === "oauth" ? <Loader2 className="size-3.5 animate-spin" /> : null}
                   Switch to OAuth
                 </Button>
@@ -386,7 +386,7 @@ export function LinearAccountRow({
               </Button>
             </>
           ) : (
-            <Button size="sm" variant="accent" disabled={busy !== null} onClick={() => void startOAuth()}>
+            <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void startOAuth()}>
               {busy === "oauth" ? <Loader2 className="size-3.5 animate-spin" /> : null}
               Connect Linear
             </Button>

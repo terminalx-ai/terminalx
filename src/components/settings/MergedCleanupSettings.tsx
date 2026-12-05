@@ -115,10 +115,10 @@ function ProjectChoice({
   const own = settings.projects[storedAs];
   const choice: Choice = own === undefined ? "default" : own ? "on" : "off";
   return (
-    <li className="flex flex-col gap-1.5 px-3 py-2">
+    <li className="flex flex-col gap-1.5 px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <div className="min-w-0 flex-1 basis-[12rem]">
-          <div className="truncate text-xs text-foreground">{name}</div>
+          <div className="truncate text-sm font-medium text-foreground">{name}</div>
           <div className="truncate font-mono text-2xs text-faint">{where}</div>
         </div>
         <Segmented<Choice>
@@ -175,15 +175,23 @@ function RemovedList({ changes }: { changes: number }) {
 
   return (
     <RegisteredSetting setting="storage.removed"><div data-testid="merged-cleanup-records">
-      <div className="mb-1 mt-4 text-xs font-medium uppercase tracking-wide text-faint">Removed automatically</div>
-      {hosts === null ? <p className="text-xs text-muted-foreground">Looking…</p> : null}
-      {hosts !== null && rows.length === 0 ? <p className="text-xs text-muted-foreground">Nothing has been removed yet.</p> : null}
+      <h3 className="mb-2 text-xs font-medium text-foreground">Removed automatically</h3>
+      {hosts === null ? (
+        <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+          <p className="text-xs text-muted-foreground">Looking…</p>
+        </div>
+      ) : null}
+      {hosts !== null && rows.length === 0 ? (
+        <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+          <p className="text-xs text-muted-foreground">Nothing has been removed yet.</p>
+        </div>
+      ) : null}
       {rows.length > 0 ? (
-        <ul aria-label="Workspaces removed after their pull request merged" className="flex flex-col divide-y divide-hairline rounded-lg bg-well">
+        <ul aria-label="Workspaces removed after their pull request merged" className="flex flex-col divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
           {(all ? rows : rows.slice(0, LISTED)).map(({ host, record }) => {
             const result = said[record.id];
             return (
-              <li key={`${host.hostId}\n${record.id}`} className="flex items-start gap-3 px-3 py-2">
+              <li key={`${host.hostId}\n${record.id}`} className="flex items-start gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
                   <span className="block truncate text-xs text-foreground">
                     {record.name}
@@ -268,61 +276,90 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
 
   if (projectPath) {
     const project = store.projects.find((candidate) => !candidate.archived && candidate.path === projectPath);
-    return project ? (
+    if (!project) return null;
+    const own = settings.projects[project.path];
+    const choice: Choice = own === undefined ? "default" : own ? "on" : "off";
+    const problem = mergedCleanupOn(settings, project.path) ? unread(unreadable[statusKey(LOCAL_HOST, project.path)]) : null;
+    return (
       <RegisteredSetting setting="repositories.mergedCleanup" instance={project.path}>
-        <section className="flex flex-col gap-3" aria-label="Repository workspace cleanup">
-          <p className="break-all font-mono text-xs text-faint">{project.path}</p>
-          {project.kind === "folder" ? <p className="text-xs text-muted-foreground">Workspace cleanup is available for Git repositories. This project is a folder.</p> : <ul className="divide-y divide-hairline rounded-lg bg-well">
-            <ProjectChoice settings={settings} name={project.name} where={project.path} storedAs={project.path}
-              problem={mergedCleanupOn(settings, project.path) ? unread(unreadable[statusKey(LOCAL_HOST, project.path)]) : null}
-              disabled={!ready} onChoose={choose}>
+        <section className="flex flex-col gap-2.5 px-4 py-3.5" aria-label="Repository workspace cleanup">
+          {project.kind === "folder" ? (
+            <div>
+              <h4 className="text-sm font-medium text-foreground">Merged cleanup</h4>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Workspace cleanup is available for Git repositories. This project is a folder.</p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div className="min-w-0 flex-1 basis-[12rem]">
+                  <h4 className="text-sm font-medium text-foreground">Merged cleanup</h4>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    Delete workspaces of {project.name} after their pull request merges. The default, waiting period and conversation cleanup are in Settings → Storage.
+                  </p>
+                </div>
+                <Segmented<Choice>
+                  aria-label={`Delete merged workspaces of ${project.name}`}
+                  disabled={!ready}
+                  value={choice}
+                  onChange={(next) => choose(project.path, next === "default" ? null : next === "on")}
+                  options={[
+                    { value: "default", label: `Default (${settings.enabled ? "on" : "off"})` },
+                    { value: "on", label: "On" },
+                    { value: "off", label: "Off" },
+                  ]}
+                />
+              </div>
+              {problem ? <p className="text-2xs leading-relaxed text-warning">{problem}</p> : null}
               {mergedCleanupOn(settings, project.path) ? <HeadBranchOffer projectPath={project.path} /> : null}
-            </ProjectChoice>
-          </ul>}
+            </div>
+          )}
           {pausedArchives}
-          <p className="text-xs text-muted-foreground">The default, waiting period and conversation cleanup are in Settings → Storage.</p>
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         </section>
       </RegisteredSetting>
-    ) : null;
+    );
   }
 
   return (
-    <section data-testid="merged-cleanup-settings" aria-labelledby="merged-cleanup-title" className="flex flex-col">
-      <div id="merged-cleanup-title" className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">
-        When a pull request is merged
-      </div>
-      <RegisteredSetting setting="storage.mergedCleanup"
-        control={<Switch aria-label="Delete the workspace when its pull request is merged" checked={settings.enabled} disabled={!ready} onCheckedChange={(enabled) => save({ enabled })} />}
-      />
-      <RegisteredSetting setting="storage.gracePeriod"
-        disabled={!anywhere}
-        stacked
-        control={
-          <Segmented
-            aria-label="Wait before deleting"
-            disabled={!ready || !anywhere}
-            value={String(settings.graceMinutes)}
-            onChange={(minutes) => save({ graceMinutes: Number(minutes) })}
-            options={MERGED_GRACE_MINUTES.map((minutes) => ({ value: String(minutes), label: minutes === 60 ? "1 hour" : `${minutes} min` }))}
+    <section data-testid="merged-cleanup-settings" aria-labelledby="merged-cleanup-title" className="flex flex-col gap-6">
+      <div>
+        <h3 id="merged-cleanup-title" className="mb-2 text-xs font-medium text-foreground">
+          When a pull request is merged
+        </h3>
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
+          <RegisteredSetting setting="storage.mergedCleanup"
+            control={<Switch aria-label="Delete the workspace when its pull request is merged" checked={settings.enabled} disabled={!ready} onCheckedChange={(enabled) => save({ enabled })} />}
           />
-        }
-      />
-      <RegisteredSetting setting="storage.deleteConversations"
-        description={`Off: conversations stay under the project with their original workspace context. On: ${CONVERSATION_DELETION}`}
-        disabled={!anywhere}
-        control={<Switch aria-label="Also delete its conversations" checked={settings.deleteConversations} disabled={!ready || !anywhere} onCheckedChange={(deleteConversations) => save({ deleteConversations })} />}
-      />
-      {error ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
+          <RegisteredSetting setting="storage.gracePeriod"
+            disabled={!anywhere}
+            stacked
+            control={
+              <Segmented
+                aria-label="Wait before deleting"
+                disabled={!ready || !anywhere}
+                value={String(settings.graceMinutes)}
+                onChange={(minutes) => save({ graceMinutes: Number(minutes) })}
+                options={MERGED_GRACE_MINUTES.map((minutes) => ({ value: String(minutes), label: minutes === 60 ? "1 hour" : `${minutes} min` }))}
+              />
+            }
+          />
+          <RegisteredSetting setting="storage.deleteConversations"
+            description={`Off: conversations stay under the project with their original workspace context. On: ${CONVERSATION_DELETION}`}
+            disabled={!anywhere}
+            control={<Switch aria-label="Also delete its conversations" checked={settings.deleteConversations} disabled={!ready || !anywhere} onCheckedChange={(deleteConversations) => save({ deleteConversations })} />}
+          />
+        </div>
+        {error ? (
+          <p role="alert" className="mt-2 text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+      </div>
 
       {projects.length + cloud.length > 0 ? (
-        <>
-          <div className="mb-1 mt-4 text-xs font-medium uppercase tracking-wide text-faint">Projects</div>
-          <RegisteredSetting setting="storage.projects"><ul aria-label="Projects" className="flex flex-col divide-y divide-hairline rounded-lg bg-well">
+        <div>
+          <h3 className="mb-2 text-xs font-medium text-foreground">Projects</h3>
+          <RegisteredSetting setting="storage.projects"><ul aria-label="Projects" className="flex flex-col divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
             {projects.map((project) => (
               <ProjectChoice
                 key={project.path}
@@ -351,7 +388,7 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
               />
             ))}
           </ul></RegisteredSetting>
-        </>
+        </div>
       ) : null}
 
       {pausedArchives}

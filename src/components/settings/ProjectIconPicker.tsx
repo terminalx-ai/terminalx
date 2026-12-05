@@ -386,14 +386,14 @@ export function ProjectIconPicker({
 export function ProjectIconRow({ project }: { project: Project }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="min-w-0 border-b border-hairline py-4" data-testid="project-icon-row">
+    <div className="min-w-0 px-4 py-3.5" data-testid="project-icon-row">
       <div className="flex items-center gap-6">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-well hairline">
             <ProjectGlyph project={project} size={20} />
           </span>
           <div className="min-w-0">
-            <h4 className="text-sm font-medium">Icon</h4>
+            <h4 className="text-sm font-medium text-foreground">Icon</h4>
             <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground">Shown next to the project in the sidebar.</p>
           </div>
         </div>
