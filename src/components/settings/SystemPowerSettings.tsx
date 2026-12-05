@@ -66,7 +66,7 @@ export function KeepAwakeAgentsRow() {
           />
         }
       />
-      {error && <div className="-mt-2 mb-3 text-xs text-destructive" role="alert">{error}</div>}
+      {error && <div className="px-4 py-2.5 text-xs text-destructive" role="alert">{error}</div>}
     </>
   );
 }
@@ -117,7 +117,7 @@ export function FullDiskAccessRow() {
           granted ? (
             <span
               data-testid="fda-granted"
-              className="inline-flex items-center gap-1 rounded-md bg-well px-2.5 py-1 text-xs font-medium text-add"
+              className="inline-flex items-center gap-1 rounded-full bg-well px-2.5 py-1 text-xs font-medium text-add"
             >
               <Check className="size-3.5" aria-hidden /> Granted
             </span>
@@ -129,6 +129,7 @@ export function FullDiskAccessRow() {
               <Button
                 size="sm"
                 variant="outline"
+                className="rounded-full"
                 disabled={opening}
                 onClick={() => void openSettings()}
               >
@@ -140,7 +141,7 @@ export function FullDiskAccessRow() {
         }
       />
       {error && (
-        <div className="-mt-2 mb-3 text-xs text-destructive" role="alert" data-testid="fda-error">
+        <div className="px-4 py-2.5 text-xs text-destructive" role="alert" data-testid="fda-error">
           {error}
         </div>
       )}

@@ -65,7 +65,7 @@ import {
 } from "./settingsRegistry";
 import { settingsSectionRenderers } from "./sectionRenderers";
 import { SettingsHeaderSlotProvider } from "./settingsHeaderActions";
-import { PROJECT_PAGES, projectPageForRow, projectPages, type ProjectPage } from "./RepositoriesTab";
+import { projectPageForRow, projectPages, type ProjectPage } from "./RepositoriesTab";
 import { ACTIONS_SUBTITLE } from "./RepositoryActionsPage";
 import {
   ORGANIZATION_PAGES,
@@ -77,6 +77,7 @@ import {
 } from "./OrganizationSettings";
 import { BrowserSettingsTab } from "./BrowserSettingsTab";
 import { ConversationsSettingsTab } from "./ConversationsSettingsTab";
+import { AGENTS_SUBTITLE } from "./SettingsSections";
 import { signIn, useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { defaultOrgId } from "@/lib/cloudCatalog";
@@ -411,7 +412,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
       return projectPages(project).some((entry) => entry.page === wanted) ? wanted : "general";
     })()
     : "general";
-  const pageLabel = PROJECT_PAGES.find((entry) => entry.page === page)!.label;
 
   useEffect(() => {
     setPrimaryTab(initial.primaryTab);
@@ -872,32 +872,95 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
                 <div
                   hidden={searching}
-                  className={cn("mx-auto w-full px-10 pb-12 pt-8", !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]")}
+                  className={cn("mx-auto w-full px-10 pb-12 pt-9", !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]")}
                 >
-                  {!dedicated && section === "repositories" && project && (
-                    <nav aria-label="Breadcrumb" className="mb-3 flex min-w-0 items-center gap-1.5 text-xs text-faint">
-                      <span className="whitespace-nowrap">Projects</span>
-                      <ChevronRight aria-hidden className="size-3 shrink-0" />
-                      <span className="min-w-0 truncate">{project.name}</span>
-                      <ChevronRight aria-hidden className="size-3 shrink-0" />
-                      <span aria-current="page" className="whitespace-nowrap text-muted-foreground">{pageLabel}</span>
-                    </nav>
-                  )}
-                  {!dedicated && organization && (
-                    <nav aria-label="Breadcrumb" className="mb-3 flex min-w-0 items-center gap-1.5 text-xs text-faint">
-                      <span className="whitespace-nowrap">Organizations</span>
-                      <ChevronRight aria-hidden className="size-3 shrink-0" />
-                      <span className="min-w-0 truncate">{organizationName(organization)}</span>
-                      <ChevronRight aria-hidden className="size-3 shrink-0" />
-                      <span aria-current="page" className="whitespace-nowrap text-muted-foreground">{organizationPageLabel}</span>
-                    </nav>
-                  )}
+                  <div className={cn(
+                    "flex flex-wrap items-start justify-between gap-3 pr-8",
+                    showSubTabs || (!dedicated && ((section === "repositories" && project) || section === "organizations")) ? "mb-4" : "mb-6",
+                  )}>
+                    {dedicated ? (
+                      <div className="min-w-0 flex-1 basis-48">
+                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                          {DEDICATED_COPY[dedicated].title}
+                        </h2>
+                        <p id="settings-section-subtitle" className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                          {DEDICATED_COPY[dedicated].subtitle}
+                        </p>
+                      </div>
+                    ) : section === "repositories" && project ? (
+                      <div className="min-w-0 flex-1 basis-48">
+                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">{project.name}</h2>
+                        <ProjectPageSubtitle project={project} page={page} id="settings-section-subtitle" />
+                      </div>
+                    ) : organization ? (
+                      <div className="min-w-0 flex-1 basis-48">
+                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">{organizationPageLabel}</h2>
+                        <p id="settings-section-subtitle" className="mt-1 break-words text-xs leading-relaxed text-muted-foreground">{organizationName(organization)} · you are {ORGANIZATION_ROLE[organization.role] ?? organization.role}</p>
+                      </div>
+                    ) : (
+                      <div className="min-w-0 flex-1 basis-48">
+                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                          {section === "about" ? "Application" : SETTINGS_SECTIONS[section].title}
+                        </h2>
+                        {section === "agents" ? (
+                          <p id="settings-section-subtitle" className="mt-1 text-xs leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>
+                        ) : (
+                          <SettingsDescription section={section} id="settings-section-subtitle" className="mt-1" />
+                        )}
+                      </div>
+                    )}
+                    <div ref={setHeaderSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
+                  </div>
 
-                  {showSubTabs && (
+                  {!dedicated && section === "repositories" && project ? (
+                    <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-3">
+                      <div role="group" aria-label={`${project.name} settings`} className="flex flex-wrap items-center gap-1">
+                        {projectPages(project).map((entry) => {
+                          const Icon = entry.icon;
+                          const current = entry.page === page;
+                          return (
+                            <button
+                              key={entry.page}
+                              type="button"
+                              aria-current={current ? "page" : undefined}
+                              onClick={() => choose("repositories", { path: project.path, page: entry.page })}
+                              className={subTabClass(current)}
+                            >
+                              <Icon aria-hidden className="size-3.5 shrink-0" />
+                              <span>{entry.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {offeredSubSections.some((key) => key !== "repositories") && (
+                        <div
+                          role="tablist"
+                          aria-label={`${activePrimarySpec.label} sections`}
+                          className="flex flex-wrap items-center gap-1"
+                        >
+                          {offeredSubSections.filter((key) => key !== "repositories").map((key) => {
+                            const label = SUBTAB_LABELS[key] ?? SETTINGS_SECTIONS[key].title;
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                role="tab"
+                                aria-selected={false}
+                                onClick={() => choose(key)}
+                                className={subTabClass(false)}
+                              >
+                                <span>{label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : showSubTabs && (
                     <div
                       role="tablist"
                       aria-label={`${activePrimarySpec.label} sections`}
-                      className="mb-5 flex flex-wrap items-center gap-1.5 border-b border-hairline pb-3 pr-8"
+                      className="mb-5 flex flex-wrap items-center gap-1.5 border-b border-hairline pb-3"
                     >
                       {activePrimarySpec.dedicated && (
                         <button
@@ -934,29 +997,17 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     </div>
                   )}
 
-                  {!dedicated && section === "repositories" && project && (
-                    <div role="group" aria-label={`${project.name} settings`} className="mb-5 flex flex-wrap items-center gap-1 border-b border-hairline pb-3">
-                      {projectPages(project).map((entry) => {
-                        const Icon = entry.icon;
-                        const current = entry.page === page;
-                        return (
-                          <button
-                            key={entry.page}
-                            type="button"
-                            aria-current={current ? "page" : undefined}
-                            onClick={() => choose("repositories", { path: project.path, page: entry.page })}
-                            className={subTabClass(current)}
-                          >
-                            <Icon aria-hidden className="size-3.5 shrink-0" />
-                            <span>{entry.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
                   {!dedicated && section === "organizations" && (
-                    <div className="mb-5 flex flex-col gap-2.5 rounded-2xl border border-hairline bg-veil-card/70 p-3">
+                    <div className="mb-5 flex flex-col gap-2.5 rounded-xl border border-hairline bg-veil-card/40 p-3">
+                      {organization && (
+                        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-xs text-faint">
+                          <span className="whitespace-nowrap">Organizations</span>
+                          <ChevronRight aria-hidden className="size-3 shrink-0" />
+                          <span className="min-w-0 truncate">{organizationName(organization)}</span>
+                          <ChevronRight aria-hidden className="size-3 shrink-0" />
+                          <span aria-current="page" className="whitespace-nowrap text-muted-foreground">{organizationPageLabel}</span>
+                        </nav>
+                      )}
                       <div role="group" aria-label="Organizations" className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
@@ -1030,35 +1081,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     className={cn(!dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]")}
                     key={`${primaryTab}:${dedicated ?? ""}:${section}:${project?.path ?? ""}:${section === "repositories" ? page : ""}:${organization?.id ?? ""}:${organization ? organizationPageShown : ""}`}
                   >
-                  <div className="mb-6 flex flex-wrap items-start justify-between gap-3 pr-8">
-                    {dedicated ? (
-                      <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
-                          {DEDICATED_COPY[dedicated].title}
-                        </h2>
-                        <p id="settings-section-subtitle" className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                          {DEDICATED_COPY[dedicated].subtitle}
-                        </p>
-                      </div>
-                    ) : section === "repositories" && project ? (
-                      <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" className="break-words text-xl font-semibold tracking-tight outline-none">{pageLabel}</h2>
-                        <ProjectPageSubtitle project={project} page={page} />
-                      </div>
-                    ) : organization ? (
-                      <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" className="break-words text-xl font-semibold tracking-tight outline-none">{organizationPageLabel}</h2>
-                        <p className="mt-1 break-words text-xs text-muted-foreground">{organizationName(organization)} · you are {ORGANIZATION_ROLE[organization.role] ?? organization.role}</p>
-                      </div>
-                    ) : (
-                      <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">{SETTINGS_SECTIONS[section].title}</h2>
-                        <SettingsDescription section={section} id="settings-section-subtitle" className="mt-1" />
-                      </div>
-                    )}
-                    <div ref={setHeaderSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
-                  </div>
-
                   {leaveWarning && (
                     <p role="alert" className="mb-3 rounded-xl border border-pill-error-border bg-pill-error-bg px-3.5 py-2.5 text-xs text-pill-error-fg">
                       Save your changes before leaving Settings. If a save is in progress, wait for it to finish.
@@ -1127,7 +1149,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 }
 
 /** Beneath a project page's title: its folder and GitHub repository, or what Settings files lists. */
-function ProjectPageSubtitle({ project, page }: { project: Project; page: ProjectPage }) {
+function ProjectPageSubtitle({ project, page, id }: { project: Project; page: ProjectPage; id?: string }) {
   const [repository, setRepository] = useState<{ path: string; name: string | null } | null>(null);
   useEffect(() => {
     if (project.kind === "folder") return;
@@ -1135,10 +1157,10 @@ function ProjectPageSubtitle({ project, page }: { project: Project; page: Projec
     Promise.resolve().then(() => issues.githubRepo(project.path)).then((name) => { if (live) setRepository({ path: project.path, name: name ?? null }); }, () => {});
     return () => { live = false; };
   }, [project.path, project.kind]);
-  if (page === "actions") return <p className="mt-1 text-xs text-muted-foreground">{ACTIONS_SUBTITLE}</p>;
-  if (page === "settingsFiles") return <p className="mt-1 text-xs text-muted-foreground">Where {project.name}’s values come from, highest first. Edits made in an editor show up here within a second.</p>;
+  if (page === "actions") return <p id={id} className="mt-1 text-xs leading-relaxed text-muted-foreground">{ACTIONS_SUBTITLE}</p>;
+  if (page === "settingsFiles") return <p id={id} className="mt-1 text-xs leading-relaxed text-muted-foreground">Where {project.name}’s values come from, highest first. Edits made in an editor show up here within a second.</p>;
   const name = repository?.path === project.path ? repository.name : null;
-  return <p className="mt-1 break-words text-xs text-muted-foreground"><span className="font-mono text-xs">{shortPath(project.path)}</span>{name && <> · {name}</>}</p>;
+  return <p id={id} className="mt-1 break-words text-xs leading-relaxed text-muted-foreground"><span className="font-mono text-xs">{shortPath(project.path)}</span>{name && <> · {name}</>}</p>;
 }
 
 /**

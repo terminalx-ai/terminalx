@@ -47,14 +47,17 @@ const visibleOnPage = (element, min) => element.evaluate((node, min) => {
     for (const color of colors) { context.fillStyle = color; context.fillRect(0, 0, 1, 1); }
     return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
   };
-  // The first opaque background behind the switch is what it is seen against.
-  let page = "white";
+  // Composite every translucent background up to the first opaque ancestor behind the switch.
+  const layers = [];
   for (let parent = node.parentElement; parent; parent = parent.parentElement) {
     const color = getComputedStyle(parent).backgroundColor;
-    if (color && color !== "transparent" && !/rgba\(.*,\s*0\)$/.test(color)) { page = color; break; }
+    if (!color || color === "transparent" || /rgba\([^)]*,\s*0\)$/.test(color)) continue;
+    layers.unshift(color);
+    if (!color.startsWith("rgba(") && !/\/\s*0?\.\d+\)$/.test(color)) break;
   }
+  if (!layers.length) layers.push("white");
   const track = getComputedStyle(node).backgroundColor;
-  const a = pixel(page), b = pixel(page, track);
+  const a = pixel(...layers), b = pixel(...layers, track);
   return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > min;
 }, min);
 
@@ -86,18 +89,30 @@ try {
       return Math.round(row.left - side.left) >= 8 && Math.round(side.right - row.right) >= 8 && parseFloat(getComputedStyle(node).borderTopLeftRadius) >= 6;
     });
 
-    // Page header: title near the top of the modal, subtitle beneath.
+    // Page header: title anchored near the top of the modal, subtitle beneath.
     const title = settings.getByRole("heading", { level: 2, name: "General" });
     checks["title at the design position, 22px semibold"] = await title.evaluate((node) => {
       const modal = node.closest('[data-testid="settings-modal"]').getBoundingClientRect();
       const offsetTop = node.getBoundingClientRect().top - modal.top;
-      return offsetTop >= 32 && offsetTop <= 140 && getComputedStyle(node).fontSize === "22px" && Number(getComputedStyle(node).fontWeight) >= 600;
+      return offsetTop >= 32 && offsetTop <= 80 && getComputedStyle(node).fontSize === "22px" && Number(getComputedStyle(node).fontWeight) >= 600;
     });
     checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "12px" && node.getBoundingClientRect().height <= 22);
 
-    // Rows: hairline dividers, ~ path, one “…” shown on hover only.
+    // Rows: titled cards with hairline dividers between non-last rows, ~ path, one “…” shown on hover only.
     const rows = settings.locator('[data-setting-id^="general."]');
-    checks["rows are split by a hairline"] = await settings.locator('[data-setting-id="general.websiteLinks"] > div').evaluate((node) => getComputedStyle(node).borderBottomWidth === "1px" && parseFloat(getComputedStyle(node).paddingTop) >= 12);
+    checks["rows are split by a hairline"] = await settings.locator('[data-setting-id="general.linkActions"]').evaluate((node) => {
+      const card = node.closest("[data-settings-card]");
+      const inner = node.firstElementChild;
+      const last = card?.lastElementChild;
+      const hasDivider = getComputedStyle(node).borderBottomWidth === "1px" || getComputedStyle(node).borderTopWidth === "1px";
+      const lastHasNoBottomDivider = !!last && getComputedStyle(last).borderBottomWidth === "0px";
+      return !!card
+        && getComputedStyle(card).borderTopWidth === "1px"
+        && parseFloat(getComputedStyle(card).borderTopLeftRadius) >= 12
+        && hasDivider
+        && lastHasNoBottomDivider
+        && parseFloat(getComputedStyle(inner).paddingTop) >= 12;
+    });
     checks["user settings file shows the ~ path"] = (await settings.locator('[data-setting-id="general.settingsFile"]').textContent()).includes("~/.raccoon/settings.json");
     checks["no row shows two “…” menus"] = (await rows.evaluateAll((nodes) => nodes.every((node) => node.querySelectorAll('button[aria-label^="Actions for"]').length <= 1)));
     const linkRow = settings.locator('[data-setting-id="general.linkActions"]');

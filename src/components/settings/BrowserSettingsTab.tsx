@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Check, Globe, Loader2, RefreshCw } from "@/icons";
+import { Check, Loader2, RefreshCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { api, errorMessage, type BrowserRuntimeStatus } from "@/lib/api";
 import { setPrefs, usePrefs } from "@/lib/prefs";
+import { SettingsCardGroup, SettingsCardRow } from "./SettingsCard";
 
 /**
  * Settings → Browser: built-in browser runtime, website link routing, link actions,
@@ -58,15 +59,13 @@ export function BrowserSettingsTab({
         : `agent-browser ${status.version ?? "?"} drives ${status.browser}. Agents open preview and web tabs directly inside TerminalX.`;
 
   return (
-    <div className="flex flex-col" data-testid="browser-settings-tab">
-      <div className="flex flex-col gap-2 border-b border-hairline-strong py-4">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-foreground">Built-in browser runtime</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{runtimeDescription}</p>
-          </div>
-          <div className="shrink-0">
-            {status?.binary && !status.browser ? (
+    <div className="flex flex-col gap-6" data-testid="browser-settings-tab">
+      <SettingsCardGroup title="Built-in Browser">
+        <SettingsCardRow
+          label="Built-in browser runtime"
+          description={runtimeDescription}
+          control={
+            status?.binary && !status.browser ? (
               <Button size="sm" variant="outline" className="rounded-full" disabled={busy != null} onClick={() => void install()}>
                 {busy === "install" ? <Loader2 className="animate-spin" /> : null}
                 Install Chromium
@@ -76,21 +75,17 @@ export function BrowserSettingsTab({
                 {busy === "check" ? <Loader2 className="animate-spin" /> : status?.browser ? <Check /> : <RefreshCw />}
                 {status?.browser ? "Ready" : "Re-check"}
               </Button>
-            )}
-          </div>
-        </div>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      </div>
+            )
+          }
+        >
+          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        </SettingsCardRow>
 
-      <div className="flex flex-col gap-2 border-b border-hairline-strong py-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-foreground">Website links</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              Choose whether links clicked in conversations open in TerminalX Browser, your system browser, or ask each time.
-            </p>
-          </div>
-          <div className="shrink-0">
+        <SettingsCardRow
+          wrap
+          label="Website links"
+          description="Choose whether links clicked in conversations open in TerminalX Browser, your system browser, or ask each time."
+          control={
             <Segmented
               aria-label="Browser website links"
               value={prefs.linkBrowser}
@@ -101,53 +96,45 @@ export function BrowserSettingsTab({
                 { value: "terminalx", label: "TerminalX Browser" },
               ]}
             />
-          </div>
-        </div>
-      </div>
+          }
+        />
 
-      <div className="flex flex-col gap-2 border-b border-hairline-strong py-4">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-foreground">Link actions</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              Show quick browser actions on web links inside transcripts so you can preview pages without leaving the workbench.
-            </p>
-          </div>
-          <div className="shrink-0">
+        <SettingsCardRow
+          label="Link actions"
+          description="Show quick browser actions on web links inside transcripts so you can preview pages without leaving the workbench."
+          control={
             <Switch
               aria-label="Browser link actions"
               checked={prefs.linkActions}
               onCheckedChange={(linkActions) => setPrefs({ linkActions })}
             />
-          </div>
-        </div>
-      </div>
+          }
+        />
+      </SettingsCardGroup>
 
-      <div className="mt-5 rounded-2xl border border-hairline bg-veil-card p-4">
-        <div className="flex items-start gap-3">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-veil-raised text-muted-foreground">
-            <Globe className="size-4" aria-hidden />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-foreground">Project previews &amp; port forwarding</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              Configure per-project preview URLs under Project settings, or manage cloud workspace port forwarding under Account connections.
-            </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              {onOpenProjectPreview && (
-                <Button size="sm" variant="outline" className="rounded-full" onClick={onOpenProjectPreview}>
-                  Project preview URLs
-                </Button>
-              )}
-              {onOpenPortForwarding && (
-                <Button size="sm" variant="ghost" className="rounded-full" onClick={onOpenPortForwarding}>
-                  Port forwarding
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      <SettingsCardGroup title="Previews & Forwarding">
+        <SettingsCardRow
+          wrap
+          label="Project previews & port forwarding"
+          description="Configure per-project preview URLs under Project settings, or manage cloud workspace port forwarding under Account connections."
+          control={
+            (onOpenProjectPreview || onOpenPortForwarding) ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenProjectPreview && (
+                  <Button size="sm" variant="outline" className="rounded-full" onClick={onOpenProjectPreview}>
+                    Project preview URLs
+                  </Button>
+                )}
+                {onOpenPortForwarding && (
+                  <Button size="sm" variant="outline" className="rounded-full" onClick={onOpenPortForwarding}>
+                    Port forwarding
+                  </Button>
+                )}
+              </div>
+            ) : undefined
+          }
+        />
+      </SettingsCardGroup>
     </div>
   );
 }
