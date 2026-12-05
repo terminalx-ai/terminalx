@@ -198,3 +198,24 @@ it("says a turn's changes could not be read, and reads them again on Retry (3.6)
   expect(api.turnCheckpoint).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+it("expands +N more file chips and collapses back with Show less", () => {
+  const many = [
+    { path: "src/a.ts", kind: "update" as const, added: 5, removed: 1 },
+    { path: "src/b.ts", kind: "update" as const, added: 2, removed: 0 },
+    { path: "src/c.ts", kind: "create" as const, added: 10, removed: 0 },
+    { path: "src/d.ts", kind: "update" as const, added: 1, removed: 3 },
+  ];
+  render(<TurnChanges changes={many} cwd="/repo" />);
+  expect(screen.getByText("a.ts")).toBeDefined();
+  expect(screen.getByText("b.ts")).toBeDefined();
+  expect(screen.queryByText("c.ts")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /\+2 more/ }));
+  expect(screen.getByText("c.ts")).toBeDefined();
+  expect(screen.getByText("d.ts")).toBeDefined();
+  const collapse = screen.getByTestId("turn-changes-collapse");
+  expect(collapse.textContent).toBe("Show less");
+  fireEvent.click(collapse);
+  expect(screen.queryByText("c.ts")).toBeNull();
+  expect(screen.getByRole("button", { name: /\+2 more/ })).toBeDefined();
+});

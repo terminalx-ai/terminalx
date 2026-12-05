@@ -518,6 +518,210 @@ describe("chat scroll follow", () => {
     expect(screen.queryByText("Consider the hidden clue")).toBeNull();
     expect(document.activeElement).toBe(composer);
   });
+
+  it("jumps cleanly to a far virtualized turn from the prompt dot rail and briefly highlights it", () => {
+    vi.useFakeTimers();
+    setPrefs({ promptMap: true });
+    const { transcript } = setup(60);
+    const map = screen.getByTestId("prompt-map");
+    const dots = within(map.querySelector("ol")!).getAllByRole("button");
+    expect(dots).toHaveLength(60);
+    // At the bottom edge of a 60-prompt session, the very last dot is active.
+    act(() => {
+      vi.advanceTimersByTime(32);
+    });
+    expect(dots[59].getAttribute("aria-current")).toBe("true");
+
+    const farKey = transcript.turns[4].key;
+    expect(content.querySelector(`[data-turn="${farKey}"]`)).toBeNull();
+
+    // Clicking dot #5 jumps to the off-screen turn, mounts it, and applies a brief highlight pulse.
+    fireEvent.click(dots[4]);
+    frame();
+    const targetNode = content.querySelector<HTMLElement>(`[data-turn="${farKey}"]`);
+    expect(targetNode).not.toBeNull();
+    expect(targetNode!.getAttribute("data-jump-highlighted")).toBe("true");
+    expect(dots[4].getAttribute("aria-current")).toBe("true");
+
+    // Highlight clears automatically after its ~1.15s pulse.
+    act(() => {
+      vi.advanceTimersByTime(1250);
+    });
+    expect(targetNode!.getAttribute("data-jump-highlighted")).toBeNull();
+  });
+
+  it("toggles the prompt dot rail cleanly via the general.promptMap preference", () => {
+    setPrefs({ promptMap: true });
+    setup(4);
+    expect(screen.getByTestId("prompt-map")).toBeTruthy();
+
+    act(() => {
+      setPrefs({ promptMap: false });
+    });
+    expect(screen.queryByTestId("prompt-map")).toBeNull();
+
+    act(() => {
+      setPrefs({ promptMap: true });
+    });
+    expect(screen.getByTestId("prompt-map")).toBeTruthy();
+  });
+
+  it("navigates between prompts with Previous/Next prompt keyboard shortcuts without hijacking text inputs", () => {
+    vi.useFakeTimers();
+    setPrefs({ promptMap: true });
+    const { transcript } = setup(5);
+    const region = scroller.closest<HTMLElement>('[data-find-scope="chat"]')!;
+    fireEvent.pointerDown(content);
+    expect(document.activeElement).toBe(region);
+
+    // Starting at the bottom (prompt 5), Alt+Shift+Up jumps to prompt 4 and highlights it.
+    fireEvent.keyDown(region, { key: "ArrowUp", code: "ArrowUp", altKey: true, shiftKey: true });
+    frame();
+    const prevKey = transcript.turns[3].key;
+    expect(content.querySelector<HTMLElement>(`[data-turn="${prevKey}"]`)?.getAttribute("data-jump-highlighted")).toBe("true");
+
+    // Alt+Shift+Down returns to prompt 5 and highlights it.
+    fireEvent.keyDown(region, { key: "ArrowDown", code: "ArrowDown", altKey: true, shiftKey: true });
+    frame();
+    const lastKey = transcript.turns[4].key;
+    expect(content.querySelector<HTMLElement>(`[data-turn="${lastKey}"]`)?.getAttribute("data-jump-highlighted")).toBe("true");
+  });
+
+  it("offsets the prompt rail cleanly below ChatFind and above dynamic footer / SideQuestionDrawer height", () => {
+    setPrefs({ promptMap: true });
+    setup(4);
+    const railWrapper = screen.getByTestId("prompt-map").parentElement!;
+    expect(railWrapper.style.top).toBe("0px");
+    expect(railWrapper.className).toContain("@container/prompt-rail");
+
+    // Opening ChatFind offsets the prompt rail top by 52px so it clears the find bar.
+    const region = scroller.closest<HTMLElement>('[data-find-scope="chat"]')!;
+    fireEvent.pointerDown(content);
+    fireEvent.keyDown(region, { key: "f", ctrlKey: true });
+    expect(screen.getByTestId("chat-find")).toBeTruthy();
+    expect(railWrapper.style.top).toBe("52px");
+
+    // Closing ChatFind restores top to 0px.
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Find in chat" }), { key: "Escape" });
+    expect(railWrapper.style.top).toBe("0px");
+
+    // Growing footer (e.g. when SideQuestionDrawer opens) updates the rail bottom clearance.
+    const footerWrapper = screen.getByText("Latest", { selector: "button" }).parentElement!.parentElement!;
+    Object.defineProperty(footerWrapper, "offsetHeight", { configurable: true, get: () => 260 });
+    frame();
+    expect(railWrapper.style.bottom).toBe("260px");
+  });
+
+  it("tracks numeric unread count on the Latest pill while scrolled away and resets on return to bottom", () => {
+    const idleLog4 = syntheticLog(4, false);
+    const { view } = setup(4, idleLog4);
+    const baseProps = {
+      sessionId: "s",
+      cwd: "/tmp/repo",
+      live: false,
+      progressing: false,
+      answering: false,
+      stream: [] as StreamBlock[],
+      onAnswerPermission: () => {},
+      onAnswerQuestions: () => {},
+      footer: null,
+    };
+    view.rerender(<Chat {...baseProps} transcript={buildTranscript(idleLog4, false)} />);
+    setTop(maxTop());
+    frame();
+
+    // Scroll away from bottom: no unread count badge yet.
+    wheel(-260);
+    expect(screen.queryByTestId("latest-unread-count")).toBeNull();
+
+    // One new turn arrives while scrolled up -> "1 new".
+    view.rerender(<Chat {...baseProps} transcript={buildTranscript(syntheticLog(5, false), false)} />);
+    frame();
+    expect(screen.getByTestId("latest-unread-count").textContent).toBe("1 new");
+    const latestBtn = screen.getByText("Latest", { selector: "button" });
+    expect(latestBtn.getAttribute("aria-label")).toContain("1 new");
+
+    // Second new turn arrives -> "2 new".
+    view.rerender(<Chat {...baseProps} transcript={buildTranscript(syntheticLog(6, false), false)} />);
+    frame();
+    expect(screen.getByTestId("latest-unread-count").textContent).toBe("2 new");
+    expect(latestBtn.getAttribute("aria-label")).toContain("2 new");
+
+    // Clicking Latest jumps back to bottom and clears the unread counter.
+    fireEvent.click(latestBtn);
+    frame();
+    expect(screen.queryByTestId("latest-unread-count")).toBeNull();
+  });
+
+  it("surfaces streaming, unread, and pending activity cues on the Latest button while scrolled up", () => {
+    const { view, transcript, output } = setup(4);
+    wheel(-200);
+    // Live streaming turn surfaces streaming indicator dot while scrolled away.
+    const latestBtn = screen.getByText("Latest", { selector: "button" });
+    expect(latestBtn.getAttribute("data-latest-state")).toBe("streaming");
+    expect(within(latestBtn).getByTestId("latest-activity-dot")).toBeTruthy();
+
+    // Settled idle transcript with new turn arriving while scrolled up surfaces unread cue.
+    const idleTranscript = buildTranscript(syntheticLog(4, false), false);
+    const props = {
+      sessionId: "s",
+      cwd: "/tmp/repo",
+      live: false,
+      progressing: false,
+      answering: false,
+      stream: [] as StreamBlock[],
+      onAnswerPermission: () => {},
+      onAnswerQuestions: () => {},
+      footer: null,
+    };
+    view.rerender(<Chat {...props} transcript={idleTranscript} />);
+    fireEvent.click(latestBtn);
+    frame();
+    wheel(-200);
+    expect(latestBtn.getAttribute("data-latest-state")).toBe("idle");
+    expect(within(latestBtn).queryByTestId("latest-activity-dot")).toBeNull();
+
+    const newerTranscript = buildTranscript(syntheticLog(5, false), false);
+    view.rerender(<Chat {...props} transcript={newerTranscript} />);
+    expect(latestBtn.getAttribute("data-latest-state")).toBe("unread");
+    expect(within(latestBtn).getByTestId("latest-activity-dot")).toBeTruthy();
+
+    // Pending approval/question escalates the Latest pill to pending state.
+    view.rerender(
+      <Chat
+        {...props}
+        transcript={{
+          ...transcript,
+          pendingAsks: [{
+            kind: "permission",
+            requestId: "req-1",
+            toolUseId: "tu-1",
+            seq: 99,
+            toolName: "Bash",
+            input: { command: "ls" },
+            options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }],
+          }],
+        }}
+      />,
+    );
+    expect(latestBtn.getAttribute("data-latest-state")).toBe("pending");
+    output(0);
+  });
+
+  it("detaches auto-follow on an upward touch swipe during streaming", () => {
+    const { output } = setup(4);
+    act(() => {
+      scroller.dispatchEvent(new TouchEvent("touchstart", { touches: [{ clientY: 200 } as Touch] }));
+      scroller.dispatchEvent(new TouchEvent("touchmove", { touches: [{ clientY: 240 } as Touch] }));
+      scroller.dispatchEvent(new TouchEvent("touchend"));
+    });
+    setTop(top - 40);
+    frame();
+    const kept = top;
+    output();
+    expect(top).toBe(kept);
+    expect(latestShown()).toBe(true);
+  });
 });
 
 // #771: the band of turns drawn runs through the turn holding its lower
@@ -741,5 +945,78 @@ describe("a failed last turn", () => {
     expect(within(cards[0]).queryByRole("button", { name: "Retry" })).toBeNull();
     fireEvent.click(within(cards[1]).getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledWith(3);
+  });
+});
+
+describe("turn anchor links (#turn=<key>)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", CapturingResizeObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("reduced-motion"),
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("jumps to and highlights the referenced turn on initial load and on hashchange", () => {
+    const transcript = buildTranscript(syntheticLog(4, false), false);
+    const secondKey = transcript.turns[1].key;
+    const fourthKey = transcript.turns[3].key;
+    window.history.replaceState(null, "", `#turn=${encodeURIComponent(secondKey)}`);
+
+    const { container } = render(
+      <Chat
+        sessionId="s"
+        transcript={transcript}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+
+    const secondTurn = container.querySelector<HTMLElement>(`[data-turn="${CSS.escape(secondKey)}"]`);
+    expect(secondTurn?.getAttribute("data-jump-highlighted")).toBe("true");
+
+    act(() => {
+      window.history.replaceState(null, "", `#turn=${encodeURIComponent(fourthKey)}`);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+
+    const fourthTurn = container.querySelector<HTMLElement>(`[data-turn="${CSS.escape(fourthKey)}"]`);
+    expect(fourthTurn?.getAttribute("data-jump-highlighted")).toBe("true");
+    expect(secondTurn?.hasAttribute("data-jump-highlighted")).toBe(false);
+  });
+
+  it("ignores turn anchor hashes while the chat tab is inactive", () => {
+    const transcript = buildTranscript(syntheticLog(3, false), false);
+    const firstKey = transcript.turns[0].key;
+    window.history.replaceState(null, "", `#turn=${encodeURIComponent(firstKey)}`);
+
+    const { container } = render(
+      <Chat
+        sessionId="s"
+        transcript={transcript}
+        active={false}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+
+    const firstTurn = container.querySelector<HTMLElement>(`[data-turn="${CSS.escape(firstKey)}"]`);
+    expect(firstTurn?.hasAttribute("data-jump-highlighted")).toBe(false);
   });
 });

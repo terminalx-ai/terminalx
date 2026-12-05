@@ -97,7 +97,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
         data-ask-card
         data-toast-avoid=""
         onKeyDown={onKeyDown}
-        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {heading ? (
           <>
@@ -678,7 +678,7 @@ export function QuestionCard({
       >
         <div className="space-y-3">
           {questions.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1 border-b border-hairline pb-2.5" role="tablist" aria-label="Questions">
+            <div className="flex min-w-0 flex-wrap items-center gap-1 border-b border-hairline pb-2.5" role="tablist" aria-label="Questions">
               {questions.map((q, qi) => {
                 const answered = (chosen[qi]?.length ?? 0) > 0 || !!free[qi]?.trim();
                 const selected = qi === clampedTab;
@@ -691,24 +691,24 @@ export function QuestionCard({
                     onClick={() => setActiveTab(qi)}
                     data-testid={`question-tab-${qi}`}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                      "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                       selected
                         ? "bg-accent/15 text-foreground"
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                     )}
                   >
-                    {answered && <Check className="size-3 text-add" aria-hidden />}
+                    {answered && <Check className="size-3 shrink-0 text-add" aria-hidden />}
                     <span className="max-w-36 truncate">{q.header?.trim() || `Question ${qi + 1}`}</span>
                   </button>
                 );
               })}
-              <span className="ml-auto text-2xs text-faint">← → to switch</span>
+              <span className="ml-auto shrink-0 text-2xs text-faint">← → to switch</span>
             </div>
           )}
 
           {activeQuestion && (
-            <div key={clampedTab}>
-              <div className="text-sm font-medium leading-snug text-foreground"><LinkedText text={activeQuestion.question} /></div>
+            <div key={clampedTab} className="min-w-0">
+              <div className="break-words text-sm font-medium leading-snug text-foreground"><LinkedText text={activeQuestion.question} /></div>
               {activeQuestion.multiSelect && <div className="mt-0.5 text-xs text-faint">Choose any that apply</div>}
               <div className="mt-3 flex flex-col gap-1.5">
                 {activeQuestion.options.map((o, oi) => {
@@ -718,7 +718,7 @@ export function QuestionCard({
                       key={oi}
                       onClick={() => toggle(clampedTab, oi, activeQuestion.multiSelect)}
                       className={cn(
-                        "group flex items-start gap-3 rounded-control border px-3 py-2.5 text-left transition-colors",
+                        "group flex min-w-0 items-start gap-3 rounded-control border px-3 py-2.5 text-left transition-colors",
                         disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
                         on ? "border-accent/50 bg-accent/[0.07]" : "border-border-subtle hover:border-border-control hover:bg-surface-hover",
                       )}
@@ -739,7 +739,7 @@ export function QuestionCard({
                       >
                         {on && (activeQuestion.multiSelect ? <Check className="size-3 text-accent-foreground" strokeWidth={3} /> : <span className="size-1.5 rounded-full bg-accent-foreground" />)}
                       </button>
-                      <span className="min-w-0 flex-1">
+                      <span className="min-w-0 flex-1 break-words">
                         <span className="block text-xs font-medium leading-5 text-foreground"><LinkedText text={o.label} /></span>
                         {o.description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground"><LinkedText text={o.description} /></span>}
                       </span>
@@ -772,7 +772,7 @@ export function QuestionCard({
                         disabled={disabled}
                         aria-label={revealed[clampedTab] ? "Hide secret answer" : "Show secret answer"}
                         onClick={() => setRevealed((r) => ({ ...r, [clampedTab]: !r[clampedTab] }))}
-                        className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                        className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
                         data-testid="secret-toggle"
                       >
                         {revealed[clampedTab] ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}

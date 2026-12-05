@@ -116,7 +116,7 @@ export function SubagentCard({
     <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="subagent-card">
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex cursor-pointer items-center gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-surface-hover"
+        className="flex min-w-0 cursor-pointer items-center gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-surface-hover"
       >
         <button
           type="button"
@@ -163,7 +163,7 @@ export function SubagentCard({
                 onClick={() => setView("formatted")}
                 data-testid="subagent-view-formatted"
                 className={cn(
-                  "inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors",
+                  "inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                   view === "formatted" ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -177,7 +177,7 @@ export function SubagentCard({
                 onClick={() => setView("raw")}
                 data-testid="subagent-view-raw"
                 className={cn(
-                  "inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors",
+                  "inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                   view === "raw" ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -231,7 +231,7 @@ export function SubagentCard({
                     <button
                       type="button"
                       onClick={() => setShowAllTools(true)}
-                      className="px-2 py-0.5 text-2xs text-muted-foreground hover:text-foreground"
+                      className="rounded px-2 py-0.5 text-2xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
                       data-testid="subagent-more-tools"
                     >
                       + {hiddenToolCount} more {hiddenToolCount === 1 ? "tool call" : "tool calls"}
@@ -285,25 +285,46 @@ export function TaskToolCard({ call, defaultOpen, linkContext }: ToolCardProps) 
   const hasBody = !!call.result?.text?.trim();
 
   return (
-    <div className="group/tool" data-testid="task-tool-card">
+    <div className="group/tool min-w-0" data-testid="task-tool-card">
       <div
         onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
+        className={cn("flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
       >
-        {!done ? (
-          <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
-          <CircleAlert className="size-4 shrink-0 text-destructive" />
+        {hasBody ? (
+          <button
+            type="button"
+            onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }}
+            aria-expanded={open}
+            aria-label={`${open ? "Collapse" : "Expand"} ${label}${summary ? ` ${summary}` : ""}`}
+            className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            {!done ? (
+              <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+            ) : failed ? (
+              <CircleAlert className="size-4 shrink-0 text-destructive" />
+            ) : (
+              <ListTodo className="size-4 shrink-0 text-thinking" />
+            )}
+            <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>{label}</span>
+          </button>
         ) : (
-          <ListTodo className="size-4 shrink-0 text-thinking" />
+          <span className="flex shrink-0 items-center gap-2">
+            {!done ? (
+              <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+            ) : failed ? (
+              <CircleAlert className="size-4 shrink-0 text-destructive" />
+            ) : (
+              <ListTodo className="size-4 shrink-0 text-thinking" />
+            )}
+            <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>{label}</span>
+          </span>
         )}
-        <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>{label}</span>
         {summary && (
           <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={summary}>
             <LinkedText text={summary} context={linkContext} />
           </span>
         )}
-        {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />}
+        {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />}
       </div>
       {open && hasBody && (
         <pre className="mb-1 ml-6 mr-1 max-h-60 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground select-text">

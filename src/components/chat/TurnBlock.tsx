@@ -5,9 +5,9 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Users, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Users, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
-import { ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
+import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
@@ -81,6 +81,8 @@ interface TurnProps {
   onFork?: (endSeq: number, into: "tab" | "session") => void;
   /** Keep this turn's prompt as a snippet; absent where there is nowhere to keep it. */
   onSaveSnippet?: (text: string) => void;
+  /** Populate the composer draft with this turn's prompt to edit and resend without wiping history. */
+  onEditPrompt?: (text: string) => void;
   /** What the turn details say for settings a turn's own record lacks. */
   turnFallback?: TurnFallback;
   onReset?: (endSeq: number) => void;
@@ -107,6 +109,8 @@ interface TurnProps {
   secondOpinionUnavailable?: string;
   retryInNewChatUnavailable?: string;
   webLinksOnly?: boolean;
+  /** Briefly highlights this turn after jumping to it from the prompt rail or prompt shortcuts. */
+  highlighted?: boolean;
 }
 
 function TurnBody({
@@ -126,6 +130,7 @@ function TurnBody({
   secondOpinionAgent,
   onFork,
   onSaveSnippet,
+  onEditPrompt,
   turnFallback,
   onReset,
   onResetAt,
@@ -139,6 +144,7 @@ function TurnBody({
   secondOpinionUnavailable,
   retryInNewChatUnavailable,
   webLinksOnly = false,
+  highlighted = false,
 }: TurnProps) {
   const prefs = usePrefs();
   const [expanded, setExpanded] = useDisclosure("fold");
@@ -293,9 +299,13 @@ function TurnBody({
 
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
-    <div className="transcript-turn group/turn flow-root pb-9" data-turn={turn.key}>
+    <div
+      className={cn("transcript-turn group/turn relative flow-root pb-9", highlighted && "turn-jump-highlight")}
+      data-turn={turn.key}
+      data-jump-highlighted={highlighted ? "true" : undefined}
+    >
       {/* What TerminalX put in a bot's chat is a card on the left, never the reader's bubble (PRO-539, PRO-518). */}
-      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-5" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-5" onSendAgain={onSendAgain} speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])} onSaveSnippet={onSaveSnippet} onUndo={promptUndo} />)}
+      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-5" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-5" onSendAgain={onSendAgain} turnKey={turn.key} speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])} onEditPrompt={onEditPrompt} onSaveSnippet={onSaveSnippet} onUndo={promptUndo} />)}
 
       {liveFoldable ? (
         <div className="mb-3.5">
@@ -513,7 +523,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
       <div className="flex items-start gap-2">
         <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div className="min-w-0 flex-1 select-text text-foreground">
-          <div {...section} className="whitespace-pre-wrap font-medium">
+          <div {...section} className="whitespace-pre-wrap wrap-anywhere font-medium">
             {contextLimit ? CONTEXT_LIMIT_MESSAGE : <LinkedText text={failure.text} context={linkContext} citations />}
           </div>
           {contextLimit && failure.text.trim() !== CONTEXT_LIMIT_MESSAGE && <AgentSaid text={failure.detail || failure.text} searchPart="failure-detail" />}
@@ -550,7 +560,7 @@ function FailureCard({ turn, failure, linkContext, onRetry, onRetryInNewChat, on
 function AgentSaid({ text, searchPart }: { text: string; searchPart: string }) {
   const section = useSearchSection(searchPart);
   return (
-    <p className="mt-1 break-words font-mono text-xs text-destructive/80" data-testid="agent-said">
+    <p className="mt-1 break-words wrap-anywhere font-mono text-xs text-destructive/80" data-testid="agent-said">
       <span className="sr-only">The agent said: </span>
       <span {...section}>{text}</span>
     </p>
@@ -671,7 +681,7 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
   if (!messageTime(ts) && !outcome && !text && !turn.completed && !onSecondOpinion && !onReset) return null;
   const quiet = outcome?.tone === "ok";
   const label = [outcome ? (quiet ? outcome.duration?.replace(/^for /, "") ?? outcome.word : outcome.label) : null, ended ? ended.short : null].filter(Boolean).join(" · ");
-  const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline";
+  const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
     <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 text-xs text-faint" data-testid="turn-footer">
@@ -712,6 +722,7 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
             </>}
             {branching && (text || snippet || onSecondOpinion || opinionOff) && <DropdownMenuSeparator />}
             {text && <TurnMenuItem icon={<FileText />} label="Copy answer as Markdown" onSelect={() => void copyText(text).then(() => setCopied(true))} />}
+            <TurnMenuItem icon={<Link2 />} label="Copy link to turn" onSelect={() => void copyText(buildTurnLink(turn.key))} />
             {snippet && <TurnMenuItem icon={<Bookmark />} label="Save the prompt as a snippet…" onSelect={() => snippet(prompt!)} />}
             {onSecondOpinion && <TurnMenuItem icon={<ArrowLeftRight />} label={secondOpinionAgent ? `Second opinion from ${secondOpinionAgent}` : "Second opinion"}
               hint={`Opens ${secondOpinionAgent ? `a ${secondOpinionAgent}` : "another agent's"} tab with this turn's diff`} onSelect={() => onSecondOpinion(turn)} />}
@@ -721,7 +732,7 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
       )}
       {showSecondOpinionButton && onSecondOpinion && (
         <button type="button" onClick={() => onSecondOpinion(turn)} title={secondOpinionAgent ? `Second opinion from ${secondOpinionAgent}` : undefined}
-          className="-mx-0.5 flex items-center gap-1 rounded-md px-1.5 py-1 text-muted-foreground hover:bg-veil-raised hover:text-foreground">
+          className="-mx-0.5 flex items-center gap-1 rounded-md px-1.5 py-1 text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
           <ArrowLeftRight className="size-3.5" />
           Second opinion
         </button>
@@ -871,8 +882,8 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
   return (
     <div ref={ref} className="my-1.5 flex items-start gap-2 rounded-control border border-pill-error-border bg-pill-error-bg px-3.5 py-2.5 text-xs text-destructive">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
-      <div className="min-w-0 select-text">
-        <span {...section} className="whitespace-pre-wrap"><LinkedText text={item.text} context={linkContext} /></span>
+      <div className="min-w-0 flex-1 select-text">
+        <span {...section} className="whitespace-pre-wrap wrap-anywhere"><LinkedText text={item.text} context={linkContext} /></span>
         {item.detail && <AgentSaid text={item.detail} searchPart={`${item.key}:detail`} />}
       </div>
     </div>
@@ -883,7 +894,7 @@ function InitiatingPrompt({ name, text, linkContext }: { name: string; text: str
   const [open, setOpen] = useDisclosure(name);
   return (
     <details className="mt-1" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer rounded focus-visible:outline focus-visible:outline-2">Initiating prompt</summary>
+      <summary className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Initiating prompt</summary>
       <div className="mt-2 whitespace-pre-wrap break-words select-text"><LinkedText text={text} context={linkContext} /></div>
     </details>
   );
@@ -1084,7 +1095,9 @@ function ReaderMessage({
   className,
   onSendAgain,
   steered,
+  turnKey,
   speechKey,
+  onEditPrompt,
   onSaveSnippet,
   onUndo,
 }: {
@@ -1095,7 +1108,9 @@ function ReaderMessage({
   linkContext?: { sessionId: string; cwd: string };
   className: string;
   onSendAgain?: (seq: number) => void;
+  turnKey?: string;
   speechKey?: string;
+  onEditPrompt?: (text: string) => void;
   onSaveSnippet?: (text: string) => void;
   onUndo?: () => void;
 }) {
@@ -1146,7 +1161,7 @@ function ReaderMessage({
     <>
       {message.sent !== undefined && (
         <details className="mt-2 text-xs text-muted-foreground" data-testid="prompt-changed">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded focus-visible:outline focus-visible:outline-2">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
             <Pencil className="size-3.5 shrink-0" />
             Changed on the way: this is what the agent received. Show what was sent
           </summary>
@@ -1229,7 +1244,7 @@ function ReaderMessage({
           <BubbleTime ts={message.messageTs} />
         </div>
       )}
-      {(speechKey || onSaveSnippet || onUndo) && <PromptHoverActions text={swarmUserPrompt ? `/swarm ${swarmUserPrompt.goal}` : message.text} ts={message.messageTs} speechKey={speechKey} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
+      {(turnKey || speechKey || onEditPrompt || onSaveSnippet || onUndo) && <PromptHoverActions text={swarmUserPrompt ? `/swarm ${swarmUserPrompt.goal}` : message.text} ts={message.messageTs} turnKey={turnKey} speechKey={speechKey} onEditPrompt={onEditPrompt} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
     </div>
   );
 }
@@ -1281,7 +1296,7 @@ function CompactionRow({ item, linkContext }: { item: Extract<WorkItem, { kind: 
       <div className="flex items-center gap-3 text-xs text-faint" data-testid="compaction-row">
         <span aria-hidden className="h-px flex-1 bg-border-subtle" />
         {item.summary ? (
-          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex shrink-0 items-center gap-1.5 rounded-control px-2 py-0.5 transition-colors hover:bg-surface-hover hover:text-muted-foreground">
+          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex shrink-0 items-center gap-1.5 rounded-control px-2 py-0.5 transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
             <Shrink className="size-3.5 shrink-0" />
             <span>{label}</span>
             <span>· {open ? "Hide summary" : "Show summary"}</span>
@@ -1312,7 +1327,7 @@ function ReasoningRow({ name, text, durationMs, linkContext }: { name: string; t
     <div>
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
+        className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={open ? "Collapse reasoning" : "Expand reasoning"} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
           <Brain className="size-4 shrink-0 text-thinking" />

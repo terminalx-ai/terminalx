@@ -334,6 +334,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "shortcuts.session.lastTab",
   "shortcuts.session.focusOtherPane",
   "shortcuts.session.expandAllToolCalls",
+  "shortcuts.chat.previousPrompt",
+  "shortcuts.chat.nextPrompt",
   "shortcuts.session.copyConciseTranscript",
   "shortcuts.session.moveTabToOtherPane",
   "shortcuts.session.moveTabLeft",

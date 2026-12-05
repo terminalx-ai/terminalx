@@ -1497,7 +1497,7 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20 dark:bg-[#15151A]",
+          "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-accent/35",
         )}

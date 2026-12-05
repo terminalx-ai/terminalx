@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./Chat";
+import { buildTurnLink, parseTurnAnchorHash, turnAnchorHash } from "./MessageActions";
 import { buildTranscript } from "@/lib/transcript";
 import { setPrefs } from "@/lib/prefs";
 import { stopReading } from "@/lib/readAloud";
@@ -210,7 +211,30 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     expect(screen.getAllByTestId("prompt-relative-time")[0].textContent).toBe("just now");
     const undoBtn = screen.getByTestId("prompt-undo");
     expect(undoBtn.getAttribute("aria-label")).toBe("Undo to this point");
-    expect(screen.getByTestId("prompt-undo-tooltip").textContent).toBe("Undo to this point");
+    expect(undoBtn.hasAttribute("title")).toBe(false);
+    expect(screen.queryByTestId("prompt-undo-tooltip")).toBeNull();
+
+    // Hovering mid-viewport renders the portaled tooltip above the button.
+    vi.spyOn(undoBtn, "getBoundingClientRect").mockReturnValue(new DOMRect(400, 300, 24, 24));
+    fireEvent.mouseEnter(undoBtn);
+    const undoTooltip = screen.getByTestId("prompt-undo-tooltip");
+    expect(undoTooltip.parentElement).toBe(document.body);
+    expect(undoTooltip.textContent).toBe("Undo to this point");
+    expect(undoBtn.getAttribute("aria-describedby")).toBe(undoTooltip.id);
+    expect(undoTooltip.getAttribute("data-placement")).toBe("top");
+
+    // Pressing Escape dismisses the tooltip without leaving it open.
+    fireEvent.keyDown(undoBtn, { key: "Escape" });
+    expect(screen.queryByTestId("prompt-undo-tooltip")).toBeNull();
+
+    // Focusing when flush under the top edge flips placement to bottom so it never clips.
+    vi.spyOn(undoBtn, "getBoundingClientRect").mockReturnValue(new DOMRect(400, 12, 24, 24));
+    fireEvent.focus(undoBtn);
+    const flippedTooltip = screen.getByTestId("prompt-undo-tooltip");
+    expect(flippedTooltip.getAttribute("data-placement")).toBe("bottom");
+    expect(Number.parseFloat(flippedTooltip.style.top)).toBeGreaterThanOrEqual(36);
+    fireEvent.blur(undoBtn);
+    expect(screen.queryByTestId("prompt-undo-tooltip")).toBeNull();
 
     fireEvent.click(screen.getAllByRole("button", { name: "Copy prompt" })[0]);
     await waitFor(() => expect(copyMock).toHaveBeenCalledWith("First prompt"));
@@ -218,5 +242,56 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     fireEvent.click(undoBtn);
     expect(onReset).toHaveBeenCalledTimes(1);
     expect(onReset).toHaveBeenCalledWith(4, expect.objectContaining({ turn: 1, removed: [2] }));
+  });
+
+  it("encodes/parses turn anchor hashes and supports Copy link to turn + Edit & resend", async () => {
+    expect(turnAnchorHash("turn:1/a")).toBe("#turn=turn%3A1%2Fa");
+    expect(parseTurnAnchorHash("#turn=turn%3A1%2Fa")).toBe("turn:1/a");
+    expect(parseTurnAnchorHash("https://app.terminalx.ai/s/1#turn=t-2")).toBe("t-2");
+    expect(parseTurnAnchorHash("#other=1")).toBeNull();
+    expect(parseTurnAnchorHash("#turn=")).toBeNull();
+    expect(parseTurnAnchorHash("#turn=%E0%A4%A")).toBeNull();
+    expect(buildTurnLink("t-2", "https://app.terminalx.ai/chat?tab=1#old")).toBe("https://app.terminalx.ai/chat?tab=1#turn=t-2");
+    expect(buildTurnLink("t-2", "about:blank")).toBe("#turn=t-2");
+
+    const onEditPrompt = vi.fn();
+    const onReset = vi.fn();
+    const events: AgentEvent[] = [
+      at(1, { type: "user_message", text: "Refactor **parser** with `vitest`", queued: false }),
+      at(2, { type: "turn_started" }),
+      at(3, { type: "assistant_text", text: "Done refactoring." }),
+      at(4, { type: "turn_completed", status: "ok", finalText: "Done refactoring." }),
+    ];
+    const transcript = buildTranscript(events, false);
+    const turnKey = transcript.turns[0].key;
+
+    render(
+      <Chat
+        sessionId="s1"
+        tabId="t1"
+        transcript={transcript}
+        stream={[]}
+        live={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        answering={false}
+        onEditPrompt={onEditPrompt}
+        onReset={onReset}
+        footer={null}
+      />,
+    );
+
+    const copyLinkBtn = screen.getByTestId("prompt-copy-link");
+    expect(copyLinkBtn.getAttribute("aria-label")).toBe("Copy link to turn");
+    fireEvent.click(copyLinkBtn);
+    await waitFor(() => expect(copyMock).toHaveBeenCalledWith(buildTurnLink(turnKey)));
+    expect(copyLinkBtn.getAttribute("title")).toBe("Link copied");
+
+    const editBtn = screen.getByTestId("prompt-edit-resend");
+    expect(editBtn.getAttribute("aria-label")).toBe("Edit & resend");
+    fireEvent.click(editBtn);
+    expect(onEditPrompt).toHaveBeenCalledTimes(1);
+    expect(onEditPrompt).toHaveBeenCalledWith("Refactor **parser** with `vitest`");
+    expect(onReset).not.toHaveBeenCalled();
   });
 });

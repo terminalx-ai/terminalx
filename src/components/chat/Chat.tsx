@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, type Transcript, type Turn } from "@/lib/transcript";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { SendingMessage, TurnBlock } from "./TurnBlock";
+import { parseTurnAnchorHash } from "./MessageActions";
 import { PermissionCard, QuestionCard } from "./AskCards";
 import { PlanCard } from "./PlanCard";
 import { SecretRequestApproval } from "@/components/session/SecretRequestApproval";
@@ -15,6 +16,7 @@ import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
 import { elementWithId, SEEK_ANCHOR_EVENT } from "@/lib/chatLinks";
 import { DisclosureBulk, DisclosureMemory, SearchDisclosures, type DisclosureBulkState, type Disclosures } from "./disclosures";
 import { useChatFind } from "./ChatFind";
+import { chatOwnsFocus } from "@/lib/chatSearchHighlights";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { useShortcut } from "@/lib/hotkeys";
 import { PromptMap } from "./PromptMap";
@@ -134,6 +136,7 @@ export const Chat = memo(function Chat({
   agent,
   onGoalCommand,
   onEditGoal,
+  onEditPrompt,
   webLinksOnly = false,
 }: {
   sessionId: string;
@@ -214,6 +217,8 @@ export const Chat = memo(function Chat({
   onGoalCommand?: (command: string) => void;
   /** Puts the goal in the composer to change. */
   onEditGoal?: (objective: string) => void;
+  /** Loads an earlier turn's prompt into the composer to edit and resend without wiping history. */
+  onEditPrompt?: (text: string) => void;
   /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
   webLinksOnly?: boolean;
 }) {
@@ -232,6 +237,9 @@ export const Chat = memo(function Chat({
   /** The scrollTop last seen or set; a scroll event's change from it is the reader's own movement. */
   const lastTop = useRef(0);
   const [atBottom, setAtBottom] = useState(true);
+  const [hasUnread, setHasUnread] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const smoothToBottomUntil = useRef(0);
   const turns = transcript.turns;
   /** Each drawn turn's height as last measured, by key; one never drawn is taken to be `ESTIMATED_TURN_PX`. */
   const heights = useRef(new Map<string, number>());
@@ -258,14 +266,23 @@ export const Chat = memo(function Chat({
   const follow = useCallback((on: boolean) => {
     pinned.current = on;
     setAtBottom(on);
+    if (on) {
+      setHasUnread(false);
+      setUnreadCount(0);
+    } else {
+      smoothToBottomUntil.current = 0;
+    }
   }, []);
 
   const pinToBottom = useCallback((smooth = false) => {
     const el = scroller.current;
     if (!el) return;
-    if (smooth) {
+    const reduced = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (smooth && !reduced && typeof el.scrollTo === "function") {
+      smoothToBottomUntil.current = Date.now() + 500;
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else {
+      smoothToBottomUntil.current = 0;
       el.scrollTop = el.scrollHeight;
       lastTop.current = el.scrollTop;
     }
@@ -354,22 +371,53 @@ export const Chat = memo(function Chat({
     const el = scroller.current;
     if (!el) return;
     let dragging = false;
+    let touchY: number | null = null;
     const onWheel = (e: WheelEvent) => {
+      pendingJump.current = null;
+      lastPromptNav.current = null;
       if (e.deltaY < 0 && el.scrollTop > 0) follow(false);
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      pendingJump.current = null;
+      lastPromptNav.current = null;
+      touchY = e.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY;
+      if (y == null || touchY == null) return;
+      if (y > touchY + 2 && el.scrollTop > 0) follow(false);
+      touchY = y;
+    };
+    const onTouchEnd = () => {
+      touchY = null;
     };
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest?.("input, textarea, select, [contenteditable]")) return;
       const up = e.key === "PageUp" || e.key === "ArrowUp" || e.key === "Home" || (e.key === " " && e.shiftKey);
+      const down = e.key === "PageDown" || e.key === "ArrowDown" || e.key === "End" || (e.key === " " && !e.shiftKey);
+      if (up || down) {
+        pendingJump.current = null;
+        lastPromptNav.current = null;
+      }
       if (up && el.scrollTop > 0) follow(false);
     };
-    const onReaderScroll = () => follow(false);
+    const onReaderScroll = () => {
+      pendingJump.current = null;
+      lastPromptNav.current = null;
+      follow(false);
+    };
     const onSeek = (e: Event) => {
       const detail = (e as CustomEvent<string | { id: string; turnKey: string }>).detail;
+      pendingJump.current = null;
+      lastPromptNav.current = null;
       follow(false);
       setSeeking(typeof detail === "string" ? { id: detail } : detail);
     };
     const onPointerDown = () => {
+      pendingJump.current = null;
+      lastPromptNav.current = null;
+      smoothToBottomUntil.current = 0;
       dragging = true;
     };
     const onPointerUp = () => {
@@ -380,14 +428,19 @@ export const Chat = memo(function Chat({
       const moved = top - lastTop.current;
       lastTop.current = top;
       const dist = el.scrollHeight - top - el.clientHeight;
+      if (dist < NEAR_BOTTOM_PX) smoothToBottomUntil.current = 0;
       if (moved < 0 && dragging && dist >= 1) follow(false);
       else if (moved > 0 && dist < NEAR_BOTTOM_PX) follow(true);
       // Not the reader's doing (they would be unpinned by now): back to the bottom.
-      else if (moved < 0 && pinned.current && dist >= 1) pinToBottom();
+      else if (moved < 0 && pinned.current && dist >= 1 && Date.now() >= smoothToBottomUntil.current) pinToBottom();
       readView();
     };
     const keyHost = root.current ?? el;
     el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
     keyHost.addEventListener("keydown", onKeyDown);
     el.addEventListener(READER_SCROLL_EVENT, onReaderScroll);
     el.addEventListener(SEEK_ANCHOR_EVENT, onSeek);
@@ -397,6 +450,10 @@ export const Chat = memo(function Chat({
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
       keyHost.removeEventListener("keydown", onKeyDown);
       el.removeEventListener(READER_SCROLL_EVENT, onReaderScroll);
       el.removeEventListener(SEEK_ANCHOR_EVENT, onSeek);
@@ -414,7 +471,7 @@ export const Chat = memo(function Chat({
     if (!el || !c) return;
     const ro = new ResizeObserver(() => {
       measure();
-      if (pinned.current) pinToBottom();
+      if (pinned.current && Date.now() >= smoothToBottomUntil.current) pinToBottom();
       // The scroller gained a size (its tab came on screen) or changed it.
       readView();
     });
@@ -425,7 +482,7 @@ export const Chat = memo(function Chat({
 
   // New content while pinned keeps the bottom in view.
   useLayoutEffect(() => {
-    if (pinned.current) pinToBottom();
+    if (pinned.current && Date.now() >= smoothToBottomUntil.current) pinToBottom();
   }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, footerHeight, pinToBottom]);
 
   useLayoutEffect(() => {
@@ -457,44 +514,173 @@ export const Chat = memo(function Chat({
     return spacer ? spacer.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : 0;
   }, []);
 
-  // A prompt's mark was clicked: its turn's top under the top of the view.
-  // The view goes to where the list has the turn, then settles on it exactly
-  // once it is drawn and measured.
-  const pendingJump = useRef<string | null>(null);
+  // A prompt's dot was clicked (or jumped to via Prev/Next shortcut): bring its
+  // turn's top under the top of the view, smooth when already mounted and
+  // stabilized across virtualization when off-screen, with a brief pulse.
+  const pendingJump = useRef<{ key: string; tries: number } | null>(null);
+  const [jumpSignal, setJumpSignal] = useState<{ key: string; seq: number } | null>(null);
+  const [highlightedTurn, setHighlightedTurn] = useState<string | null>(null);
+  const highlightedTurnRef = useRef<string | null>(null);
+  highlightedTurnRef.current = highlightedTurn;
+  const highlightTimer = useRef<number | null>(null);
+  const highlightFrame = useRef<number | null>(null);
+  const footerHeightRef = useRef(footerHeight);
+  footerHeightRef.current = footerHeight;
+
+  const flashTurn = useCallback((key: string) => {
+    if (highlightTimer.current !== null) {
+      window.clearTimeout(highlightTimer.current);
+      highlightTimer.current = null;
+    }
+    if (highlightFrame.current !== null) {
+      cancelAnimationFrame(highlightFrame.current);
+      highlightFrame.current = null;
+    }
+    if (highlightedTurnRef.current === key) {
+      setHighlightedTurn(null);
+      highlightFrame.current = requestAnimationFrame(() => {
+        highlightFrame.current = null;
+        setHighlightedTurn(key);
+      });
+    } else {
+      setHighlightedTurn(key);
+    }
+    highlightTimer.current = window.setTimeout(() => {
+      highlightTimer.current = null;
+      setHighlightedTurn(null);
+    }, 1150);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+      if (highlightFrame.current !== null) cancelAnimationFrame(highlightFrame.current);
+    },
+    [],
+  );
+
   const jumpTo = useCallback(
     (key: string) => {
       const el = scroller.current;
       const index = turnList.current.findIndex((t) => t.key === key);
       if (!el || index < 0) return;
       follow(false);
-      // Instant, then settled once drawn: turns drawn on the way are measured and shift
-      // scrollTop, which would stop a smooth scroll short and move its destination.
-      pendingJump.current = key;
-      el.scrollTop = listTop(el) + tops.current[index] - 12;
+      setJumpSignal((prev) => ({ key, seq: (prev?.seq ?? 0) + 1 }));
+      const mounted = el.querySelector<HTMLElement>(`[data-turn="${CSS.escape(key)}"]`);
+      if (mounted) {
+        pendingJump.current = null;
+        const delta = mounted.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+        const targetTop = Math.max(0, el.scrollTop + delta);
+        const reduced = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        if (reduced || typeof el.scrollTo !== "function") {
+          el.scrollTop = targetTop;
+          lastTop.current = el.scrollTop;
+        } else {
+          el.scrollTo({ top: targetTop, behavior: "smooth" });
+        }
+        readView();
+        flashTurn(key);
+        return;
+      }
+      // Virtualized off-screen turn: move to estimated position so it mounts, then settle cleanly once measured.
+      pendingJump.current = { key, tries: 0 };
+      el.scrollTop = Math.max(0, listTop(el) + tops.current[index] - 12);
       lastTop.current = el.scrollTop;
       readView();
+      flashTurn(key);
     },
-    [follow, readView, listTop],
+    [follow, readView, listTop, flashTurn],
   );
+  // Jump to `#turn=<encodedKey>` on initial mount (once turns load) and on `hashchange` (copied turn links).
+  const lastHandledTurnHash = useRef<string | null>(null);
+  const jumpToTurnHash = useCallback(
+    (force = false) => {
+      if (!active || typeof window === "undefined") return;
+      const hash = window.location.hash;
+      const targetKey = parseTurnAnchorHash(hash);
+      if (!targetKey) {
+        lastHandledTurnHash.current = null;
+        return;
+      }
+      if (!force && lastHandledTurnHash.current === hash) return;
+      if (!turnList.current.some((t) => t.key === targetKey)) return;
+      lastHandledTurnHash.current = hash;
+      jumpTo(targetKey);
+    },
+    [active, jumpTo],
+  );
+  useEffect(() => {
+    jumpToTurnHash(false);
+  }, [jumpToTurnHash, turns]);
+  useEffect(() => {
+    if (!active || typeof window === "undefined") return;
+    const onHashChange = () => jumpToTurnHash(true);
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [active, jumpToTurnHash]);
   useLayoutEffect(() => {
-    const key = pendingJump.current;
-    if (!key) return;
+    const pending = pendingJump.current;
+    if (!pending) return;
     const el = scroller.current;
-    const node = el?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(key)}"]`);
-    if (!el || !node) return;
+    const node = el?.querySelector<HTMLElement>(`[data-turn="${CSS.escape(pending.key)}"]`);
+    if (!el || !node) {
+      if (pending.tries >= 4) pendingJump.current = null;
+      else pending.tries += 1;
+      return;
+    }
     pendingJump.current = null;
-    el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
-    lastTop.current = el.scrollTop;
-    readView();
-  });
-  /** The turn under the reading line, a third down the view, from the list's tops: most turns are not drawn. */
+    const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+    if (Math.abs(delta) > 1) {
+      el.scrollTop = Math.max(0, el.scrollTop + delta);
+      lastTop.current = el.scrollTop;
+      readView();
+    }
+  }, [turns, start, end, readView]);
+  /** The turn under the reading line, a third down the visible view (accounting for short chats, top/bottom edges and floating footer). */
   const readingTurn = useCallback(() => {
     const el = scroller.current;
-    if (!el) return 0;
-    const line = el.scrollTop + el.clientHeight / 3 - listTop(el);
-    return Math.max(0, Math.min(turnList.current.length - 1, firstAfter(tops.current, line) - 1));
+    const count = turnList.current.length;
+    if (!el || count <= 0) return 0;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (el.clientHeight > 0 && maxScroll <= 2) return count - 1;
+    if (el.scrollTop <= 2) return 0;
+    if (maxScroll > 0 && el.scrollTop >= maxScroll - 4) return count - 1;
+    const visibleHeight = Math.max(80, el.clientHeight - footerHeightRef.current);
+    const line = el.scrollTop + visibleHeight / 3 - listTop(el);
+    return Math.max(0, Math.min(count - 1, firstAfter(tops.current, line) - 1));
   }, [listTop]);
+  const lastPromptNav = useRef<{ pos: number; until: number } | null>(null);
+  const jumpAdjacentPrompt = useCallback(
+    (direction: -1 | 1) => {
+      if (!takesKeys && !chatOwnsFocus(root.current, document.activeElement)) return false;
+      const list = turnList.current;
+      const promptIndices: number[] = [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].prompt?.text.trim()) promptIndices.push(i);
+      }
+      if (promptIndices.length < 2) return false;
+      let currentPos: number;
+      if (lastPromptNav.current && Date.now() < lastPromptNav.current.until) {
+        currentPos = Math.max(0, Math.min(promptIndices.length - 1, lastPromptNav.current.pos));
+      } else {
+        const currentTurn = readingTurn();
+        currentPos = 0;
+        for (let i = 0; i < promptIndices.length; i++) {
+          if (promptIndices[i] <= currentTurn) currentPos = i;
+          else break;
+        }
+      }
+      const nextPos = Math.max(0, Math.min(promptIndices.length - 1, currentPos + direction));
+      lastPromptNav.current = { pos: nextPos, until: Date.now() + 650 };
+      jumpTo(list[promptIndices[nextPos]].key);
+    },
+    [takesKeys, readingTurn, jumpTo],
+  );
+  useShortcut("chat.previousPrompt", () => jumpAdjacentPrompt(-1), { enabled: takesKeys });
+  useShortcut("chat.nextPrompt", () => jumpAdjacentPrompt(1), { enabled: takesKeys });
   const promptMap = useSyncExternalStore(subscribePrefs, () => getPrefs().promptMap, () => getPrefs().promptMap);
+  const promptCount = useMemo(() => turns.reduce((count, turn) => count + (turn.prompt?.text.trim() ? 1 : 0), 0), [turns]);
+  const showPromptMap = promptMap && promptCount >= 2;
 
   // The footer floats over the transcript's foot; the transcript ends in a spacer as tall as it.
   useLayoutEffect(() => {
@@ -509,6 +695,52 @@ export const Chat = memo(function Chat({
 
   const working = progressing && !!transcript.workingSince && (transcript.modelRequestOpen || !stream.length);
   const streamingTool = stream.find((s) => s.kind === "tool_use" && !s.done);
+  const hasPendingAsk = transcript.pendingAsks.length > 0;
+  const isStreaming = live && (progressing || stream.length > 0);
+  const lastTurn = turns[turns.length - 1];
+  const streamSignature = stream.length > 0
+    ? `${stream.length}:${stream[stream.length - 1]?.text.length ?? 0}:${stream[stream.length - 1]?.partialJson.length ?? 0}`
+    : "";
+  const activitySignature = `${turns.length}:${lastTurn?.key ?? ""}:${lastTurn?.work.length ?? 0}:${lastTurn?.completed?.seq ?? ""}:${streamSignature}`;
+  const lastSeenActivity = useRef(activitySignature);
+  const unreadAnchor = useRef({
+    turns: turns.length,
+    lastCompleted: Boolean(lastTurn?.completed),
+  });
+  const anchorTurnCompleted =
+    unreadAnchor.current.turns > 0
+    && Boolean(turns[unreadAnchor.current.turns - 1]?.completed);
+  useEffect(() => {
+    if (atBottom) {
+      lastSeenActivity.current = activitySignature;
+      unreadAnchor.current = {
+        turns: turns.length,
+        lastCompleted: Boolean(lastTurn?.completed),
+      };
+      if (hasUnread) setHasUnread(false);
+      if (unreadCount !== 0) setUnreadCount(0);
+    } else {
+      const addedTurns = Math.max(0, turns.length - unreadAnchor.current.turns);
+      const anchorFinished = !unreadAnchor.current.lastCompleted && anchorTurnCompleted ? 1 : 0;
+      const nextCount = addedTurns + anchorFinished;
+      if (nextCount !== unreadCount) setUnreadCount(nextCount);
+      if (nextCount > 0 || activitySignature !== lastSeenActivity.current) {
+        lastSeenActivity.current = activitySignature;
+        if (!hasUnread) setHasUnread(true);
+      }
+    }
+  }, [atBottom, activitySignature, hasUnread, unreadCount, turns.length, lastTurn?.completed, anchorTurnCompleted]);
+  const latestState = hasPendingAsk ? "pending" : isStreaming ? "streaming" : hasUnread || unreadCount > 0 ? "unread" : "idle";
+  const countSuffix = unreadCount > 0 ? ` · ${unreadCount} new` : "";
+  const latestAriaLabel = hasPendingAsk
+    ? `Jump to latest (approval or question waiting${countSuffix})`
+    : isStreaming
+      ? `Jump to latest (streaming response${countSuffix})`
+      : unreadCount > 0
+        ? `Jump to latest (${unreadCount} new)`
+        : hasUnread
+          ? "Jump to latest (new activity)"
+          : "Jump to latest";
   const handleResetAt = useCallback(
     (endSeq: number, turnIndex: number) => {
       onReset?.(endSeq, resetTarget(turnList.current, turnIndex));
@@ -528,8 +760,8 @@ export const Chat = memo(function Chat({
       }}>
       {find.bar}
       {transcript.goal && <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />}
-      <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} data-chat-scroller className="min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]">
+      <div className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col">
+      <div ref={scroller} data-chat-scroller className={cn("min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", showPromptMap && "@max-[860px]/chat-scroll:pr-5")}>
         <div ref={content} className="mx-auto w-full max-w-[780px] px-6 pb-5 pt-6">
           <DisclosureMemory value={disclosures}>
           <DisclosureBulk value={bulkDisclosures}>
@@ -568,6 +800,7 @@ export const Chat = memo(function Chat({
                 secondOpinionAgent={secondOpinionAgent}
                 onFork={onFork}
                 onSaveSnippet={onSaveSnippet}
+                onEditPrompt={onEditPrompt}
                 turnFallback={turnFallback}
                 onResetAt={!isLast && !live && !sending && onReset ? handleResetAt : undefined}
                 turnIndex={start + i}
@@ -582,6 +815,7 @@ export const Chat = memo(function Chat({
                 retryInNewChatUnavailable={isLast && !sending ? unavailable?.retryInNewChat : undefined}
                 agent={agent}
                 webLinksOnly={webLinksOnly}
+                highlighted={highlightedTurn === t.key}
               />
             );
           })}
@@ -637,10 +871,23 @@ export const Chat = memo(function Chat({
           </DisclosureMemory>
         </div>
       </div>
-      {promptMap && (
-        // Beside the scrollbar, never over it: the rail's marks take clicks and wheels the bar must get (#1287).
-        <div className="pointer-events-none absolute top-0 left-0 right-(--scrollbar-size)" style={{ bottom: footerHeight }}>
-          <PromptMap turns={turns} scroller={scroller} onJump={jumpTo} locate={readingTurn} />
+      {showPromptMap && (
+        // Beside the scrollbar, never over it: the rail's dots take clicks and wheels the bar must get (#1287).
+        <div
+          className="@container/prompt-rail pointer-events-none absolute left-0 right-(--scrollbar-size)"
+          style={{ top: find.bar ? 52 : 0, bottom: footerHeight }}
+        >
+          <PromptMap
+            turns={turns}
+            scroller={scroller}
+            onJump={jumpTo}
+            locate={readingTurn}
+            footerHeight={footerHeight}
+            live={live}
+            progressing={progressing}
+            hasPendingAsk={transcript.pendingAsks.length > 0}
+            jumpSignal={jumpSignal}
+          />
         </div>
       )}
       </div>
@@ -648,27 +895,60 @@ export const Chat = memo(function Chat({
           It stops short of the scrollbar's gutter, so its fade never paints over the thumb at the end (#1287).
           Never taller than the chat: a short window (760×600 at 150% zoom) shrinks what stands above the composer, which
           scrolls, rather than running it up under the tab strip. Where it fits, the column changes nothing. */}
-      <div ref={footerRef} className="pointer-events-none absolute bottom-0 left-0 right-(--scrollbar-size) z-10 flex max-h-full flex-col justify-end [&>*]:pointer-events-auto">
+      <div ref={footerRef} className="pointer-events-none absolute bottom-0 left-0 right-(--scrollbar-size) z-20 flex max-h-full flex-col justify-end [&>*]:pointer-events-auto">
         <div aria-hidden className="pointer-events-none! absolute inset-x-0 -top-6 bottom-0 -z-10 bg-[linear-gradient(to_bottom,transparent,var(--color-chat)_70%)]" />
         {/* Above the composer, never behind it: the composer is see-through. */}
         <div
           className={cn(
-            "pointer-events-none absolute bottom-full left-1/2 z-10 mb-3 -translate-x-1/2 transition-[opacity,visibility]",
+            "pointer-events-none absolute bottom-full left-1/2 z-20 mb-3 -translate-x-1/2 transition-[opacity,visibility]",
             atBottom ? "invisible opacity-0" : "opacity-100",
           )}
         >
           <Button
             size="sm"
             variant="secondary"
+            aria-label={latestAriaLabel}
+            title={latestAriaLabel}
+            data-latest-state={latestState}
             // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it.
-            className="pointer-events-auto gap-1.5 rounded-full border border-border-control bg-popover px-3 text-muted-foreground shadow-elevated transition-colors hover:bg-surface-hover hover:text-foreground"
+            className={cn(
+              "gap-1.5 rounded-full border bg-popover px-3 shadow-elevated transition-colors hover:bg-surface-hover hover:text-foreground",
+              atBottom ? "pointer-events-none" : "pointer-events-auto",
+              latestState === "pending"
+                ? "border-warning/45 text-foreground"
+                : latestState === "streaming" || latestState === "unread"
+                  ? "border-info/40 text-foreground"
+                  : "border-border-control text-muted-foreground",
+            )}
             tabIndex={atBottom ? -1 : undefined}
             onClick={() => {
               follow(true);
               pinToBottom(!live);
             }}
           >
+            {latestState !== "idle" && (
+              <span
+                aria-hidden
+                data-testid="latest-activity-dot"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  latestState === "pending"
+                    ? "bg-warning motion-safe:animate-pulse-soft"
+                    : latestState === "streaming"
+                      ? "bg-info motion-safe:animate-pulse-soft"
+                      : "bg-accent",
+                )}
+              />
+            )}
             <ArrowDown /> Latest
+            {unreadCount > 0 && (
+              <span
+                data-testid="latest-unread-count"
+                className="rounded-full bg-veil-raised px-1.5 py-0.5 text-2xs font-medium tabular-nums text-foreground"
+              >
+                {unreadCount} new
+              </span>
+            )}
           </Button>
         </div>
         <ReadingAloudBar sessionId={sessionId} tabId={tabId} />

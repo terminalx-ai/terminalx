@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { foldShellOutput } from "@terminalx/portable/harnessText";
 import type { WorkItem } from "@/lib/transcript";
 import { copyText } from "@/lib/clipboard";
@@ -26,6 +26,11 @@ export function shellCopyText(item: Shell): string {
 export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: { sessionId: string; cwd: string } }) {
   const [open, setOpen] = useDisclosure(shellOutputDisclosure(item.key));
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const id = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(id);
+  }, [copied]);
   const commandSection = useSearchSection(`${item.key}:command`);
   const outputSection = useSearchSection(`${item.key}:output`);
   const stdout = foldShellOutput(item.stdout);
@@ -39,7 +44,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
         aria-label={copied ? "Copied" : "Copy command and output"}
         title={copied ? "Copied" : "Copy command and output"}
         onClick={() => void copyText(shellCopyText(item)).then(() => setCopied(true))}
-        className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-control text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 focus-visible:outline group-hover/shell:opacity-100"
+        className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-control text-faint opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 group-hover/shell:opacity-100"
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       </button>
@@ -64,7 +69,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className="w-full border-t border-border-subtle px-3 py-1.5 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline"
+          className="w-full border-t border-border-subtle px-3 py-1.5 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
           {open ? "Show less" : "Show more"}
         </button>

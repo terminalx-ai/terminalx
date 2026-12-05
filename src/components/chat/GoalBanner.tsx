@@ -46,7 +46,7 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
 
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-6 pt-3 pb-1">
-      <section aria-label="Codex goal" className="flex items-center gap-3 rounded-panel border border-pill-working-border bg-pill-working-bg/50 px-4 py-3">
+      <section aria-label="Codex goal" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-pill-working-border bg-pill-working-bg/50 px-4 py-3">
         <Target aria-hidden className="size-[15px] shrink-0 text-info" />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2 text-xs">
@@ -68,17 +68,17 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
           </div>
         </div>
         {(toggle && onCommand) || onEdit ? (
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {toggle && onCommand && (
               <button type="button" onClick={() => onCommand(`/goal ${toggle}`)}
-                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground hover:bg-veil-strong hover:text-foreground">
+                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
                 {toggle === "pause" ? <Pause className="size-[13px]" /> : <Play className="size-[13px]" />}
                 {toggle === "pause" ? "Pause" : "Resume"}
               </button>
             )}
             {onEdit && (
               <button type="button" onClick={() => onEdit(goal.objective)}
-                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground hover:bg-veil-strong hover:text-foreground">
+                className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
                 <Pencil className="size-[13px]" />
                 Edit
               </button>

@@ -45,6 +45,7 @@
     "test:webkit-app-resources": "node scripts/webkit/app-resources.mjs",
     "test:webkit-usage-refresh": "node scripts/webkit/usage-refresh.mjs",
     "test:webkit-chat-controls": "node scripts/webkit/chat-controls.mjs",
+    "test:webkit-prompt-dot-rail": "node scripts/webkit/prompt-dot-rail.mjs",
     "test:webkit-chat-links": "node scripts/webkit/chat-links.mjs",
     "test:webkit-chat-tables": "node scripts/webkit/chat-tables.mjs",
     "test:webkit-link-chat": "node scripts/webkit/link-chat.mjs",

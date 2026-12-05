@@ -87,33 +87,47 @@ export function GrepCard({ call, cwd, defaultOpen, linkContext }: ToolCardProps)
     : null;
   const hasBody = !!call.result?.text?.trim();
 
+  const headerContent = (
+    <>
+      {!done ? (
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+      ) : failed ? (
+        <CircleAlert className="size-3.5 shrink-0 text-destructive" />
+      ) : (
+        <FolderSearch className="size-3.5 shrink-0 text-merged" />
+      )}
+      <span className="shrink-0 font-medium text-foreground">{done ? "Searched" : "Searching"}</span>
+      {pattern && (
+        <span className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground/90" title={pattern}>
+          /{pattern}/
+        </span>
+      )}
+      {scope && <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">in {scope}</span>}
+      {summary && (
+        <span className="ml-auto shrink-0 tabular-nums text-2xs text-faint" data-testid="grep-match-count">
+          {summary}
+        </span>
+      )}
+      {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", !summary && "ml-auto", open && "rotate-90")} />}
+    </>
+  );
+
   return (
     <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="grep-card">
-      <div
-        onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
-      >
-        {!done ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
-          <CircleAlert className="size-3.5 shrink-0 text-destructive" />
-        ) : (
-          <FolderSearch className="size-3.5 shrink-0 text-merged" />
-        )}
-        <span className="shrink-0 font-medium text-foreground">{done ? "Searched" : "Searching"}</span>
-        {pattern && (
-          <span className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground/90" title={pattern}>
-            /{pattern}/
-          </span>
-        )}
-        {scope && <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">in {scope}</span>}
-        {summary && (
-          <span className="ml-auto shrink-0 tabular-nums text-2xs text-faint" data-testid="grep-match-count">
-            {summary}
-          </span>
-        )}
-        {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", !summary && "ml-auto", open && "rotate-90")} />}
-      </div>
+      {hasBody ? (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        >
+          {headerContent}
+        </button>
+      ) : (
+        <div className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-xs">
+          {headerContent}
+        </div>
+      )}
       {open && hasBody && (
         <div className="max-h-72 overflow-y-auto scrollbar-thin border-t border-hairline px-3 py-2 text-xs">
           {failed || !parsed || parsed.groups.length === 0 ? (
@@ -162,7 +176,7 @@ export function ImageReadCard({ call, cwd }: ToolCardProps) {
 
   return (
     <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-read-card">
-      <div className="flex items-center gap-2 px-3 py-2 text-xs">
+      <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
         {!done ? (
           <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
         ) : failed ? (
@@ -207,7 +221,7 @@ export function ImageGenCard({ call }: ToolCardProps) {
 
   return (
     <div className="my-2 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="image-gen-card">
-      <div className="flex items-center gap-2 px-3 py-2 text-xs">
+      <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
         {!done ? (
           <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
         ) : failed ? (

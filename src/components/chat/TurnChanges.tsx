@@ -94,7 +94,7 @@ export function TurnChanges({ changes: fallback, cwd, linkContext, checkpoint, r
           />
         );
       })}
-      {saved && changes.length > 0 && !saved.reviewed && !saved.unavailableReason && !checkpoint?.api?.readOnly && <div className="flex gap-1">
+      {saved && changes.length > 0 && !saved.reviewed && !saved.unavailableReason && !checkpoint?.api?.readOnly && <div className="flex flex-wrap items-center gap-1">
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void review("undo")}><Undo2 /> Undo turn</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmingKeep(true)}><Check /> Keep</Button>
       </div>}
@@ -137,6 +137,16 @@ export function TurnChanges({ changes: fallback, cwd, linkContext, checkpoint, r
           onClick={() => setAll(true)}
         />
       )}
+      {!folded && changes.length > SHOWN + 1 && (
+        <button
+          type="button"
+          onClick={() => setAll(false)}
+          data-testid="turn-changes-collapse"
+          className="flex h-7 items-center rounded-control border border-border-subtle bg-surface-subtle px-2.5 text-xs text-muted-foreground transition-colors hover:border-border-control hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          Show less
+        </button>
+      )}
     </div>
   );
 }
@@ -155,7 +165,7 @@ function Chip({ icon, name, added, removed, deleted, title, onClick }: { title?:
       onClick={onClick}
       title={title}
       disabled={!onClick}
-      className="flex h-7 max-w-[16rem] items-center gap-1.5 rounded-control border border-border-subtle bg-surface-subtle px-2.5 text-xs transition-colors enabled:hover:border-border-control enabled:hover:bg-surface-hover disabled:cursor-default"
+      className="flex h-7 max-w-[min(16rem,100%)] items-center gap-1.5 rounded-control border border-border-subtle bg-surface-subtle px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 enabled:hover:border-border-control enabled:hover:bg-surface-hover disabled:cursor-default"
     >
       {icon}
       <span className={deleted ? "min-w-0 truncate text-muted-foreground line-through" : "min-w-0 truncate text-muted-foreground"}>{name}</span>

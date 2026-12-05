@@ -416,3 +416,66 @@ it("renders dedicated cards for all 6 TerminalX MCP tools and server badges on g
   );
   expect(screen.getByTestId("mcp-server-badge-github").textContent).toBe("GH");
 });
+
+it("exposes accessible button aria-expanded toggles on BashOutput, Skill, SendMessage, Grep, and TaskTool cards", () => {
+  const { rerender } = render(
+    <ToolCallRow
+      call={base({ callId: "kb-bo", name: "BashOutput", toolType: "shell", input: { bash_id: "bg-1" }, result: { text: "server started", isError: false } })}
+    />,
+  );
+  let btn = screen.getByTestId("bash-output-card").querySelector("button[aria-expanded]") as HTMLButtonElement;
+  expect(btn).toBeTruthy();
+  expect(btn.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(btn);
+  expect(btn.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByTestId("bash-output-card").textContent).toContain("server started");
+
+  rerender(
+    <ToolCallRow
+      call={base({ callId: "kb-sk", name: "Skill", toolType: "other", input: { skill: "review" }, result: { text: "skill output", isError: false } })}
+    />,
+  );
+  btn = screen.getByTestId("skill-card").querySelector("button[aria-expanded]") as HTMLButtonElement;
+  expect(btn).toBeTruthy();
+  expect(btn.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(btn);
+  expect(btn.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByTestId("skill-card").textContent).toContain("skill output");
+
+  rerender(
+    <ToolCallRow
+      call={base({ callId: "kb-sm", name: "SendMessage", toolType: "other", input: { to: "peer", content: "full body text" }, result: { text: "ok", isError: false } })}
+    />,
+  );
+  btn = screen.getByTestId("send-message-card").querySelector("button[aria-expanded]") as HTMLButtonElement;
+  expect(btn).toBeTruthy();
+  expect(btn.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(btn);
+  expect(btn.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByTestId("send-message-card").textContent).toContain("full body text");
+
+  rerender(
+    <ToolCallRow
+      cwd="/repo"
+      call={base({ callId: "kb-gr", name: "Grep", toolType: "search", input: { pattern: "needle" }, result: { text: "/repo/a.ts:1:needle", isError: false } })}
+    />,
+  );
+  btn = screen.getByTestId("grep-card").querySelector("button[aria-expanded]") as HTMLButtonElement;
+  expect(btn).toBeTruthy();
+  expect(btn.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(btn);
+  expect(btn.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByTestId("grep-card").textContent).toContain("a.ts");
+
+  rerender(
+    <ToolCallRow
+      call={base({ callId: "kb-tk", name: "TaskCreate", toolType: "other", input: { subject: "Ship polish" }, result: { text: "Task #9 created", isError: false } })}
+    />,
+  );
+  btn = screen.getByTestId("task-tool-card").querySelector("button[aria-expanded]") as HTMLButtonElement;
+  expect(btn).toBeTruthy();
+  expect(btn.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(btn);
+  expect(btn.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByTestId("task-tool-card").textContent).toContain("Task #9 created");
+});

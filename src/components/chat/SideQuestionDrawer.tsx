@@ -99,36 +99,38 @@ export function SideQuestionDrawer({
       aria-label="Side question"
       data-testid="side-question-drawer"
       className={cn(
-        "mb-2 flex flex-col overflow-hidden rounded-panel border border-border-control bg-composer shadow-elevated animate-fade-in",
+        "@container/side-q mb-2 flex flex-col overflow-hidden rounded-panel border border-border-control bg-composer shadow-elevated animate-fade-in",
         className,
       )}
     >
       {/* Header */}
-      <div className="flex items-center gap-2 border-b border-border-subtle bg-surface-subtle px-3 py-2 text-xs">
-        <MessageCircleQuestion aria-hidden className="size-3.5 shrink-0 text-accent" />
-        <span className="font-medium text-foreground">Side question</span>
-        <span className="truncate text-2xs text-muted-foreground">
-          {mainTurnBusy ? "Main turn keeps running" : "Ephemeral · won't pollute main chat"}
-        </span>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-subtle bg-surface-subtle px-3 py-2 text-xs">
+        <div className="flex min-w-0 items-center gap-2">
+          <MessageCircleQuestion aria-hidden className="size-3.5 shrink-0 text-accent" />
+          <span className="shrink-0 font-medium text-foreground">Side question</span>
+          <span className="min-w-0 truncate text-2xs text-muted-foreground @max-[440px]/side-q:hidden">
+            {mainTurnBusy ? "Main turn keeps running" : "Ephemeral · won't pollute main chat"}
+          </span>
+        </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex min-w-0 max-w-full shrink-0 items-center gap-1">
           {snapshot && (
             <button
               type="button"
               data-testid="side-question-snapshot-toggle"
               aria-expanded={showSnapshot}
               onClick={() => setShowSnapshot((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-control border border-border-subtle bg-composer/70 px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-control border border-border-subtle bg-composer/70 px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               title="Inspect inherited session context snapshot"
             >
-              <span>
+              <span className="truncate">
                 Snapshot: {snapshot.includedTurnCount}{" "}
                 {snapshot.includedTurnCount === 1 ? "turn" : "turns"} · {formatChars(snapshot.totalChars)}
               </span>
               {showSnapshot ? (
-                <ChevronUp aria-hidden className="size-2.5" />
+                <ChevronUp aria-hidden className="size-2.5 shrink-0" />
               ) : (
-                <ChevronDown aria-hidden className="size-2.5" />
+                <ChevronDown aria-hidden className="size-2.5 shrink-0" />
               )}
             </button>
           )}
@@ -233,7 +235,7 @@ export function SideQuestionDrawer({
                     type="button"
                     data-testid={`side-question-insert-${msg.id}`}
                     onClick={() => onInsertIntoDraft(msg.text)}
-                    className="inline-flex items-center gap-1 rounded-control border border-border-control bg-composer px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="inline-flex items-center gap-1 rounded-control border border-border-control bg-composer px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
                     <ArrowDownToLine aria-hidden className="size-2.5" />
                     <span>Insert into draft</span>

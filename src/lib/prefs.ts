@@ -484,6 +484,7 @@ function load(legacyOnly = false): Prefs {
     prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
     prefs.completionSound = isCompletionSoundId(prefs.completionSound) ? prefs.completionSound : (prefs.sounds === false ? "none" : DEFAULT_COMPLETION_SOUND);
     prefs.hideSycophanticOpener = prefs.hideSycophanticOpener === true;
+    prefs.promptMap = prefs.promptMap !== false;
     prefs.restartToUpdateWhenIdle = prefs.restartToUpdateWhenIdle === true;
     prefs.syncFilesInNewCloudWorkspaces = prefs.syncFilesInNewCloudWorkspaces === true;
     prefs.prActivityOrder = prefs.prActivityOrder === "oldest" ? "oldest" : "newest";

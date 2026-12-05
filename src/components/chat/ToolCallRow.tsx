@@ -328,25 +328,48 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          "flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
           expandable && "cursor-pointer hover:bg-surface-hover",
         )}
         data-testid="tool-row"
       >
-        <button type="button" disabled={!expandable} onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={expandable ? open : undefined} aria-label={`${open ? "Collapse" : "Expand"} ${verb} ${target}`} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-        {pending ? (
-          <Loader2 className="size-4 shrink-0 animate-spin text-warning" data-testid="tool-running" />
-        ) : failed ? (
-          <CircleAlert className="size-4 shrink-0 text-destructive" />
-        ) : mcpCall ? (
-          <McpServerBadge name={mcpCall.server} className="size-4" />
+        {expandable ? (
+          <button
+            type="button"
+            onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }}
+            aria-expanded={open}
+            aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
+            className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            {pending ? (
+              <Loader2 className="size-4 shrink-0 animate-spin text-warning" data-testid="tool-running" />
+            ) : failed ? (
+              <CircleAlert className="size-4 shrink-0 text-destructive" />
+            ) : mcpCall ? (
+              <McpServerBadge name={mcpCall.server} className="size-4" />
+            ) : (
+              <Icon className={cn("size-4 shrink-0", toneFor(call.toolType))} />
+            )}
+            <span className={cn("shrink-0", pending ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+              {verb}
+            </span>
+          </button>
         ) : (
-          <Icon className={cn("size-4 shrink-0", toneFor(call.toolType))} />
+          <span className="flex shrink-0 items-center gap-2">
+            {pending ? (
+              <Loader2 className="size-4 shrink-0 animate-spin text-warning" data-testid="tool-running" />
+            ) : failed ? (
+              <CircleAlert className="size-4 shrink-0 text-destructive" />
+            ) : mcpCall ? (
+              <McpServerBadge name={mcpCall.server} className="size-4" />
+            ) : (
+              <Icon className={cn("size-4 shrink-0", toneFor(call.toolType))} />
+            )}
+            <span className={cn("shrink-0", pending ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+              {verb}
+            </span>
+          </span>
         )}
-        <span className={cn("shrink-0", pending ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
-          {verb}
-        </span>
-        </button>
         {/* Three kinds of text, each its own look: the step (plain), what it acted on (muted code right after it),
             and the facts about how it went (quieter still). */}
         {target && (
@@ -452,11 +475,14 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
   // Red only while the group ended on a failure: one the agent got past is marked on its own row inside, not on the whole group.
   const endedFailed = !!calls[calls.length - 1]?.result?.isError;
   const names = targets.map((t) => fileName(t)).filter(Boolean);
+  const visibleNames = names.slice(0, 4);
+  const hiddenNamesCount = Math.max(0, names.length - visibleNames.length);
   return (
-    <div>
+    <div className="min-w-0">
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
+        className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
+        data-testid="tool-group-row"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
         {!done ? (
@@ -470,8 +496,9 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
         </button>
         {single && <span className={STEP_TARGET} title={single}><LinkedText text={single} context={linkContext} /></span>}
         {targets.length > 1 && names.length > 0 && (
-          <span className={STEP_TARGET}>
-            {names.slice(0, 4).join(", ")}
+          <span className={STEP_TARGET} title={names.join(", ")}>
+            {visibleNames.join(", ")}
+            {hiddenNamesCount > 0 ? ` +${hiddenNamesCount} more` : ""}
           </span>
         )}
         <RowChevron open={open} />
