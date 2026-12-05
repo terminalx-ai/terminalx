@@ -1,5 +1,48 @@
 # TerminalX changelog
 
+## 0.2.52
+
+- Codex tabs no longer share one Codex server across different tabs, so
+  every tab's commands and TerminalX calls run with its own session,
+  control token, permission mode and ports. The startup warm-up no longer
+  leaves an identity-less server for the first tab to claim. Settings'
+  Re-check now finds a CLI installed in a PATH folder added after launch
+  (#1789).
+- Bypass mode works the same across every agent, including Gemini 4 Neon
+  over ACP, and can be switched while a session runs (#1777). The
+  composers show a Bypass toggle and a microphone button again (#1778),
+  and a non-default permission mode or the follow-up mode while the agent
+  works shows as a chip (#1788).
+- New conversations that fail to start bring back the whole form (issue,
+  pull request, branch, folder and automation choices) in the right
+  project, never over another draft. A session that was created stays
+  open with its unsent first message when automation fails to start, and
+  Send waits until the session exists (#1784).
+- Session header: the Git shortcuts (`⌘⇧Y`, `⌘⇧C`, `⌘⇧L`, `⌘⇧M`), Open In
+  (`⌘⇧O`) and a `+` for new tabs work again in local sessions. The Status
+  bar setting controls the status bar again, sidebar rows show a dot for
+  needs you, error and working, and the account menu sits next to
+  Settings (#1783).
+- Right panel: "Move to dock", "Show setup log", Run actions and machine
+  terminals show the bottom dock again, and a closed tab no longer comes
+  back (#1782). Diffs are hidden by default in chat and the right panel,
+  behind a Show diff toggle (#1779).
+- Swarm worker tabs no longer take focus or flood the tab strip; worker
+  tabs are recognised by the app, not by their title, and each worker has
+  an Open tab button under Members (#1785). Zooming the hive graph keeps
+  every worker reachable (#1788).
+- Automations: Linear `{{identifier}}` and `{{description}}` are filled in,
+  weekdays follow the scheduler (1–7, Sunday = 1) with the days spelled
+  out, and every cron form the scheduler accepts can be saved (#1786).
+- Settings: the interface font and the new Default / Low / Strong contrast
+  setting are kept after a restart, and search is a button on every tab.
+  Home lists recent and found projects again, and cloud drafts can dictate
+  (#1788).
+- Chat: copying a `/swarm` prompt keeps its options, shell rows join
+  continued lines and show the folder they ran in, and screen readers hear
+  "Working" while tool calls are folded (#1788).
+- CI and layout check fixes (#1780, #1787).
+
 ## 0.2.51
 
 There is no 0.2.50 release: its build was stopped before publishing, and
