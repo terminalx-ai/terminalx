@@ -17,7 +17,7 @@ vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
 const { copyText } = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 
-import { QueuedCard, SendingMessage, TurnBlock, effectiveTurnDurationMs, hasMarkdownTable, splitMarkdownTables } from "./TurnBlock";
+import { QueuedCard, SendingMessage, TurnBlock, effectiveTurnDurationMs, hasMarkdownTable, splitMarkdownTables, summarizeActivityGroup } from "./TurnBlock";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Turn } from "@/lib/transcript";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -810,5 +810,204 @@ describe("copying or saving a /swarm prompt", () => {
     expect(copyText).toHaveBeenCalledWith(typed);
     fireEvent.click(screen.getByRole("button", { name: "Save as snippet" }));
     expect(onSaveSnippet).toHaveBeenCalledWith(typed);
+  });
+});
+
+describe("hierarchical collapsible chat timeline across Claude and Codex", () => {
+  it("renders collapsed Worked for 1m header expanding into collapsible Explored, edited file group and collapsible Thought for 7s block", () => {
+    setPrefs({ foldToolCalls: true });
+    const hierarchicalTurn: Turn = {
+      key: "t-hier",
+      seq: 1,
+      ts: "2026-12-05T10:00:00Z",
+      prompt: { text: "Wire BTC and ETH spot market making", images: [], ts: "2026-12-05T10:00:00Z", seq: 1 },
+      completed: { status: "ok", ts: "2026-12-05T10:01:00Z", durationMs: 60_000 },
+      toolCount: 4,
+      editedFiles: 1,
+      live: false,
+      work: [
+        {
+          kind: "tool",
+          key: "cr1",
+          call: {
+            callId: "r1",
+            name: "Read",
+            toolType: "file_read",
+            seq: 2,
+            input: { file_path: "/repo/src/spot.ts" },
+            result: { text: "1→export const spot = true;", isError: false },
+          },
+        },
+        { kind: "reasoning", key: "th1", seq: 3, text: "Check spot config before editing.", durationMs: 28_000 },
+        {
+          kind: "tool",
+          key: "ce1",
+          call: {
+            callId: "e1",
+            name: "Edit",
+            toolType: "file_edit",
+            seq: 4,
+            input: { file_path: "/repo/src/spot.ts" },
+            edits: [{ path: "/repo/src/spot.ts", kind: "update", oldText: "false", newText: "true" }],
+            result: { text: "ok", isError: false },
+          },
+        },
+        { kind: "reasoning", key: "th2", seq: 5, text: "Both markets are integrated and ready.", durationMs: 7_000 },
+        { kind: "text", key: "ans", seq: 6, text: "Progress update — BTC and ETH spot are live." },
+      ],
+    } as unknown as Turn;
+
+    render(<TurnBlock turn={hierarchicalTurn} sessionId="s" cwd="/repo" stream={[]} working={false} />);
+
+    // Collapsed by default above the final reply.
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.textContent).toBe("Worked for 1m");
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("turn-fold-body")).toBeNull();
+    expect(screen.getByText("Progress update — BTC and ETH spot are live.")).toBeDefined();
+
+    // Expanding shows nested Explored, edited file group + trailing collapsible Thought for 7s.
+    fireEvent.click(fold);
+    const body = screen.getByTestId("turn-fold-body");
+    const groupToggle = within(body).getByTestId("activity-group-toggle");
+    expect(groupToggle.textContent).toBe("Explored, edited file");
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(body).getByTestId("activity-group-body").textContent).toContain("src/spot.ts");
+    expect(within(body).getByTestId("activity-group-body").textContent).toContain("Thought for 28s");
+
+    // Collapsing the nested activity group hides its children while keeping Thought for 7s visible.
+    fireEvent.click(groupToggle);
+    expect(groupToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(body).queryByTestId("activity-group-body")).toBeNull();
+
+    // Thought for 7s is collapsed by default; clicking expands its muted prose.
+    const thoughtBtn = within(body).getByRole("button", { name: "Expand reasoning" });
+    expect(thoughtBtn.textContent).toBe("Thought for 7s");
+    expect(within(body).queryByTestId("reasoning-body")).toBeNull();
+    fireEvent.click(thoughtBtn);
+    expect(within(body).getByTestId("reasoning-body").textContent).toBe("Both markets are integrated and ready.");
+  });
+
+  it("folds non-live uncompleted turns and deduplicates streamingTool with matching callId", () => {
+    setPrefs({ foldToolCalls: true });
+    // Previous turn interrupted by a follow-up prompt (non-live, no completed, no assistant_text).
+    const interruptedTurn: Turn = {
+      ...turn([]),
+      live: false,
+      toolCount: 2,
+      work: [
+        { kind: "tool", key: "cb1", call: { callId: "b1", name: "Bash", toolType: "shell", seq: 2, input: { command: "git status" }, result: { text: "ok", isError: false } } },
+        { kind: "tool", key: "cb2", call: { callId: "b2", name: "Bash", toolType: "shell", seq: 3, input: { command: "pnpm test" }, result: { text: "ok", isError: false } } },
+      ],
+    } as unknown as Turn;
+    const { unmount } = render(<TurnBlock turn={interruptedTurn} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-fold").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("tool-row")).toBeNull();
+    unmount();
+
+    // Live turn where streamingTool shares the same toolId as an already-started call renders once.
+    const liveTurn: Turn = {
+      ...turn([]),
+      live: true,
+      toolCount: 1,
+      work: [
+        { kind: "tool", key: "cb1", call: { callId: "same-id", name: "Bash", toolType: "shell", seq: 2, input: { command: "git log -1" } } },
+      ],
+    } as unknown as Turn;
+    render(
+      <TurnBlock
+        turn={liveTurn}
+        sessionId="s"
+        stream={[]}
+        working
+        workingSince={Date.now() - 5_000}
+        streamingTool={{
+          kind: "tool_use",
+          ref: { messageId: "m1", index: 0 },
+          text: "",
+          toolId: "same-id",
+          toolName: "Bash",
+          partialJson: '{"command":"git log -1"}',
+          done: false,
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("turn-fold"));
+    expect(screen.getAllByTestId("tool-row")).toHaveLength(1);
+    expect(screen.queryByTestId("streaming-tool")).toBeNull();
+  });
+
+  it("summarizes Codex commandExecution/apply_patch, swarm coordination, and multi-file edits cleanly", () => {
+    expect(
+      summarizeActivityGroup([
+        { kind: "tool", key: "e1", call: { callId: "e1", name: "apply_patch", toolType: "file_edit", seq: 1, input: { paths: ["/repo/a.ts", "/repo/b.ts"] } } },
+      ]),
+    ).toBe("Edited 2 files");
+    expect(
+      summarizeActivityGroup([
+        { kind: "tool", key: "s1", call: { callId: "s1", name: "commandExecution", toolType: "shell", seq: 1, input: { command: "cargo test" } } },
+        { kind: "tool", key: "s2", call: { callId: "s2", name: "shell", toolType: "shell", seq: 2, input: { command: "pnpm build" } } },
+      ]),
+    ).toBe("Ran commands");
+    expect(
+      summarizeActivityGroup([
+        { kind: "tool", key: "sw1", call: { callId: "sw1", name: "read_board", toolType: "other", seq: 1, input: {} } },
+        { kind: "tool", key: "sw2", call: { callId: "sw2", name: "mcp__terminalx__manage_swarm", toolType: "other", seq: 2, input: { action: "add", name: "worker-1" } } },
+        { kind: "tool", key: "sw3", call: { callId: "sw3", name: "post_message", toolType: "other", seq: 3, input: { text: "go" } } },
+      ]),
+    ).toBe("Coordinated swarm");
+
+    // Full Codex turn renders collapsed by default and expands cleanly with reasoning + shell + patch.
+    setPrefs({ foldToolCalls: true });
+    const codexTurn: Turn = {
+      key: "t-codex",
+      seq: 1,
+      ts: "2026-12-05T10:00:00Z",
+      agent: "codex",
+      prompt: { text: "Fix build", images: [], ts: "2026-12-05T10:00:00Z", seq: 1 },
+      completed: { status: "ok", ts: "2026-12-05T10:00:18Z", durationMs: 18_000 },
+      toolCount: 2,
+      editedFiles: 1,
+      live: false,
+      work: [
+        { kind: "tool", key: "c1", call: { callId: "c1", name: "commandExecution", toolType: "shell", seq: 2, input: { command: "pnpm build" }, result: { text: "ok", isError: false, exitCode: 0 } } },
+        { kind: "tool", key: "c2", call: { callId: "c2", name: "apply_patch", toolType: "file_edit", seq: 3, input: { paths: ["/repo/src/main.ts"] }, edits: [{ path: "/repo/src/main.ts", kind: "update", unified: "@@\n-a\n+b" }], result: { text: "patched", isError: false } } },
+        { kind: "reasoning", key: "r1", seq: 4, text: "Verified patch compiles cleanly.", durationMs: 5_000 },
+        { kind: "text", key: "a1", seq: 5, text: "Fixed the Codex build." },
+      ],
+    } as unknown as Turn;
+    render(<TurnBlock turn={codexTurn} sessionId="s" cwd="/repo" stream={[]} working={false} />);
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.textContent).toBe("Worked for 18s");
+    fireEvent.click(fold);
+    const body = screen.getByTestId("turn-fold-body");
+    expect(within(body).getByTestId("activity-group-toggle").textContent).toBe("Edited file, ran command");
+    expect(body.textContent).toContain("Thought for 5s");
+  });
+
+  it("keeps live streaming thinking collapsed in Default mode and expanded in Verbose mode", () => {
+    const streamThinking = [
+      { kind: "thinking" as const, ref: { messageId: "m1", index: 0 }, text: "Scanning workspace files", partialJson: "", done: false },
+    ];
+    const liveTurn: Turn = { ...turn([]), live: true } as Turn;
+
+    setPrefs({ foldToolCalls: true });
+    const { unmount } = render(<TurnBlock turn={liveTurn} sessionId="s" stream={streamThinking} working workingSince={Date.now() - 3_000} />);
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(fold.textContent).toContain("Thinking");
+    expect(screen.queryByText("Scanning workspace files")).toBeNull();
+    fireEvent.click(fold);
+    const streamingRow = screen.getByTestId("streaming-thinking");
+    const thinkingBtn = within(streamingRow).getByRole("button");
+    expect(thinkingBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Scanning workspace files")).toBeNull();
+    fireEvent.click(thinkingBtn);
+    expect(screen.getByText("Scanning workspace files")).toBeDefined();
+    unmount();
+
+    setPrefs({ foldToolCalls: false });
+    render(<TurnBlock turn={liveTurn} sessionId="s" stream={streamThinking} working workingSince={Date.now() - 3_000} />);
+    expect(screen.getByText("Scanning workspace files")).toBeDefined();
   });
 });

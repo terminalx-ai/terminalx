@@ -125,8 +125,18 @@ export function toolVerb(name: string, done: boolean): string {
     ToolSearch: ["Loading tools", "Loaded tools"],
     tool_search: ["Loading tools", "Loaded tools"],
     shell: ["Running", "Ran"],
+    commandExecution: ["Running", "Ran"],
+    exec_command: ["Running", "Ran"],
+    execute: ["Running", "Ran"],
     apply_patch: ["Editing", "Edited"],
+    fileChange: ["Editing", "Edited"],
+    edit: ["Editing", "Edited"],
+    read: ["Reading", "Read"],
+    search: ["Searching", "Searched"],
+    fetch: ["Fetching", "Fetched"],
     web_search: ["Searching", "Searched"],
+    webSearch: ["Searching", "Searched"],
+    mcpToolCall: ["Running tool", "Ran tool"],
     manage_swarm: ["Updating swarm", "Updated swarm"],
     swarm: ["Updating swarm", "Updated swarm"],
     post_message: ["Posting to board", "Posted to board"],
@@ -168,7 +178,7 @@ export function humanizeStreamingTool(
     const action = actionMatch?.[1]?.toLowerCase() ?? "";
     const verbByAction: Record<string, string> = {
       add: "Spawning worker",
-      kill: "Stopping worker",
+      kill: "Killing worker",
       status: "Checking swarm status",
       publish_overview: "Updating swarm overview",
       model: "Switching swarm model",
@@ -180,7 +190,13 @@ export function humanizeStreamingTool(
 }
 
 function isShell(call: ToolCall): boolean {
-  return call.name === "Bash" || call.name === "shell";
+  return (
+    call.name === "Bash" ||
+    call.name === "shell" ||
+    call.name === "commandExecution" ||
+    call.name === "exec_command" ||
+    call.name === "execute"
+  );
 }
 
 function targetOf(call: ToolCall, cwd?: string): string {
@@ -521,17 +537,29 @@ export function EditCounts({ edits }: { edits: NonNullable<ToolCall["edits"]> })
 export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }: { name: string; calls: ToolCall[]; cwd?: string; sessionId?: string; tabId?: string; linkContext?: ChatLinkContext }) {
   const [open, setOpen] = useDisclosure(`group:${calls[0].callId}`);
   const done = calls.every((c) => c.result || c.abandoned);
+  const isShellGroup =
+    name === "Bash" ||
+    name === "shell" ||
+    name === "commandExecution" ||
+    name === "exec_command" ||
+    name === "execute";
   const isToolSearch = name === "ToolSearch" || name === "tool_search";
   const targets = isToolSearch ? [] : groupTargets(calls);
-  const noun = name === "Bash" || name === "shell" ? "command" : isToolSearch ? "tool lookup" : "file";
+  const noun = isShellGroup ? "command" : isToolSearch ? "tool lookup" : "file";
   const verb = toolVerb(name, done);
-  const single = targets.length === 1 ? (name === "Bash" || name === "shell" ? cleanShellCommandLabel(targets[0]) : shortPath(targets[0], cwd)) : null;
+  const single = targets.length === 1 ? (isShellGroup ? cleanShellCommandLabel(targets[0]) : shortPath(targets[0], cwd)) : null;
   const count = targets.length || calls.length;
   const label = single ? `${verb} ${single}` : `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`;
   const Icon = iconFor(calls[0].toolType);
   // Red only while the group ended on a failure: one the agent got past is marked on its own row inside, not on the whole group.
   const endedFailed = !!calls[calls.length - 1]?.result?.isError;
-  const names = targets.map((t) => fileName(t)).filter(Boolean);
+  // Never pass shell command strings through fileName(): `/dev/null` or regex slashes produce
+  // raw fragments like `null, src -name ...` on the group header.
+  const names = isShellGroup
+    ? []
+    : targets
+        .map((t) => fileName(t))
+        .filter((n) => Boolean(n) && n !== "null" && n !== "undefined");
   const visibleNames = names.slice(0, 4);
   const hiddenNamesCount = Math.max(0, names.length - visibleNames.length);
   return (

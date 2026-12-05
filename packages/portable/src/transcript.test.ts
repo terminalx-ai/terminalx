@@ -620,3 +620,105 @@ describe("a message's author", () => {
     expect(unnamed.turns[0].work).toMatchObject([{ kind: "queued", text: "and queued", author: undefined }]);
   });
 });
+
+describe("tool_call_started deduplication across harnesses", () => {
+  const makeEvent = (harness: "claude" | "codex" | "acp", seq: number, ts: string, payload: Payload): AgentEvent => ({
+    id: `${harness}-${seq}`,
+    seq,
+    sessionId: "s",
+    tabId: "t",
+    harness,
+    ts,
+    payload,
+  });
+
+  it("updates repeated Claude streaming tool_call_started events in place into a single evolving step", () => {
+    const events: AgentEvent[] = [
+      makeEvent("claude", 1, "2026-12-05T10:00:00.000Z", { type: "user_message", text: "Audit repo", queued: false }),
+      makeEvent("claude", 2, "2026-12-05T10:00:01.000Z", { type: "tool_call_started", callId: "t-search", name: "ToolSearch", toolType: "other", input: {} }),
+      makeEvent("claude", 3, "2026-12-05T10:00:01.200Z", { type: "tool_call_started", callId: "t-search", name: "ToolSearch", toolType: "other", input: { query: "select:mcp__terminalx__manage_swarm" } }),
+      makeEvent("claude", 4, "2026-12-05T10:00:01.500Z", { type: "tool_call_started", callId: "t-search", name: "ToolSearch", toolType: "other", input: { query: "select:mcp__terminalx__manage_swarm" } }),
+      makeEvent("claude", 5, "2026-12-05T10:00:02.000Z", { type: "tool_call_completed", callId: "t-search", result: { text: "Loaded", isError: false } }),
+      // Late empty start replay after completion must not clobber input or reopen spinner.
+      makeEvent("claude", 6, "2026-12-05T10:00:02.100Z", { type: "tool_call_started", callId: "t-search", name: "ToolSearch", toolType: "other", input: {} }),
+      makeEvent("claude", 7, "2026-12-05T10:00:03.000Z", { type: "tool_call_started", callId: "t-bash", name: "Bash", toolType: "shell", input: {} }),
+      makeEvent("claude", 8, "2026-12-05T10:00:03.200Z", { type: "tool_call_started", callId: "t-bash", name: "Bash", toolType: "shell", input: { command: "git log -1 --oneline" } }),
+      makeEvent("claude", 9, "2026-12-05T10:00:04.700Z", { type: "tool_call_completed", callId: "t-bash", result: { text: "abc1234 init", isError: false, exitCode: 0 } }),
+    ];
+
+    const reducer = new TranscriptReducer();
+    const snapshots = events.map((ev) => {
+      reducer.push(ev);
+      return reducer.snapshot(true);
+    });
+
+    const final = snapshots.at(-1)!;
+    expect(final).toEqual(buildTranscript(events, true));
+    expect(final.turns).toHaveLength(1);
+    expect(final.turns[0].toolCount).toBe(2);
+    expect(final.turns[0].work).toHaveLength(2);
+    const [first, second] = final.turns[0].work;
+    expect(first.kind).toBe("tool");
+    expect(second.kind).toBe("tool");
+    if (first.kind === "tool" && second.kind === "tool") {
+      expect(first.call.callId).toBe("t-search");
+      expect(first.call.input).toEqual({ query: "select:mcp__terminalx__manage_swarm" });
+      expect(first.call.startedTs).toBe("2026-12-05T10:00:01.000Z");
+      expect(first.call.result?.text).toBe("Loaded");
+      expect(second.call.callId).toBe("t-bash");
+      expect(second.call.input).toEqual({ command: "git log -1 --oneline" });
+      expect(second.call.startedTs).toBe("2026-12-05T10:00:03.000Z");
+      expect(second.call.endedTs).toBe("2026-12-05T10:00:04.700Z");
+      expect(second.call.result?.exitCode).toBe(0);
+    }
+    // Earlier snapshot remained immutable after later in-place updates.
+    const afterEmptyStart = snapshots[1].turns[0].work[0];
+    expect(afterEmptyStart.kind === "tool" && afterEmptyStart.call.input).toEqual({});
+  });
+
+  it("deduplicates Codex commandExecution/shell, apply_patch/file_edits, and reasoning cleanly", () => {
+    const events: AgentEvent[] = [
+      makeEvent("codex", 1, "2026-12-05T10:00:00.000Z", { type: "user_message", text: "Fix build", queued: false }),
+      makeEvent("codex", 2, "2026-12-05T10:00:04.000Z", { type: "reasoning", text: "Inspecting compiler output first." }),
+      makeEvent("codex", 3, "2026-12-05T10:00:05.000Z", { type: "tool_call_started", callId: "cmd-1", name: "commandExecution", toolType: "shell", input: { command: "pnpm build" } }),
+      makeEvent("codex", 4, "2026-12-05T10:00:05.500Z", { type: "tool_call_started", callId: "cmd-1", name: "shell", toolType: "shell", input: { command: "pnpm build", cwd: "/repo" } }),
+      makeEvent("codex", 5, "2026-12-05T10:00:07.000Z", { type: "tool_call_completed", callId: "cmd-1", result: { text: "ok", isError: false, exitCode: 0 } }),
+      makeEvent("codex", 6, "2026-12-05T10:00:08.000Z", { type: "tool_call_started", callId: "patch-1", name: "apply_patch", toolType: "file_edit", input: { paths: ["/repo/src/app.ts"] } }),
+      makeEvent("codex", 7, "2026-12-05T10:00:08.100Z", { type: "file_edits", callId: "patch-1", edits: [{ path: "/repo/src/app.ts", kind: "update", unified: "@@\n-a\n+b" }] }),
+      makeEvent("codex", 8, "2026-12-05T10:00:08.200Z", { type: "tool_call_started", callId: "patch-1", name: "apply_patch", toolType: "file_edit", input: { paths: ["/repo/src/app.ts"] } }),
+      makeEvent("codex", 9, "2026-12-05T10:00:09.000Z", { type: "tool_call_completed", callId: "patch-1", result: { text: "patched", isError: false } }),
+      makeEvent("codex", 10, "2026-12-05T10:00:12.000Z", { type: "assistant_text", text: "Build is green." }),
+      makeEvent("codex", 11, "2026-12-05T10:00:12.000Z", { type: "turn_completed", status: "ok", durationMs: 12_000, authFailed: false }),
+    ];
+
+    const transcript = buildTranscript(events, false);
+    expect(transcript.turns).toHaveLength(1);
+    expect(transcript.turns[0].toolCount).toBe(2);
+    expect(transcript.turns[0].work.map((w) => w.kind)).toEqual(["reasoning", "tool", "tool", "text"]);
+    const patchItem = transcript.turns[0].work[2];
+    expect(patchItem.kind).toBe("tool");
+    if (patchItem.kind === "tool") {
+      expect(patchItem.call.edits).toHaveLength(1);
+      expect(patchItem.call.result?.text).toBe("patched");
+    }
+  });
+
+  it("deduplicates ACP tool_call_started updates with null locations and duplicate subagent_started", () => {
+    const events: AgentEvent[] = [
+      makeEvent("acp", 1, "2026-12-05T10:00:00.000Z", { type: "user_message", text: "Check files", queued: false }),
+      makeEvent("acp", 2, "2026-12-05T10:00:01.000Z", { type: "tool_call_started", callId: "acp-1", name: "read", toolType: "file_read", input: { locations: null } }),
+      makeEvent("acp", 3, "2026-12-05T10:00:01.200Z", { type: "tool_call_started", callId: "acp-1", name: "read", toolType: "file_read", input: { file_path: "/repo/README.md" } }),
+      makeEvent("acp", 4, "2026-12-05T10:00:02.000Z", { type: "tool_call_completed", callId: "acp-1", result: { text: "# Readme", isError: false } }),
+      makeEvent("acp", 5, "2026-12-05T10:00:02.500Z", { type: "subagent_started", agentId: "sub-1", label: "Explore" }),
+      makeEvent("acp", 6, "2026-12-05T10:00:02.600Z", { type: "subagent_started", agentId: "sub-1", label: "Explore src/" }),
+      makeEvent("acp", 7, "2026-12-05T10:00:03.000Z", { type: "subagent_completed", agentId: "sub-1" }),
+    ];
+
+    const transcript = buildTranscript(events, false);
+    expect(transcript.turns[0].toolCount).toBe(1);
+    expect(transcript.turns[0].work).toHaveLength(2);
+    const [tool, sub] = transcript.turns[0].work;
+    expect(tool.kind === "tool" && tool.call.input).toEqual({ file_path: "/repo/README.md" });
+    expect(sub).toMatchObject({ kind: "subagent", agentId: "sub-1", label: "Explore src/", done: true });
+  });
+});

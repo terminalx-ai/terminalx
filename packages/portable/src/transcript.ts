@@ -180,6 +180,17 @@ export interface Transcript {
 const GROUPABLE = new Set(["Read", "Glob", "Grep", "LS", "Edit", "Write", "MultiEdit", "Bash", "shell", "apply_patch"]);
 const EFFECTIVE_USER_PREFIX = "[TerminalX Effective User v1] ";
 
+function hasNonEmptyToolInput(input: unknown): boolean {
+  if (input == null) return false;
+  if (typeof input === "string") return input.trim().length > 0;
+  if (Array.isArray(input)) return input.length > 0;
+  if (typeof input === "object") {
+    const entries = Object.values(input as Record<string, unknown>);
+    return entries.some((value) => value != null && value !== "");
+  }
+  return true;
+}
+
 function visibleUserText(text: string): string {
   if (!text.startsWith(EFFECTIVE_USER_PREFIX)) return text;
   const lineEnd = text.indexOf("\n", EFFECTIVE_USER_PREFIX.length);
@@ -633,6 +644,47 @@ export class TranscriptReducer {
       }
       case "tool_call_started": {
         const turn = this.ensureTurn(event);
+        // One id names one call: repeated streaming/reconciled starts for the same callId
+        // update the existing tool row in place instead of appending duplicate spinning rows.
+        const existing = payload.callId ? this.calls.get(payload.callId) : undefined;
+        if (existing) {
+          const mergedInput =
+            hasNonEmptyToolInput(payload.input) || !hasNonEmptyToolInput(existing.input)
+              ? payload.input
+              : existing.input;
+          const mergedToolType =
+            payload.toolType && payload.toolType !== "other"
+              ? payload.toolType
+              : existing.toolType || payload.toolType;
+          const call: ToolCall = {
+            ...existing,
+            name: payload.name || existing.name,
+            toolType: mergedToolType,
+            input: mergedInput,
+            title: payload.title ?? existing.title,
+            subagent: event.subagent ?? existing.subagent,
+            startedTs: existing.startedTs ?? event.ts,
+          };
+          this.unresolved.delete(existing);
+          this.calls.set(payload.callId, call);
+          if (!call.result) this.unresolved.add(call);
+          const existingTurn = this.callTurn.get(existing);
+          if (existingTurn) {
+            this.callTurn.delete(existing);
+            this.callTurn.set(call, existingTurn);
+            const idx = existingTurn.work.findIndex((item) => item.kind === "tool" && item.call === existing);
+            if (idx >= 0) {
+              existingTurn.work[idx] = { kind: "tool", call, key: existingTurn.work[idx].key };
+            }
+            this.touch(existingTurn);
+          } else if (!event.subagent) {
+            turn.work.push({ kind: "tool", call, key: `c${payload.callId}` });
+            this.callTurn.set(call, turn);
+            turn.toolCount++;
+          }
+          if (!event.subagent) this.modelRequestOpen = false;
+          break;
+        }
         const call: ToolCall = {
           callId: payload.callId,
           name: payload.name,
@@ -643,9 +695,6 @@ export class TranscriptReducer {
           subagent: event.subagent,
           startedTs: event.ts,
         };
-        // One id names one call: a second start replaces the first, which no later event reaches.
-        const replaced = this.calls.get(payload.callId);
-        if (replaced) this.unresolved.delete(replaced);
         this.calls.set(payload.callId, call);
         this.unresolved.add(call);
         if (!event.subagent) {
@@ -790,9 +839,15 @@ export class TranscriptReducer {
         break;
       case "subagent_started": {
         const turn = this.ensureTurn(event);
+        const known = this.subagents.get(payload.agentId) ?? [];
+        const existingInTurn = known.find((entry) => entry.turn === turn);
+        if (existingInTurn) {
+          if (payload.label) existingInTurn.item.label = payload.label;
+          this.touch(turn);
+          break;
+        }
         const item: SubagentRow = { kind: "subagent", agentId: payload.agentId, label: payload.label, done: false, key: `s${payload.agentId}`, seq: event.seq };
         turn.work.push(item);
-        const known = this.subagents.get(payload.agentId) ?? [];
         known.push({ turn, item });
         this.subagents.set(payload.agentId, known);
         break;
@@ -1282,9 +1337,9 @@ export function groupTargets(calls: ToolCall[]): string[] {
 
 export function callTarget(call: ToolCall): string | undefined {
   const input = (call.input ?? {}) as Record<string, unknown>;
-  for (const key of ["file_path", "path", "notebook_path", "pattern", "command", "query", "url"]) {
+  for (const key of ["file_path", "path", "notebook_path", "pattern", "command", "cmd", "query", "url"]) {
     const value = input[key];
-    if (typeof value === "string" && value) return value;
+    if (typeof value === "string" && value.trim()) return value;
   }
   return undefined;
 }

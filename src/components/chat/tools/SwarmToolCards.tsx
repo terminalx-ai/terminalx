@@ -113,7 +113,7 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
       break;
     }
     case "kill": {
-      verb = done ? "Stopped worker" : "Stopping worker";
+      verb = done ? "Killed worker" : "Killing worker";
       target = memberName ? `@${memberName}` : "";
       break;
     }
@@ -141,7 +141,7 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
     }
     case "title": {
       verb = done ? "Titled swarm" : "Titling swarm";
-      target = title;
+      target = title ? `"${title}"` : "";
       break;
     }
     default: {
@@ -231,6 +231,8 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
 export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCardProps) {
   const [open, setOpen] = useDisclosure(`swarm-post:${call.callId}`, defaultOpen ?? false);
   const input = asRecord(call.input);
+  const resultObj = asRecord(parseJson(call.result?.text));
+  const postedSeq = typeof resultObj.seq === "number" ? resultObj.seq : null;
   const text = readString(input, "text", "message");
   const { mentions, done: isDonePost, rest } = extractLeadingMentions(text);
   const preview = firstLine(rest || text);
@@ -271,6 +273,9 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
             {done ? "Posted to board" : "Posting to board"}
           </span>
         </button>
+        {postedSeq != null && (
+          <span className="shrink-0 font-mono text-xs text-faint">#{postedSeq}</span>
+        )}
         {mentions.slice(0, 2).map((mention) => (
           <span
             key={mention}
@@ -330,10 +335,22 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
   const failed = !!call.result?.isError;
   const hasBody = (messages && messages.length > 0) || !!call.result?.text?.trim();
 
+  const seqNumbers = messages
+    ? messages
+        .map((entry) => asRecord(entry).seq)
+        .filter((value): value is number => typeof value === "number" && Number.isFinite(value))
+    : [];
+  const seqRange =
+    seqNumbers.length > 0
+      ? seqNumbers[0] === seqNumbers[seqNumbers.length - 1]
+        ? ` (#${seqNumbers[0]})`
+        : ` (#${seqNumbers[0]}–#${seqNumbers[seqNumbers.length - 1]})`
+      : "";
+
   const fact = messages
     ? messages.length === 0
       ? "no new messages"
-      : `${messages.length} ${messages.length === 1 ? "message" : "messages"}`
+      : `${messages.length} ${messages.length === 1 ? "message" : "messages"}${seqRange}`
     : since != null
       ? `since #${since}`
       : "";

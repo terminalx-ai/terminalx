@@ -936,3 +936,30 @@ it("preserves completed usage and the turn's model across later model changes an
   expect(replay.turns[0].model).toBe(usage.model);
   expect(replay.model).toBe(usage.model);
 });
+
+it("does not duplicate streaming tool triplets or falsely trigger Bash tool_group inflation", () => {
+  const events: AgentEvent[] = [
+    ev({ type: "user_message", text: "Run audit", queued: false }),
+    // Two distinct Bash calls, each emitting 3 tool_call_started updates (empty -> args -> final) before completion.
+    ev({ type: "tool_call_started", callId: "b1", name: "Bash", toolType: "shell", input: {} }),
+    ev({ type: "tool_call_started", callId: "b1", name: "Bash", toolType: "shell", input: { command: "git status" } }),
+    ev({ type: "tool_call_started", callId: "b1", name: "Bash", toolType: "shell", input: { command: "git status" } }),
+    ev({ type: "tool_call_completed", callId: "b1", result: { text: "clean", isError: false, exitCode: 0 } }),
+    ev({ type: "tool_call_started", callId: "b2", name: "Bash", toolType: "shell", input: {} }),
+    ev({ type: "tool_call_started", callId: "b2", name: "Bash", toolType: "shell", input: { command: "ls -la" } }),
+    ev({ type: "tool_call_started", callId: "b2", name: "Bash", toolType: "shell", input: { command: "ls -la" } }),
+    ev({ type: "tool_call_completed", callId: "b2", result: { text: "src", isError: false, exitCode: 0 } }),
+    // Subagent Agent tool call emitting 3 starts before result.
+    ev({ type: "tool_call_started", callId: "ag1", name: "Agent", toolType: "subagent_spawn", input: {} }),
+    ev({ type: "tool_call_started", callId: "ag1", name: "Agent", toolType: "subagent_spawn", input: { subagent_type: "general-purpose", description: "Frontend sweep" } }),
+    ev({ type: "tool_call_started", callId: "ag1", name: "Agent", toolType: "subagent_spawn", input: { subagent_type: "general-purpose", description: "Frontend sweep" } }),
+    ev({ type: "tool_call_completed", callId: "ag1", result: { text: "done", isError: false } }),
+  ];
+
+  const t = buildTranscript(events, true);
+  expect(t.turns).toHaveLength(1);
+  // 2 Bash + 1 Agent = 3 tools (never 9, and never inflated into a 6-command tool_group).
+  expect(t.turns[0].toolCount).toBe(3);
+  expect(t.turns[0].work.map((w) => w.kind)).toEqual(["tool", "tool", "tool"]);
+  expect(t.turns[0].work.every((w) => w.kind === "tool" && Boolean(w.call.result))).toBe(true);
+});
