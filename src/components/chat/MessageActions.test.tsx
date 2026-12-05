@@ -60,7 +60,7 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
       at(3, { type: "tool_call_started", callId: "c1", name: "Bash", toolType: "shell", input: { command: "pnpm test" } }),
       at(4, { type: "tool_call_completed", callId: "c1", result: { text: "ok", isError: false } }),
       at(5, { type: "assistant_text", text: "All tests pass with `pnpm test`." }),
-      at(6, { type: "turn_completed", status: "ok", finalText: "All tests pass with `pnpm test`." }),
+      at(6, { type: "turn_completed", status: "ok", durationMs: 60_000, finalText: "All tests pass with `pnpm test`." }),
     ];
 
     render(
@@ -97,10 +97,12 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(screen.queryByTestId("reading-aloud-bar")).toBeNull();
 
-    // Folded turn shows tool icon strip and expands/collapses on Mod+Alt+O
+    // Folded turn shows calm Worked for <duration> toggle above the reply and expands/collapses on Mod+Alt+O
     const fold = screen.getByTestId("turn-fold");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTestId("tool-kinds")).toBeTruthy();
+    expect(fold.textContent).toBe("Worked for 1m");
+    expect(fold.lastElementChild?.tagName.toLowerCase()).toBe("svg");
+    expect(screen.getByTestId("turn-footer").textContent).not.toContain("Worked");
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", code: "KeyO", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));

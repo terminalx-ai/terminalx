@@ -21,7 +21,7 @@ import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { ChatLink } from "./ChatLink";
-import { humanizeStreamingTool, iconFor, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
+import { humanizeStreamingTool, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
 import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
 import { swarmMcpToolName } from "./tools/SwarmToolCards";
 import { AnsweredAskRow } from "./AskCards";
@@ -196,9 +196,17 @@ function TurnBody({
   }, [turn]);
   const streamText = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "text" && s.text) : []), [stream]);
   const streamThinking = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "thinking" && s.text && !s.done) : []), [stream]);
+  const isClearCommand = turn.completed?.status === "ok" && turn.prompt?.text.trim() === "/clear";
+  const turnDurationMs = effectiveTurnDurationMs(turn);
+  const hasCompletedDuration =
+    !turn.live &&
+    !isClearCommand &&
+    (!turn.completed || turn.completed.status === "ok") &&
+    turnDurationMs != null &&
+    turnDurationMs >= 1000;
   const hasFoldableWork = toolItems.some(inFoldSummary);
   const liveFoldable = prefs.foldToolCalls && turn.live && (hasFoldableWork || !!streamingTool || streamThinking.length > 0);
-  const foldable = prefs.foldToolCalls && !turn.live && hasFoldableWork && (hasAnswer || turn.completed);
+  const foldable = Boolean(prefs.foldToolCalls && !turn.live && (hasAnswer || turn.completed) && (hasFoldableWork || (hasAnswer && hasCompletedDuration)));
   const turnSwarmHref = useMemo(() => swarmHrefOfTurn(turn), [turn]);
   const assistantHasSwarmLink = useMemo(() => {
     if (!turnSwarmHref) return false;
@@ -318,7 +326,10 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-full -mx-2 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className={cn(
+              "mb-2 max-w-full items-center gap-1.5 rounded-lg text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              expanded ? "flex w-full bg-raised/70 px-2.5 py-1.5" : "inline-flex -mx-2 px-2 py-1",
+            )}
             data-testid="turn-fold"
           >
             {isLiveActivelyWorking ? (
@@ -331,9 +342,8 @@ function TurnBody({
               </>
             ) : (
               <>
-                <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
                 <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
-                <ToolKinds items={toolItems} />
+                <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
               </>
             )}
           </button>
@@ -360,17 +370,23 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-full -mx-2 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className={cn(
+              "mb-2 max-w-full items-center gap-1.5 rounded-lg text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              expanded ? "flex w-full bg-raised/70 px-2.5 py-1.5" : "inline-flex -mx-2 px-2 py-1",
+            )}
             data-testid="turn-fold"
           >
-            <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
             <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
-            <ToolKinds items={toolItems} />
+            <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
           </button>
           {expanded ? (
             <>
-              <div className="ml-2 mt-1.5 space-y-0.5 border-l border-border-subtle/70 pl-3.5" data-testid="turn-fold-body">
-                {foldedSteps.map(row)}
+              <div className="mb-3 ml-2 mt-1.5 space-y-0.5 border-l border-border-subtle/70 pl-3.5" data-testid="turn-fold-body">
+                {foldedSteps.length > 0 ? (
+                  foldedSteps.map(row)
+                ) : (
+                  <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
+                )}
               </div>
               {trailingSteps.map(row)}
             </>
@@ -415,7 +431,7 @@ function TurnBody({
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
-      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
+      {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
     </div>
   );
@@ -463,24 +479,6 @@ function ThinkingElapsed({ since }: { since?: number }) {
   }, [since]);
   if (since == null || !Number.isFinite(since)) return <span>…</span>;
   return <span className="tabular-nums">{` for ${formatDuration(Math.max(1000, now - since))}`}</span>;
-}
-
-/** The kinds of tools a folded turn used, as small icons after its summary, in the order first used. */
-function ToolKinds({ items }: { items: WorkItem[] }) {
-  const kinds: string[] = [];
-  for (const w of items) {
-    const kind = w.kind === "tool" ? w.call.toolType : w.kind === "tool_group" ? w.calls[0]?.toolType : w.kind === "subagent" ? "subagent_spawn" : null;
-    if (kind && !kinds.includes(kind)) kinds.push(kind);
-  }
-  if (!kinds.length) return null;
-  return (
-    <span className="flex shrink-0 items-center gap-1 text-faint" aria-hidden data-testid="tool-kinds">
-      {kinds.slice(0, 6).map((kind) => {
-        const Icon = iconFor(kind);
-        return <Icon key={kind} className="size-3.5" />;
-      })}
-    </span>
-  );
 }
 
 /** A failed turn's one error: its words, the error rows that said the same and fold into it, and when it ended. */
@@ -641,8 +639,9 @@ function OutcomeIcon({ tone }: { tone: Outcome["tone"] }) {
  * and output speed (PRO-378), a copy of the answer, read aloud on hover, a "…" menu with what can be done from this
  * turn (PRO-379), and a second opinion.
  */
-function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
+function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
   showSecondOpinionButton: boolean;
+  hasWorkedHeader: boolean;
   turn: Turn;
   sessionId: string;
   tabId?: string;
@@ -683,7 +682,17 @@ function TurnFooter({ showSecondOpinionButton, turn, sessionId, tabId, outcome, 
   const stats = turnStats(turn);
   if (!messageTime(ts) && !outcome && !text && !turn.completed && !onSecondOpinion && !onReset) return null;
   const quiet = outcome?.tone === "ok";
-  const label = [outcome ? (quiet ? outcome.duration?.replace(/^for /, "") ?? outcome.word : outcome.label) : null, ended ? ended.short : null].filter(Boolean).join(" · ");
+  const suppressWorkedLabel = hasWorkedHeader && quiet;
+  const outcomePart = outcome
+    ? suppressWorkedLabel
+      ? null
+      : quiet
+        ? outcome.word === "Conversation cleared"
+          ? outcome.word
+          : (outcome.duration?.replace(/^for /, "") ?? (ended ? null : outcome.word))
+        : outcome.label
+    : null;
+  const label = [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
@@ -757,36 +766,67 @@ function TurnMenuItem({ icon, label, hint, onSelect, disabled = false }: { icon:
   );
 }
 
+const MAX_DERIVED_TURN_DURATION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Effective turn duration in ms: prefers explicit `completed.durationMs`, and falls back
+ * to `end - start` timestamps when valid (`>= 1000ms` and `< 24h`) for persisted turns.
+ */
+export function effectiveTurnDurationMs(turn: Turn): number | null {
+  const explicit = turn.completed?.durationMs;
+  if (explicit != null && Number.isFinite(explicit) && explicit >= 0) {
+    return explicit;
+  }
+  const startIso = turn.prompt?.messageTs ?? turn.prompt?.ts ?? turn.ts;
+  const endIso =
+    turn.completed?.ts ||
+    (!turn.live
+      ? [...turn.work].reverse().find((w): w is Extract<WorkItem, { kind: "text" }> => w.kind === "text" && !!w.messageTs)?.messageTs
+      : undefined);
+  if (!startIso || !endIso) return null;
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+  const diff = endMs - startMs;
+  if (diff < 1000 || diff >= MAX_DERIVED_TURN_DURATION_MS) return null;
+  return diff;
+}
+
 function summarize(turn: Turn): string {
-  const parts: string[] = [];
   const reasoningItems = turn.work.filter((w): w is Extract<WorkItem, { kind: "reasoning" }> => w.kind === "reasoning");
   const reasoningOnly = turn.toolCount === 0 && !turn.editedFiles && reasoningItems.length > 0 && !turn.work.some((w) => w.kind === "subagent");
 
   if (reasoningOnly) {
     const reasoningDurationMs = reasoningItems.reduce((total, item) => total + (item.durationMs ?? 0), 0);
-    const totalMs = reasoningDurationMs >= 1000 ? reasoningDurationMs : turn.completed?.durationMs;
+    const totalMs = reasoningDurationMs >= 1000 ? reasoningDurationMs : effectiveTurnDurationMs(turn);
     if (totalMs != null && totalMs >= 1000) {
       return `Thought for ${formatDuration(totalMs)}`;
     }
     return "Thought";
   }
 
-  const durationMs = turn.completed?.durationMs;
-  if (durationMs != null && durationMs >= 1000) {
-    const status = turn.completed?.status;
-    if (status === "aborted") parts.push(`Stopped after ${formatDuration(durationMs)}`);
-    else if (status && status !== "ok") parts.push(`Failed after ${formatDuration(durationMs)}`);
-    else parts.push(`Worked for ${formatDuration(durationMs)}`);
-  }
-
-  if (turn.toolCount) parts.push(`${turn.toolCount} tool call${turn.toolCount === 1 ? "" : "s"}`);
   // A call an agent's safety check held is why the turn waited on the reader (#775): said while its row is folded away.
   const held = turn.work.flatMap((w) => (w.kind === "tool" && w.call.result?.safetyCheck ? [w.call.result.safetyCheck] : []));
-  if (held.length === 1) parts.push(held[0]);
-  else if (held.length > 1) parts.push(`${held.length} held by a safety check`);
+  const heldPart = held.length === 1 ? held[0] : held.length > 1 ? `${held.length} held by a safety check` : null;
+
+  const durationMs = effectiveTurnDurationMs(turn);
+  if (durationMs != null && durationMs >= 1000) {
+    const status = turn.completed?.status;
+    const primary =
+      status === "aborted"
+        ? `Stopped after ${formatDuration(durationMs)}`
+        : status && status !== "ok"
+          ? `Failed after ${formatDuration(durationMs)}`
+          : `Worked for ${formatDuration(durationMs)}`;
+    return heldPart ? `${primary} · ${heldPart}` : primary;
+  }
+
+  const parts: string[] = [];
+  if (turn.toolCount) parts.push(`${turn.toolCount} tool call${turn.toolCount === 1 ? "" : "s"}`);
+  if (heldPart) parts.push(heldPart);
   if (turn.editedFiles) parts.push(`${turn.editedFiles} file${turn.editedFiles === 1 ? "" : "s"} edited`);
   if (!parts.length && reasoningItems.length) parts.push("Thought");
-  return parts.join(" · ") || "Details";
+  return parts.join(" · ") || "Worked";
 }
 
 export function previewFromPartialJson(partial: string): string {

@@ -17,7 +17,7 @@ vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
 const { copyText } = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 
-import { QueuedCard, SendingMessage, TurnBlock, hasMarkdownTable, splitMarkdownTables } from "./TurnBlock";
+import { QueuedCard, SendingMessage, TurnBlock, effectiveTurnDurationMs, hasMarkdownTable, splitMarkdownTables } from "./TurnBlock";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Turn } from "@/lib/transcript";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -180,7 +180,7 @@ describe("a finished turn with a call an agent's safety check held", () => {
   const held = (notes: string[]): Turn =>
     ({
       ...turn([]),
-      completed: { status: "ok", ts: "2026-10-03T00:01:00Z" },
+      completed: { status: "ok", ts: "2026-10-03T00:00:00Z" },
       toolCount: notes.length + 1,
       work: [
         { kind: "tool", key: "ca", call: { callId: "a", name: "Read", toolType: "read", input: { file_path: "a.txt" }, seq: 2, result: { text: "ok", isError: false } } },
@@ -350,18 +350,29 @@ describe("a settled turn's header and footer", () => {
       ],
     }) as unknown as Turn;
 
-  it("leads the folded header with Worked for duration, chevron and tool kinds, and puts duration · time in the footer (PRO-378)", () => {
+  it("renders a calm collapsible Worked for <duration> row above the reply with trailing chevron and avoids duplicate Worked text in the footer", () => {
     setPrefs({ foldToolCalls: true, secondOpinionButton: true });
-    render(<TurnBlock turn={{ ...worked("ok"), usage: { inputTokens: 66, cacheReadTokens: 720, cacheWriteTokens: 214, outputTokens: 574 } }} sessionId="s" stream={[]} working={false} onSecondOpinion={vi.fn()} />);
+    const { container } = render(<TurnBlock turn={{ ...worked("ok"), usage: { inputTokens: 66, cacheReadTokens: 720, cacheWriteTokens: 214, outputTokens: 574 } }} sessionId="s" stream={[]} working={false} onSecondOpinion={vi.fn()} />);
     const header = screen.getByTestId("turn-fold");
-    expect(header.textContent).toBe("Worked for 14s · 2 tool calls");
-    expect(header.firstElementChild?.tagName.toLowerCase()).toBe("svg");
-    expect(header.querySelectorAll("[data-testid=tool-kinds] svg")).toHaveLength(1);
+    expect(header.textContent).toBe("Worked for 14s");
+    expect(header.lastElementChild?.tagName.toLowerCase()).toBe("svg");
     expect(header.getAttribute("aria-expanded")).toBe("false");
+    const fullText = container.textContent ?? "";
+    expect(fullText.indexOf("Worked for 14s")).toBeLessThan(fullText.indexOf("Built it."));
+
+    // Clicking expands the turn's tool/thinking steps above the final reply.
+    fireEvent.click(header);
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("turn-fold-body").textContent).toContain("make build");
+    fireEvent.click(header);
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+
     const footer = screen.getByTestId("turn-footer");
-    expect(footer.textContent).toMatch(/^14s · \d{1,2}:\d{2}/);
-    // The chip is what opens the turn's details (PRO-379), named after what it says.
-    expect(within(footer).getByRole("button", { name: /^Turn details: 14s · \d{1,2}:\d{2}/ })).toBeDefined();
+    // Footer keeps timestamp/Turn details chip without repeating Worked or 14s when the top header is shown.
+    expect(footer.textContent).not.toContain("Worked");
+    expect(footer.textContent).not.toContain("14s ·");
+    expect(footer.textContent).toMatch(/^\d{1,2}:\d{2}/);
+    expect(within(footer).getByRole("button", { name: /^Turn details: \d{1,2}:\d{2}/ })).toBeDefined();
     expect(footer.textContent).toContain("cache hit 72%");
     expect(footer.textContent).toContain("41 tok/s");
     expect(screen.getByRole("button", { name: "Copy answer" }).className).not.toContain("opacity-0");
@@ -402,11 +413,62 @@ describe("a settled turn's header and footer", () => {
     expect(footer).not.toMatch(/Stopped|Worked|0s/);
   });
 
-  it("puts how long it took in the footer when there is no work to fold", () => {
+  it("shows the collapsible Worked for <duration> row above a completed reply with duration metadata and keeps footer duration when folding is off", () => {
     setPrefs({ foldToolCalls: true });
+    const { container } = render(<TurnBlock turn={worked("ok", false)} sessionId="s" stream={[]} working={false} />);
+    const header = screen.getByTestId("turn-fold");
+    expect(header.textContent).toBe("Worked for 14s");
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    const text = container.textContent ?? "";
+    expect(text.indexOf("Worked for 14s")).toBeLessThan(text.indexOf("Built it."));
+    fireEvent.click(header);
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("turn-fold-body")).toBeDefined();
+    expect(screen.getByTestId("turn-footer").textContent).not.toContain("Worked");
+    cleanup();
+
+    // When foldToolCalls is off (Verbose mode), no top Worked header is rendered and duration stays in the footer.
+    setPrefs({ foldToolCalls: false });
     render(<TurnBlock turn={worked("ok", false)} sessionId="s" stream={[]} working={false} />);
     expect(screen.queryByTestId("turn-fold")).toBeNull();
     expect(screen.getByTestId("turn-footer").textContent).toContain("14s · ");
+  });
+
+  it("derives Worked for <duration> from start and completion timestamps when durationMs is omitted", () => {
+    setPrefs({ foldToolCalls: true });
+    const persistedTurn: Turn = {
+      key: "t-persisted",
+      seq: 1,
+      ts: "2026-10-03T15:30:00Z",
+      prompt: { text: "Fix all six issues", images: [], ts: "2026-10-03T15:30:00Z", seq: 1 },
+      completed: { status: "ok", ts: "2026-10-03T15:58:00Z" },
+      toolCount: 0,
+      editedFiles: 0,
+      work: [{ kind: "text", key: "a1", seq: 2, text: "Pushed the combined fixes.", messageTs: "2026-10-03T15:58:00Z" }],
+      live: false,
+    } as unknown as Turn;
+
+    expect(effectiveTurnDurationMs(persistedTurn)).toBe(28 * 60_000);
+    const { container } = render(<TurnBlock turn={persistedTurn} sessionId="s" stream={[]} working={false} />);
+    const header = screen.getByTestId("turn-fold");
+    expect(header.textContent).toBe("Worked for 28m");
+    const text = container.textContent ?? "";
+    expect(text.indexOf("Worked for 28m")).toBeLessThan(text.indexOf("Pushed the combined fixes."));
+    expect(screen.getByTestId("turn-footer").textContent).not.toContain("Worked");
+
+    // Ignores sub-second (<1s) and implausible (>=24h) timestamp spans.
+    expect(
+      effectiveTurnDurationMs({
+        ...persistedTurn,
+        completed: { status: "ok", ts: "2026-10-03T15:30:00.500Z" },
+      } as unknown as Turn),
+    ).toBeNull();
+    expect(
+      effectiveTurnDurationMs({
+        ...persistedTurn,
+        completed: { status: "ok", ts: "2026-10-05T15:30:00Z" },
+      } as unknown as Turn),
+    ).toBeNull();
   });
 
   it("puts the reader's time inside their bubble, at its bottom right (PRO-378)", () => {

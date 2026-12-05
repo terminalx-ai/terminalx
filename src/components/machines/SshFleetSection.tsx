@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { AlertTriangle, CheckCircle2, CloudUpload, LoaderCircle, RefreshCw, Rocket, Server } from "@/icons";
+import { AlertTriangle, CheckCircle2, CloudUpload, LoaderCircle, RefreshCw, Rocket, Server, SquareTerminal } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -14,6 +14,7 @@ import {
   type DiscoveredSshHost,
 } from "@/lib/sshFleet";
 import { soft } from "./machineText";
+import { OpenSshHostDialog } from "./OpenSshHostDialog";
 
 const FALLBACK_APP_VERSION = "0.2.45";
 
@@ -87,6 +88,7 @@ function resultSummaryParts(result: DeployRemoteServeResult): string[] {
 export function SshFleetSection({ machineId }: { machineId?: string | null }) {
   const { hosts, loading, error, refresh } = useSshHostDiscovery();
   const [deployStates, setDeployStates] = useState<Record<string, HostDeployState>>({});
+  const [sshDialogOpen, setSshDialogOpen] = useState(false);
 
   const deployHost = async (host: DiscoveredSshHost) => {
     setDeployStates((prev) => ({ ...prev, [host.alias]: { phase: "deploying" } }));
@@ -118,16 +120,26 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
             Auto-discovered from your local SSH config. Deploy <span className="font-mono text-xs">terminalx-serve</span> in one click over SSH.
           </p>
         </div>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="shrink-0"
-          aria-label="Refresh SSH config hosts"
-          disabled={loading}
-          onClick={() => void refresh()}
-        >
-          {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} Refresh
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            onClick={() => setSshDialogOpen(true)}
+          >
+            <SquareTerminal /> Open SSH Host
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="shrink-0"
+            aria-label="Refresh SSH config hosts"
+            disabled={loading}
+            onClick={() => void refresh()}
+          >
+            {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} Refresh
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -185,6 +197,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
           })}
         </ul>
       )}
+      <OpenSshHostDialog open={sshDialogOpen} onOpenChange={setSshDialogOpen} machineId={machineId} />
     </section>
   );
 }
