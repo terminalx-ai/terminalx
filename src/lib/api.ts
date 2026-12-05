@@ -5038,3 +5038,29 @@ export const sshTunnels = {
   probe: (localPort: number, timeoutMs?: number | null) =>
     invoke<TunnelHealthProbe>("probe_ssh_tunnel", { localPort, timeoutMs: timeoutMs ?? null }),
 };
+
+export {
+  inspectSshHostKey,
+  trustSshHostKey,
+  sshConnectAndPair,
+  sshRemoteAccountLogin,
+  sshStartPhonePair,
+  sshApprovePhonePair,
+  SSH_REMOTE_LOGIN_STATUS_EVENT,
+  SSH_PHONE_PAIR_EVENT,
+  type InspectSshHostKeyRequest,
+  type SshHostKeyFingerprint,
+  type SshHostKeyInspection,
+  type TrustSshHostKeyRequest,
+  type TrustSshHostKeyResult,
+  type SshConnectAndPairRequest,
+  type SshConnectAndPairResult,
+  type SshRemoteAccountLoginRequest,
+  type SshRemoteAccountLoginResult,
+  type SshRemoteLoginStatusEvent,
+  type SshStartPhonePairRequest,
+  type SshStartPhonePairResult,
+  type SshPhonePairEvent,
+  type SshApprovePhonePairRequest,
+  type SshApprovePhonePairResult,
+} from "@/lib/sshFleet";

@@ -41,7 +41,7 @@ const sessions = await import("@/lib/sessions");
 const experimental = await import("@/lib/experimentalSettings");
 const api = await import("@/lib/api");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
-const { clockTime, machineViewLabel, machineViewStatus } = await import("./connectionStatus");
+const { clockTime, machinePathText, machineStateLabel, machineViewLabel, machineViewStatus } = await import("./connectionStatus");
 
 const MAC_MINI = pairedMachine({ machineId: "m1", name: "Mac mini", lastSeenAt: Date.parse("2026-11-15T14:02:00") });
 const DEV_SERVER = pairedMachine({ machineId: "m2", name: "dev-server", os: { family: "linux", version: null } });
@@ -84,7 +84,7 @@ beforeEach(() => {
   mocks.views.length = 0;
   store.resetMachineConnectionsForTests();
   experimental.resetExperimentalSettingsForTests();
-  for (const machineId of ["m1", "m2"]) api.closeWorkspaceConnection({ kind: "machine", machineId });
+  for (const machineId of ["m1", "m2", "m-ssh"]) api.closeWorkspaceConnection({ kind: "machine", machineId });
   sessions.selectCloudWorkspace(null);
   paired = true;
   attachRefusal = null;
@@ -246,5 +246,112 @@ describe("the Machines section", () => {
     expect(sessions.getSessionStore().selectedCloudWorkspace).toBeNull();
     expect(screen.queryByTestId("machine-main")).toBeNull();
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("cloud_remote_detach", { connectionId: "conn-m1" }));
+  });
+
+  it("shows SSH tunnel as the route label for SSH-backed direct connections and opens AddMachineProjectDialog on + with 0 projects", async () => {
+    const SSH_VM = pairedMachine({
+      machineId: "m-ssh",
+      name: "cloud-gpu",
+      os: { family: "linux", version: "24.04" },
+      ssh: { target: "ubuntu@37.27.224.90", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
+    });
+    const directState: MachineConnectionState = {
+      state: "direct",
+      route: { kind: "lan", endpoint: "ws://127.0.0.1:51234/machine/1" },
+      since: 1,
+      rttMs: 11,
+    };
+    expect(machineStateLabel(directState, SSH_VM)).toBe("SSH tunnel");
+    expect(machinePathText(directState, SSH_VM)).toBe("SSH tunnel · 11 ms");
+
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      switch (command) {
+        case "experimental_settings":
+          return { nativeCodex: false };
+        case "machines_list":
+          return [SSH_VM];
+        case "machines_connections":
+          return [{ machineId: "m-ssh", state: directState }];
+        case "machine_remote_attach":
+          return `conn-${String(args?.machineId)}`;
+        case "cloud_remote_send": {
+          const { connectionId, frame } = args as { connectionId: string; frame: { id: string; method: string } };
+          if (frame.method === "machine.browse") {
+            queueMicrotask(() =>
+              emit("cloud_remote_event", {
+                kind: "message",
+                connectionId,
+                message: {
+                  id: frame.id,
+                  ok: true,
+                  result: {
+                    path: "/home/ubuntu/code",
+                    parent: "/home/ubuntu",
+                    home: "/home/ubuntu",
+                    truncated: false,
+                    entries: [{ name: "my-app", path: "/home/ubuntu/code/my-app", git: { branch: "main", github: true }, projectId: null }],
+                  },
+                },
+              }),
+            );
+          } else if (frame.method === "machine.addProject") {
+            queueMicrotask(() =>
+              emit("cloud_remote_event", {
+                kind: "message",
+                connectionId,
+                message: {
+                  id: frame.id,
+                  ok: true,
+                  result: {
+                    project: {
+                      projectId: "proj-my-app",
+                      name: "my-app",
+                      path: "/home/ubuntu/code/my-app",
+                      kind: "git",
+                      defaultBranch: "main",
+                      archived: false,
+                    },
+                  },
+                },
+              }),
+            );
+          }
+          return true;
+        }
+        case "machines_reconnect":
+        case "cloud_remote_detach":
+          return null;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    await mount();
+    await waitFor(() => expect(store.getMachineConnections().connections["m-ssh"]).toBeTruthy());
+    act(() =>
+      emit("cloud_remote_event", {
+        kind: "state",
+        connectionId: "conn-m-ssh",
+        state: { state: "connected", runtimeGeneration: 1, runtimeVersion: "0.2.52", capabilities: ["machine/1", "machine/6"], authority: "manage", link: 1 },
+      }),
+    );
+
+    // Sidebar displays "SSH tunnel" label instead of "Direct"
+    expect(within(section("cloud-gpu")).getByTestId("machine-state-label").textContent).toBe("SSH tunnel");
+
+    // Connected machine with 0 projects: + button is enabled and opens AddMachineProjectDialog
+    const plusBtn = screen.getByRole("button", { name: "New session on cloud-gpu" }) as HTMLButtonElement;
+    expect(plusBtn.disabled).toBe(false);
+    fireEvent.click(plusBtn);
+
+    const dialog = await screen.findByTestId("add-machine-project");
+    expect(dialog.textContent).toContain("Add a project on cloud-gpu");
+    fireEvent.click(await within(dialog).findByText("my-app"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add project" }));
+    await waitFor(() => expect(sessions.getSessionStore().selectedCloudWorkspace).toBe("machine:m-ssh"));
+
+    // When machine goes offline with 0 projects, + becomes disabled
+    setState("m-ssh", { state: "offline", lastSeenAt: null, retryInMs: 10_000 });
+    expect((screen.getByRole("button", { name: "New session on cloud-gpu" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -1,21 +1,96 @@
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { useMachineHosting } from "@/lib/machineListen";
+import { Button } from "@/components/ui/button";
+import { Checkbox, Segmented } from "@/components/ui/controls";
+import {
+  REMOTE_LISTEN_CHOICES,
+  ROOT_WARNING,
+  listenChoice,
+  listeningText,
+  publicCallersText,
+  runsAsText,
+  sudoText,
+  useMachineHosting,
+} from "@/lib/machineListen";
+import type { MachineListen } from "@/types/machines";
 import { pageCard, pageHeading } from "./MachinePageAgents";
-import { MachineHosting } from "./MachineHosting";
+
+const REMOTE_OPTIONS = REMOTE_LISTEN_CHOICES.map((choice) => ({
+  value: choice.value,
+  label: choice.label,
+  title: choice.exposes,
+}));
 
 /**
- * Listening and privileges on a machine's page (PRO-487): where it listens,
- * the one-time question about its public address, and whether its runtime
- * runs as root or can become root. Changing it needs `machine/9` and a
- * computer that manages the machine.
+ * Listening and privileges on a machine's page (PRO-487): where it listens
+ * (including `Loopback (SSH tunnel)` with zero public ports), the one-time
+ * question about its public address, and whether its runtime runs as root or
+ * can become root. Changing it needs `machine/9` and a computer that manages
+ * the machine.
  */
 export function MachinePageHosting({ name, client, connected, manage }: { name: string; client: WorkspaceRpcClient | null; connected: boolean; manage: boolean }) {
   const hosting = useMachineHosting(client, connected);
   let body;
   if (hosting.listen) {
+    const status = hosting.listen;
+    const choice = listenChoice(status.choice);
+    const callers = publicCallersText(status);
+    const sudo = hosting.runsAs ? sudoText(hosting.runsAs) : null;
+    const onChange = manage ? (listen: MachineListen, allowPublic: boolean) => void hosting.setListen(listen, allowPublic) : undefined;
     body = (
       <div className="px-3.5 py-3">
-        <MachineHosting name={name} status={hosting.listen} runsAs={hosting.runsAs} busy={hosting.busy} onChange={manage ? (listen, allowPublic) => void hosting.setListen(listen, allowPublic) : undefined} />
+        <div className="grid gap-2.5 text-xs" data-testid="machine-hosting" data-listen={status.choice}>
+          {status.askPublic && (
+            <div role="alert" className="grid gap-2 rounded-lg border border-hairline bg-well px-3.5 py-3" data-testid="machine-hosting-ask-public">
+              <p className="text-foreground">
+                {name} listens on a public address. Since this update, callers from public addresses are refused until you decide; it stays reachable through the relay and your private networks.
+              </p>
+              {onChange && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="outline" disabled={hosting.busy} onClick={() => onChange("all", true)}>
+                    Keep the public address
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={hosting.busy} onClick={() => onChange("lan", false)}>
+                    Close it
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <span className="text-foreground">Where it listens</span>
+            {onChange ? (
+              <Segmented
+                packed
+                aria-label={`Where ${name} listens`}
+                value={status.choice}
+                options={REMOTE_OPTIONS}
+                disabled={hosting.busy}
+                // A public address is answered only by its own, explicit choice: moving between choices never carries it along.
+                onChange={(next) => onChange(next, false)}
+              />
+            ) : (
+              <span className="text-muted-foreground">{choice.label}</span>
+            )}
+          </div>
+          <p className="text-muted-foreground" data-testid="machine-hosting-listening">
+            {choice.exposes} {listeningText(status)}
+            {!status.chosen && " Nobody has chosen yet: it listens as it did before this setting."}
+          </p>
+          {status.choice === "all" &&
+            (onChange ? (
+              <Checkbox label="Answer callers from public addresses" checked={status.allowPublic} disabled={hosting.busy} onChange={(on) => onChange("all", on)} className="text-xs">
+                Answer callers from public addresses
+              </Checkbox>
+            ) : (
+              callers && <p className="text-muted-foreground">{callers}</p>
+            ))}
+          {hosting.runsAs && (
+            <p className={hosting.runsAs.root ? "text-destructive" : "text-muted-foreground"} data-testid="machine-hosting-runs-as" data-root={hosting.runsAs.root}>
+              {runsAsText(hosting.runsAs)}
+              {hosting.runsAs.root ? `. ${ROOT_WARNING}` : sudo ? ` · ${sudo}` : "."}
+            </p>
+          )}
+        </div>
         {hosting.error && (
           <p role="alert" className="mt-2 text-xs text-destructive">
             {hosting.error}
