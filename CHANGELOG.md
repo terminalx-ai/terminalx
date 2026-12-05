@@ -1,5 +1,43 @@
 # TerminalX changelog
 
+## 0.2.51
+
+There is no 0.2.50 release: its build was stopped before publishing, and
+its changes ship here.
+
+- Onyx polish: the sidebar shows quiet one-line session rows under a
+  `Projects` header, with the status bar hidden by default and a Settings
+  button at the bottom left; the workspace stays in place behind the
+  dimmed Settings dialog (#1764). The right panel shows only the tabs you
+  opened, with a vertical `+` launcher and the bottom terminal dock hidden
+  by default (#1765).
+- Home, Welcome, New Session and empty chat share one quiet composer;
+  extra controls such as worktree, issue, permissions, attachments and
+  voice move into its `+` menu (#1766). Settings, Appearance,
+  Customizations and the command palette get a calmer layout, with legacy
+  themes and `settings.json` under Advanced Settings (#1767).
+- New conversations open at once: the session and your first message
+  appear in the same frame while the agent starts in the background, and
+  views load ahead of time (#1768). Agent CLIs are found without spawning
+  a login shell each time, and Codex keeps a warm server ready, so
+  sessions start faster (#1769).
+- Swarm opens as one calm column with Overview, Board, Members, Graph and
+  Raw tabs (#1771). In chat, `/swarm` prompts show as a plain bubble, tool
+  calls fold into one "Working" row, and the composer footer loses its
+  shortcut hint (#1772). Swarm worker tabs no longer flood the session tab
+  strip (#1773).
+- Sidebar and right panel: row actions appear on hover without shifting
+  the row, focus rings and the resize handle are no longer clipped, and
+  narrow widths no longer cut off content; Automations editor fixes
+  (#1775).
+- Chat: the prompt map is a rail of dots with previous and next buttons
+  (`Alt+Shift+↑` / `Alt+Shift+↓`) that show running, failed and waiting
+  prompts, plus fixes for turn actions and narrow panes (#1776).
+- Narrow windows no longer overflow the held follow-ups tray or the
+  dictation status (#1770).
+- Fixes for failing tests, Clippy warnings and CI layout checks (#1773,
+  #1774).
+
 ## 0.2.49
 
 - Onyx workbench: a new look across the app. Onyx Dark and Onyx Light
