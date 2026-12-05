@@ -1677,6 +1677,12 @@ pub fn run() {
             ssh_fleet::commands::rank_machine_routes,
             ssh_fleet::commands::select_fleet_host,
             ssh_fleet::commands::prepare_thread_handoff,
+            ssh_fleet::commands::inspect_ssh_host_key,
+            ssh_fleet::commands::trust_ssh_host_key,
+            ssh_fleet::commands::ssh_connect_and_pair,
+            ssh_fleet::commands::ssh_remote_account_login,
+            ssh_fleet::commands::ssh_start_phone_pair,
+            ssh_fleet::commands::ssh_approve_phone_pair,
             commands::structured_chat_start,
             commands::structured_chat_send,
             commands::structured_chat_approve,
@@ -1933,6 +1939,11 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "deploy_remote_serve"
             | "start_ssh_tunnel"
             | "stop_ssh_tunnel"
+            | "trust_ssh_host_key"
+            | "ssh_connect_and_pair"
+            | "ssh_remote_account_login"
+            | "ssh_start_phone_pair"
+            | "ssh_approve_phone_pair"
     )
 }
 
@@ -1994,6 +2005,11 @@ mod navigation_guard_tests {
             "jira_status",
             "jira_set_credentials",
             "jira_clear",
+            "trust_ssh_host_key",
+            "ssh_connect_and_pair",
+            "ssh_remote_account_login",
+            "ssh_start_phone_pair",
+            "ssh_approve_phone_pair",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }

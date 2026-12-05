@@ -17,15 +17,20 @@
 //!   daemon and sleep/disconnect keeps active sessions alive.
 //! - Supports automatic remote binary download (`curl`/`wget`) OR `NEED_UPLOAD`
 //!   air-gapped fallback (streaming a gzipped tarball/binary over SSH stdin or SCP).
-//! - Provides OpenSSH deploy & port-forward argument builders (with
-//!   `StrictHostKeyChecking=accept-new` and `IdentitiesOnly=yes` when `-i` is supplied)
-//!   and loopback health/WebSocket probes.
+//! - Provides OpenSSH deploy, exec & port-forward argument builders (with
+//!   `StrictHostKeyChecking=yes`, `ForwardAgent=no`, `ClearAllForwardings=yes` on
+//!   deploy/exec, and `IdentitiesOnly=yes` when `-i` is supplied) and loopback
+//!   health/WebSocket probes.
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+use super::host_key::{format_host_key_ssh_error, trust_ssh_host_key, TrustSshHostKeyRequest};
 
 /// Default port `terminalx-serve` listens on when managed over SSH loopback.
 pub const DEFAULT_REMOTE_SERVE_PORT: u16 = 6768;
@@ -311,6 +316,9 @@ pub struct DeployRemoteServeRequest {
     /// Optional explicit identity file (supports `~/...` expansion).
     #[serde(default)]
     pub identity_file: Option<String>,
+    /// Optional explicit SSH config file path (`-F`).
+    #[serde(default)]
+    pub config_path: Option<String>,
     /// Version of `terminalx-serve` to deploy (e.g. `0.2.52`, `latest`, or empty for auto).
     #[serde(default)]
     pub version: String,
@@ -319,7 +327,7 @@ pub struct DeployRemoteServeRequest {
     /// Port on remote loopback for `terminalx-serve`.
     #[serde(default = "default_remote_port")]
     pub remote_port: u16,
-    /// Local loopback port for SSH tunnel forwarding (0 lets OS/SSH pick or skip).
+    /// Local loopback port for SSH tunnel forwarding (0 selects an ephemeral port -> `None`).
     #[serde(default)]
     pub local_tunnel_port: u16,
     /// Ownership mode (`auto` | `managed` | `externalOnly`).
@@ -327,6 +335,10 @@ pub struct DeployRemoteServeRequest {
     pub ownership_mode: OwnershipMode,
     /// Delivery strategy for installing the versioned binary.
     pub delivery: BinaryDeliveryStrategy,
+    /// Optional explicitly approved first-time SSH host key to write to `~/.ssh/known_hosts` (0600)
+    /// before connecting with `StrictHostKeyChecking=yes`.
+    #[serde(default)]
+    pub trust_host_key: Option<TrustSshHostKeyRequest>,
     /// When `true`, generate the plan & shell scripts without spawning `ssh`.
     #[serde(default)]
     pub dry_run: bool,
@@ -365,6 +377,114 @@ pub struct DeployRemoteServeResult {
     pub upload_script: String,
     pub ssh_tunnel_args: Vec<String>,
     pub message: String,
+}
+
+/// Strip sensitive tokens (`txm2.*`, `deviceToken`, `inviteToken`, `resumeToken`, `access_token`,
+/// etc.) from SSH stdout/stderr logs and error messages before logging or returning to callers.
+pub fn redact_ssh_output(input: &str) -> String {
+    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        vec![
+            (
+                Regex::new(r"txm2\.[A-Za-z0-9_-]+").expect("valid txm2 regex"),
+                "txm2.[REDACTED]",
+            ),
+            (
+                Regex::new(
+                    r#"(?i)("(?:deviceToken|device_token|inviteToken|invite_token|resumeToken|resume_token|access_token|accessToken|refresh_token|refreshToken)"\s*:\s*")([^"]*)(")"#,
+                )
+                .expect("valid json secret regex"),
+                "${1}[REDACTED]${3}",
+            ),
+            (
+                Regex::new(
+                    r#"(?i)\b(deviceToken|device_token|inviteToken|invite_token|resumeToken|resume_token|access_token|accessToken|refresh_token|refreshToken)(\s*[:=]\s*)([^\s&;,"'\}\]]+)"#,
+                )
+                .expect("valid kv secret regex"),
+                "${1}${2}[REDACTED]",
+            ),
+        ]
+    });
+
+    let mut out = input.to_string();
+    for (re, replacement) in rules {
+        out = re.replace_all(&out, *replacement).into_owned();
+    }
+    out
+}
+
+/// Strictly validate an SSH target (`alias` or `user@host`): reject empty, leading `-`,
+/// whitespace, control characters, or NUL bytes.
+pub fn validate_ssh_target(target: &str) -> Result<&str, String> {
+    if target.is_empty()
+        || target.len() > 256
+        || target.starts_with('-')
+        || target
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\0')
+    {
+        return Err(format!("Invalid SSH target: {target:?}"));
+    }
+    Ok(target)
+}
+
+/// Strictly validate a remote port (must be non-zero).
+pub fn validate_remote_port(remote_port: u16) -> Result<u16, String> {
+    if remote_port == 0 {
+        return Err("Remote serve port must be greater than 0".to_string());
+    }
+    Ok(remote_port)
+}
+
+/// Validate an SSH identity file path syntactically (reject leading `-`, whitespace, control
+/// characters, and NUL) and return its `~`-expanded path.
+pub fn validate_identity_file_syntax(raw: &str) -> Result<String, String> {
+    if raw.is_empty()
+        || raw.len() > 4096
+        || raw.starts_with('-')
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\0')
+    {
+        return Err("Invalid SSH identity file path".to_string());
+    }
+    Ok(expand_tilde_path(raw))
+}
+
+/// Validate an SSH identity file path syntactically AND verify it exists as a regular file.
+pub fn validate_identity_file_is_regular_file(raw: &str) -> Result<String, String> {
+    let expanded = validate_identity_file_syntax(raw)?;
+    let meta = std::fs::metadata(&expanded)
+        .map_err(|e| format!("SSH identity file is not accessible ({expanded}): {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("SSH identity file must be a regular file: {expanded}"));
+    }
+    Ok(expanded)
+}
+
+/// Validate an SSH config path (`-F`) syntactically and return its `~`-expanded path.
+pub fn validate_config_path_syntax(raw: &str) -> Result<String, String> {
+    if raw.is_empty()
+        || raw.len() > 4096
+        || raw.starts_with('-')
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\0')
+    {
+        return Err("Invalid SSH config path".to_string());
+    }
+    Ok(expand_tilde_path(raw))
+}
+
+/// Validate an SSH config path (`-F`) syntactically AND verify it exists as a regular file.
+pub fn validate_config_path_is_regular_file(raw: &str) -> Result<String, String> {
+    let expanded = validate_config_path_syntax(raw)?;
+    let meta = std::fs::metadata(&expanded)
+        .map_err(|e| format!("SSH config file is not accessible ({expanded}): {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("SSH config path must be a regular file: {expanded}"));
+    }
+    Ok(expanded)
 }
 
 /// Validate version / launcher identifiers so shell interpolation cannot be abused.
@@ -469,6 +589,7 @@ fn build_probe_and_deploy_script_internal(
 ) -> Result<String, String> {
     validate_safe_token("version", effective_version)?;
     validate_safe_token("launcher_id", launcher_id)?;
+    validate_remote_port(remote_port)?;
 
     let version_q = sh_single_quote(effective_version);
     let launcher_q = sh_single_quote(launcher_id);
@@ -488,6 +609,7 @@ fn build_probe_and_deploy_script_internal(
     Ok(format!(
         r#"#!/bin/sh
 set -eu
+umask 077
 
 TX_VERSION={version_q}
 TX_LAUNCHER_ID={launcher_q}
@@ -553,7 +675,7 @@ LOG_FILE="$LOG_DIR/serve-$TX_REMOTE_PORT.log"
 BOOT_LOG="$STATE_DIR/serve-$TX_REMOTE_PORT.boot.log"
 
 mkdir -p "$BIN_DIR" "$STATE_DIR" "$DATA_DIR" "$LOG_DIR"
-chmod 700 "$BASE_DIR" "$DATA_DIR" 2>/dev/null || true
+chmod 700 "$BASE_DIR" "$DATA_DIR" "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
 printf 'TX_BIN=%s\n' "$BIN_PATH"
 
 probe_local_port() {{
@@ -617,14 +739,21 @@ resolve_runtime_tag() {{
 
 ensure_loopback_settings() {{
   SETTINGS_FILE="$DATA_DIR/settings.json"
+  DESIRED_LISTEN="all"
+  if "$BIN_PATH" hosting --help 2>&1 </dev/null | grep -q 'loopback'; then
+    DESIRED_LISTEN="loopback"
+  else
+    printf 'TX_WARN=legacy_daemon_no_loopback_fallback_all\n'
+  fi
   if [ ! -f "$SETTINGS_FILE" ]; then
-    (umask 077 && printf '{{"machines":{{"allowOperating":true,"listen":"all","allowPublic":false}}}}\n' > "$SETTINGS_FILE")
+    (umask 077 && printf '{{"machines":{{"allowOperating":true,"listen":"%s","allowPublic":false}}}}\n' "$DESIRED_LISTEN" > "$SETTINGS_FILE")
     return 0
   fi
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$SETTINGS_FILE" <<'PY' >/dev/null 2>&1 || true
-import json, sys
+    (umask 077 && python3 - "$SETTINGS_FILE" "$DESIRED_LISTEN" <<'PY' >/dev/null 2>&1 || true
+import json, os, sys
 path = sys.argv[1]
+desired = sys.argv[2]
 try:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -636,20 +765,23 @@ machines = data.get("machines")
 if not isinstance(machines, dict):
     machines = {{}}
 machines["allowOperating"] = True
-if machines.get("listen") in (None, "", "relay"):
+if desired == "loopback":
+    if machines.get("listen") in (None, "", "relay", "all"):
+        machines["listen"] = "loopback"
+elif machines.get("listen") in (None, "", "relay"):
     machines["listen"] = "all"
-if "allowPublic" not in machines or machines["allowPublic"] is None:
-    machines["allowPublic"] = False
+machines["allowPublic"] = False
 data["machines"] = machines
 tmp = path + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
-import os
+os.chmod(tmp, 0o600)
 os.replace(tmp, path)
 PY
+    )
   else
-    "$BIN_PATH" hosting --listen all --data-dir "$DATA_DIR" >/dev/null 2>&1 || true
+    "$BIN_PATH" hosting --listen "$DESIRED_LISTEN" --data-dir "$DATA_DIR" >/dev/null 2>&1 || true
   fi
 }}
 
@@ -814,6 +946,7 @@ pub fn build_upload_install_script(
     Ok(format!(
         r#"#!/bin/sh
 set -eu
+umask 077
 TX_VERSION={version_q}
 TX_EXPECTED_SHA256={sha_q}
 BIN_DIR="$HOME/.terminalx/bin"
@@ -887,14 +1020,20 @@ printf 'TX_DISCONNECT=STOPPED\n'
     ))
 }
 
-/// Build OpenSSH bootstrap execution arguments (`ssh -T ... -- <target> "sh -s"`).
-pub fn build_ssh_deploy_args(
+/// Build hardened OpenSSH command execution arguments (`ssh -T ... -- <target> <remote_command>`).
+/// Enforces `StrictHostKeyChecking=yes`, `ForwardAgent=no`, and `ClearAllForwardings=yes`.
+pub fn build_ssh_exec_args(
     target: &str,
     ssh_port: Option<u16>,
     identity_file: Option<&str>,
+    config_path: Option<&str>,
+    remote_command: &str,
 ) -> Result<Vec<String>, String> {
-    if target.trim().is_empty() || target.starts_with('-') {
-        return Err(format!("Invalid SSH target: {target:?}"));
+    let target = validate_ssh_target(target)?;
+    if let Some(port) = ssh_port {
+        if port == 0 {
+            return Err("SSH port must be greater than 0".to_string());
+        }
     }
     let mut args = vec![
         "-T".to_string(),
@@ -903,22 +1042,49 @@ pub fn build_ssh_deploy_args(
         "-o".to_string(),
         "BatchMode=yes".to_string(),
         "-o".to_string(),
-        "StrictHostKeyChecking=accept-new".to_string(),
+        "StrictHostKeyChecking=yes".to_string(),
+        "-o".to_string(),
+        "ForwardAgent=no".to_string(),
+        "-o".to_string(),
+        "ClearAllForwardings=yes".to_string(),
     ];
+    if let Some(cfg) = config_path.filter(|c| !c.is_empty()) {
+        args.push("-F".to_string());
+        args.push(validate_config_path_syntax(cfg)?);
+    }
     if let Some(port) = ssh_port {
         args.push("-p".to_string());
         args.push(port.to_string());
     }
-    if let Some(key) = identity_file.filter(|k| !k.trim().is_empty()) {
+    if let Some(key) = identity_file.filter(|k| !k.is_empty()) {
         args.push("-i".to_string());
-        args.push(expand_tilde_path(key));
+        args.push(validate_identity_file_syntax(key)?);
         args.push("-o".to_string());
         args.push("IdentitiesOnly=yes".to_string());
     }
     args.push("--".to_string());
     args.push(target.to_string());
-    args.push("sh -s".to_string());
+    args.push(remote_command.to_string());
     Ok(args)
+}
+
+/// Build OpenSSH bootstrap execution arguments (`ssh -T ... -- <target> "sh -s"`).
+pub fn build_ssh_deploy_args(
+    target: &str,
+    ssh_port: Option<u16>,
+    identity_file: Option<&str>,
+) -> Result<Vec<String>, String> {
+    build_ssh_exec_args(target, ssh_port, identity_file, None, "sh -s")
+}
+
+/// Build OpenSSH bootstrap execution arguments with an optional `-F <config_path>`.
+pub fn build_ssh_deploy_args_with_config(
+    target: &str,
+    ssh_port: Option<u16>,
+    identity_file: Option<&str>,
+    config_path: Option<&str>,
+) -> Result<Vec<String>, String> {
+    build_ssh_exec_args(target, ssh_port, identity_file, config_path, "sh -s")
 }
 
 /// Build OpenSSH local port-forwarding arguments (`ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote> ...`).
@@ -929,8 +1095,25 @@ pub fn build_ssh_tunnel_args(
     local_port: u16,
     remote_port: u16,
 ) -> Result<Vec<String>, String> {
-    if target.trim().is_empty() || target.starts_with('-') {
-        return Err(format!("Invalid SSH target: {target:?}"));
+    build_ssh_tunnel_args_with_config(target, ssh_port, identity_file, None, local_port, remote_port)
+}
+
+/// Build hardened OpenSSH local port-forwarding arguments with an optional `-F <config_path>`.
+/// Enforces `StrictHostKeyChecking=yes` and `ForwardAgent=no`.
+pub fn build_ssh_tunnel_args_with_config(
+    target: &str,
+    ssh_port: Option<u16>,
+    identity_file: Option<&str>,
+    config_path: Option<&str>,
+    local_port: u16,
+    remote_port: u16,
+) -> Result<Vec<String>, String> {
+    let target = validate_ssh_target(target)?;
+    validate_remote_port(remote_port)?;
+    if let Some(port) = ssh_port {
+        if port == 0 {
+            return Err("SSH port must be greater than 0".to_string());
+        }
     }
     let mut args = vec![
         "-N".to_string(),
@@ -940,7 +1123,9 @@ pub fn build_ssh_tunnel_args(
         "-o".to_string(),
         "ConnectTimeout=10".to_string(),
         "-o".to_string(),
-        "StrictHostKeyChecking=accept-new".to_string(),
+        "StrictHostKeyChecking=yes".to_string(),
+        "-o".to_string(),
+        "ForwardAgent=no".to_string(),
         "-o".to_string(),
         "ExitOnForwardFailure=yes".to_string(),
         "-o".to_string(),
@@ -950,13 +1135,17 @@ pub fn build_ssh_tunnel_args(
         "-L".to_string(),
         format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
     ];
+    if let Some(cfg) = config_path.filter(|c| !c.is_empty()) {
+        args.push("-F".to_string());
+        args.push(validate_config_path_syntax(cfg)?);
+    }
     if let Some(port) = ssh_port {
         args.push("-p".to_string());
         args.push(port.to_string());
     }
-    if let Some(key) = identity_file.filter(|k| !k.trim().is_empty()) {
+    if let Some(key) = identity_file.filter(|k| !k.is_empty()) {
         args.push("-i".to_string());
-        args.push(expand_tilde_path(key));
+        args.push(validate_identity_file_syntax(key)?);
         args.push("-o".to_string());
         args.push("IdentitiesOnly=yes".to_string());
     }
@@ -977,6 +1166,7 @@ pub struct ParsedDeployOutput {
     pub remote_version: Option<String>,
     pub binary_path: Option<String>,
     pub message: Option<String>,
+    pub warning: Option<String>,
 }
 
 /// Parse `KEY=VALUE` lines produced by [`build_probe_and_deploy_script`].
@@ -990,6 +1180,7 @@ pub fn parse_deploy_output(stdout: &str, launcher_id: &str) -> ParsedDeployOutpu
     let mut remote_version = None;
     let mut binary_path = None;
     let mut message = None;
+    let mut warning = None;
 
     for line in stdout.lines() {
         let Some((key, val)) = line.trim().split_once('=') else {
@@ -1003,7 +1194,8 @@ pub fn parse_deploy_output(stdout: &str, launcher_id: &str) -> ParsedDeployOutpu
             "TX_PORT" => remote_port = val.parse::<u16>().ok(),
             "TX_PID" => remote_pid = val.parse::<u32>().ok(),
             "TX_VERSION" => remote_version = Some(val.to_string()),
-            "TX_MESSAGE" => message = Some(val.to_string()),
+            "TX_MESSAGE" => message = Some(redact_ssh_output(val)),
+            "TX_WARN" => warning = Some(redact_ssh_output(val)),
             "TX_STATUS" => {
                 status = match val {
                     "READY" => DeployStatus::Ready,
@@ -1034,6 +1226,7 @@ pub fn parse_deploy_output(stdout: &str, launcher_id: &str) -> ParsedDeployOutpu
         remote_version,
         binary_path,
         message,
+        warning,
     }
 }
 
@@ -1137,9 +1330,23 @@ pub fn probe_health_over_loopback(local_port: u16, timeout: Duration) -> TunnelH
 pub fn deploy_remote_serve(
     req: &DeployRemoteServeRequest,
 ) -> Result<DeployRemoteServeResult, String> {
+    validate_ssh_target(&req.target)?;
+    validate_remote_port(req.remote_port)?;
     let mut effective_version = normalize_install_version(&req.version)?;
     let mut resolved_template = String::new();
     let mut resolved_sums_url = String::new();
+
+    if !req.dry_run {
+        if let Some(key) = req.identity_file.as_deref().filter(|k| !k.is_empty()) {
+            validate_identity_file_is_regular_file(key)?;
+        }
+        if let Some(cfg) = req.config_path.as_deref().filter(|c| !c.is_empty()) {
+            validate_config_path_is_regular_file(cfg)?;
+        }
+        if let Some(trust) = &req.trust_host_key {
+            trust_ssh_host_key(trust)?;
+        }
+    }
 
     let (expected_sha, airgapped) = match &req.delivery {
         BinaryDeliveryStrategy::DownloadWithUploadFallback {
@@ -1176,16 +1383,17 @@ pub fn deploy_remote_serve(
         airgapped,
     )?;
     let upload_script = build_upload_install_script(&effective_version, expected_sha)?;
-    let tunnel_local_port = if req.local_tunnel_port == 0 {
-        req.remote_port
+    let reported_local_tunnel_port = if req.local_tunnel_port == 0 {
+        None
     } else {
-        req.local_tunnel_port
+        Some(req.local_tunnel_port)
     };
-    let ssh_tunnel_args = build_ssh_tunnel_args(
+    let ssh_tunnel_args = build_ssh_tunnel_args_with_config(
         &req.target,
         req.ssh_port,
         req.identity_file.as_deref(),
-        tunnel_local_port,
+        req.config_path.as_deref(),
+        req.local_tunnel_port,
         req.remote_port,
     )?;
 
@@ -1204,7 +1412,7 @@ pub fn deploy_remote_serve(
                 }
             },
             remote_port: req.remote_port,
-            local_tunnel_port: Some(tunnel_local_port),
+            local_tunnel_port: reported_local_tunnel_port,
             remote_pid: None,
             remote_version: Some(effective_version),
             health_ok: false,
@@ -1215,10 +1423,11 @@ pub fn deploy_remote_serve(
         });
     }
 
-    let ssh_args = build_ssh_deploy_args(
+    let ssh_args = build_ssh_deploy_args_with_config(
         &req.target,
         req.ssh_port,
         req.identity_file.as_deref(),
+        req.config_path.as_deref(),
     )?;
     let mut cmd = Command::new("ssh");
     cmd.args(&ssh_args)
@@ -1240,9 +1449,24 @@ pub fn deploy_remote_serve(
         .wait_with_output()
         .map_err(|e| format!("Failed waiting for ssh deploy: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr_raw = String::from_utf8_lossy(&output.stderr);
+    let stderr = redact_ssh_output(stderr_raw.trim());
+
+    if !output.status.success() {
+        if let Some(host_key_err) = format_host_key_ssh_error(
+            &stderr,
+            &req.target,
+            req.ssh_port,
+            req.config_path.as_deref(),
+        ) {
+            return Err(host_key_err);
+        }
+    }
 
     let parsed = parse_deploy_output(&stdout, &req.launcher_id);
+    if let Some(warn) = &parsed.warning {
+        log::warn!("ssh_fleet deploy warning for {}: {warn}", req.target);
+    }
     let platform = match (parsed.os.as_deref(), parsed.arch.as_deref()) {
         (Some(os), Some(arch)) => RemotePlatform::from_uname(os, arch).ok(),
         _ => None,
@@ -1251,9 +1475,19 @@ pub fn deploy_remote_serve(
     let health_ok = matches!(parsed.status, DeployStatus::Ready | DeployStatus::Adopted);
     let message = parsed.message.unwrap_or_else(|| {
         if output.status.success() {
-            format!("Deployment finished with status {:?}", parsed.status)
+            if let Some(warn) = &parsed.warning {
+                format!(
+                    "Deployment finished with status {:?} (warning: {warn})",
+                    parsed.status
+                )
+            } else {
+                format!("Deployment finished with status {:?}", parsed.status)
+            }
         } else {
-            format!("SSH deploy exited with {}: {}", output.status, stderr.trim())
+            redact_ssh_output(&format!(
+                "SSH deploy exited with {}: {}",
+                output.status, stderr
+            ))
         }
     });
 
@@ -1266,7 +1500,7 @@ pub fn deploy_remote_serve(
             .unwrap_or_else(|| versioned_binary_path(&effective_version)),
         ownership: parsed.ownership,
         remote_port: parsed.remote_port.unwrap_or(req.remote_port),
-        local_tunnel_port: Some(tunnel_local_port),
+        local_tunnel_port: reported_local_tunnel_port,
         remote_pid: parsed.remote_pid,
         remote_version: parsed.remote_version,
         health_ok,
@@ -1290,12 +1524,14 @@ mod tests {
             target: "gpu-a100".into(),
             ssh_port: Some(2222),
             identity_file: Some("/Users/dev/.ssh/id_gpu".into()),
+            config_path: None,
             version: "0.2.52".into(),
             launcher_id: "desktop-mac-01".into(),
             remote_port: 6768,
             local_tunnel_port: 16768,
             ownership_mode: mode,
             delivery,
+            trust_host_key: None,
             dry_run: true,
         }
     }
@@ -1450,23 +1686,31 @@ mod tests {
     }
 
     #[test]
-    fn ssh_deploy_and_tunnel_args_include_accept_new_and_identities_only() {
+    fn ssh_deploy_and_tunnel_args_enforce_strict_host_key_and_no_forwarding_leak() {
         let deploy_args =
             build_ssh_deploy_args("root@37.27.224.90", Some(22), Some("/tmp/id_test")).unwrap();
-        assert!(deploy_args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=accept-new"]));
+        assert!(deploy_args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
+        assert!(!deploy_args.iter().any(|a| a.contains("accept-new")));
+        assert!(deploy_args.windows(2).any(|w| w == ["-o", "ForwardAgent=no"]));
+        assert!(deploy_args.windows(2).any(|w| w == ["-o", "ClearAllForwardings=yes"]));
         assert!(deploy_args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]));
         assert!(deploy_args.windows(2).any(|w| w == ["-i", "/tmp/id_test"]));
         assert!(deploy_args.windows(2).any(|w| w == ["-o", "IdentitiesOnly=yes"]));
 
         // Without identity file, IdentitiesOnly should not be forced.
         let deploy_no_key = build_ssh_deploy_args("gpu-box", None, None).unwrap();
-        assert!(deploy_no_key.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=accept-new"]));
+        assert!(deploy_no_key.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
+        assert!(deploy_no_key.windows(2).any(|w| w == ["-o", "ForwardAgent=no"]));
+        assert!(deploy_no_key.windows(2).any(|w| w == ["-o", "ClearAllForwardings=yes"]));
         assert!(!deploy_no_key.iter().any(|a| a == "IdentitiesOnly=yes"));
 
         let tunnel_args =
             build_ssh_tunnel_args("root@37.27.224.90", Some(2222), Some("/tmp/id_test"), 16768, 6768)
                 .unwrap();
-        assert!(tunnel_args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=accept-new"]));
+        assert!(tunnel_args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
+        assert!(!tunnel_args.iter().any(|a| a.contains("accept-new")));
+        assert!(tunnel_args.windows(2).any(|w| w == ["-o", "ForwardAgent=no"]));
+        assert!(!tunnel_args.iter().any(|a| a == "ClearAllForwardings=yes"));
         assert!(tunnel_args.windows(2).any(|w| w == ["-o", "IdentitiesOnly=yes"]));
         assert!(tunnel_args.windows(2).any(|w| w == ["-i", "/tmp/id_test"]));
         assert!(tunnel_args.contains(&"127.0.0.1:16768:127.0.0.1:6768".to_string()));
@@ -1570,10 +1814,19 @@ mod tests {
         assert!(result.ssh_tunnel_args.contains(&"2222".to_string()));
         assert!(result
             .ssh_tunnel_args
-            .contains(&"StrictHostKeyChecking=accept-new".to_string()));
+            .contains(&"StrictHostKeyChecking=yes".to_string()));
+        assert!(result
+            .ssh_tunnel_args
+            .contains(&"ForwardAgent=no".to_string()));
         assert!(result
             .ssh_tunnel_args
             .contains(&"IdentitiesOnly=yes".to_string()));
+
+        // When local_tunnel_port == 0, deploy_remote_serve returns None (ephemeral selection).
+        let mut ephemeral_req = sample_request(BinaryDeliveryStrategy::AirGappedUpload, OwnershipMode::Auto);
+        ephemeral_req.local_tunnel_port = 0;
+        let ephemeral_result = deploy_remote_serve(&ephemeral_req).unwrap();
+        assert_eq!(ephemeral_result.local_tunnel_port, None);
     }
 
     #[test]
@@ -1701,6 +1954,10 @@ if [ "$1" = "--version" ]; then
   echo "terminalx-serve 0.2.46"
   exit 0
 fi
+if [ "$1" = "hosting" ]; then
+  echo "Usage: terminalx-serve hosting [--listen relay|tailscale|lan|all]"
+  exit 0
+fi
 exec python3 -u -c '
 import os, socket, sys
 port = int(os.environ.get("TERMINALX_MACHINE_HOST_PORT", "6768"))
@@ -1751,11 +2008,134 @@ srv.close()
         assert_eq!(parsed.remote_port, Some(port));
         assert!(parsed.remote_pid.is_some());
         assert_eq!(parsed.remote_version.as_deref(), Some("terminalx-serve 0.2.46"));
-        // Verify settings.json was written with allowOperating=true, listen=all, allowPublic=false
+        // Verify settings.json was written with allowOperating=true, listen=all (legacy 0.2.46 fallback), allowPublic=false
         let settings_text = std::fs::read_to_string(tmp.path().join(".terminalx/data/settings.json")).unwrap();
         let settings: serde_json::Value = serde_json::from_str(&settings_text).unwrap();
         assert_eq!(settings["machines"]["allowOperating"], true);
         assert_eq!(settings["machines"]["listen"], "all");
         assert_eq!(settings["machines"]["allowPublic"], false);
+        assert_eq!(
+            parsed.warning.as_deref(),
+            Some("legacy_daemon_no_loopback_fallback_all")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootstrap_script_writes_loopback_listen_when_daemon_supports_loopback() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_bin_dir = tmp.path().join(".terminalx/bin");
+        std::fs::create_dir_all(&fake_bin_dir).unwrap();
+        let fake_bin = fake_bin_dir.join("terminalx-serve-0.2.52");
+        let fake_script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "terminalx-serve 0.2.52"
+  exit 0
+fi
+if [ "$1" = "hosting" ] && [ "$2" = "--help" ]; then
+  echo "Usage: terminalx-serve hosting --listen relay|loopback|tailscale|lan|all"
+  exit 0
+fi
+exec python3 -u -c '
+import os, socket
+port = int(os.environ.get("TERMINALX_MACHINE_HOST_PORT", "6768"))
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", port))
+srv.listen(8)
+for _ in range(4):
+    conn, _ = srv.accept()
+    data = conn.recv(4096).decode("utf-8", "ignore")
+    if data.startswith("GET /health "):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+    conn.close()
+srv.close()
+'
+"#;
+        std::fs::write(&fake_bin, fake_script).unwrap();
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut req = sample_request(BinaryDeliveryStrategy::AirGappedUpload, OwnershipMode::Managed);
+        req.version = "0.2.52".into();
+        req.remote_port = port;
+        let script = build_probe_and_deploy_script(&req).unwrap();
+        assert!(script.contains("umask 077"));
+        assert!(script.contains("chmod 700 \"$BASE_DIR\" \"$DATA_DIR\" \"$STATE_DIR\" \"$LOG_DIR\""));
+
+        let mut child = Command::new("sh")
+            .arg("-s")
+            .env("HOME", tmp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let parsed = parse_deploy_output(&stdout, &req.launcher_id);
+
+        if let Some(pid) = parsed.remote_pid {
+            let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+        }
+
+        assert_eq!(parsed.status, DeployStatus::Ready, "stdout:\n{stdout}");
+        assert!(parsed.warning.is_none());
+        let settings_text = std::fs::read_to_string(tmp.path().join(".terminalx/data/settings.json")).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings_text).unwrap();
+        assert_eq!(settings["machines"]["allowOperating"], true);
+        assert_eq!(settings["machines"]["listen"], "loopback");
+        assert_eq!(settings["machines"]["allowPublic"], false);
+
+        let state_mode = std::fs::metadata(tmp.path().join(".terminalx/run")).unwrap().permissions().mode() & 0o777;
+        let log_mode = std::fs::metadata(tmp.path().join(".terminalx/logs")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(state_mode, 0o700);
+        assert_eq!(log_mode, 0o700);
+    }
+
+    #[test]
+    fn redacts_sensitive_tokens_from_ssh_output() {
+        let raw = r#"code=txm2.AbCdEf_1234-5678 {"deviceToken":"dev_secret_1","inviteToken":"inv_secret_2","resumeToken":"res_secret_3","access_token":"acc_secret_4"} deviceToken=inline_dev access_token=inline_acc"#;
+        let redacted = redact_ssh_output(raw);
+        assert!(!redacted.contains("AbCdEf_1234-5678"), "{redacted}");
+        assert!(!redacted.contains("dev_secret_1"), "{redacted}");
+        assert!(!redacted.contains("inv_secret_2"), "{redacted}");
+        assert!(!redacted.contains("res_secret_3"), "{redacted}");
+        assert!(!redacted.contains("acc_secret_4"), "{redacted}");
+        assert!(!redacted.contains("inline_dev"), "{redacted}");
+        assert!(!redacted.contains("inline_acc"), "{redacted}");
+        assert!(redacted.contains("txm2.[REDACTED]"), "{redacted}");
+        assert!(redacted.contains("\"deviceToken\":\"[REDACTED]\""), "{redacted}");
+        assert!(redacted.contains("\"inviteToken\":\"[REDACTED]\""), "{redacted}");
+        assert!(redacted.contains("\"resumeToken\":\"[REDACTED]\""), "{redacted}");
+        assert!(redacted.contains("\"access_token\":\"[REDACTED]\""), "{redacted}");
+    }
+
+    #[test]
+    fn validates_target_remote_port_and_identity_file_regular_file() {
+        assert!(validate_ssh_target("root@37.27.224.90").is_ok());
+        assert!(validate_ssh_target("").is_err());
+        assert!(validate_ssh_target("-oProxyCommand=evil").is_err());
+        assert!(validate_ssh_target("host with space").is_err());
+        assert!(validate_ssh_target("host\nnewline").is_err());
+        assert!(validate_ssh_target("host\0nul").is_err());
+
+        assert!(validate_remote_port(6768).is_ok());
+        assert!(validate_remote_port(0).is_err());
+
+        assert!(validate_identity_file_syntax("/tmp/key with space").is_err());
+        assert!(validate_identity_file_syntax("/tmp/key\nctl").is_err());
+        assert!(validate_identity_file_syntax("/tmp/key\0nul").is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        // A directory must be rejected as an identity file.
+        assert!(validate_identity_file_is_regular_file(dir.path().to_str().unwrap()).is_err());
+        // A regular file is accepted.
+        let key_file = dir.path().join("id_ed25519");
+        std::fs::write(&key_file, "fake-key").unwrap();
+        assert!(validate_identity_file_is_regular_file(key_file.to_str().unwrap()).is_ok());
     }
 }

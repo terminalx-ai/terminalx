@@ -28,7 +28,7 @@ use tokio::sync::watch;
 use crate::machine_wire::{self as wire, MachineCode, MachineIdentity, Status};
 use crate::sink::EventSink;
 use self::secrets::MachineSecrets;
-use self::store::{MachineRoute, MachineStore, PairedMachine};
+use self::store::{MachineRoute, MachineStore, PairedMachine, SshMachineTransport};
 
 /// Emitted with a [`MachineHostView`] whenever the runtime's status or the
 /// two switches it shows change.
@@ -210,6 +210,37 @@ impl Machines {
             Ok(code) => code,
             Err(error) => return Ok(MachinePairResult::failed(pair::Failure { reason: "invalid-code", message: format!("This is not a machine pairing code ({error:#}).") })),
         };
+        self.pair_decoded_code(code, route, None).await
+    }
+
+    /// Pair using a decoded `MachineCode`, prepending `tunnel_endpoint` to its direct endpoints
+    /// while preserving any `code.relay`, and persist `ssh: Some(ssh)` on the `PairedMachine`.
+    pub async fn pair_over_ssh_tunnel(
+        self: Arc<Self>,
+        raw_code: String,
+        tunnel_endpoint: String,
+        ssh: SshMachineTransport,
+        route: MachineRoute,
+    ) -> Result<MachinePairResult> {
+        let decoded = match MachineCode::decode(&raw_code) {
+            Ok(code) => code,
+            Err(error) => {
+                return Ok(MachinePairResult::failed(pair::Failure {
+                    reason: "invalid-code",
+                    message: format!("This is not a machine pairing code ({error:#})."),
+                }));
+            }
+        };
+        let rewritten = rewrite_code_for_ssh_tunnel(decoded, &tunnel_endpoint);
+        self.pair_decoded_code(rewritten, route, Some(ssh)).await
+    }
+
+    async fn pair_decoded_code(
+        self: Arc<Self>,
+        code: MachineCode,
+        route: MachineRoute,
+        ssh: Option<SshMachineTransport>,
+    ) -> Result<MachinePairResult> {
         let (cancel, cancelled) = watch::channel(false);
         // A newer attempt replaces this one, which ends as cancelled.
         *self.pairing.lock().unwrap() = Some(cancel);
@@ -239,6 +270,7 @@ impl Machines {
             // Paired through the relay: its credential came with the pairing.
             relay: paired.relay.as_ref().map(|credential| credential.info.clone()),
             named_here: false,
+            ssh,
             other: Default::default(),
         };
         let keep = self.clone();
@@ -258,6 +290,18 @@ impl Machines {
         Ok(MachinePairResult::Paired { paired: true, machine: Box::new(machine) })
     }
 
+    /// Return this installation's long-lived X25519 public key (standard base64). Blocking.
+    pub fn client_public_key_b64(&self) -> Result<String> {
+        let secret = self.secrets.client_secret()?;
+        let pubkey = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(*secret));
+        Ok(STANDARD.encode(pubkey.as_bytes()))
+    }
+
+    /// Read one paired machine record by id. Blocking.
+    pub fn get(&self, machine_id: &str) -> Result<Option<PairedMachine>> {
+        self.store()?.get(machine_id)
+    }
+
     pub fn cancel_pairing(&self) {
         if let Some(cancel) = self.pairing.lock().unwrap().take() {
             let _ = cancel.send(true);
@@ -271,6 +315,20 @@ impl Machines {
     pub fn set_route(&self, machine_id: &str, route: MachineRoute) -> Result<PairedMachine> {
         self.store()?.set_route(machine_id, route)?.with_context(|| format!("no paired machine {machine_id}"))
     }
+}
+
+/// Prepend the local SSH tunnel WebSocket endpoint to `code.direct_endpoints` while preserving
+/// `code.relay` so E2EE pairing runs over the tunnel first and keeps relay fallback intact.
+pub(crate) fn rewrite_code_for_ssh_tunnel(mut code: MachineCode, tunnel_endpoint: &str) -> MachineCode {
+    let mut endpoints = Vec::with_capacity(code.direct_endpoints.len() + 1);
+    endpoints.push(tunnel_endpoint.to_string());
+    for ep in code.direct_endpoints {
+        if ep != tunnel_endpoint && !endpoints.contains(&ep) {
+            endpoints.push(ep);
+        }
+    }
+    code.direct_endpoints = endpoints;
+    code
 }
 
 /// The fingerprint both screens show: the code's host key, this
@@ -674,5 +732,39 @@ mod tests {
         crate::store::settings::save(&settings).unwrap();
         let value = serde_json::to_value(view(&Machines::default(), None)).unwrap();
         assert_eq!(value, serde_json::json!({ "allowOperating": true, "keepAwake": false, "listen": null, "allowPublic": false, "phoneListening": [], "status": null, "restartRequired": null }));
+    }
+
+    #[test]
+    fn rewrite_code_for_ssh_tunnel_prepends_endpoint_and_preserves_relay() {
+        let mut code = MachineCode::new(
+            "tok-123".into(),
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            MachineIdentity {
+                machine_id: "m-ssh".into(),
+                name: "Cloud VM".into(),
+                os: crate::machine_wire::MachineOs { family: "linux".into(), version: Some("24.04".into()) },
+                version: "0.2.52".into(),
+            },
+            vec!["ws://127.0.0.1:6768/machine/1".into()],
+            9_999_999_999_999,
+        );
+        code.relay = Some(crate::machine_wire::MachineRelay {
+            director_url: "https://director.example".into(),
+            cell_url: "https://cell.example".into(),
+            assignment_epoch: 3,
+            relay_host_id: "m-ssh".into(),
+            relay_device_id: "dev-1".into(),
+            invite_token: "inv-123".into(),
+            invite_expires_at: 9_999_999_999_999,
+        });
+        let rewritten = rewrite_code_for_ssh_tunnel(code.clone(), "ws://127.0.0.1:54321/machine/1");
+        assert_eq!(
+            rewritten.direct_endpoints,
+            vec![
+                "ws://127.0.0.1:54321/machine/1".to_string(),
+                "ws://127.0.0.1:6768/machine/1".to_string(),
+            ]
+        );
+        assert_eq!(rewritten.relay, code.relay, "relay invite must be preserved");
     }
 }

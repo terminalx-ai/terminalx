@@ -291,6 +291,7 @@ fn the_directory_maps_online_offline_not_available_this_mac_and_paired() {
             last_route: None,
             relay: None,
             named_here: false,
+            ssh: None,
             other: Default::default(),
         })
         .unwrap();
