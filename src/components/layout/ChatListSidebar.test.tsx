@@ -88,7 +88,9 @@ describe("one list of sessions (View → Group by Sections)", () => {
     mount();
     // A row is named by its session's title, never its branch (PRO-384).
     expect(rows().map(titleOf).filter(Boolean)).toEqual(["Talk old", "Talk chat", "Talk work"]);
-    expect(within(screen.getByTestId("pinned-group")).getByRole("button", { name: "Pinned 1" })).toBeTruthy();
+    // Pinned sessions render cleanly without a heavy bordered Pinned header card by default.
+    expect(within(screen.getByTestId("pinned-group")).getByText("Talk old")).toBeTruthy();
+    expect(within(screen.getByTestId("pinned-group")).queryByRole("button", { name: "Pinned 1" })).toBeNull();
     // No project level, and no second line or bot face: the same compact rows as the project layout.
     expect(screen.queryByRole("group", { name: "web" })).toBeNull();
     expect(screen.queryByTestId("chat-preview")).toBeNull();
