@@ -22,9 +22,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
-#[cfg(any(unix, test))]
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
@@ -138,16 +136,73 @@ pub(crate) fn listen(host: Arc<MachineHost>, rpc: Arc<WorkspaceRpc>, address: So
     Ok(Listening { address, accept })
 }
 
+/// Plain-HTTP health endpoint answered alongside WebSocket routes on port 6768.
+pub(crate) const HEALTH_PATH: &str = "/health";
+
 /// `via`: the listener's address, so the connection closes with it.
 async fn connection(host: Arc<MachineHost>, rpc: Arc<WorkspaceRpc>, stream: tokio::net::TcpStream, peer: SocketAddr, via: SocketAddr) -> Result<()> {
     let mut stream = crate::data_privacy::NetworkIo::new(stream);
     let head = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut stream)).await.context("no request")??;
+    if is_plain_health_request(&head) {
+        return respond_health(&mut stream).await;
+    }
     if request_path(&head)? == MACHINE_PATH {
         anyhow::ensure!(host.enabled(), "computer operation is off");
         serve_computer(host, rpc, Prefixed::new(head, stream), ComputerRoute::of_peer(peer.ip()), Some(super::Via { listener: via, peer })).await
     } else {
         forward_phone(&host, head, stream, peer, via).await
     }
+}
+
+/// Whether `head` is a plain HTTP `GET /health` request (not a WebSocket upgrade).
+pub(crate) fn is_plain_health_request(head: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let mut lines = text.split("\r\n");
+    let Some(request_line) = lines.next() else {
+        return false;
+    };
+    let mut parts = request_line.split(' ');
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if method != "GET" || !version.starts_with("HTTP/") {
+        return false;
+    }
+    if target.split('?').next().unwrap_or_default() != HEALTH_PATH {
+        return false;
+    }
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("upgrade") && val.trim().eq_ignore_ascii_case("websocket") {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Answer a plain HTTP `GET /health` probe without entering the WebSocket path.
+async fn respond_health<S: AsyncWrite + Unpin>(stream: &mut S) -> Result<()> {
+    let body = json!({
+        "ok": true,
+        "product": "terminalx-serve",
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+    .to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    stream.write_all(response.as_bytes()).await?;
+    stream.flush().await?;
+    let _ = stream.shutdown().await;
+    Ok(())
 }
 
 /// Read up to the end of the HTTP head (`\r\n\r\n`), keeping every byte.
@@ -553,5 +608,27 @@ mod tests {
         let (mut client, mut server) = tokio::io::duplex(64 * 1024);
         client.write_all(&vec![b'a'; MAX_HEAD + 10]).await.unwrap();
         assert!(read_head(&mut server).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn plain_http_health_request_is_recognized_and_answered() {
+        assert!(is_plain_health_request(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:6768\r\n\r\n"));
+        assert!(is_plain_health_request(b"GET /health?probe=1 HTTP/1.1\r\nHost: 127.0.0.1:6768\r\n\r\n"));
+        assert!(!is_plain_health_request(b"POST /health HTTP/1.1\r\nHost: 127.0.0.1:6768\r\n\r\n"));
+        assert!(!is_plain_health_request(b"GET /machine/1 HTTP/1.1\r\nHost: 127.0.0.1:6768\r\n\r\n"));
+        assert!(!is_plain_health_request(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:6768\r\nUpgrade: websocket\r\n\r\n"));
+
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        respond_health(&mut server).await.unwrap();
+        drop(server);
+
+        let mut raw = String::new();
+        client.read_to_string(&mut raw).await.unwrap();
+        assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
+        let (_, body) = raw.split_once("\r\n\r\n").expect("http body");
+        let parsed: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["product"], "terminalx-serve");
+        assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
     }
 }

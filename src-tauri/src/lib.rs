@@ -1670,6 +1670,10 @@ pub fn run() {
             computer::computer_reset_permissions,
             ssh_fleet::commands::discover_ssh_hosts,
             ssh_fleet::commands::deploy_remote_serve,
+            ssh_fleet::commands::start_ssh_tunnel,
+            ssh_fleet::commands::stop_ssh_tunnel,
+            ssh_fleet::commands::list_ssh_tunnels,
+            ssh_fleet::commands::probe_ssh_tunnel,
             ssh_fleet::commands::rank_machine_routes,
             ssh_fleet::commands::select_fleet_host,
             ssh_fleet::commands::prepare_thread_handoff,
@@ -1927,6 +1931,8 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "machines_remove"
             | "cloud_agent_purge_workspace"
             | "deploy_remote_serve"
+            | "start_ssh_tunnel"
+            | "stop_ssh_tunnel"
     )
 }
 
