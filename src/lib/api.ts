@@ -4997,3 +4997,44 @@ export interface CloudWorkspacePreviewLinkRevoked {
   revoked: boolean;
   port: number;
 }
+
+/** Health probe result for an active loopback SSH tunnel. */
+export interface TunnelHealthProbe {
+  ok: boolean;
+  statusCode: number | null;
+  version: string | null;
+  latencyMs: number;
+}
+
+/** Request payload to open a managed local port-forwarding SSH tunnel. */
+export interface StartSshTunnelRequest {
+  target: string;
+  sshPort?: number | null;
+  identityFile?: string | null;
+  remotePort?: number;
+  localPort?: number | null;
+}
+
+/** Live status of a managed SSH loopback tunnel to a remote `terminalx-serve` host. */
+export interface SshTunnelStatus {
+  tunnelId: string;
+  target: string;
+  localPort: number;
+  remotePort: number;
+  endpoint: string;
+  healthUrl: string;
+  pid: number;
+  alive: boolean;
+  health: TunnelHealthProbe;
+}
+
+/** Managed SSH loopback port-forwarding tunnels to remote `terminalx-serve` hosts. */
+export const sshTunnels = {
+  start: (request: StartSshTunnelRequest) =>
+    invoke<SshTunnelStatus>("start_ssh_tunnel", { request }),
+  stop: (tunnelId: string) =>
+    invoke<boolean>("stop_ssh_tunnel", { tunnelId }),
+  list: () => invoke<SshTunnelStatus[]>("list_ssh_tunnels"),
+  probe: (localPort: number, timeoutMs?: number | null) =>
+    invoke<TunnelHealthProbe>("probe_ssh_tunnel", { localPort, timeoutMs: timeoutMs ?? null }),
+};
