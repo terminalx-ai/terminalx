@@ -8,13 +8,15 @@ import { attachProject, projectStartDialogOpen } from "@/lib/projectStart";
 import { preloadChatChunks } from "@/lib/preloadChunks";
 import { sendHeldFirstMessage } from "@/lib/sessionBackend";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
+import { HomeProjects } from "./HomeProjects";
 
 /**
  * Unified Home / Start screen: renders the same calm centered emblem, heading,
  * and bottom-pinned 2-layer composer as New Session. When no projects exist yet,
  * the project pill in the composer tray offers Add project (open local folder,
  * clone from GitHub, or quick start). Dropping a folder anywhere on the screen
- * attaches it directly as a project.
+ * attaches it directly as a project. Under the composer, quietly, the recent projects and (while there are few) the
+ * repositories the agents already work in, each a click from its new-session view.
  */
 export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents" | "shortcuts") => void }) {
   const store = useSessionStore();
@@ -71,6 +73,7 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
         onCreated={onCreated}
         onOpenSettings={onOpenSettings}
         externalError={dropError}
+        footer={<HomeProjects onError={setDropError} />}
       />
       <div
         aria-hidden

@@ -109,6 +109,7 @@ import {
 import {
   defaultTurnTrackForFollowUps,
   resolveTurnTrackAction,
+  TurnTrackChip,
   TurnTrackPill,
   turnTrackUsesAlternate,
   type TurnTrackMode,
@@ -1439,6 +1440,19 @@ export function Composer({
   const effectivePermissionMode = tab.requestedPermissionMode || tab.permissionMode;
   const bypassActive = modeIsUnguarded(effectivePermissionMode);
   const bypassPending = !modeIsUnguarded(tab.permissionMode) && tab.requestedPermissionMode === BYPASS_MODE;
+  const permissionChoice: PermissionChoice = {
+    label: permissionLabel,
+    tone: modeIsUnguarded(tab.permissionMode) ? "danger" : pickedMode === "plan" ? "plan" : null,
+    lock: modeLock,
+    picked: pickedMode ?? null,
+    reported: tab.permissionMode,
+    requested: tab.requestedPermissionMode ?? null,
+    onChoose: (mode) => chooseMode(tab.harness, mode, onSetMode),
+  };
+  const planShortcut = onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined;
+  // Bypass shows itself on its own toggle; any other mode than the default is shown as a chip.
+  const showModeChip = !bypassActive && pickedMode !== FIRST_RUN_PERMISSION_MODE;
+  const steerDisabledReason = compacting ? "Steering is unavailable while compacting context" : undefined;
   const toggleBypass = () => {
     if (disabled || modeLock) return;
     chooseMode(tab.harness, bypassActive ? lastNonBypassMode.current : BYPASS_MODE, onSetMode);
@@ -1809,22 +1823,14 @@ export function Composer({
             onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
             voiceModeActive={voiceMode.state.enabled}
             voiceBarOpen={voiceMode.open}
-            permissionControl={
+            permissionControl={showModeChip ? undefined : (
               <PermissionChip
                 onOpen={setModeMenuOpen}
                 microphone={dictation.available === true}
-                planShortcut={onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined}
-                permissions={{
-                  label: permissionLabel,
-                  tone: modeIsUnguarded(tab.permissionMode) ? "danger" : pickedMode === "plan" ? "plan" : null,
-                  lock: modeLock,
-                  picked: pickedMode ?? null,
-                  reported: tab.permissionMode,
-                  requested: tab.requestedPermissionMode ?? null,
-                  onChoose: (mode) => chooseMode(tab.harness, mode, onSetMode),
-                }}
+                planShortcut={planShortcut}
+                permissions={permissionChoice}
               />
-            }
+            )}
             mcpStatus={mcpStatus}
             contextControl={
               <ContextPopover
@@ -1845,7 +1851,7 @@ export function Composer({
                   value={activeTurnTrack}
                   onChange={setTurnTrack}
                   canSteer={effectiveCanSteer}
-                  steerDisabledReason={compacting ? "Steering is unavailable while compacting context" : undefined}
+                  steerDisabledReason={steerDisabledReason}
                   queuedCount={queuedCount}
                   disabled={disabled || sending}
                 />
@@ -2058,6 +2064,27 @@ export function Composer({
             lockReason={modeLock}
             onToggle={toggleBypass}
           />
+          {/* A mode other than the default (Ask every time) stays in view beside Bypass, which marks itself; a click
+              opens the mode menu, which leaves the + popover while it is shown here. */}
+          {showModeChip && (
+            <PermissionChip
+              onOpen={setModeMenuOpen}
+              microphone={dictation.available === true}
+              planShortcut={planShortcut}
+              permissions={permissionChoice}
+            />
+          )}
+          {/* While a turn runs, what a message sent now does (queue, steer or interrupt) is in view too. */}
+          {showTurnTrackPill && (
+            <TurnTrackChip
+              value={activeTurnTrack}
+              onChange={setTurnTrack}
+              canSteer={effectiveCanSteer}
+              steerDisabledReason={steerDisabledReason}
+              queuedCount={queuedCount}
+              disabled={disabled || sending}
+            />
+          )}
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <MicButton dictation={dictation} disabled={disabled} />

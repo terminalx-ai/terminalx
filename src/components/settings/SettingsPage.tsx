@@ -598,7 +598,27 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
         >
           <aside className="flex h-full min-h-0 w-[224px] shrink-0 flex-col border-r border-hairline bg-chrome/95">
             <nav aria-label="Settings sections" className="flex min-h-0 flex-1 flex-col">
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 pt-4 scrollbar-thin">
+              {/* Search is always in view, on every tab: the shortcut is a quicker way in, never the only one. */}
+              <div className="shrink-0 px-3 pt-4">
+                <button
+                  type="button"
+                  onClick={openSearch}
+                  aria-keyshortcuts="Meta+F Control+F"
+                  aria-expanded={searchOpen || searching}
+                  data-testid="settings-nav-search"
+                  className={cn(
+                    "flex h-8 w-full min-w-0 items-center gap-2 rounded-full border px-3 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    searchOpen || searching
+                      ? "border-ring/40 bg-selected text-foreground"
+                      : "border-hairline bg-well text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                  )}
+                >
+                  <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
+                  <span className="min-w-0 flex-1 truncate">{searching ? query.trim() : "Search settings"}</span>
+                  <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-2xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
+                </button>
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 pt-3 scrollbar-thin">
               <div role="group" aria-labelledby="settings-group-settings" className="flex flex-col gap-0.5">
                 <div id="settings-group-settings" className="px-2.5 pb-1.5 text-2xs font-medium text-faint">Settings</div>
                 {mainSettingsTabs.map((tab) => {

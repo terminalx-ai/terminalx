@@ -438,10 +438,10 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.accent" },
   }),
   defineSetting({
-    id: "appearance.lowContrast", section: "appearance", title: "Low contrast",
-    description: "Softer text and borders in dark palettes.",
-    searchTerms: ["appearance", "low contrast", "dim", "soft", "dark", "accessibility"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.lowContrast" },
+    id: "appearance.lowContrast", section: "appearance", title: "Contrast",
+    description: "Low softens text and borders in dark palettes. Strong sharpens them in every palette.",
+    searchTerms: ["appearance", "contrast", "low contrast", "strong contrast", "high contrast", "dim", "soft", "sharp", "dark", "accessibility"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.contrast, preferences.lowContrast" },
   }),
   defineSetting({
     id: "appearance.colourVision", section: "appearance", title: "Colour vision",

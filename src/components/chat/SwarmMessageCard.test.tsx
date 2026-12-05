@@ -20,7 +20,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   KbdGroup: ({ keys }: { keys: string[] }) => <span>{keys.join("")}</span>,
 }));
 
-import { parseSwarmChatMessage } from "./SwarmMessageCard";
+import { parseSwarmChatMessage, swarmPromptCopyText } from "./SwarmMessageCard";
 import { TurnBlock } from "./TurnBlock";
 import { ToolCallRow } from "./ToolCallRow";
 
@@ -254,5 +254,26 @@ describe("Swarm MCP tool cards", () => {
     fireEvent.click(screen.getByRole("button", { name: /Expand Loaded swarm tools/ }));
     expect(card.textContent).toContain("select:mcp__terminalx__manage_swarm");
     expect(card.textContent).toContain("Loaded 4 tools");
+  });
+});
+
+describe("swarmPromptCopyText", () => {
+  it("returns a typed /swarm command exactly as typed", () => {
+    const typed = "/swarm 'quoted goal' --workers 2\n--target ssh:gpu-1";
+    expect(swarmPromptCopyText(typed)).toBe(typed);
+  });
+
+  it("rebuilds the command from a coordinator launch payload, never copying its instructions", () => {
+    const parsed = parseSwarmCommand('/swarm Ship Step 3 --workers 3 --model claude-sonnet-4-6 --workspace branch --target ssh:gpu-1 --title "Step three"')!;
+    const payload = buildSwarmCoordinatorPrompt(parsed, { swarmId: "swarm-42", tabModel: "claude-opus-4-6", rootDir: "/repo" });
+    const copied = swarmPromptCopyText(payload);
+    expect(copied).toBe('/swarm Ship Step 3 --workers 3 --model claude-sonnet-4-6 --workspace branch --target ssh:gpu-1 --title "Step three"');
+    expect(copied).not.toContain("Coordinator policy");
+    // The rebuilt command parses back to the same launch.
+    expect(parseSwarmCommand(copied)).toEqual(parsed);
+  });
+
+  it("leaves non-swarm text alone", () => {
+    expect(swarmPromptCopyText("hello")).toBe("hello");
   });
 });

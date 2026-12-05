@@ -5,7 +5,10 @@
  * and wired to TerminalX's held-queue (`followUpRoute`) and structured-chat turn control.
  */
 import type { KeyboardEvent } from "react";
-import { Clock, CornerDownRight, Zap } from "@/icons";
+import { ChevronDown, Clock, CornerDownRight, Zap } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/menu";
+import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cn } from "@/lib/cn";
 import { followUpRoute } from "@/lib/heldQueue";
 
@@ -182,5 +185,67 @@ export function TurnTrackPill({
         );
       })}
     </div>
+  );
+}
+
+/**
+ * The follow-up mode, visible in the composer row while a turn runs (`Queue ⌄`): what a message sent now will do is
+ * on screen, not only inside the `+` menu, and a click opens the same three choices.
+ */
+export function TurnTrackChip({
+  value,
+  onChange,
+  canSteer = true,
+  steerDisabledReason = "Steering is unavailable while this turn is running",
+  disabled = false,
+  queuedCount = 0,
+}: TurnTrackPillProps) {
+  const menu = useRowMenu();
+  const effectiveValue: TurnTrackMode = value === "steer" && !canSteer ? "queue" : value;
+  const current = TURN_TRACK_OPTIONS.find((option) => option.id === effectiveValue)!;
+  const Icon = effectiveValue === "queue" ? Clock : effectiveValue === "steer" ? CornerDownRight : Zap;
+  return (
+    <DropdownMenu {...menu.root}>
+      <DropdownMenuTrigger asChild {...menu.trigger} disabled={disabled}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          title={`Follow-up mode: ${current.label}. ${current.description}`}
+          aria-label={`Follow-up mode: ${current.label}`}
+          data-testid="turn-track-chip"
+          data-track={effectiveValue}
+          className={cn(
+            "h-7 shrink-0 gap-1 rounded-full border px-2 text-xs",
+            effectiveValue === "interrupt"
+              ? "border-pill-waiting-border bg-pill-waiting-bg text-pill-waiting-fg"
+              : effectiveValue === "steer"
+                ? "border-accent/30 bg-accent/12 text-accent"
+                : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+          )}
+        >
+          <Icon aria-hidden className="size-3.5 shrink-0" />
+          <span>{current.label}</span>
+          {effectiveValue === "queue" && queuedCount > 0 && (
+            <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-veil-strong px-1 font-mono text-2xs leading-tight text-foreground tabular-nums">{queuedCount}</span>
+          )}
+          <ChevronDown aria-hidden className="size-3 text-faint" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-[16rem]">
+        <DropdownMenuLabel>Follow-up mode</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={effectiveValue} onValueChange={(next) => onChange(next as TurnTrackMode)}>
+          {TURN_TRACK_OPTIONS.map((option) => {
+            const blocked = option.id === "steer" && !canSteer;
+            return (
+              <DropdownMenuRadioItem key={option.id} value={option.id} disabled={blocked} className="flex-col items-start gap-0" data-testid={`turn-track-chip-${option.id}`}>
+                <span>{option.label}</span>
+                <span className="text-2xs text-faint">{blocked ? steerDisabledReason : option.description}</span>
+              </DropdownMenuRadioItem>
+            );
+          })}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

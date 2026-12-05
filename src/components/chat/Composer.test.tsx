@@ -1894,16 +1894,18 @@ describe("the composer's model picker (PRO-397)", () => {
     listed.models = [];
   });
 
-  it("surfaces +, Model, Bypass on the left and Mic, Send on the right while tucking secondary controls into the + popover", async () => {
+  it("surfaces +, Model, Bypass and a non-default mode on the left and Mic, Send on the right while tucking secondary controls into the + popover", async () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["composer-options-menu", "model-picker", "composer-bypass-toggle", "composer-mic-button", "Send"]);
+    // The tab is in Auto, not the default: its mode stays in view beside Bypass, not only in the + popover.
+    expect(order).toEqual(["composer-options-menu", "model-picker", "composer-bypass-toggle", "permission-mode", "composer-mic-button", "Send"]);
+    expect(within(toolbar as HTMLElement).getByTestId("permission-mode-label").textContent).toBe("Auto");
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
     expect(screen.getByTestId("composer-bypass-toggle").textContent).toBe("Bypass");
 
     const popover = await openPlusMenu();
-    expect(within(popover).getByTestId("permission-mode-label").textContent).toBe("Auto");
+    expect(within(popover).queryByTestId("permission-mode")).toBeNull();
     expect(within(popover).getByText("31%").closest("button")?.getAttribute("aria-label")).toBe("Context 31% used");
     expect(within(popover).getByTestId("composer-overflow-attach")).toBeTruthy();
     expect(within(popover).getByTestId("composer-overflow-slash")).toBeTruthy();

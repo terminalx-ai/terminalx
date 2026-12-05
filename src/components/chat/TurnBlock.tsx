@@ -37,7 +37,7 @@ import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { BotMessageCard, botAuthored, HandoffNoteRow } from "@/components/bots/BotMessageCards";
-import { parseSwarmChatMessage, parseSwarmUserPrompt, SwarmLaunchBubble, SwarmMessageCard } from "./SwarmMessageCard";
+import { parseSwarmChatMessage, parseSwarmUserPrompt, SwarmLaunchBubble, SwarmMessageCard, swarmPromptCopyText } from "./SwarmMessageCard";
 
 /**
  * One exchange: the prompt, the work under it, the answer, and a footer.
@@ -309,6 +309,9 @@ function TurnBody({
 
       {liveFoldable ? (
         <div className="mb-3.5">
+          {/* The fold's button is not a live region, so a screen reader still hears the turn working: the same
+              status the unfolded Working line gives, there while it is. */}
+          {isLiveActivelyWorking && <span role="status" className="sr-only" data-testid="working-live-status">Working</span>}
           {leadingOutside.map(row)}
           {openSwarmLinkNode}
           <button
@@ -1244,7 +1247,7 @@ function ReaderMessage({
           <BubbleTime ts={message.messageTs} />
         </div>
       )}
-      {(turnKey || speechKey || onEditPrompt || onSaveSnippet || onUndo) && <PromptHoverActions text={swarmUserPrompt ? `/swarm ${swarmUserPrompt.goal}` : message.text} ts={message.messageTs} turnKey={turnKey} speechKey={speechKey} onEditPrompt={onEditPrompt} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
+      {(turnKey || speechKey || onEditPrompt || onSaveSnippet || onUndo) && <PromptHoverActions text={swarmUserPrompt ? swarmPromptCopyText(message.text) : message.text} ts={message.messageTs} turnKey={turnKey} speechKey={speechKey} onEditPrompt={onEditPrompt} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
     </div>
   );
 }

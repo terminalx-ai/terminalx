@@ -74,14 +74,33 @@ function toneFor(toolType: string): string {
   }
 }
 
+const LEADING_CD = /^cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*/;
+
+/**
+ * A shell command's summary: its first logical line (a `\` + newline continuation joins the next line, as the shell
+ * reads it) without the leading `cd <dir> && ` / `cd <dir>; ` wrappers, and the folder those wrappers ran it in, so the
+ * row can say it quietly ("in /repo") instead of dropping it.
+ */
+export function shellCommandParts(command: string): { label: string; dir: string | null } {
+  const joined = command.replace(/[ \t]*\\\r?\n[ \t]*/g, " ");
+  const firstLine = joined.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+  if (!firstLine) return { label: "", dir: null };
+  let rest = firstLine;
+  let dir: string | null = null;
+  for (let m = LEADING_CD.exec(rest); m; m = LEADING_CD.exec(rest)) {
+    const raw = m[1];
+    dir = /^["']/.test(raw) ? raw.slice(1, -1) : raw;
+    rest = rest.slice(m[0].length);
+  }
+  const label = rest.trim();
+  // A command that is only a `cd` keeps its whole text, and so already says where.
+  if (!label) return { label: firstLine, dir: null };
+  return { label, dir };
+}
+
 /** Strip leading `cd <dir> && ` / `cd <dir>; ` wrapper boilerplate from shell summary labels. */
 export function cleanShellCommandLabel(command: string): string {
-  const firstLine = command.split("\n")[0]?.trim() ?? "";
-  if (!firstLine) return "";
-  const stripped = firstLine
-    .replace(/^(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*)+/, "")
-    .trim();
-  return stripped || firstLine;
+  return shellCommandParts(command).label;
 }
 
 /** The verb the row leads with, in running and done forms. */
@@ -314,6 +333,9 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
   const expandable = hasBody && !isWholeRead;
   const input = (call.input ?? {}) as Record<string, unknown>;
   const searchedIn = call.toolType === "search" && typeof input.pattern === "string" && input.pattern && typeof input.path === "string" && input.path ? shortPath(input.path, cwd) : null;
+  // The folder a `cd <dir> && …` ran the command in, unless it is the session's own folder.
+  const shellDir = shell && !committed ? shellCommandParts(command).dir : null;
+  const ranIn = shellDir && shellDir !== cwd && shellDir !== "." ? shortPath(shellDir, cwd) : null;
   const searchFound = call.toolType === "search" && call.result && !failed ? searchCounts(call.result.text) : null;
   const readLines = call.toolType === "file_read" && call.result?.text && !failed ? readLineCount(call.result.text) : null;
   // A commit that names itself has said how it went; any other command says its exit status and run time.
@@ -379,6 +401,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
           </span>
         )}
         {searchedIn && <span className={cn(STEP_TARGET, "shrink")} title={searchedIn}><span className="font-sans text-faint">in </span><LinkedText text={searchedIn} context={linkContext} /></span>}
+        {ranIn && <span className={cn(STEP_TARGET, "shrink")} title={shellDir ?? undefined} data-testid="tool-shell-dir"><span className="font-sans text-faint">in </span><LinkedText text={ranIn} context={linkContext} /></span>}
         {searchFound && <span className={STEP_FACT}>· {searchFound}</span>}
         {readLines ? <span className={STEP_FACT}>· {readLines} {readLines === 1 ? "line" : "lines"}</span> : null}
         {safetyCheck && (

@@ -763,6 +763,15 @@
           ],
           "type": "string"
         },
+        "contrast": {
+          "description": "Low softens text and borders in dark palettes. Strong sharpens them in every palette.",
+          "enum": [
+            "default",
+            "low",
+            "strong"
+          ],
+          "type": "string"
+        },
         "createPrInstructions": {
           "description": "Extra instructions appended when the agent writes a pull request title and description.",
           "type": "string"
@@ -813,7 +822,7 @@
           "type": "boolean"
         },
         "lowContrast": {
-          "description": "Softer text and borders in dark palettes.",
+          "description": "Low softens text and borders in dark palettes. Strong sharpens them in every palette.",
           "type": "boolean"
         },
         "markdownStyle": {

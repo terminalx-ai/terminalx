@@ -35,9 +35,9 @@ vi.mock("@/lib/dialogs", () => ({ chooseMode: vi.fn() }));
 // Settings → Autocorrect is read through the store's subscription, so this one is live.
 const autocorrect = vi.hoisted(() => ({ on: false, listeners: new Set<() => void>() }));
 // The last agent chosen is saved like the app saves it: a pick is the agent once it is the saved one.
-const savedAgent = vi.hoisted(() => ({ lastAgent: "claude" }));
+const savedAgent = vi.hoisted(() => ({ lastAgent: "claude", lastMode: "bypassPermissions" }));
 vi.mock("@/lib/prefs", () => ({
-  usePrefs: () => ({ useWorktree: true, lastAgent: savedAgent.lastAgent, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", lastProject: null }),
+  usePrefs: () => ({ useWorktree: true, lastAgent: savedAgent.lastAgent, lastModel: {}, lastEffort: {}, lastMode: savedAgent.lastMode, lastProject: null }),
   getPrefs: () => ({ autocorrect: autocorrect.on }),
   setPrefs: vi.fn((patch: { lastAgent?: string }) => { if (patch.lastAgent) savedAgent.lastAgent = patch.lastAgent; }),
   subscribePrefs: (listener: () => void) => {
@@ -80,6 +80,7 @@ const created = { id: "session-1", tabs: [{ id: "tab-1" }] } as SessionEntry;
 
 beforeEach(() => {
   savedAgent.lastAgent = "claude";
+  savedAgent.lastMode = "bypassPermissions";
   forgetAgentAccounts();
   dragDropListener.mockReset();
   dragDropListener.mockResolvedValue(vi.fn());
@@ -763,6 +764,32 @@ describe("the new-session box as designed (PRO-396)", () => {
     await openPlus();
     expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
     expect(screen.getByTestId("new-session-create").getAttribute("aria-label")).toBe("Create");
+  });
+
+  it("keeps a non-default permission mode visible in the bottom row, and its chip opens the modes", async () => {
+    const { chooseMode } = await import("@/lib/dialogs");
+    savedAgent.lastMode = "plan";
+    const { unmount } = render(<NewSessionView />);
+    const toolbar = screen.getByTestId("new-session-toolbar");
+    const chip = within(toolbar).getByTestId("new-session-mode-chip");
+    // This file stubs the mode list down to Bypass, so the label is the mode id as the agent reports it.
+    expect(chip.getAttribute("aria-label")).toMatch(/^Permission mode: plan$/i);
+    expect(within(toolbar).getByTestId("new-session-bypass-toggle").getAttribute("data-bypass-active")).toBe("false");
+    const { mouseClick } = await import("@/test/press");
+    mouseClick(chip);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Bypass/ }));
+    expect(chooseMode).toHaveBeenCalledWith("claude", "bypassPermissions", expect.any(Function));
+    unmount();
+
+    // The default mode shows no chip; Bypass marks itself on its toggle.
+    savedAgent.lastMode = "manual";
+    const view = render(<NewSessionView />);
+    expect(screen.queryByTestId("new-session-mode-chip")).toBeNull();
+    view.unmount();
+    savedAgent.lastMode = "bypassPermissions";
+    render(<NewSessionView />);
+    expect(screen.queryByTestId("new-session-mode-chip")).toBeNull();
+    expect(screen.getByTestId("new-session-bypass-toggle").getAttribute("data-bypass-active")).toBe("true");
   });
 
   it("says what stands in the way inside the box, not under it, with no legacy footer", async () => {

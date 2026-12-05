@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Check, ChevronRight, CodeSimple, Cpu, FolderGit2, MessageSquare, RefreshCw, Server, Users } from "@/icons";
 import { cn } from "@/lib/cn";
 import type { ChatLinkContext } from "@/lib/chatLinks";
-import { parseSwarmCommand } from "@/lib/swarmCommand";
+import { deriveSwarmTitle, parseSwarmCommand } from "@/lib/swarmCommand";
 import { ChatLink } from "./ChatLink";
 import { LinkedText } from "./LinkedText";
 
@@ -221,6 +221,28 @@ export function parseSwarmChatMessage(rawText: string): ParsedSwarmChatMessage |
   }
 
   return null;
+}
+
+function shellQuoteArg(value: string): string {
+  return /^[^\s"'\\]+$/.test(value) ? value : `"${value.replace(/(["\\])/g, "\\$1")}"`;
+}
+
+/**
+ * The text a copy or save of a `/swarm` prompt takes. A prompt the reader typed is kept exactly as typed (flags,
+ * quotes and new lines included). A coordinator launch payload no longer holds the typed line, so the command is
+ * rebuilt from the launch configuration it recorded; never the payload's own instructions.
+ */
+export function swarmPromptCopyText(rawText: string): string {
+  if (parseSwarmCommand(rawText)) return rawText.trim();
+  const parsed = parseSwarmChatMessage(rawText);
+  if (parsed?.kind !== "launch") return rawText;
+  const parts = ["/swarm", parsed.goal];
+  if (parsed.workerCount) parts.push("--workers", shellQuoteArg(parsed.workerCount));
+  if (parsed.workerModel) parts.push("--model", shellQuoteArg(parsed.workerModel));
+  if (parsed.workspaceMode) parts.push("--workspace", shellQuoteArg(parsed.workspaceMode));
+  if (parsed.machineTarget) parts.push("--target", shellQuoteArg(parsed.machineTarget));
+  if (parsed.title && parsed.title !== deriveSwarmTitle(parsed.goal)) parts.push("--title", shellQuoteArg(parsed.title));
+  return parts.join(" ");
 }
 
 export interface ParsedSwarmUserPrompt {

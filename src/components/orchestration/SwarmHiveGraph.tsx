@@ -688,13 +688,16 @@ export function SwarmHoneycombGraph({
       </div>
 
       {/* Honeycomb SVG stage */}
-      <div className="relative flex min-h-56 flex-1 items-center justify-center overflow-auto scrollbar-thin">
+      {/* Zoom sizes the graph rather than scaling it: a scaled box keeps its layout size, so a centred scale spills
+          past the left and top edges where no scrollbar reaches. A box that really grows overflows right and down,
+          and auto margins (not justify-center) keep it centred while it fits and scrollable once it does not. */}
+      <div className="relative flex min-h-56 flex-1 overflow-auto scrollbar-thin" data-testid="swarm-honeycomb-stage">
         <svg
           role="img"
           aria-label="Swarm hive honeycomb grid"
           viewBox={viewBox}
-          style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
-          className="h-full max-h-80 w-full select-none transition-transform duration-150"
+          style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%`, maxHeight: `${zoom * 20}rem` }}
+          className="m-auto shrink-0 select-none"
         >
           <g data-testid="swarm-honeycomb-cells">
             {cells.map((cell) => {

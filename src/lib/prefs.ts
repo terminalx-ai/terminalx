@@ -610,7 +610,7 @@ const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 type FileWriter = (patch: Record<string, unknown>) => Promise<void> | void;
 let fileWriter: FileWriter | null = null;
-const fileKeys = Object.keys(userPreferenceDefaults).filter((key) => key !== "theme" && key !== "mode" && key !== "accent" && key !== "colourVision" && key !== "lowContrast") as (keyof Prefs)[];
+const fileKeys = Object.keys(userPreferenceDefaults).filter((key) => key !== "theme" && key !== "mode" && key !== "accent" && key !== "colourVision" && key !== "lowContrast" && key !== "contrast") as (keyof Prefs)[];
 
 /** Only choices actually kept by the old build, with its migrations applied. */
 export function legacyUserPreferences(): Record<string, unknown> {

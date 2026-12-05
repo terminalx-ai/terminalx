@@ -95,6 +95,33 @@ describe("PRO-172 accessibility CSS tokens, reduced motion and forced colours", 
     }
   });
 
+  it("sharpens every palette, both Onyx modes included, in strong-contrast mode", () => {
+    const blocks = parseBlocks(css, /\[data-theme="(den|slate|moss|ember)"\]\[data-mode="(dark|light)"\]\[data-contrast="strong"\][^{]*\{([^}]+)\}/g);
+    // den, slate and moss in both modes; ember (dark only) in one block for both.
+    expect(blocks.map((block) => block.groups.join(" "))).toEqual(["den dark", "den light", "slate dark", "slate light", "moss dark", "moss light", "ember dark"]);
+    for (const block of blocks) {
+      const [theme, mode] = block.groups;
+      const base = allPalettes.find((p) => p.selector.includes(`data-theme="${theme}"`) && p.selector.includes(`data-mode="${mode}"`))!;
+      for (const surface of ["surface-page", "surface-card", "surface-muted"]) {
+        const ground = rgb(base.tokens[surface]);
+        for (const ink of ["ink-strong", "ink-muted", "ink-faint"]) {
+          const before = contrast(rgb(base.tokens[ink]), ground);
+          const after = contrast(rgb(block.tokens[ink]), ground);
+          const label = `${theme} ${mode} ${ink} on ${surface}`;
+          if (ink === "ink-strong") expect(after, label).toBeGreaterThanOrEqual(before);
+          else expect(after, label).toBeGreaterThan(before * 1.15);
+          expect(after, label).toBeGreaterThanOrEqual(AA);
+        }
+      }
+    }
+    // Edges firm up in both modes.
+    for (const mode of ["dark", "light"]) {
+      const [ramp] = parseBlocks(css, new RegExp(`\\[data-mode="${mode}"\\]\\[data-contrast="strong"\\]\\s*\\{([^}]+)\\}`, "g"));
+      expect(ramp, mode).toBeDefined();
+      for (const token of ["hairline", "hairline-strong", "border", "card-edge"]) expect(ramp.tokens[token], `${mode} ${token}`).toBeDefined();
+    }
+  });
+
   it("includes global prefers-reduced-motion, menu scale-in and forced-colors rules", () => {
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
     expect(css).toContain("animation-duration: 0.01ms !important;");

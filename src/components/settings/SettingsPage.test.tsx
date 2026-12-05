@@ -48,6 +48,22 @@ describe("Settings search", () => {
   };
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-setting-id="${id}"]`);
 
+  it.each(["general", "appearance", "agents", "shortcuts"] as const)("shows a search button in the nav on the %s tab, with no shortcut needed", (tab) => {
+    render(<SettingsPage initialTab={tab} onBack={vi.fn()} />);
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    expect(screen.queryByRole("combobox", { name: "Search settings" })).toBeNull();
+    const button = within(nav).getByTestId("settings-nav-search");
+    expect(button.textContent).toContain("Search settings");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(button);
+    const input = screen.getByRole("combobox", { name: "Search settings" }) as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.change(input, { target: { value: "text size" } });
+    expect(screen.getByRole("row", { name: /Text size/ })).toBeTruthy();
+    expect(button.textContent).toContain("text size");
+  });
+
   it("keeps one invalid-file diagnostic visible while searching rows", () => {
     settingsFile.error = "preferences.sounds, line 3: expected true or false";
     render(<SettingsPage initialTab="appearance" onBack={vi.fn()} />);

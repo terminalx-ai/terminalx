@@ -138,6 +138,78 @@
   --border: oklch(1 0 0 / 7.5%);
 }
 
+/* ---------- Strong contrast (every palette) ----------
+ * Appearance › Contrast › Strong. Text rungs move toward full ink and hairlines, borders and card edges firm up;
+ * surfaces and accents stay the palette's own. Mode ramps carry the edges, palettes the ink
+ * (accessibilityContrast.test.ts checks each rung reads stronger than the palette it replaces). */
+
+[data-mode="dark"][data-contrast="strong"] {
+  --card-edge: rgb(255 255 255 / 0.2);
+  --hairline: rgb(255 255 255 / 0.16);
+  --hairline-strong: rgb(255 255 255 / 0.22);
+  --border: rgb(255 255 255 / 0.24);
+  --switch-off: oklch(1 0 0 / 30%);
+  --scrollbar-thumb: rgb(255 255 255 / 0.32);
+}
+
+[data-mode="light"][data-contrast="strong"] {
+  --card-edge: rgb(0 0 0 / 0.24);
+  --hairline: rgb(0 0 0 / 0.16);
+  --hairline-strong: rgb(0 0 0 / 0.22);
+  --border: rgb(0 0 0 / 0.26);
+  --switch-off: oklch(0 0 0 / 32%);
+  --scrollbar-thumb: rgb(0 0 0 / 0.32);
+}
+
+/* Den — Onyx Dark. */
+[data-theme="den"][data-mode="dark"][data-contrast="strong"] {
+  --ink-strong: oklch(1 0 0);
+  --ink-secondary: oklch(0.9 0.008 281);
+  --ink-muted: oklch(0.84 0.008 280);
+  --ink-faint: oklch(0.8 0.008 280);
+  --ink-placeholder: oklch(0.66 0.01 280);
+}
+
+/* Den — Onyx Light. */
+[data-theme="den"][data-mode="light"][data-contrast="strong"] {
+  --ink-strong: oklch(0 0 0);
+  --ink-secondary: oklch(0.22 0.008 280);
+  --ink-muted: oklch(0.32 0.01 280);
+  --ink-faint: oklch(0.38 0.01 280);
+  --ink-placeholder: oklch(0.52 0.01 280);
+}
+
+[data-theme="slate"][data-mode="dark"][data-contrast="strong"] {
+  --ink-strong: oklch(0.99 0.003 255);
+  --ink-muted: oklch(0.87 0.01 255);
+  --ink-faint: oklch(0.83 0.01 255);
+}
+
+[data-theme="slate"][data-mode="light"][data-contrast="strong"] {
+  --ink-strong: oklch(0.12 0.015 255);
+  --ink-muted: oklch(0.3 0.015 255);
+  --ink-faint: oklch(0.36 0.015 255);
+}
+
+[data-theme="moss"][data-mode="dark"][data-contrast="strong"] {
+  --ink-strong: oklch(0.99 0.004 120);
+  --ink-muted: oklch(0.87 0.014 150);
+  --ink-faint: oklch(0.83 0.014 150);
+}
+
+[data-theme="moss"][data-mode="light"][data-contrast="strong"] {
+  --ink-strong: oklch(0.12 0.02 150);
+  --ink-muted: oklch(0.3 0.02 150);
+  --ink-faint: oklch(0.36 0.02 150);
+}
+
+[data-theme="ember"][data-mode="dark"][data-contrast="strong"],
+[data-theme="ember"][data-mode="light"][data-contrast="strong"] {
+  --ink-strong: oklch(0.99 0.005 30);
+  --ink-muted: oklch(0.87 0.014 330);
+  --ink-faint: oklch(0.83 0.014 330);
+}
+
 /* ---------- Press & menu scale-in effects ---------- */
 
 @keyframes menu-scale-in {

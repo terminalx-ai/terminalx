@@ -95,7 +95,7 @@ describe("user preference files", () => {
   it("keeps every bundled default consistent with the existing preference defaults", async () => {
     const { getPrefs } = await import("./prefs");
     const { getTheme } = await import("./theme");
-    const themeOwned = new Set(["theme", "mode", "accent", "colourVision", "lowContrast"]);
+    const themeOwned = new Set(["theme", "mode", "accent", "colourVision", "lowContrast", "contrast"]);
     for (const [key, value] of Object.entries(defaults)) {
       if (themeOwned.has(key)) {
         expect(getTheme()[key as keyof ReturnType<typeof getTheme>], key).toEqual(value);
