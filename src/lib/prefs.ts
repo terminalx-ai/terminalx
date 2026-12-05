@@ -44,6 +44,17 @@ export interface FavouriteSlot {
 }
 
 export type PersonalPromptKey = "general" | "review" | "createPr" | "resolveConflicts" | "branchNames";
+export type SidebarGroupBy = "project" | "repo" | "environment" | "status" | "none";
+export type SidebarLastActivity = "any" | "7d" | "14d" | "21d";
+export type SidebarEnvironmentFilter = "all" | "local" | "remote";
+
+/** Effective sidebar grouping derived from `sidebarLayout` and `sidebarGroupBy`. */
+export function effectiveSidebarGroupBy(prefs: Pick<Prefs, "sidebarLayout" | "sidebarGroupBy">): SidebarGroupBy {
+  if (prefs.sidebarLayout === "status") return "status";
+  if (prefs.sidebarLayout === "list") return "none";
+  if (prefs.sidebarGroupBy === "repo" || prefs.sidebarGroupBy === "environment") return prefs.sidebarGroupBy;
+  return "project";
+}
 
 export interface Prefs {
   dashboard: DashboardPreferences;
@@ -227,6 +238,22 @@ export interface Prefs {
   sidebarSort: "updated" | "created" | "custom";
   sidebarProject: string | null;
   sidebarShowArchived: boolean;
+  /** Sidebar grouping mode (project, repo, environment, status, or none). */
+  sidebarGroupBy: SidebarGroupBy;
+  /** Recency window filter for sidebar sessions. */
+  sidebarLastActivity: SidebarLastActivity;
+  /** Environment filter for sidebar sessions (all, local, or remote). */
+  sidebarEnvironment: SidebarEnvironmentFilter;
+  /** Show automation-spawned sessions in the sidebar. */
+  sidebarShowAutomations: boolean;
+  /** Show plugin/bot-started sessions in the sidebar. */
+  sidebarShowPlugins: boolean;
+  /** Show a second-line worktree/branch subtitle on sidebar conversation rows. */
+  sidebarSubtitleWorktree: boolean;
+  /** Show quiet pull-request state icons on sidebar conversation rows. */
+  sidebarDecorationsPr: boolean;
+  /** Automatically pin active conversations when sending a prompt. */
+  sidebarAutoPin: boolean;
   /**
    * Cloud projects the reader added with "+ Add project", per organization:
    * repository identities (`host/owner/name`). Projects with workspaces show
@@ -373,6 +400,14 @@ const DEFAULTS: Prefs = {
   sidebarSort: "updated",
   sidebarProject: null,
   sidebarShowArchived: false,
+  sidebarGroupBy: "project",
+  sidebarLastActivity: "any",
+  sidebarEnvironment: "all",
+  sidebarShowAutomations: true,
+  sidebarShowPlugins: true,
+  sidebarSubtitleWorktree: false,
+  sidebarDecorationsPr: true,
+  sidebarAutoPin: false,
   hiddenOrganizations: [],
   organizationDisplay: "all",
   selectedOrganization: null,
@@ -392,7 +427,22 @@ const DEFAULTS: Prefs = {
 
 const KEY = "raccoon.prefs";
 // Window layout choices have their own record; another window cannot overwrite them.
-const WINDOW_KEYS = ["sidebarLayout", "sidebarSort", "sidebarProject", "sidebarShowArchived", "sidebarFilters", "sidebarSections"] as const;
+const WINDOW_KEYS = [
+  "sidebarLayout",
+  "sidebarSort",
+  "sidebarProject",
+  "sidebarShowArchived",
+  "sidebarFilters",
+  "sidebarSections",
+  "sidebarGroupBy",
+  "sidebarLastActivity",
+  "sidebarEnvironment",
+  "sidebarShowAutomations",
+  "sidebarShowPlugins",
+  "sidebarSubtitleWorktree",
+  "sidebarDecorationsPr",
+  "sidebarAutoPin",
+] as const;
 const windowKey = () => `${KEY}.sidebar.${appWindow()}`;
 /** Independent chat labels are never reused. Keep only records for windows that still exist. */
 export function sidebarChatWindowLabels(): string[] {
@@ -475,6 +525,20 @@ function load(legacyOnly = false): Prefs {
     if (!legacyOnly) hasSidebarSortChoice = ["updated", "created", "custom"].includes(parsed.sidebarSort);
     prefs.sidebarProject = typeof prefs.sidebarProject === "string" ? prefs.sidebarProject : null;
     prefs.sidebarShowArchived = prefs.sidebarShowArchived === true;
+    prefs.sidebarGroupBy = ["project", "repo", "environment", "status", "none"].includes(prefs.sidebarGroupBy)
+      ? prefs.sidebarGroupBy
+      : prefs.sidebarLayout === "status"
+        ? "status"
+        : prefs.sidebarLayout === "list"
+          ? "none"
+          : "project";
+    prefs.sidebarLastActivity = ["any", "7d", "14d", "21d"].includes(prefs.sidebarLastActivity) ? prefs.sidebarLastActivity : "any";
+    prefs.sidebarEnvironment = ["all", "local", "remote"].includes(prefs.sidebarEnvironment) ? prefs.sidebarEnvironment : "all";
+    prefs.sidebarShowAutomations = prefs.sidebarShowAutomations !== false;
+    prefs.sidebarShowPlugins = prefs.sidebarShowPlugins !== false;
+    prefs.sidebarSubtitleWorktree = prefs.sidebarSubtitleWorktree === true;
+    prefs.sidebarDecorationsPr = prefs.sidebarDecorationsPr !== false;
+    prefs.sidebarAutoPin = prefs.sidebarAutoPin === true;
     prefs.zenMode = prefs.zenMode === true;
     prefs.panelTerminalDock = prefs.panelTerminalDock === true;
     for (const key of ["sidebarFilters", "sidebarSections"] as const) {

@@ -138,14 +138,22 @@ try {
       await page.screenshot({ path: join(shots, `sidebar-design-${layout}-${colorScheme}.png`), clip: { x: box.x, y: box.y, width: box.width, height: box.height } });
     }
 
-    // The View menu: a filter button; GROUP BY then SORT BY.
+    // The View popover: compact 4-row default (Group By >, Sort By >, Archived Only, Advanced), expanding to Filters, Subtitle, Decorations, Auto Pin, Mark All as Read.
     const view = rail.getByTestId("sidebar-filter");
     const viewLabel = ((await view.getAttribute("aria-label")) ?? "").trim();
     await view.click();
-    const menu = page.getByRole("menu");
-    const labels = await menu.evaluate((node) => [...node.querySelectorAll('[role="group"] > div, div')].map((element) => element.textContent).filter((text) => /^(Group by|Sort by)$/.test(text)));
-    const groupChoices = await menu.getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.textContent.trim()).slice(0, 5));
-    const checkboxes = await menu.getByRole("menuitemcheckbox").evaluateAll((items) => items.map((item) => item.textContent.trim()));
+    const menu = page.getByTestId("sidebar-view-popover");
+    await menu.waitFor();
+    const collapsedRows = await menu.locator(':scope > [role^="menuitem"]').evaluateAll((items) => items.map((item) => item.textContent.trim()));
+    await menu.getByRole("menuitem", { name: /^Group By/ }).hover();
+    await page.getByRole("menuitemradio", { name: "Repo" }).waitFor();
+    const groupChoices = await page.getByRole("menu").last().getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.textContent.trim()));
+    await menu.getByRole("menuitemcheckbox", { name: "Archived Only" }).hover();
+    await menu.getByRole("menuitem", { name: /^Sort By/ }).hover();
+    await page.getByRole("menuitemradio", { name: "Manual Order" }).waitFor();
+    const sortChoices = await page.getByRole("menu").last().getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.textContent.trim()));
+    await menu.getByTestId("view-advanced-toggle").click();
+    const expandedRows = await menu.locator(':scope > [role^="menuitem"]').evaluateAll((items) => items.map((item) => item.textContent.trim()));
     if (shots) {
       // After the menu's fade-in.
       await page.waitForTimeout(400);
@@ -185,10 +193,19 @@ try {
       "row meta is at least 12px": facts.metaSizes.length > 0 && facts.metaSizes.every((size) => size >= 12),
       "the organization is one row: its mark, name and cloud note": facts.orgMark && /cloud/.test(facts.orgNote ?? ""),
       "cloud sessions are compact single-line rows, with no no-repo chip or guide line": !facts.noRepo && !facts.cloudGuideLines && facts.cloudRowHeights.every((height) => height >= 30 && height <= 34),
-      "View is a filter button with GROUP BY Project, Status, Sections and SORT BY Updated, Created": viewLabel.startsWith("View") && JSON.stringify(labels) === JSON.stringify(["Group by", "Sort by"]) && JSON.stringify(groupChoices) === JSON.stringify(["Project", "Status", "Sections", "Updated", "Created"]) && checkboxes.join() === "Custom order,Show archived",
+      "View is a compact 4-row popover with Group By / Sort By flyouts and expandable Advanced section":
+        viewLabel.startsWith("View") &&
+        collapsedRows.length === 4 &&
+        collapsedRows[0].startsWith("Group By") &&
+        collapsedRows[1].startsWith("Sort By") &&
+        collapsedRows[2] === "Archived Only" &&
+        collapsedRows[3] === "Advanced" &&
+        JSON.stringify(groupChoices) === JSON.stringify(["Project", "Repo", "Environment", "Status", "None"]) &&
+        JSON.stringify(sortChoices) === JSON.stringify(["Last Updated", "Last Prompt", "Manual Order"]) &&
+        JSON.stringify(expandedRows.slice(4)) === JSON.stringify(["Filters", "Subtitle", "Decorations", "Auto Pin", "Mark All as Read"]),
       "the sidebar does not scroll sideways": !facts.sideways,
       "no browser errors": errors.length === 0,
-    }, { facts, names, chips, selected, viewLabel, labels, groupChoices, checkboxes, errors });
+    }, { facts, names, chips, selected, viewLabel, collapsedRows, groupChoices, sortChoices, expandedRows, errors });
     await page.close();
   }
 } finally {

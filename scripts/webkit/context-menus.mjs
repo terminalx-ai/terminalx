@@ -61,10 +61,11 @@ try {
     await page.getByRole("button", { name: "Menu for Context session", exact: true }).click();
     await menu.waitFor();
     const expected = await actions();
-    // The designed list (02.13, PRO-386): the issue links are a submenu away.
-    assert(expected.some((item) => item.label === "Issue and pull request"));
-    assert.equal(expected[0].label, "Mark as unreadR");
-    assert.equal(expected.at(-1).label, "Delete session…");
+    // The grouped 3-section menu: Rename / Pin / Mark Unread | Copy / Fork / Split / More | Archive / Delete.
+    assert.equal(expected[0].label, "Rename");
+    assert(expected.some((item) => item.label === "Copy"));
+    assert(expected.some((item) => item.label === "More"));
+    assert.equal(expected.at(-1).label, "Delete");
     await close();
     await conversation.click({ button: "right" });
     await menu.waitFor();

@@ -84,12 +84,34 @@ try {
       const clipped = [...node.querySelectorAll('[role^="menuitem"] span')].filter((span) => span.scrollWidth > span.clientWidth + 0.5).map((span) => span.textContent);
       return { bottom: box.bottom, height: box.height, clipped, inWindow: box.bottom <= innerHeight && box.right <= innerWidth };
     });
-    checks["the session menu is the designed list"] = JSON.stringify(items.slice(0, 8)) === JSON.stringify(["Mark as unreadR", "PinP", "Set status", "Move to section", "Open in", "Rename…", "Copy link", "Share session…"]) && items.includes("Archive") && items.at(-1) === "Delete session…";
+    checks["the session menu is the designed 3-group list"] =
+      items[0] === "Rename" &&
+      items[1]?.startsWith("Pin This Conversation") &&
+      items[2] === "Pin Entire Project" &&
+      items[3] === "Mark Unread" &&
+      items[4] === "Copy" &&
+      items[5] === "Fork" &&
+      items[6] === "Split" &&
+      items[7] === "More" &&
+      items.some((label) => label.startsWith("Archive")) &&
+      items.at(-1) === "Delete";
     checks["the session menu fits the window and clips no item"] = fit.inWindow && fit.clipped.length === 0 && fit.height < 460;
-    if (!checks["the session menu is the designed list"] || !checks["the session menu fits the window and clips no item"]) console.log(JSON.stringify({ items, fit }));
+    if (!checks["the session menu is the designed 3-group list"] || !checks["the session menu fits the window and clips no item"]) console.log(JSON.stringify({ items, fit }));
 
-    // Set status: keys 1–5, a check on the current one, and the footnote; In progress is amber.
-    await menu.getByRole("menuitem", { name: "Set status" }).hover();
+    // Copy > submenu lists Conversation Name, Conversation ID, Project Name, Copy link.
+    await menu.getByRole("menuitem", { name: "Copy" }).hover();
+    await page.getByRole("menuitem", { name: "Conversation Name" }).waitFor();
+    const copySub = page.getByRole("menu").last();
+    const copyItems = await copySub.locator(':scope > [role^="menuitem"]').evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
+    checks["Copy submenu has Conversation Name, ID, Project Name, and Copy link"] =
+      JSON.stringify(copyItems) === JSON.stringify(["Conversation Name", "Conversation ID", "Project Name", "Copy link"]);
+
+    // Move off Copy before opening More > so Radix's submenu safe-triangle doesn't hold Copy open.
+    await menu.getByRole("menuitem", { name: "Rename" }).hover();
+    await menu.getByRole("menuitem", { name: "More" }).hover();
+    const setStatusItem = page.getByRole("menuitem", { name: "Set status" });
+    await setStatusItem.waitFor();
+    await setStatusItem.hover();
     const status = page.getByRole("menu").last();
     await status.getByText("Your own status. The agent and PR state still show on the row.").waitFor();
     const statusInfo = await status.evaluate((node) => ({
@@ -104,8 +126,11 @@ try {
 
     await close();
     await openMenu();
-    // Move to section: a heading, the sections with counts, a check on the current one, Remove from section.
-    await menu.getByRole("menuitem", { name: "Move to section" }).hover();
+    // Move to section under More >: a heading, the sections with counts, a check on the current one, Remove from section.
+    await menu.getByRole("menuitem", { name: "More" }).hover();
+    const moveItem = page.getByRole("menuitem", { name: "Move to section" });
+    await moveItem.waitFor();
+    await moveItem.hover();
     const move = page.getByRole("menu").last();
     await move.getByRole("menuitemradio", { name: /Bugs/ }).waitFor();
     checks["Move to section has its heading, counts and a check, and no Main list"] = (await move.getByText("Move to section", { exact: true }).count()) === 1
@@ -117,7 +142,7 @@ try {
 
     // An error toast with the panel closed: clear of the composer and Send.
     await openMenu();
-    await menu.getByRole("menuitem", { name: /^Pin/ }).click();
+    await menu.getByRole("menuitem", { name: /^Pin This Conversation/ }).click();
     const toast = page.locator('[role="alert"][data-error-toast]').first();
     await toast.waitFor();
     await page.waitForTimeout(1200);
@@ -165,12 +190,15 @@ try {
     await shot("project-menu");
     await close();
 
-    // The restore dialog.
+    // The restore dialog (nested under More >).
     await list.getByText(/Removed workspaces/).click();
     const removedRow = list.locator('[data-row-sessions="removed-s2"]').first();
     await removedRow.hover();
     await removedRow.getByRole("button", { name: /^Menu for / }).click();
-    await menu.getByRole("menuitem", { name: "Restore workspace…" }).click();
+    await menu.getByRole("menuitem", { name: "More" }).hover();
+    const restoreItem = page.getByRole("menuitem", { name: "Restore workspace…" });
+    await restoreItem.waitFor();
+    await restoreItem.click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("heading", { name: "Restore on a new branch?" }).waitFor();
     // The dialog asks for the home directory on its own, apart from the preview the heading waits for, and writes the

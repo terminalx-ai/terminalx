@@ -446,3 +446,12 @@ export function showMoveFailed(name: string, to: string, from: string, cause: un
     actions: [{ label: "Try again", icon: "retry", primary: true, run: retry }],
   });
 }
+
+export {
+  ViewMenu,
+  clearMarkAllReadNotices,
+  dismissMarkAllReadNotice,
+  markAllReadWithUndo,
+  passesSidebarViewFilters,
+  useMarkAllReadNotices,
+} from "./SidebarTitlebar";

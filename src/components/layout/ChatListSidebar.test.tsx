@@ -96,7 +96,8 @@ describe("one list of sessions (View → Group by Sections)", () => {
     expect(screen.queryByTestId("chat-preview")).toBeNull();
     expect(screen.queryByTestId("chat-mark")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    expect(screen.getByRole("menuitemradio", { name: "Sections" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    expect((await screen.findByRole("menuitemradio", { name: "None" })).getAttribute("aria-checked")).toBe("true");
   });
 
   it("puts where a session works in its tooltip, and marks the unread and waiting ones", async () => {
@@ -122,10 +123,12 @@ describe("one list of sessions (View → Group by Sections)", () => {
     fireEvent.click(within(rows()[0]!).getByRole("button", { name: "Talk one" }));
     expect(store.getSessionStore().selectedSessionId).toBe("one");
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Project" }));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Project" }));
     expect(prefs.getPrefs().sidebarLayout).toBe("simple");
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    expect(screen.getByRole("menuitemradio", { name: "Project" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    expect((await screen.findByRole("menuitemradio", { name: "Project" })).getAttribute("aria-checked")).toBe("true");
   });
 });
 
@@ -142,8 +145,9 @@ it("offers conversation-preserving cleanup in the list view and marks kept histo
   expect(within(kept).getByText("removed")).toBeTruthy();
   expect(kept.closest("div[title]")?.getAttribute("title")).toContain("/repos/web/.raccoon/worktrees/old · workspace removed · resumes in /repos/web");
   fireEvent.click(screen.getByRole("button", { name: "Menu for Talk live" }));
+  expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
   expect(await screen.findByRole("menuitem", { name: /^Remove workspace…/ })).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: "Delete session…" })).toBeTruthy();
 });
 
 describe("renaming a chat in the list", () => {
@@ -164,8 +168,19 @@ describe("renaming a chat in the list", () => {
 
     fireEvent.contextMenu(row);
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual(["Mark as unreadR", "PinP", "Set status", "Move to section", "Open in", "Rename…", "Copy link", "Share session…", "Issue and pull request", "Archive", "Delete session…"]);
-    fireEvent.click(within(menu).getByRole("menuitem", { name: /Rename/ }));
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
+      "Rename",
+      expect.stringMatching(/^Pin This Conversation/),
+      "Pin Entire Project",
+      "Mark Unread",
+      "Copy",
+      "Fork",
+      "Split",
+      "More",
+      expect.stringMatching(/^Archive/),
+      "Delete",
+    ]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename" }));
     expect(opened).toBe("a");
   });
 
@@ -192,7 +207,7 @@ describe("the archive in the chat list (#718)", () => {
     expect(rows().map(titleOf)).toEqual(["Talk live"]);
 
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Show archived" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Archived Only" }));
     const fold = screen.getByTestId("archived-sessions");
     expect(within(fold).getByRole("button", { name: "Archived (2)" }).getAttribute("aria-expanded")).toBe("true");
     // Newest first, after the live ones, however new.
@@ -265,6 +280,7 @@ describe("status grouping and view controls (PRO-164)", () => {
     mount();
     expect(screen.getByRole("button", { name: "Talk one", description: /Status: In review$/ })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole("button", { name: "View" }), { key: "ArrowDown" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Status" }));
     const header = screen.getByRole("button", { name: "In review 2" });
     expect(screen.getByRole("button", { name: "Backlog 1" })).toBeTruthy();
@@ -321,7 +337,9 @@ describe("status grouping and view controls (PRO-164)", () => {
     act(() => store.selectSession(null));
     mount();
     fireEvent.keyDown(screen.getByRole("button", { name: "View" }), { key: "ArrowDown" });
-    const trigger = await screen.findByRole("menuitem", { name: /^Filter by project/ });
+    fireEvent.click(await screen.findByTestId("view-advanced-toggle"));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Filters" }), { key: "ArrowRight" });
+    const trigger = await screen.findByRole("menuitem", { name: /^Project/ });
     fireEvent.keyDown(trigger, { key: "ArrowRight" });
     const search = await screen.findByRole("textbox", { name: "Search projects" });
     await waitFor(() => expect(document.activeElement).toBe(search));
