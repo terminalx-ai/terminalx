@@ -5,6 +5,7 @@ vi.mock("@/lib/sessions", () => ({ getSessions: () => ({ sessions: [] }), patchT
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 import { applyEvent, dropTabLog, useTabLog } from "@/lib/agentEvents";
 import { useConversationView } from "@/lib/conversationView";
+import { setPrefs } from "@/lib/prefs";
 import { Chat } from "./Chat";
 
 // The store draws once per animation frame; frames run when the test says.
@@ -38,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setPrefs({ foldToolCalls: true });
   act(() => dropTabLog("preview", "tab"));
   vi.unstubAllGlobals();
 });
@@ -59,6 +61,7 @@ it("draws each streamed piece of a reply at the next frame, not only the first",
 });
 
 it("redraws a streaming thought, its end, and a tool call's input as they change", () => {
+  setPrefs({ foldToolCalls: false });
   const view = render(<LiveTab />);
   send({ type: "user_message", text: "List the files", queued: false });
   const thought = { messageId: "rs_1", index: 0 };
@@ -78,6 +81,6 @@ it("redraws a streaming thought, its end, and a tool call's input as they change
   send({ type: "delta", delta: "input_delta", block: tool, partialJson: ' -la"}' });
   send({ type: "status", text: "tool_pending:call-1:Bash" });
   nextFrame();
-  expect(view.container.textContent).toContain("Bash");
+  expect(view.container.textContent).toContain("Running");
   expect(view.container.textContent).toContain("ls -la");
 });

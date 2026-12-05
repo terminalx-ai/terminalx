@@ -479,6 +479,90 @@ describe("a turn's order and its failure", () => {
     expect(line.textContent).toBe("Working · 18s");
     expect(line.className).toContain("text-warning");
   });
+
+  it("folds active and completed live tool spam under one calm collapsible Working row in Default mode", () => {
+    setPrefs({ foldToolCalls: true });
+    const liveTurn: Turn = {
+      ...turn([]),
+      live: true,
+      toolCount: 3,
+      work: [
+        { kind: "text", key: "intro", seq: 2, text: "Inspecting the workspace first." },
+        {
+          kind: "tool",
+          key: "ts",
+          call: {
+            callId: "ts-1",
+            name: "ToolSearch",
+            toolType: "other",
+            seq: 3,
+            input: { query: "select:mcp__terminalx__manage_swarm,mcp__terminalx__post_message" },
+            result: { text: "ok", isError: false },
+          },
+        },
+        {
+          kind: "tool",
+          key: "sh",
+          call: {
+            callId: "sh-1",
+            name: "Bash",
+            toolType: "shell",
+            seq: 4,
+            input: { command: "cd /Users/developer/code/project && ls -la" },
+          },
+        },
+        {
+          kind: "tool",
+          key: "sw",
+          call: {
+            callId: "sw-1",
+            name: "mcp__terminalx__manage_swarm",
+            toolType: "other",
+            seq: 5,
+            input: { action: "add", name: "worker-1" },
+          },
+        },
+      ],
+    } as unknown as Turn;
+
+    render(
+      <TurnBlock
+        turn={liveTurn}
+        sessionId="s"
+        stream={[]}
+        working
+        workingSince={Date.now() - 13_000}
+        streamingTool={{
+          kind: "tool_use",
+          ref: { messageId: "m1", index: 0 },
+          text: "",
+          toolName: "ToolSearch",
+          partialJson: '{"query":"select:mcp__terminalx__manage_swarm"}',
+          done: false,
+        }}
+      />,
+    );
+
+    // Intro prose stays visible above the single collapsible Working row; raw tool spam is folded away.
+    expect(screen.getByText("Inspecting the workspace first.")).toBeDefined();
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(fold.textContent).toBe("Working · 13s");
+    expect(screen.queryByTestId("working-line")).toBeNull();
+    expect(screen.queryByTestId("tool-search-card")).toBeNull();
+    expect(screen.queryByTestId("swarm-manage-tool-card")).toBeNull();
+    expect(screen.queryByTestId("streaming-tool")).toBeNull();
+
+    // Expanding reveals humanized tool rows cleanly.
+    fireEvent.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    const body = screen.getByTestId("turn-fold-body");
+    expect(body.textContent).toContain("Loaded swarm tools");
+    expect(body.textContent).toContain("ls -la");
+    expect(body.textContent).not.toContain("/Users/developer/code/project");
+    expect(body.textContent).toContain("Spawning worker");
+    expect(body.textContent).toContain("Loading swarm tools");
+  });
 });
 
 const openMenu = (element: HTMLElement) => fireEvent.pointerDown(element, { button: 0, ctrlKey: false, pointerType: "mouse" });

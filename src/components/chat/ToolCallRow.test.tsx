@@ -62,7 +62,7 @@ it("counts and displays increment/decrement statements and Markdown separators a
 });
 
 // PRO-378: what each kind of row says after its target.
-import { commitLine, exitCodeOf, gitStep, readLineCount, searchCounts, stepDuration } from "./ToolCallRow";
+import { cleanShellCommandLabel, commitLine, exitCodeOf, gitStep, humanizeStreamingTool, readLineCount, searchCounts, stepDuration, toolVerb } from "./ToolCallRow";
 import { removedFirst, snippetStart, unifiedRows } from "./DiffBlock";
 import { fireEvent } from "@testing-library/react";
 
@@ -141,4 +141,49 @@ it("renders 1Password secret_request tool calls with SecretRequestCard and never
   expect(container.textContent).toContain("STRIPE_API_KEY");
   expect(container.textContent).not.toContain(leaked);
   expect(container.innerHTML).not.toContain(leaked);
+});
+
+it("strips leading cd wrapper prefixes from shell row labels while preserving the raw command in details", () => {
+  const fullCmd = "cd /Users/developer/code/my-project-6/.raccoon/worktrees/hi && ls -la && git log --oneline | head";
+  expect(cleanShellCommandLabel(fullCmd)).toBe("ls -la && git log --oneline | head");
+  expect(cleanShellCommandLabel('cd "/Users/me/my repo" && pnpm test')).toBe("pnpm test");
+  expect(cleanShellCommandLabel("cd /only/a/cd")).toBe("cd /only/a/cd");
+
+  const call: ToolCall = {
+    callId: "sh-cd",
+    name: "Bash",
+    toolType: "shell",
+    seq: 2,
+    input: { command: fullCmd },
+    result: { text: "total 8", isError: false },
+  };
+  render(<ToolCallRow call={call} />);
+  const row = screen.getByTestId("tool-row");
+  expect(row.textContent).toContain("ls -la && git log --oneline | head");
+  expect(row.textContent).not.toContain("/Users/developer/code/");
+
+  fireEvent.click(screen.getByRole("button", { name: /^Expand Ran/ }));
+  expect(screen.getByText(fullCmd)).toBeDefined();
+});
+
+it("humanizes MCP tool verbs and streaming tool previews", () => {
+  expect(toolVerb("mcp__terminalx__manage_swarm", false)).toBe("Updating swarm");
+  expect(toolVerb("mcp__terminalx__manage_swarm", true)).toBe("Updated swarm");
+  expect(toolVerb("mcp__github__list_issues", false)).toBe("GitHub · list issues");
+  expect(humanizeStreamingTool("ToolSearch", "select:mcp__terminalx__manage_swarm,mcp__terminalx__post_message")).toEqual({
+    verb: "Loading swarm tools",
+    preview: "",
+  });
+  expect(
+    humanizeStreamingTool("Bash", "cd /Users/developer/repo && ls -la"),
+  ).toEqual({
+    verb: "Running",
+    preview: "ls -la",
+  });
+  expect(
+    humanizeStreamingTool("mcp__terminalx__manage_swarm", "", '{"action":"add","name":"worker-1"}'),
+  ).toEqual({
+    verb: "Spawning worker",
+    preview: "",
+  });
 });

@@ -12,7 +12,8 @@ import { ReviewCommentCard, reviewComment } from "./ReviewCommentCard";
 import { extractCodexPlan, extractPlanText, ReadOnlyPlanCard } from "./PlanCard";
 import { extractSecretRequestFromToolCall, SecretRequestCard } from "@/components/session/SecretRequestCard";
 import { resolveToolRenderer, ToolErrorBoundary, type ToolCardProps } from "./tools/registry";
-import { McpServerBadge, parseMcpToolName } from "./mcp/mcpIcons";
+import { humanizeToolSearchQuery } from "./tools/OneLineToolCards";
+import { McpServerBadge, mcpServerBadgeInfo, parseMcpToolName } from "./mcp/mcpIcons";
 
 export function iconFor(toolType: string) {
   switch (toolType) {
@@ -72,6 +73,16 @@ function toneFor(toolType: string): string {
   }
 }
 
+/** Strip leading `cd <dir> && ` / `cd <dir>; ` wrapper boilerplate from shell summary labels. */
+export function cleanShellCommandLabel(command: string): string {
+  const firstLine = command.split("\n")[0]?.trim() ?? "";
+  if (!firstLine) return "";
+  const stripped = firstLine
+    .replace(/^(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*)+/, "")
+    .trim();
+  return stripped || firstLine;
+}
+
 /** The verb the row leads with, in running and done forms. */
 export function toolVerb(name: string, done: boolean): string {
   const table: Record<string, [string, string]> = {
@@ -91,21 +102,61 @@ export function toolVerb(name: string, done: boolean): string {
     ExitPlanMode: ["Proposing plan", "Proposed plan"],
     AskUserQuestion: ["Asking", "Asked"],
     NotebookEdit: ["Editing", "Edited"],
+    ToolSearch: ["Loading tools", "Loaded tools"],
+    tool_search: ["Loading tools", "Loaded tools"],
     shell: ["Running", "Ran"],
     apply_patch: ["Editing", "Edited"],
     web_search: ["Searching", "Searched"],
     manage_swarm: ["Updating swarm", "Updated swarm"],
+    swarm: ["Updating swarm", "Updated swarm"],
     post_message: ["Posting to board", "Posted to board"],
     read_board: ["Reading swarm board", "Read swarm board"],
     swarm_wait: ["Waiting on swarm board", "Waited on swarm board"],
   };
   const t = table[name];
   if (t) return done ? t[1] : t[0];
-  if (name.startsWith("mcp__")) {
-    const parts = name.split("__");
-    return parts.slice(1).join(" · ");
+  const mcp = parseMcpToolName(name);
+  if (mcp) {
+    const normalized = table[mcp.tool];
+    if (normalized) return done ? normalized[1] : normalized[0];
+    const serverLabel = mcpServerBadgeInfo(mcp.server)?.label ?? mcp.server;
+    const readableTool = mcp.tool.replace(/[_-]+/g, " ").trim();
+    return `${serverLabel} · ${readableTool}`;
   }
   return name;
+}
+
+/** Humanize an in-flight streaming tool call (before its arguments finish streaming). */
+export function humanizeStreamingTool(
+  toolName: string | undefined,
+  preview: string,
+  partialJson = "",
+): { verb: string; preview: string } {
+  if (!toolName) {
+    return { verb: "Calling a tool", preview };
+  }
+  if (toolName === "ToolSearch" || toolName === "tool_search") {
+    const { verb, target } = humanizeToolSearchQuery(preview, false);
+    return { verb, preview: target };
+  }
+  if (toolName === "Bash" || toolName === "shell") {
+    return { verb: "Running", preview: cleanShellCommandLabel(preview) };
+  }
+  const normalized = parseMcpToolName(toolName)?.tool ?? toolName;
+  if (normalized === "manage_swarm" || normalized === "swarm") {
+    const actionMatch = /"action"\s*:\s*"([^"]+)"/.exec(partialJson);
+    const action = actionMatch?.[1]?.toLowerCase() ?? "";
+    const verbByAction: Record<string, string> = {
+      add: "Spawning worker",
+      kill: "Stopping worker",
+      status: "Checking swarm status",
+      publish_overview: "Updating swarm overview",
+      model: "Switching swarm model",
+      title: "Titling swarm",
+    };
+    return { verb: verbByAction[action] ?? "Updating swarm", preview };
+  }
+  return { verb: toolVerb(toolName, false), preview };
 }
 
 function isShell(call: ToolCall): boolean {
@@ -118,7 +169,7 @@ function targetOf(call: ToolCall, cwd?: string): string {
   if (call.toolType === "search" && typeof input.pattern === "string" && input.pattern) return `"${input.pattern}"`;
   const t = callTarget(call);
   if (!t) return "";
-  if (isShell(call)) return t.split("\n")[0];
+  if (isShell(call)) return cleanShellCommandLabel(t);
   if (call.toolType === "file_read" || call.toolType === "file_edit" || call.toolType === "file_write") return shortPath(t, cwd);
   return t;
 }
@@ -247,7 +298,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
   const failed = call.result?.isError;
   const shell = isShell(call);
   const command = shell ? callTarget(call) ?? "" : "";
-  const git = shell ? gitStep(command) : null;
+  const git = shell ? gitStep(cleanShellCommandLabel(command)) : null;
   const mcpCall = parseMcpToolName(call.name);
   const Icon = git?.kind === "commit" ? GitCommitHorizontal : git?.kind === "push" ? ArrowUpFromLine : iconFor(call.toolType);
   const rawInputJson =
@@ -390,10 +441,11 @@ export function EditCounts({ edits }: { edits: NonNullable<ToolCall["edits"]> })
 export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }: { name: string; calls: ToolCall[]; cwd?: string; sessionId?: string; tabId?: string; linkContext?: ChatLinkContext }) {
   const [open, setOpen] = useDisclosure(`group:${calls[0].callId}`);
   const done = calls.every((c) => c.result || c.abandoned);
-  const targets = groupTargets(calls);
-  const noun = name === "Bash" ? "command" : "file";
+  const isToolSearch = name === "ToolSearch" || name === "tool_search";
+  const targets = isToolSearch ? [] : groupTargets(calls);
+  const noun = name === "Bash" || name === "shell" ? "command" : isToolSearch ? "tool lookup" : "file";
   const verb = toolVerb(name, done);
-  const single = targets.length === 1 ? shortPath(targets[0], cwd) : null;
+  const single = targets.length === 1 ? (name === "Bash" || name === "shell" ? cleanShellCommandLabel(targets[0]) : shortPath(targets[0], cwd)) : null;
   const count = targets.length || calls.length;
   const label = single ? `${verb} ${single}` : `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`;
   const Icon = iconFor(calls[0].toolType);

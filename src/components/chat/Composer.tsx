@@ -20,7 +20,6 @@ import {
 } from "@/lib/swarmCommand";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
 import { showPanelTab } from "@/lib/panelTab";
-import { openSettingRow } from "@/lib/settingsLinks";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -2082,17 +2081,6 @@ export function Composer({
           {currentSwarmProblem === "invalid_workers"
             ? `Worker count must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
             : "Type a goal after /swarm, like “/swarm build feature X --workers 3”"}
-        </div>
-      ) : busy && followUps && alternateKeys && !heldReason && !disabled ? (
-        // What Return and the other chord do with a follow-up while the agent works (PRO-380, 03.12).
-        // One line, cut short rather than pushing the composer up (the whole of it is the tooltip), and none in a
-        // narrow composer, where it would be a stub and its line is the room an approval's buttons need.
-        <div className="truncate px-1 pt-1.5 text-xs text-faint @max-[34rem]:hidden" data-testid="follow-up-hint"
-          title={`${joinKeycaps(keysOf("composer.send"))} ${followUps === "hold" ? "holds it for after the turn" : "sends it to the agent now"} · ${alternateKeys} ${followUps === "hold" ? "sends now and interrupts" : "holds it for after the turn"} · change the default in Settings › Agents › Follow-ups`}>
-          {joinKeycaps(keysOf("composer.send"))} {followUps === "hold" ? "holds it for after the turn" : "sends it to the agent now"}
-          {" · "}{alternateKeys} {followUps === "hold" ? "sends now and interrupts" : "holds it for after the turn"}
-          {" · "}change the default in{" "}
-          <button type="button" className="underline-offset-2 hover:text-muted-foreground hover:underline" onClick={() => openSettingRow("agents.followUps")}>Settings › Agents › Follow-ups</button>
         </div>
       ) : null}
       {snippetsOpen && (

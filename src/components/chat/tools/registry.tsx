@@ -5,7 +5,7 @@ import { extractTodos, TodoCard } from "./TodoCard";
 import { SubagentCard, TaskToolCard } from "./SubagentCard";
 import { WebFetchCard, WebSearchCard } from "./WebToolCards";
 import { GrepCard, ImageGenCard, ImageReadCard, isImagePath } from "./SearchAndMediaCards";
-import { BashOutputCard, ScheduleWakeupCard, SendMessageCard, SkillCard } from "./OneLineToolCards";
+import { BashOutputCard, ScheduleWakeupCard, SendMessageCard, SkillCard, ToolSearchCard } from "./OneLineToolCards";
 import {
   AskUserQuestionCard,
   DiffCommentsCard,
@@ -118,6 +118,7 @@ registerToolRenderer("BashOutput", BashOutputCard);
 registerToolRenderer("Skill", SkillCard);
 registerToolRenderer("ScheduleWakeup", ScheduleWakeupCard);
 registerToolRenderer("SendMessage", SendMessageCard);
+registerToolRenderer(["ToolSearch", "tool_search"], ToolSearchCard);
 // Built-in TerminalX MCP tool renderers (PRO-229).
 registerToolRenderer(["mcp__terminalx__update_progress", "update_progress"], ProgressCard);
 registerToolRenderer(["mcp__terminalx__workspace_diff", "workspace_diff"], WorkspaceDiffCard);

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSwarmCoordinatorPrompt, parseSwarmCommand } from "@/lib/swarmCommand";
+import { originalChatHref } from "@/lib/chatLinks";
 import type { ToolCall, Turn } from "@/lib/transcript";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -39,7 +40,7 @@ function makeTurn(text: string): Turn {
 }
 
 describe("SwarmMessageCard clean chat rendering", () => {
-  it("renders a /swarm coordinator launch prompt as a calm summary card with collapsed technical details", () => {
+  it("renders a /swarm coordinator launch prompt as a clean right-aligned user pill bubble with a quiet Open Swarm link on the assistant turn", () => {
     const parsed = parseSwarmCommand(
       "/swarm Ship Step 3 chat timeline --workers 3 --model claude-sonnet-4-6 --workspace branch --target ssh:gpu-1",
     )!;
@@ -49,34 +50,52 @@ describe("SwarmMessageCard clean chat rendering", () => {
       rootDir: "/repo",
     });
 
-    render(<TurnBlock turn={makeTurn(rawPrompt)} sessionId="s1" cwd="/repo" stream={[]} working={false} />);
+    const { rerender } = render(
+      <TurnBlock turn={makeTurn(rawPrompt)} sessionId="s1" cwd="/repo" stream={[]} working={false} />,
+    );
 
-    const card = screen.getByTestId("swarm-message-card");
-    expect(card.getAttribute("data-swarm-message-kind")).toBe("launch");
+    const bubble = screen.getByTestId("swarm-user-bubble");
+    expect(screen.queryByTestId("swarm-message-card")).toBeNull();
+    expect(screen.getByTestId("swarm-command-tag").textContent).toBe("swarm");
     expect(screen.getByTestId("swarm-goal-title").textContent).toBe("Ship Step 3 chat timeline");
-    expect(screen.getByTestId("swarm-role-badge").textContent).toBe("@coordinator");
-    expect(screen.getByTestId("swarm-launch-meta").textContent).toContain("3 workers");
-    expect(screen.getByTestId("swarm-launch-meta").textContent).toContain("claude-sonnet-4-6");
-    expect(screen.getByTestId("swarm-launch-meta").textContent).toContain("branch");
-    expect(screen.getByTestId("swarm-launch-meta").textContent).toContain("ssh:gpu-1");
-    expect(screen.getByRole("link", { name: "Open Swarm" }).getAttribute("href")).toBe("terminalx://swarm/swarm-42");
+    expect(screen.queryByTestId("swarm-role-badge")).toBeNull();
+    expect(screen.queryByTestId("swarm-message-details-toggle")).toBeNull();
+    expect(bubble.querySelector("[data-testid='message-time']")).toBeNull();
+    expect(bubble.textContent).not.toContain("Coordinator policy:");
+    expect(bubble.textContent).not.toContain("Open Swarm");
 
-    // Raw technical instructions stay tucked away until requested
-    expect(card.textContent).not.toContain("Coordinator policy:");
-    expect(card.textContent).not.toContain("Never spawn raw agent CLIs");
-    expect(screen.queryByTestId("swarm-message-details")).toBeNull();
+    // Quiet inline Open Swarm link sits in the assistant region, outside the user bubble.
+    const openLink = screen.getByRole("link", { name: "Open Swarm" });
+    expect(openLink.getAttribute("href")).toBe("terminalx://swarm/swarm-42");
+    expect(screen.getByTestId("turn-open-swarm").contains(openLink)).toBe(true);
 
-    const toggle = screen.getByTestId("swarm-message-details-toggle");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(toggle);
+    // Once assistant text includes a swarm link of its own, avoid duplicating turn-open-swarm.
+    const answeredTurn = {
+      ...makeTurn(rawPrompt),
+      work: [{ kind: "text", key: "a1", seq: 2, text: "Inspecting the repo. [Open Swarm](terminalx://swarm/swarm-42)" }],
+    } as unknown as Turn;
+    rerender(<TurnBlock turn={answeredTurn} sessionId="s1" cwd="/repo" stream={[]} working={false} />);
+    expect(screen.queryByTestId("turn-open-swarm")).toBeNull();
+    expect(originalChatHref(screen.getByRole("link", { name: "Open Swarm" }).getAttribute("href") ?? "")).toBe(
+      "terminalx://swarm/swarm-42",
+    );
+  });
 
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    const details = screen.getByTestId("swarm-message-details");
-    expect(details.textContent).toContain("Coordinator policy:");
-    expect(details.textContent).toContain("manage_swarm");
+  it("renders raw /swarm <goal> user prompts inside the same clean right-aligned pill bubble", () => {
+    render(
+      <TurnBlock
+        turn={makeTurn("/swarm print 1-1000 through 10 agents")}
+        sessionId="s1"
+        cwd="/repo"
+        stream={[]}
+        working={false}
+      />,
+    );
 
-    fireEvent.click(toggle);
-    expect(screen.queryByTestId("swarm-message-details")).toBeNull();
+    expect(screen.queryByTestId("swarm-message-card")).toBeNull();
+    expect(screen.getByTestId("swarm-user-bubble")).toBeTruthy();
+    expect(screen.getByTestId("swarm-command-tag").textContent).toBe("swarm");
+    expect(screen.getByTestId("swarm-goal-title").textContent).toBe("print 1-1000 through 10 agents");
   });
 
   it("renders worker assignment dispatches cleanly with role badge and collapsed raw brief", () => {
@@ -213,5 +232,27 @@ describe("Swarm MCP tool cards", () => {
     const wait = screen.getByTestId("swarm-wait-tool-card");
     expect(wait.textContent).toContain("Waited on swarm board");
     expect(wait.textContent).toContain("mentions · since #12");
+  });
+
+  it("humanizes ToolSearch deferred swarm tool discovery while keeping raw query expandable", () => {
+    const searchCall: ToolCall = {
+      callId: "ts-1",
+      name: "ToolSearch",
+      toolType: "other",
+      seq: 2,
+      input: {
+        query: "select:mcp__terminalx__manage_swarm,mcp__terminalx__post_message,mcp__terminalx__read_board,mcp__terminalx__swarm_wait",
+      },
+      result: { text: "Loaded 4 tools", isError: false },
+    };
+
+    render(<ToolCallRow call={searchCall} />);
+    const card = screen.getByTestId("tool-search-card");
+    expect(card.textContent).toContain("Loaded swarm tools");
+    expect(card.textContent).not.toContain("select:mcp__terminalx__");
+
+    fireEvent.click(screen.getByRole("button", { name: /Expand Loaded swarm tools/ }));
+    expect(card.textContent).toContain("select:mcp__terminalx__manage_swarm");
+    expect(card.textContent).toContain("Loaded 4 tools");
   });
 });
