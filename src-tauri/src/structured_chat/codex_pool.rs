@@ -45,17 +45,32 @@ pub struct CodexPoolKey {
     pub provider_config_hash: String,
 }
 
+/// Per-tab / ephemeral environment variables that must NOT partition the shared
+/// `codex app-server` pool. A pooled `codex app-server` multiplexes many tabs
+/// belonging to the same `(account_key, CODEX_HOME / provider env, config)` and
+/// receives each tab's `cwd` per `thread/start` RPC.
+const EPHEMERAL_POOL_ENV_KEYS: &[&str] = &[
+    "RACCOON_SESSION_ID",
+    "RACCOON_TAB_ID",
+    crate::hooks::SOCKET_ENV,
+    crate::hooks::TOKEN_ENV,
+    crate::hooks::CONTROL_SOCKET_ENV,
+    crate::hooks::CONTROL_TOKEN_ENV,
+    "TERMINALX_PORT",
+    "TERMINALX_PORTS",
+    "TERMINALX_HOME",
+    "PATH",
+];
+
 impl CodexPoolKey {
-    /// Derive a deterministic pool key from a structured session configuration.
+    /// Derive a deterministic pool key from a structured session configuration,
+    /// stripping per-tab identity/port variables so tabs sharing the same
+    /// account and provider configuration share one warm `codex app-server`.
     pub fn from_config(config: &StructuredSessionConfig) -> Self {
-        let env_hash = hash_env_map(&config.env);
+        let env_hash = hash_pool_env_map(&config.env);
+        let resolved_bin = resolve_command_binary(config.binary.as_ref(), "codex");
         let provider_config_hash = hash_provider_config(
-            config
-                .binary
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .as_deref()
-                .unwrap_or("codex"),
+            &resolved_bin.to_string_lossy(),
             &config.extra_args,
             config.ollama.as_ref(),
         );
@@ -71,6 +86,22 @@ impl CodexPoolKey {
 pub fn hash_env_map(env: &BTreeMap<String, String>) -> String {
     let mut hasher = Sha256::new();
     for (k, v) in env {
+        hasher.update(k.as_bytes());
+        hasher.update([0]);
+        hasher.update(v.as_bytes());
+        hasher.update([0xff]);
+    }
+    hex_encode(&hasher.finalize())
+}
+
+/// Stable SHA-256 hex hash of pool-relevant environment variables (excluding
+/// ephemeral per-tab identity tokens and port allocations).
+pub fn hash_pool_env_map(env: &BTreeMap<String, String>) -> String {
+    let mut hasher = Sha256::new();
+    for (k, v) in env {
+        if EPHEMERAL_POOL_ENV_KEYS.contains(&k.as_str()) {
+            continue;
+        }
         hasher.update(k.as_bytes());
         hasher.update([0]);
         hasher.update(v.as_bytes());
@@ -275,6 +306,72 @@ impl<S> CodexServerPool<S> {
         ))
     }
 
+    /// Pre-warm an idle pooled server for `key` if none is currently alive in
+    /// the pool and capacity permits. Does not take an active lease (`active_leases = 0`),
+    /// so the next [`Self::acquire_at`] for `key` claims it with `reused == true`.
+    /// Returns `Ok(true)` if a new server was spawned and inserted, `Ok(false)` if
+    /// an alive server was already present or the pool is full of active servers.
+    pub fn prewarm_at<F, A>(
+        &self,
+        key: CodexPoolKey,
+        now: Instant,
+        is_alive: A,
+        spawn_fn: F,
+    ) -> anyhow::Result<(bool, Vec<Arc<S>>)>
+    where
+        A: Fn(&S) -> bool,
+        F: FnOnce() -> anyhow::Result<S>,
+    {
+        let mut evicted_servers = Vec::new();
+        {
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            evicted_servers.extend(self.evict_locked(&mut guard, now, &is_alive));
+            if let Some(entry) = guard.get(&key) {
+                if is_alive(&entry.server) {
+                    return Ok((false, evicted_servers));
+                }
+            }
+            if guard.len() >= self.max_servers {
+                return Ok((false, evicted_servers));
+            }
+        }
+
+        let server = Arc::new(spawn_fn()?);
+        let server_id = self.next_server_id.fetch_add(1, Ordering::Relaxed);
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.get(&key) {
+            if is_alive(&existing.server) {
+                // Another caller raced and populated this key first; retire our extra spawn.
+                evicted_servers.push(server);
+                return Ok((false, evicted_servers));
+            }
+        }
+        if guard.len() >= self.max_servers {
+            evicted_servers.push(server);
+            return Ok((false, evicted_servers));
+        }
+        guard.insert(
+            key,
+            PoolEntry {
+                server_id,
+                server,
+                active_leases: 0,
+                last_used: now,
+            },
+        );
+        Ok((true, evicted_servers))
+    }
+
+    /// Drain and return every server in the pool (active and idle) for clean
+    /// runtime shutdown.
+    pub fn drain_all(&self) -> Vec<Arc<S>> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let drained: Vec<Arc<S>> = guard.drain().map(|(_, entry)| entry.server).collect();
+        self.evicted_total
+            .fetch_add(drained.len() as u64, Ordering::Relaxed);
+        drained
+    }
+
     /// Release a lease back to the warm idle pool.
     pub fn release_at(&self, key: &CodexPoolKey, server_id: u64, now: Instant) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -357,7 +454,9 @@ pub struct CodexProtocol {
     thread_id: Option<String>,
     active_turn_id: Option<String>,
     next_rpc_id: u64,
+    shared_rpc_ids: Option<Arc<AtomicU64>>,
     pending_thread_req_id: Option<u64>,
+    pending_turn_req_ids: std::collections::HashSet<u64>,
     pending_prompt: Option<String>,
     emitted_text: HashMap<String, String>,
     pending_requests: HashMap<String, (Value, String, Value)>,
@@ -366,6 +465,13 @@ pub struct CodexProtocol {
 
 impl CodexProtocol {
     pub fn new(config: &StructuredSessionConfig) -> Self {
+        Self::with_id_counter(config, None)
+    }
+
+    pub fn with_id_counter(
+        config: &StructuredSessionConfig,
+        shared_rpc_ids: Option<Arc<AtomicU64>>,
+    ) -> Self {
         Self {
             session_key: format!("{}:{}", config.session_id, config.tab_id),
             cwd: config.cwd.to_string_lossy().into_owned(),
@@ -375,7 +481,9 @@ impl CodexProtocol {
             thread_id: config.provider_session_id.clone(),
             active_turn_id: None,
             next_rpc_id: 1,
+            shared_rpc_ids,
             pending_thread_req_id: None,
+            pending_turn_req_ids: std::collections::HashSet::new(),
             pending_prompt: None,
             emitted_text: HashMap::new(),
             pending_requests: HashMap::new(),
@@ -392,6 +500,9 @@ impl CodexProtocol {
     }
 
     fn alloc_id(&mut self) -> u64 {
+        if let Some(shared) = &self.shared_rpc_ids {
+            return shared.fetch_add(1, Ordering::Relaxed);
+        }
         let id = self.next_rpc_id;
         self.next_rpc_id += 1;
         id
@@ -450,6 +561,7 @@ impl CodexProtocol {
     pub fn build_turn_start(&mut self, prompt: &str) -> Option<Value> {
         let thread_id = self.thread_id.as_deref()?.to_string();
         let id = self.alloc_id();
+        self.pending_turn_req_ids.insert(id);
         let (approval_policy, sandbox) = self.access_policy();
         let mut params = json!({
             "threadId": thread_id,
@@ -554,11 +666,22 @@ impl CodexProtocol {
 
         // 1. Handle JSON-RPC errors on responses.
         if let Some(error) = v.get("error").filter(|e| !e.is_null()) {
+            let req_id = v["id"].as_u64();
+            // When sharing a pooled server across multiple tabs, ignore error
+            // responses belonging to another tab's RPC request id.
+            if self.shared_rpc_ids.is_some() {
+                if let Some(id) = req_id {
+                    let is_ours = Some(id) == self.pending_thread_req_id
+                        || self.pending_turn_req_ids.remove(&id);
+                    if !is_ours {
+                        return out;
+                    }
+                }
+            }
             let msg = error["message"]
                 .as_str()
                 .unwrap_or("Codex RPC request failed")
                 .to_string();
-            let req_id = v["id"].as_u64();
             if req_id.is_some()
                 && req_id == self.pending_thread_req_id
                 && self.thread_id.is_some()
@@ -615,8 +738,10 @@ impl CodexProtocol {
                     }
                     return out;
                 }
-                if let Some(turn_id) = v["result"]["turn"]["id"].as_str() {
-                    self.active_turn_id = Some(turn_id.to_string());
+                if self.pending_turn_req_ids.remove(&id) || self.shared_rpc_ids.is_none() {
+                    if let Some(turn_id) = v["result"]["turn"]["id"].as_str() {
+                        self.active_turn_id = Some(turn_id.to_string());
+                    }
                 }
                 return out;
             }
@@ -625,6 +750,17 @@ impl CodexProtocol {
         // 3. Handle notifications & server requests.
         let method = v["method"].as_str().unwrap_or("");
         let p = &v["params"];
+
+        // On a shared pooled server, drop thread-scoped notifications/requests
+        // that belong to a different tab's thread.
+        if let Some(frame_tid) = p["threadId"]
+            .as_str()
+            .or_else(|| p["turn"]["threadId"].as_str())
+        {
+            if self.thread_id.as_deref() != Some(frame_tid) {
+                return out;
+            }
+        }
 
         match method {
             "currentTime/read" if v.get("id").is_some() => {
@@ -941,10 +1077,22 @@ fn parse_codex_usage(usage: &Value) -> Option<StructuredUsage> {
     })
 }
 
+struct ServerInitState {
+    initialized: bool,
+    queued: Vec<Value>,
+}
+
 /// Shared live `codex app-server` child managed inside a [`CodexServerPool`].
+///
+/// Performs the JSON-RPC `initialize -> initialized` handshake once per server
+/// process and allocates unique JSON-RPC request IDs across all multiplexed
+/// tabs sharing this process. Outbound frames sent before `initialize` settles
+/// are queued and flushed automatically on completion so callers never block.
 pub struct SharedCodexServer {
     child: StdioChild,
     alive: Arc<AtomicBool>,
+    init_state: Arc<Mutex<ServerInitState>>,
+    rpc_ids: Arc<AtomicU64>,
     listeners: Arc<Mutex<HashMap<u64, Arc<dyn Fn(&Value) + Send + Sync>>>>,
     next_listener_id: AtomicU64,
 }
@@ -952,10 +1100,19 @@ pub struct SharedCodexServer {
 impl SharedCodexServer {
     pub fn spawn(config: &StructuredSessionConfig) -> anyhow::Result<Self> {
         let alive = Arc::new(AtomicBool::new(true));
+        let init_state = Arc::new(Mutex::new(ServerInitState {
+            initialized: false,
+            queued: Vec::new(),
+        }));
         let listeners: Arc<Mutex<HashMap<u64, Arc<dyn Fn(&Value) + Send + Sync>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
+            Arc::new(Mutex::new(None));
+
         let listeners_for_reader = Arc::clone(&listeners);
         let alive_for_exit = Arc::clone(&alive);
+        let init_for_reader = Arc::clone(&init_state);
+        let stdin_for_reader = Arc::clone(&stdin_slot);
 
         let mut cmd = build_codex_app_server_command(config);
         let child = StdioChild::spawn(
@@ -964,6 +1121,32 @@ impl SharedCodexServer {
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
                     return;
                 };
+                // Complete the one-time server `initialize` handshake (id == 1)
+                // and flush any frames queued by tabs opened while booting.
+                if value["id"].as_u64() == Some(1) && value.get("method").is_none() {
+                    let flushed = {
+                        let mut st = init_for_reader.lock().unwrap_or_else(|e| e.into_inner());
+                        if !st.initialized {
+                            st.initialized = true;
+                            Some(std::mem::take(&mut st.queued))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(queued) = flushed {
+                        if let Some(stdin) = stdin_for_reader
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
+                        {
+                            let _ = stdin.write_json(&json!({ "method": "initialized" }));
+                            for frame in queued {
+                                let _ = stdin.write_json(&frame);
+                            }
+                        }
+                    }
+                    return;
+                }
                 let cbs: Vec<Arc<dyn Fn(&Value) + Send + Sync>> = listeners_for_reader
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -979,9 +1162,31 @@ impl SharedCodexServer {
             },
         )?;
 
+        *stdin_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.stdin.clone());
+
+        // Kick off `initialize` immediately so pre-warmed servers finish
+        // booting before any tab claims them.
+        let init_frame = json!({
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "clientInfo": {
+                    "name": "terminalx",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "capabilities": {
+                    "experimentalApi": true,
+                }
+            }
+        });
+        child.stdin.write_json(&init_frame)?;
+
         Ok(Self {
             child,
             alive,
+            init_state,
+            // Reserve id 1 for the server's own `initialize` handshake.
+            rpc_ids: Arc::new(AtomicU64::new(2)),
             listeners,
             next_listener_id: AtomicU64::new(1),
         })
@@ -991,9 +1196,33 @@ impl SharedCodexServer {
         self.alive.load(Ordering::SeqCst) && self.child.is_alive()
     }
 
+    pub fn is_initialized(&self) -> bool {
+        self.init_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .initialized
+    }
+
+    pub fn rpc_id_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.rpc_ids)
+    }
+
     pub fn send(&self, frame: &Value) -> anyhow::Result<()> {
         self.child.stdin.write_json(frame)?;
         Ok(())
+    }
+
+    /// Send `frame` immediately if the server has finished `initialize`, or
+    /// enqueue it to be flushed as soon as `initialize` completes.
+    pub fn send_after_init(&self, frame: Value) -> anyhow::Result<()> {
+        {
+            let mut st = self.init_state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.initialized {
+                st.queued.push(frame);
+                return Ok(());
+            }
+        }
+        self.send(&frame)
     }
 
     pub fn subscribe(&self, cb: Arc<dyn Fn(&Value) + Send + Sync>) -> u64 {
@@ -1015,6 +1244,11 @@ impl SharedCodexServer {
     pub fn retire(&self) {
         self.alive.store(false, Ordering::SeqCst);
         self.child.retire();
+    }
+
+    pub fn retire_sync(&self, grace: Duration) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.child.retire_sync(grace);
     }
 }
 
@@ -1047,7 +1281,11 @@ impl PooledCodexDriver {
             old.retire();
         }
 
-        let protocol = Arc::new(Mutex::new(CodexProtocol::new(config)));
+        let mut proto = CodexProtocol::with_id_counter(config, Some(lease.server.rpc_id_counter()));
+        // Server owns the one-time `initialize -> initialized` handshake.
+        proto.initialized = true;
+        let open_thread_frame = proto.build_open_thread(None);
+        let protocol = Arc::new(Mutex::new(proto));
         let proto_for_cb = Arc::clone(&protocol);
         let server_for_cb = Arc::clone(&lease.server);
         let on_event = Arc::new(on_event);
@@ -1066,19 +1304,10 @@ impl PooledCodexDriver {
             }
         }));
 
-        // Fresh pooled server needs `initialize`; reused server already initialized.
-        let init_frame = {
-            let mut p = protocol.lock().unwrap_or_else(|e| e.into_inner());
-            if lease.reused {
-                p.initialized = true;
-                None
-            } else {
-                Some(p.build_initialize())
-            }
-        };
-        if let Some(frame) = init_frame {
-            lease.server.send(&frame)?;
-        }
+        // Eagerly open/resume the tab's thread right away (queued behind
+        // `initialize` if the server is still booting) so the thread is
+        // already ready when the user sends their first prompt.
+        lease.server.send_after_init(open_thread_frame)?;
 
         Ok(Self {
             pool,
@@ -1124,7 +1353,10 @@ impl StructuredProvider for PooledCodexDriver {
     fn send_prompt(&self, prompt: &str) -> anyhow::Result<()> {
         let frame = {
             let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
-            if p.thread_id.is_some() && p.initialized {
+            if p.pending_thread_req_id.is_some() {
+                p.pending_prompt = Some(prompt.to_string());
+                return Ok(());
+            } else if p.thread_id.is_some() && p.initialized {
                 p.build_turn_start(prompt)
                     .ok_or_else(|| anyhow::anyhow!("Codex thread id unavailable"))?
             } else if p.initialized {
@@ -1134,7 +1366,7 @@ impl StructuredProvider for PooledCodexDriver {
                 return Ok(());
             }
         };
-        self.lease.server.send(&frame)
+        self.lease.server.send_after_init(frame)
     }
 
     fn respond_request(
@@ -1417,5 +1649,149 @@ mod tests {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["threadId"], "th-fresh");
         assert_eq!(interrupt["params"]["turnId"], "turn-7");
+    }
+
+    #[test]
+    fn codex_pool_key_ignores_per_tab_ephemeral_env_vars() {
+        let base_cfg = |tab_id: &str, token: &str, codex_home: &str| {
+            let mut env = BTreeMap::new();
+            env.insert("RACCOON_SESSION_ID".into(), format!("sess-{tab_id}"));
+            env.insert("RACCOON_TAB_ID".into(), tab_id.into());
+            env.insert(crate::hooks::TOKEN_ENV.into(), token.into());
+            env.insert(crate::hooks::CONTROL_TOKEN_ENV.into(), format!("ctrl-{token}"));
+            env.insert("TERMINALX_PORT".into(), "20010".into());
+            env.insert("PATH".into(), "/usr/bin:/bin".into());
+            env.insert("CODEX_HOME".into(), codex_home.into());
+            StructuredSessionConfig {
+                session_id: format!("sess-{tab_id}"),
+                tab_id: tab_id.into(),
+                provider: ProviderKind::Codex,
+                cwd: "/tmp/repo".into(),
+                binary: Some("/usr/local/bin/codex".into()),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                provider_session_id: None,
+                account_key: "local".into(),
+                env,
+                extra_args: Vec::new(),
+                ollama: None,
+                custom_route: None,
+                auth_method: None,
+                api_key: None,
+                gcp_project: None,
+                gcp_location: None,
+                system_prompt_append: None,
+            }
+        };
+
+        let k1 = CodexPoolKey::from_config(&base_cfg("tab-1", "tok-aaa", "/home/u/.codex"));
+        let k2 = CodexPoolKey::from_config(&base_cfg("tab-2", "tok-bbb", "/home/u/.codex"));
+        let k_other_home =
+            CodexPoolKey::from_config(&base_cfg("tab-3", "tok-ccc", "/home/u/.codex-work"));
+
+        assert_eq!(k1, k2, "different tabs on the same account/home must share one pooled server");
+        assert_ne!(k1, k_other_home, "distinct CODEX_HOME must remain isolated");
+    }
+
+    #[test]
+    fn prewarm_makes_first_acquire_an_instant_reused_hit_and_drain_cleans_all() {
+        let pool: CodexServerPool<FakeServer> =
+            CodexServerPool::new(2, Duration::from_secs(60));
+        let t0 = Instant::now();
+        let key = pool_key("acct-default", "env-1", "cfg-1");
+
+        let (spawned, evicted) = pool
+            .prewarm_at(key.clone(), t0, |s| s.alive.load(Ordering::Relaxed), || {
+                Ok(FakeServer {
+                    name: "warm-srv".into(),
+                    alive: AtomicBool::new(true),
+                })
+            })
+            .unwrap();
+        assert!(spawned);
+        assert!(evicted.is_empty());
+        assert_eq!(pool.stats().idle_servers, 1);
+        assert_eq!(pool.stats().active_servers, 0);
+
+        // Idempotent second prewarm does not spawn again.
+        let (spawned2, _) = pool
+            .prewarm_at(
+                key.clone(),
+                t0 + Duration::from_millis(5),
+                |s| s.alive.load(Ordering::Relaxed),
+                || panic!("prewarm must be idempotent when warm server is alive"),
+            )
+            .unwrap();
+        assert!(!spawned2);
+
+        // First real acquire claims the pre-warmed server instantly with reused == true.
+        let t_claim = Instant::now();
+        let (lease, _) = pool
+            .acquire_at(
+                key.clone(),
+                t0 + Duration::from_millis(10),
+                |s| s.alive.load(Ordering::Relaxed),
+                || panic!("acquire must reuse pre-warmed server without cold spawn"),
+            )
+            .unwrap();
+        assert!(lease.reused);
+        assert_eq!(lease.server.name, "warm-srv");
+        assert!(t_claim.elapsed() < Duration::from_millis(5));
+
+        let drained = pool.drain_all();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(pool.stats().total_servers, 0);
+    }
+
+    #[test]
+    fn shared_codex_protocols_allocate_unique_ids_and_isolate_threads() {
+        let shared_ids = Arc::new(AtomicU64::new(2));
+        let make_cfg = |tab: &str| StructuredSessionConfig {
+            session_id: "s1".into(),
+            tab_id: tab.into(),
+            provider: ProviderKind::Codex,
+            cwd: "/tmp".into(),
+            binary: None,
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env: Default::default(),
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        };
+        let mut p1 = CodexProtocol::with_id_counter(&make_cfg("t1"), Some(Arc::clone(&shared_ids)));
+        let mut p2 = CodexProtocol::with_id_counter(&make_cfg("t2"), Some(Arc::clone(&shared_ids)));
+        p1.initialized = true;
+        p2.initialized = true;
+
+        let open1 = p1.build_open_thread(None);
+        let open2 = p2.build_open_thread(None);
+        assert_ne!(open1["id"], open2["id"], "shared server RPC ids must never collide");
+
+        let _ = p1.parse_frame(
+            &json!({"id": open1["id"], "result": {"thread": {"id": "th-1"}}}),
+            100,
+        );
+        let _ = p2.parse_frame(
+            &json!({"id": open2["id"], "result": {"thread": {"id": "th-2"}}}),
+            101,
+        );
+
+        // Delta addressed to th-2 must be ignored by p1 and delivered to p2.
+        let delta_for_2 = json!({
+            "method": "item/agentMessage/delta",
+            "params": { "threadId": "th-2", "itemId": "m1", "delta": "hello tab 2" }
+        });
+        assert!(p1.parse_frame(&delta_for_2, 102).events.is_empty());
+        assert_eq!(p2.parse_frame(&delta_for_2, 102).events.len(), 1);
     }
 }

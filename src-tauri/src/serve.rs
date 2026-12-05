@@ -368,6 +368,13 @@ fn run(options: Options) -> Result<()> {
         }
     }
     let mut runtime = start(&options, guest_mode, adopted, _owner.as_ref())?;
+    if !options.self_test {
+        // Warm login-shell PATH, CLI binary cache, and (when authenticated) a
+        // single pooled `codex app-server` in the background after cloud shims
+        // and priority directories are installed.
+        crate::binpath::warm_async();
+        runtime.manager.structured_chat().prewarm_defaults_async();
+    }
     if let (Some((cloud, origin)), false) = (&cloud, options.self_test) {
         report_activity(&runtime, cloud.clone(), origin);
         // An organization route that stops applying moves its tabs to the

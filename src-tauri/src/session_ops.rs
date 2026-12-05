@@ -154,7 +154,7 @@ pub(crate) fn validate_session_target(req: &NewSession) -> Result<()> {
 /// server cannot represent. A Codex older than its minimum is caught at the
 /// tab's first launch (`SessionManager::codex_stdio_falls_back`).
 pub(crate) fn prefer_native_codex(tab: &mut NewTab, background: bool) {
-    if crate::store::settings::load().experimental.native_codex { native_codex(tab, background) }
+    if crate::store::settings::load_arc().experimental.native_codex { native_codex(tab, background) }
 }
 
 /// The rules alone, for a request that carries the preference itself: a cloud
@@ -176,10 +176,10 @@ pub(crate) fn prefer_native_codex_session(req: &mut NewSession) {
 /// (Claude, Codex, ACP) route through `AgentTransport::StructuredStdio` by
 /// default unless `Settings → Experimental → Legacy PTY agent mode` is on.
 pub(crate) fn select_default_chat_transport(tab: &mut NewTab, background: bool) {
-    let experimental = crate::store::settings::load().experimental;
+    let experimental = &crate::store::settings::load_arc().experimental;
     if !background
         && tab.transport == index::AgentTransport::Pty
-        && crate::structured_chat::should_use_structured_default(&tab.harness, &experimental)
+        && crate::structured_chat::should_use_structured_default(&tab.harness, experimental)
     {
         tab.transport = index::AgentTransport::StructuredStdio;
         return;
@@ -417,7 +417,8 @@ fn create_session_entry_with_name(req: NewSession, name: Option<&str>) -> std::r
 
 fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option<&str>) -> std::result::Result<(SessionEntry, bool), WorkspaceError> {
     let _request = crate::github_process::scope();
-    if crate::git::is_repo(Path::new(&req.project_path)) {
+    let project_is_repo = crate::git::is_repo(Path::new(&req.project_path));
+    if project_is_repo {
         crate::store::configuration::view(Some(&req.project_path)).and_then(|r| r.require_trust())
             .map_err(|e| WorkspaceError::InvalidArguments(e.to_string()))?;
     }
@@ -426,7 +427,7 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
     let project = projects::canonical_directory(&req.project_path).map_err(err)?;
     projects::refuse_mirror(&project).map_err(err)?;
     let project_path = Path::new(&project);
-    if req.checkout_pr.is_some() && !git::is_repo(project_path) {
+    if req.checkout_pr.is_some() && !project_is_repo {
         return Err(WorkspaceError::InvalidArguments("Pull requests require a Git project.".into()));
     }
     let starting_pr = req.checkout_pr.map(|number| crate::github::pr_details(project_path, number).map_err(err)).transpose()?;
@@ -440,11 +441,21 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
     });
     let has_agent = first_tab.is_some();
     let explicit_name = name.map(|name| {
-        if !has_agent || !req.use_worktree || req.on_main || req.cwd.is_some() || !git::is_repo(project_path) {
+        if !has_agent || !req.use_worktree || req.on_main || req.cwd.is_some() || !project_is_repo {
             return Err(WorkspaceError::InvalidArguments("--name requires a new worktree in a Git project.".into()));
         }
         requested_worktree_name(project_path, name, None)
     }).transpose()?;
+
+    let has_explicit_cwd = req.cwd.as_deref().is_some_and(|c| !c.is_empty());
+    let will_create_worktree = !has_explicit_cwd && has_agent && req.use_worktree && project_is_repo;
+    // Skip `git symbolic-ref HEAD` on the project root when we are about to
+    // create a new worktree or adopt an explicit cwd (both set `entry.branch`).
+    let initial_branch = if project_is_repo && !has_explicit_cwd && !will_create_worktree {
+        git::current_branch(project_path)
+    } else {
+        None
+    };
 
     let mut entry = SessionEntry {
         id: id.clone(),
@@ -452,7 +463,7 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
         project_path: project.clone(),
         cwd: project.clone(),
         worktree_name: None,
-        branch: git::current_branch(project_path),
+        branch: initial_branch,
         base_ref: None,
         worktree_base: None,
         worktree_removed: false,
@@ -482,10 +493,11 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
     if let Some(cwd) = req.cwd.as_deref().filter(|c| !c.is_empty()) {
         let cwd = projects::canonical_directory(cwd).map_err(err)?;
         projects::refuse_mirror(&cwd).map_err(err)?;
-        entry.branch = git::current_branch(Path::new(&cwd));
         entry.cwd = cwd.clone();
-        adopt_existing_workspace(&mut entry, project_path, &cwd)?;
-    } else if has_agent && req.use_worktree && git::is_repo(project_path) {
+        if !adopt_existing_workspace(&mut entry, project_path, &cwd)? {
+            entry.branch = git::current_branch(Path::new(&cwd));
+        }
+    } else if will_create_worktree {
         let issue_name = req.issue.as_ref().map(|issue| format!("{} {}", issue.identifier, issue.title));
         // A title with no ASCII letters/numbers is still a valid title.
         let title_name = requested_title.as_deref().filter(|name| names::requested(name, &[]).is_some());

@@ -51,8 +51,9 @@ pub struct Checked {
 /// the chosen one is no longer an executable file.
 pub fn chosen_for_binary(binary: &str) -> Option<Option<PathBuf>> {
     let id = super::id_for_binary(binary)?;
-    let chosen = crate::store::settings::load().agents.executables.get(id).cloned()?;
-    Some(usable(Path::new(&chosen)).then(|| PathBuf::from(chosen)))
+    let settings = crate::store::settings::load_arc();
+    let chosen = settings.agents.executables.get(id)?;
+    Some(usable(Path::new(chosen)).then(|| PathBuf::from(chosen)))
 }
 
 /// `~/` expanded; anything else must already be absolute.

@@ -688,6 +688,12 @@ pub trait StructuredProvider: Send + Sync {
     /// Gracefully shut down or release the underlying structured process/lease.
     fn close(&self) -> anyhow::Result<()>;
 
+    /// Synchronously terminate and reap the underlying process for clean
+    /// runtime shutdown with zero orphan processes.
+    fn close_sync(&self, _grace: Duration) -> anyhow::Result<()> {
+        self.close()
+    }
+
     /// Current provider-assigned session/thread identifier if established.
     fn provider_session_id(&self) -> Option<String>;
 
@@ -846,12 +852,15 @@ impl StdioChild {
         {
             use std::os::unix::process::CommandExt;
             // Reset any blocked signal mask inherited from the parent runtime
-            // so child processes never hang with blocked SIGCHLD/SIGINT.
+            // so child processes never hang with blocked SIGCHLD/SIGINT, and
+            // place the child in its own process group so teardown reaps both
+            // the child and any helper processes it spawned.
             unsafe {
                 command.pre_exec(|| {
                     let mut empty: libc::sigset_t = std::mem::zeroed();
                     libc::sigemptyset(&mut empty);
                     libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+                    let _ = libc::setpgid(0, 0);
                     Ok(())
                 });
             }
@@ -973,7 +982,8 @@ impl StdioChild {
     }
 
     /// Gracefully retire the child: close stdin first, then wait briefly, then
-    /// SIGTERM / kill on a background thread so callers never stall.
+    /// SIGTERM / SIGKILL the process group on a background thread so callers
+    /// never stall.
     pub fn retire(&self) {
         self.stdin.close();
         let child = Arc::clone(&self.child);
@@ -981,34 +991,68 @@ impl StdioChild {
         let _ = thread::Builder::new()
             .name(format!("tx-structured-retire-{pid}"))
             .spawn(move || {
-                // Give the process 1.5s to exit cleanly on stdin EOF before signaling.
-                for _ in 0..15 {
-                    if let Ok(mut guard) = child.try_lock() {
-                        if matches!(guard.try_wait(), Ok(Some(_))) {
-                            return;
-                        }
-                    }
-                    thread::sleep(Duration::from_millis(100));
-                }
-                #[cfg(unix)]
-                {
-                    unsafe {
-                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                    }
-                    for _ in 0..20 {
-                        if let Ok(mut guard) = child.try_lock() {
-                            if matches!(guard.try_wait(), Ok(Some(_))) {
-                                return;
-                            }
-                        }
-                        thread::sleep(Duration::from_millis(100));
-                    }
-                }
-                if let Ok(mut guard) = child.try_lock() {
-                    let _ = guard.kill();
-                    let _ = guard.wait();
-                }
+                reap_child_process(&child, pid, Duration::from_millis(600), Duration::from_millis(800));
             });
+    }
+
+    /// Synchronously terminate and reap the child process (and its process
+    /// group on Unix) within `grace`, guaranteeing zero orphan processes on
+    /// runtime shutdown.
+    pub fn retire_sync(&self, grace: Duration) {
+        self.stdin.close();
+        let eof_grace = (grace / 3).min(Duration::from_millis(150));
+        let term_grace = grace.saturating_sub(eof_grace);
+        reap_child_process(&self.child, self.pid, eof_grace, term_grace);
+    }
+}
+
+fn reap_child_process(
+    child: &Arc<Mutex<Child>>,
+    pid: u32,
+    eof_grace: Duration,
+    term_grace: Duration,
+) {
+    let poll = Duration::from_millis(10);
+    let exited = |child: &Arc<Mutex<Child>>| -> bool {
+        if let Ok(mut guard) = child.try_lock() {
+            matches!(guard.try_wait(), Ok(Some(_)))
+        } else {
+            false
+        }
+    };
+
+    let eof_deadline = std::time::Instant::now() + eof_grace;
+    while std::time::Instant::now() < eof_deadline {
+        if exited(child) {
+            return;
+        }
+        thread::sleep(poll);
+    }
+
+    #[cfg(unix)]
+    {
+        let pgid = -(pid as libc::pid_t);
+        unsafe {
+            // Signal the entire isolated process group first, then the pid itself.
+            libc::kill(pgid, libc::SIGTERM);
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        let term_deadline = std::time::Instant::now() + term_grace;
+        while std::time::Instant::now() < term_deadline {
+            if exited(child) {
+                return;
+            }
+            thread::sleep(poll);
+        }
+        unsafe {
+            libc::kill(pgid, libc::SIGKILL);
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+
+    if let Ok(mut guard) = child.try_lock() {
+        let _ = guard.kill();
+        let _ = guard.wait();
     }
 }
 

@@ -135,7 +135,7 @@ pub const HIDDEN_HARNESSES: &[&str] = &[];
 /// Settings → Experimental → Cursor is, and the person's own ACP agents
 /// while Settings → Experimental → Custom ACP agents is.
 pub fn visible(harness: &str) -> bool {
-    visible_with(harness, &crate::store::settings::load().experimental)
+    visible_with(harness, &crate::store::settings::load_arc().experimental)
 }
 
 /// [`visible`] against switches already read, for a list asked about many times.
@@ -596,7 +596,7 @@ const REGISTRY: &[Spec] = &[
 ];
 
 pub fn catalog() -> Vec<HarnessInfo> {
-    catalog_with(&crate::store::settings::load())
+    catalog_with(&crate::store::settings::load_arc())
 }
 
 /// [`catalog`] against settings already read. The person's own ACP agents
@@ -705,14 +705,14 @@ fn chosen_spec(program: &str) -> Option<&'static Spec> {
     if !program.contains(['/', '\\']) {
         return None;
     }
-    let chosen = crate::store::settings::load().agents.executables;
-    REGISTRY.iter().find(|spec| chosen.get(spec.id).is_some_and(|path| path == program))
+    let settings = crate::store::settings::load_arc();
+    REGISTRY.iter().find(|spec| settings.agents.executables.get(spec.id).is_some_and(|path| path == program))
 }
 
 /// The agents the UI lists. `catalog` keeps the hidden ones so a tab already
 /// running on one still has its name, its binary and its capabilities.
 pub fn offered() -> Vec<HarnessInfo> {
-    offered_with(&crate::store::settings::load())
+    offered_with(&crate::store::settings::load_arc())
 }
 
 /// Fast single-harness lookup for readiness probes: resolves ONLY `id`'s
@@ -720,7 +720,7 @@ pub fn offered() -> Vec<HarnessInfo> {
 /// Returns `None` when `id` is not offered, `Some(None)` when offered but not
 /// installed, or `Some(Some(path))` when installed.
 pub fn offered_binary(id: &str) -> Option<Option<String>> {
-    let settings = crate::store::settings::load();
+    let settings = crate::store::settings::load_arc();
     if !visible_with(id, &settings.experimental) {
         return None;
     }

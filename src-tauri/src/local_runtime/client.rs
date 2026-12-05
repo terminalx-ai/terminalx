@@ -147,6 +147,9 @@ pub struct Client {
     ping: Duration,
     liveness: Duration,
     local_vm: LocalVmCapability,
+    /// Cached per-connection `runtime.session.accountSupport` capability so
+    /// session/tab creation avoids an extra IPC round-trip on every request.
+    account_support: std::sync::OnceLock<bool>,
 }
 
 /// The Local VM protocols the pinned owner serves: `localVm` in its liveness
@@ -243,7 +246,7 @@ impl Client {
         if pinned["localRuntime"]["epoch"] != epoch { bail!("runtime changed during attachment"); }
         let build = Build::read(&pinned, || request(&socket, &token, "status", json!({}), LIFECYCLE_TIMEOUT));
         let client = Arc::new(Self { socket, run, event_socket, token, epoch, streams, build, ping: PING_INTERVAL, liveness: LIVENESS_TIMEOUT,
-            local_vm: LocalVmCapability::of(&pinned) });
+            local_vm: LocalVmCapability::of(&pinned), account_support: std::sync::OnceLock::new() });
         // Older owners can still serve local work. No receipt means no
         // forwarded network authority; never synthesize it from a boolean.
         if let Err(error) = client.refresh_data_privacy_within(LIFECYCLE_TIMEOUT) {
@@ -260,14 +263,27 @@ impl Client {
     pub(crate) fn for_stream(event_socket: PathBuf, token: &str, epoch: &str) -> Arc<Self> {
         Arc::new(Self { socket: event_socket.with_file_name("unused.sock"), run: std::env::temp_dir(), event_socket, token: token.to_string().into(),
             epoch: epoch.into(), streams: super::STREAM_VERSION, build: Build::default(), ping: PING_INTERVAL, liveness: LIVENESS_TIMEOUT,
-            local_vm: LocalVmCapability::default() })
+            local_vm: LocalVmCapability::default(), account_support: std::sync::OnceLock::new() })
     }
 
     /// The same owner, pinged every `ping` and given up on after `liveness`
     /// of silence: a test hangs an owner without waiting the full deadline.
     pub fn with_liveness(&self, ping: Duration, liveness: Duration) -> Arc<Self> {
+        let account_support = std::sync::OnceLock::new();
+        if let Some(&val) = self.account_support.get() {
+            let _ = account_support.set(val);
+        }
         Arc::new(Self { socket: self.socket.clone(), run: self.run.clone(), token: self.token.clone(), epoch: self.epoch.clone(),
-            event_socket: self.event_socket.clone(), streams: self.streams, build: self.build.clone(), ping, liveness, local_vm: self.local_vm })
+            event_socket: self.event_socket.clone(), streams: self.streams, build: self.build.clone(), ping, liveness, local_vm: self.local_vm, account_support })
+    }
+
+    pub(crate) fn cached_account_support(&self, probe: impl FnOnce() -> Result<bool>) -> Result<bool> {
+        if let Some(&supported) = self.account_support.get() {
+            return Ok(supported);
+        }
+        let supported = probe()?;
+        let _ = self.account_support.set(supported);
+        Ok(supported)
     }
 
     pub(crate) fn ping_interval(&self) -> Duration { self.ping }
@@ -472,7 +488,7 @@ mod local_vm_tests {
     #[test]
     fn older_owner_cannot_receive_guided_create_setup_or_actions() {
         for capability in [None,Some(0),Some(u64::MAX)] {
-            let client=Arc::new(Client {run:PathBuf::new(),socket:PathBuf::from("/nonexistent-pro114-onboarding-owner.sock"),event_socket:PathBuf::new(),token:zeroize::Zeroizing::new("test-only".into()),epoch:"old-owner".into(),ping:PING_INTERVAL,liveness:LIVENESS_TIMEOUT,streams:super::super::STREAM_VERSION,build:Build::default(),local_vm:LocalVmCapability{protocol:Some(crate::local_vm::journal::PROTOCOL as u64),reconciliation:Some(crate::local_vm::provisioning::PROTOCOL),onboarding:capability}});
+            let client=Arc::new(Client {run:PathBuf::new(),socket:PathBuf::from("/nonexistent-pro114-onboarding-owner.sock"),event_socket:PathBuf::new(),token:zeroize::Zeroizing::new("test-only".into()),epoch:"old-owner".into(),ping:PING_INTERVAL,liveness:LIVENESS_TIMEOUT,streams:super::super::STREAM_VERSION,build:Build::default(),local_vm:LocalVmCapability{protocol:Some(crate::local_vm::journal::PROTOCOL as u64),reconciliation:Some(crate::local_vm::provisioning::PROTOCOL),onboarding:capability},account_support:std::sync::OnceLock::new()});
             let sessions=super::super::sessions::Sessions::new(client);
             for method in ["environment.create","environment.setup","environment.setupReadiness","environment.setupAction","environment.setupAuth"] {
                 let error=sessions.local_vm(method,json!({"confirm":true})).unwrap_err().to_string();
@@ -484,7 +500,7 @@ mod local_vm_tests {
     #[test]
     fn old_or_mismatched_owner_capability_is_refused_before_any_socket_send() {
         for protocol in [None,Some(0),Some(u64::MAX)] {
-            let client=Arc::new(Client {run:PathBuf::new(),socket:PathBuf::from("/nonexistent-pro114-test-owner.sock"),event_socket:PathBuf::new(),token:zeroize::Zeroizing::new("test-only".into()),epoch:"old-owner".into(),ping:PING_INTERVAL,liveness:LIVENESS_TIMEOUT,streams:super::super::STREAM_VERSION,build:Build::default(),local_vm:LocalVmCapability{protocol,reconciliation:None,onboarding:None}});
+            let client=Arc::new(Client {run:PathBuf::new(),socket:PathBuf::from("/nonexistent-pro114-test-owner.sock"),event_socket:PathBuf::new(),token:zeroize::Zeroizing::new("test-only".into()),epoch:"old-owner".into(),ping:PING_INTERVAL,liveness:LIVENESS_TIMEOUT,streams:super::super::STREAM_VERSION,build:Build::default(),local_vm:LocalVmCapability{protocol,reconciliation:None,onboarding:None},account_support:std::sync::OnceLock::new()});
             let error=super::super::sessions::Sessions::new(client).local_vm("configure",json!({"enabled":true})).unwrap_err().to_string();
             assert!(error.contains("no operation was sent"),"{error}");
             assert!(!error.contains("connect to the local runtime"));
@@ -493,7 +509,7 @@ mod local_vm_tests {
     #[test]
     fn existing_vm_owner_without_reconciliation_cannot_receive_preview_confirm_or_delete() {
         for capability in [None,Some(0),Some(u64::MAX)] {
-            let client=Arc::new(Client {run:PathBuf::new(),socket:PathBuf::from("/nonexistent-pro114-test-owner.sock"),event_socket:PathBuf::new(),token:zeroize::Zeroizing::new("test-only".into()),epoch:"old-owner".into(),ping:PING_INTERVAL,liveness:LIVENESS_TIMEOUT,streams:super::super::STREAM_VERSION,build:Build::default(),local_vm:LocalVmCapability{protocol:Some(crate::local_vm::journal::PROTOCOL as u64),reconciliation:capability,onboarding:None}});
+            let client=Arc::new(Client {run:PathBuf::new(),socket:PathBuf::from("/nonexistent-pro114-test-owner.sock"),event_socket:PathBuf::new(),token:zeroize::Zeroizing::new("test-only".into()),epoch:"old-owner".into(),ping:PING_INTERVAL,liveness:LIVENESS_TIMEOUT,streams:super::super::STREAM_VERSION,build:Build::default(),local_vm:LocalVmCapability{protocol:Some(crate::local_vm::journal::PROTOCOL as u64),reconciliation:capability,onboarding:None},account_support:std::sync::OnceLock::new()});
             let sessions=super::super::sessions::Sessions::new(client);
             for (method,params) in [("environment.inspect",json!({"purpose":"provisionRecovery"})),("environment.inspect",json!({"purpose":"deletion"})),("environment.reconcileProvision",json!({"confirm":true})),("environment.delete",json!({"confirm":true}))] {
                 let error=sessions.local_vm(method,params).unwrap_err().to_string();

@@ -1786,8 +1786,8 @@ pub fn worktree_root(project: &Path) -> PathBuf {
     let project_override = crate::store::projects::repository_settings(project)
         .ok()
         .and_then(|s| s.worktree_dir);
-    let global_dir = crate::store::settings::load().worktree_dir;
-    crate::worktree_dir::resolve_root(project, project_override.as_deref(), &global_dir)
+    let global_dir = &crate::store::settings::load_arc().worktree_dir;
+    crate::worktree_dir::resolve_root(project, project_override.as_deref(), global_dir)
 }
 
 pub fn worktree_path(project: &Path, name: &str) -> PathBuf {
@@ -1799,11 +1799,27 @@ pub fn worktree_branch_for(project: &Path, name: &str) -> Result<String> {
 }
 
 /// Every `raccoon/*` branch, local and remote-tracking, so a name whose PR
-/// already landed is never redrawn.
+/// already landed is never redrawn. Scoped to the configured prefix refspec
+/// so large repositories with thousands of unrelated branches are not scanned.
 pub fn worktree_branch_names(project: &Path) -> Vec<String> {
     let Ok(prefix) = crate::store::configuration::branch_prefix(project) else { return Vec::new(); };
     if prefix.is_empty() { return Vec::new(); }
-    run(project, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"])
+    let output = if !prefix.starts_with('-') && !prefix.contains(['*', '?', '[']) {
+        let local_ref = if let Some(trimmed) = prefix.strip_suffix('/') {
+            format!("refs/heads/{trimmed}")
+        } else {
+            format!("refs/heads/{prefix}*")
+        };
+        let remote_ref = if let Some(trimmed) = prefix.strip_suffix('/') {
+            format!("refs/remotes/origin/{trimmed}")
+        } else {
+            format!("refs/remotes/origin/{prefix}*")
+        };
+        run(project, &["for-each-ref", "--format=%(refname:short)", &local_ref, &remote_ref])
+    } else {
+        run(project, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"])
+    };
+    output
         .map(|s| {
             s.lines()
                 .filter_map(|l| {
@@ -1830,6 +1846,16 @@ pub fn taken_worktree_names(project: &Path, index_names: &[String]) -> Vec<Strin
 /// configured default base branch (PRO-181), else `<remote>/<default>` when it
 /// exists, else the local default branch, else HEAD.
 pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
+    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
+    resolve_base_with(project, requested, &repo_settings, None)
+}
+
+fn resolve_base_with(
+    project: &Path,
+    requested: Option<&str>,
+    repo_settings: &crate::store::projects::RepositorySettings,
+    known_default_branch: Option<&str>,
+) -> Result<String> {
     if let Some(r) = requested.filter(|r| !r.is_empty()) {
         reject_dash_arg("base ref", r)?;
         if !run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{r}^{{commit}}")]) {
@@ -1837,7 +1863,6 @@ pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
         }
         return Ok(r.to_string());
     }
-    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
     let preferred_remote = repo_settings
         .remote
         .as_deref()
@@ -1858,7 +1883,10 @@ pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
             return Ok(remote_prefixed);
         }
     }
-    if let Some(d) = default_branch(project).filter(|d| reject_dash_arg("branch", d).is_ok()) {
+    let resolved_default = known_default_branch
+        .map(str::to_owned)
+        .or_else(|| default_branch(project));
+    if let Some(d) = resolved_default.filter(|d| reject_dash_arg("branch", d).is_ok()) {
         let remote = format!("{preferred_remote}/{d}");
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote}^{{commit}}")]) {
             return Ok(remote);
@@ -1894,14 +1922,33 @@ pub struct WorktreeBase {
 }
 
 const WORKTREE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Reuse a recent successful base-ref fetch for the same `(project, remote, branch)`
+/// so creating multiple sessions in quick succession skips repeating the multi-second
+/// network `git fetch`. Disabled in `#[cfg(test)]` by default so transfer/privacy
+/// tests exercise real network calls; tests covering the cache pass an explicit TTL.
+#[cfg(not(test))]
+const WORKTREE_FETCH_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+const WORKTREE_FETCH_CACHE_TTL: std::time::Duration = std::time::Duration::ZERO;
+
+static RECENT_BASE_FETCHES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(PathBuf, String, String), std::time::Instant>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// Refresh only the default remote-tracking ref, independent of configured
 /// fetch refspecs. Never update a local branch or the project's checkout.
-fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::time::Duration) -> (bool, Option<String>) {
+/// Returns `(fetched, warning, resolved_default_branch)` so callers can reuse
+/// the default branch without spawning a second `git symbolic-ref`.
+fn fetch_worktree_base(
+    project: &Path,
+    requested: Option<&str>,
+    timeout: std::time::Duration,
+    repo_settings: &crate::store::projects::RepositorySettings,
+    cache_ttl: std::time::Duration,
+) -> (bool, Option<String>, Option<String>) {
     if requested.is_some_and(|r| !r.is_empty()) {
-        return (false, None);
+        return (false, None, None);
     }
-    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
     let default_remote = repo_settings
         .remote
         .as_deref()
@@ -1938,10 +1985,38 @@ fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::ti
         None => (default_remote.to_string(), None),
     };
     if !run_ok(project, &["remote", "get-url", "--", &fetch_remote]) {
-        return (false, None);
+        return (false, None, None);
     }
-    let target_branch = configured_branch.or_else(|| default_branch(project));
-    let result = match target_branch.filter(|branch| reject_dash_arg("branch", branch).is_ok()) {
+    let discovered_default = if configured_branch.is_none() {
+        default_branch(project)
+    } else {
+        None
+    };
+    let target_branch = configured_branch.or_else(|| discovered_default.clone());
+    let valid_branch = target_branch.filter(|branch| reject_dash_arg("branch", branch).is_ok());
+
+    if !cache_ttl.is_zero()
+        && !crate::data_privacy::enabled()
+        && crate::github_process::ticket().valid()
+    {
+        if let Some(branch) = valid_branch.as_deref() {
+            let key = (
+                crate::paths::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()),
+                fetch_remote.clone(),
+                branch.to_string(),
+            );
+            let fresh = RECENT_BASE_FETCHES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .is_some_and(|at| at.elapsed() < cache_ttl);
+            if fresh {
+                return (true, None, discovered_default);
+            }
+        }
+    }
+
+    let result = match valid_branch.as_deref() {
         Some(branch) => run_within(
             project,
             &[
@@ -1954,7 +2029,21 @@ fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::ti
         None => Err(RunError::Failed("default branch is unknown".into())),
     };
     match result {
-        Ok(()) => (true, None),
+        Ok(()) => {
+            if let Some(branch) = valid_branch {
+                let key = (
+                    crate::paths::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()),
+                    fetch_remote,
+                    branch,
+                );
+                let mut cache = RECENT_BASE_FETCHES.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.len() >= 128 {
+                    cache.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(60));
+                }
+                cache.insert(key, std::time::Instant::now());
+            }
+            (true, None, discovered_default)
+        }
         Err(error) => {
             let reason = match error {
                 RunError::TimedOut => "fetch timed out".to_string(),
@@ -1962,7 +2051,7 @@ fn fetch_worktree_base(project: &Path, requested: Option<&str>, timeout: std::ti
                 RunError::Failed(message) => message,
                 RunError::Spawn(error) => error.to_string(),
             };
-            (false, Some(format!("Could not fetch {fetch_remote}'s default branch ({reason}). This worktree was created from a local ref and may be out of date.")))
+            (false, Some(format!("Could not fetch {fetch_remote}'s default branch ({reason}). This worktree was created from a local ref and may be out of date.")), discovered_default)
         }
     }
 }
@@ -2007,8 +2096,15 @@ fn create_worktree_impl(project: &Path, name: &str, base: Option<&str>, timeout:
     }
     let branch = worktree_branch_for(project, name)?;
     reject_dash_arg("branch", &branch)?;
-    let (fetched, warning) = fetch_worktree_base(project, base, timeout);
-    let base = resolve_base(project, base)?;
+    let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
+    let (fetched, warning, known_default) = fetch_worktree_base(
+        project,
+        base,
+        timeout,
+        &repo_settings,
+        WORKTREE_FETCH_CACHE_TTL,
+    );
+    let base = resolve_base_with(project, base, &repo_settings, known_default.as_deref())?;
     reject_dash_arg("base ref", &base)?;
     let base_commit = run(project, &["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])?.trim().to_string();
     let path = worktree_path(project, name);
@@ -2037,10 +2133,7 @@ fn create_worktree_impl(project: &Path, name: &str, base: Option<&str>, timeout:
         worktree_add(project, &["--no-track", "-b", &branch, "--end-of-options", arg(&path)?, &base], &path, sparse.as_deref(), Some(&branch), true)?;
     }
     ensure_worktree_dir_ignored(project);
-    let metadata = (|| -> Result<(String, String)> {
-        Ok((run(&path, &["rev-parse", "HEAD^{tree}"])?.trim().to_string(),
-            run(&path, &["rev-parse", "HEAD"])?.trim().to_string()))
-    })();
+    let metadata = head_tree_and_commit(&path);
     let (base_tree, commit) = match metadata {
         Ok(metadata) => metadata,
         Err(error) if !fork => return Err(error),
@@ -2171,8 +2264,7 @@ pub fn checkout_worktree(project: &Path, name: &str, branch: &str) -> Result<Cre
         local
     };
     ensure_worktree_dir_ignored(project);
-    let base_tree = run(&path, &["rev-parse", "HEAD^{tree}"])?.trim().to_string();
-    let commit = run(&path, &["rev-parse", "HEAD"])?.trim().to_string();
+    let (base_tree, commit) = head_tree_and_commit(&path)?;
     Ok(CreatedWorktree {
         name: name.to_string(),
         path: path.to_string_lossy().into_owned(),
@@ -2309,6 +2401,15 @@ pub fn rename_worktree(project: &Path, path: &Path, name: &str) -> Result<Create
     })
 }
 
+/// Read both `HEAD^{tree}` and `HEAD` in one `git rev-parse` invocation.
+fn head_tree_and_commit(cwd: &Path) -> Result<(String, String)> {
+    let out = run(cwd, &["rev-parse", "HEAD^{tree}", "HEAD"])?;
+    let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
+    let tree = lines.next().context("missing HEAD^{tree}")?.to_string();
+    let commit = lines.next().context("missing HEAD")?.to_string();
+    Ok((tree, commit))
+}
+
 /// Keep the worktree directory out of the project's own status without
 /// touching `.gitignore`: `.git/info/exclude` is local to this clone.
 pub(crate) fn ensure_worktree_dir_ignored(project: &Path) {
@@ -2320,9 +2421,16 @@ pub(crate) fn ensure_worktree_dir_ignored(project: &Path) {
     let Some(top) = relative.components().next().and_then(|c| c.as_os_str().to_str()).filter(|s| !s.is_empty()) else {
         return;
     };
-    if let Ok(git_dir) = run(project, &["rev-parse", "--git-common-dir"]) {
-        let git_dir = path_line(&git_dir);
-        let git_dir = if Path::new(git_dir).is_absolute() { PathBuf::from(git_dir) } else { project.join(git_dir) };
+    let dot_git = project.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        Some(dot_git)
+    } else {
+        run(project, &["rev-parse", "--git-common-dir"]).ok().map(|out| {
+            let raw = path_line(&out);
+            if Path::new(raw).is_absolute() { PathBuf::from(raw) } else { project.join(raw) }
+        })
+    };
+    if let Some(git_dir) = git_dir {
         let info = git_dir.join("info");
         let exclude = info.join("exclude");
         let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
@@ -4528,5 +4636,57 @@ mod tests {
         // Verify commit landed on `upstream`, NOT `origin`.
         assert!(run(&upstream_bare, &["show-ref", "--verify", "refs/heads/feat-remote"]).is_ok());
         assert!(run(&origin_bare, &["show-ref", "--verify", "refs/heads/feat-remote"]).is_err());
+    }
+
+    #[test]
+    fn worktree_branch_names_prefix_scan_finds_local_and_origin_matches_only() {
+        let _home = crate::store::temp_home();
+        let (remote, local) = stale_clone();
+        run(local.path(), &["branch", "raccoon/local-one"]).unwrap();
+        run(local.path(), &["branch", "feature/unrelated"]).unwrap();
+        run(remote.path(), &["branch", "raccoon/remote-two"]).unwrap();
+        run(local.path(), &["fetch", "origin"]).unwrap();
+
+        let names = worktree_branch_names(local.path());
+        assert!(names.contains(&"local-one".to_string()), "{names:?}");
+        assert!(names.contains(&"remote-two".to_string()), "{names:?}");
+        assert!(!names.iter().any(|n| n.contains("unrelated")), "{names:?}");
+    }
+
+    #[test]
+    fn fetch_worktree_base_cache_reuses_recent_fetch_within_ttl() {
+        let _home = crate::store::temp_home();
+        let (remote, local) = stale_clone();
+        let settings = crate::store::projects::RepositorySettings::default();
+        let ttl = std::time::Duration::from_secs(30);
+
+        // Cold call performs real fetch.
+        let (fetched1, warn1, default1) =
+            fetch_worktree_base(local.path(), None, WORKTREE_FETCH_TIMEOUT, &settings, ttl);
+        assert!(fetched1 && warn1.is_none(), "warn={warn1:?}");
+        assert_eq!(default1.as_deref(), Some("main"));
+
+        // Drop the remote so any uncached network fetch would fail, then verify
+        // a warm call within TTL hits cache immediately without spawning fetch.
+        drop(remote);
+        let t0 = std::time::Instant::now();
+        let (fetched2, warn2, _) =
+            fetch_worktree_base(local.path(), None, WORKTREE_FETCH_TIMEOUT, &settings, ttl);
+        let elapsed = t0.elapsed();
+        assert!(fetched2 && warn2.is_none(), "expected warm fetch cache hit, warn={warn2:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "cached fetch_worktree_base took {elapsed:?}"
+        );
+
+        // With TTL=0, cache is bypassed and the missing remote produces a warning.
+        let (fetched3, warn3, _) = fetch_worktree_base(
+            local.path(),
+            None,
+            WORKTREE_FETCH_TIMEOUT,
+            &settings,
+            std::time::Duration::ZERO,
+        );
+        assert!(!fetched3 && warn3.is_some());
     }
 }

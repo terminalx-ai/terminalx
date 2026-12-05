@@ -653,6 +653,22 @@ pub fn run() {
                         linear_boot.ensure_loaded();
                     });
                 }
+                // Warm login-shell PATH, CLI binary resolution, and model catalogs
+                // off the main thread so the first New Chat / picker open is instant.
+                crate::binpath::warm_async();
+                {
+                    let codex_models_warm = app.state::<AppState>().codex_models.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("tx-models-prewarm".into())
+                        .spawn(move || {
+                            if crate::binpath::resolve("claude").is_some() {
+                                let _ = crate::harness::claude::models::get(false);
+                            }
+                            if crate::binpath::resolve("codex").is_some() {
+                                let _ = codex_models_warm.get(false);
+                            }
+                        });
+                }
                 if let Ok(Some(urls)) = app.deep_link().get_current() {
                     for url in urls {
                         if links.is_join_link(&url) { let _ = joining.set_pending_join(url.to_string()); }

@@ -19,7 +19,11 @@ pub mod relay_spool;
 pub mod runtime_request;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex,
+};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +110,11 @@ pub struct StructuredChatEngine {
     requests: Arc<RuntimeRequestStore>,
     command_outputs: Arc<CommandOutputHub>,
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
+    /// Per-tab in-flight start gates so background pre-warming and foreground
+    /// prompt sends coalesce instead of spawning duplicate child processes.
+    starting: Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>,
+    shutting_down: AtomicBool,
+    prewarm_started: AtomicBool,
 }
 
 impl Default for StructuredChatEngine {
@@ -124,6 +133,9 @@ impl StructuredChatEngine {
             requests: Arc::new(RuntimeRequestStore::new()),
             command_outputs: Arc::new(CommandOutputHub::default()),
             sessions: Mutex::new(HashMap::new()),
+            starting: Mutex::new(HashMap::new()),
+            shutting_down: AtomicBool::new(false),
+            prewarm_started: AtomicBool::new(false),
         }
     }
 
@@ -139,12 +151,117 @@ impl StructuredChatEngine {
         &self.command_outputs
     }
 
+    /// Pre-warm a single idle `codex app-server` in the shared pool for
+    /// `config` so the next Codex tab claims an already-booted, initialized
+    /// process in sub-millisecond time.
+    pub fn prewarm_codex_server(&self, config: &StructuredSessionConfig) -> anyhow::Result<bool> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let key = crate::structured_chat::codex_pool::CodexPoolKey::from_config(config);
+        let (spawned, evicted) = self.codex_pool.prewarm_at(
+            key,
+            Instant::now(),
+            |srv| srv.is_alive(),
+            || SharedCodexServer::spawn(config),
+        )?;
+        for old in evicted {
+            old.retire();
+        }
+        if self.shutting_down.load(Ordering::Acquire) {
+            for srv in self.codex_pool.drain_all() {
+                srv.retire_sync(Duration::from_millis(200));
+            }
+            return Ok(false);
+        }
+        Ok(spawned)
+    }
+
+    /// Pre-warm at most 1 idle pooled `codex app-server` in the background at
+    /// app/runtime startup when Codex is already installed and authenticated.
+    /// Safe to call multiple times (idempotent); skipped during shutdown.
+    pub fn prewarm_defaults_async(self: &Arc<Self>) {
+        if self.shutting_down.load(Ordering::Acquire)
+            || self.prewarm_started.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let engine = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("tx-structured-prewarm".into())
+            .spawn(move || {
+                engine.prewarm_default_codex_if_authenticated();
+            });
+    }
+
+    fn prewarm_default_codex_if_authenticated(&self) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(binary) = crate::binpath::resolve("codex") else {
+            return;
+        };
+        let has_user_auth = crate::harness::codex::home::user_root()
+            .is_some_and(|dir| dir.join("auth.json").is_file());
+        let has_managed_auth = crate::store::root()
+            .ok()
+            .is_some_and(|root| root.join("codex").join("auth.json").is_file());
+        let has_saved_key = crate::agent_keys::uses_saved_key("codex");
+        if !has_user_auth && !has_managed_auth && !has_saved_key {
+            return;
+        }
+
+        let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+        let mut env = std::collections::BTreeMap::new();
+        let settings = crate::store::settings::load_arc();
+        if settings.experimental.agent_tools_mcp {
+            if let Ok(codex_home) =
+                crate::harness::codex::home::prepare_native(&cwd.to_string_lossy(), None)
+            {
+                env.insert(
+                    "CODEX_HOME".to_string(),
+                    codex_home.to_string_lossy().into_owned(),
+                );
+            }
+        }
+        let cfg = StructuredSessionConfig {
+            session_id: "prewarm".into(),
+            tab_id: "codex".into(),
+            provider: ProviderKind::Codex,
+            cwd,
+            binary: Some(binary),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env,
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        };
+        if let Err(err) = self.prewarm_codex_server(&cfg) {
+            log::debug!("codex pool pre-warm skipped: {err:#}");
+        }
+    }
+
     /// Start (or attach to an already-live) structured stdio session for a tab.
+    /// Coalesces concurrent starts for the same tab (for example, a background
+    /// pre-warm racing with the user's first prompt) so only one child process
+    /// is ever spawned.
     pub fn start_session(
         &self,
         config: StructuredSessionConfig,
         on_event: Option<EventCallback>,
     ) -> anyhow::Result<StructuredSessionInfo> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            anyhow::bail!("structured chat engine is shutting down");
+        }
         let key = tab_key(&config.session_id, &config.tab_id);
         let entry = {
             let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -166,27 +283,70 @@ impl StructuredChatEngine {
             entry
         };
 
-        // Reuse existing live driver if already started.
-        if let Some(existing) = entry
-            .driver
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            if existing.is_alive() {
-                let caps = existing.capabilities();
-                return Ok(StructuredSessionInfo {
-                    session_key: key,
-                    provider: caps.provider,
-                    transport: caps.transport,
-                    provider_session_id: existing.provider_session_id(),
-                    alive: true,
-                    spool: entry.spool.snapshot(),
-                });
+        // Fast path: reuse existing live driver if already started.
+        if let Some(info) = Self::live_info(&key, &entry) {
+            return Ok(info);
+        }
+
+        // Single-flight gate per tab key: if another thread (e.g. tab-open
+        // pre-warm) is currently spawning this tab's driver, wait for it and
+        // reuse the resulting live driver instead of spawning a duplicate.
+        let gate = loop {
+            let existing_gate = {
+                let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(gate) = starting.get(&key) {
+                    Some(Arc::clone(gate))
+                } else {
+                    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+                    starting.insert(key.clone(), Arc::clone(&gate));
+                    break gate;
+                }
+            };
+            if let Some(wait_gate) = existing_gate {
+                let (lock, cvar) = &*wait_gate;
+                let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while !*done {
+                    done = cvar.wait(done).unwrap_or_else(|e| e.into_inner());
+                }
+                if let Some(info) = Self::live_info(&key, &entry) {
+                    return Ok(info);
+                }
             }
+        };
+
+        struct StartGateGuard<'a> {
+            engine: &'a StructuredChatEngine,
+            key: String,
+            gate: Arc<(Mutex<bool>, Condvar)>,
+        }
+        impl Drop for StartGateGuard<'_> {
+            fn drop(&mut self) {
+                self.engine
+                    .starting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.key);
+                let (lock, cvar) = &*self.gate;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cvar.notify_all();
+            }
+        }
+        let _gate_guard = StartGateGuard {
+            engine: self,
+            key: key.clone(),
+            gate,
+        };
+
+        // Re-check after acquiring the single-flight gate.
+        if let Some(info) = Self::live_info(&key, &entry) {
+            return Ok(info);
         }
 
         let driver = self.spawn_driver(&key, &config, &entry)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            let _ = driver.close_sync(Duration::from_millis(200));
+            anyhow::bail!("structured chat engine is shutting down");
+        }
         let caps = driver.capabilities();
         let provider_session_id = driver
             .provider_session_id()
@@ -198,6 +358,29 @@ impl StructuredChatEngine {
             provider: caps.provider,
             transport: caps.transport,
             provider_session_id,
+            alive: true,
+            spool: entry.spool.snapshot(),
+        })
+    }
+
+    fn live_info(
+        key: &str,
+        entry: &StructuredSessionEntry,
+    ) -> Option<StructuredSessionInfo> {
+        let existing = entry
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        if !existing.is_alive() {
+            return None;
+        }
+        let caps = existing.capabilities();
+        Some(StructuredSessionInfo {
+            session_key: key.to_string(),
+            provider: caps.provider,
+            transport: caps.transport,
+            provider_session_id: existing.provider_session_id(),
             alive: true,
             spool: entry.spool.snapshot(),
         })
@@ -551,8 +734,11 @@ impl StructuredChatEngine {
         }
     }
 
-    /// Shut down all active structured sessions and evict all pooled servers.
+    /// Shut down all active structured sessions and synchronously reap all
+    /// pooled servers so zero child processes are orphaned on runtime exit.
     pub fn shutdown_all(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        let grace = Duration::from_millis(250);
         let entries: Vec<Arc<StructuredSessionEntry>> = self
             .sessions
             .lock()
@@ -562,16 +748,11 @@ impl StructuredChatEngine {
             .collect();
         for entry in entries {
             if let Some(driver) = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = driver.close();
+                let _ = driver.close_sync(grace);
             }
         }
-        let evicted = self
-            .codex_pool
-            .evict_idle_at(std::time::Instant::now() + DEFAULT_CODEX_POOL_IDLE_TTL, |_| {
-                false
-            });
-        for srv in evicted {
-            srv.retire();
+        for srv in self.codex_pool.drain_all() {
+            srv.retire_sync(grace);
         }
     }
 }
@@ -956,5 +1137,109 @@ done
         }
         assert!(saw_completed, "expected TurnCompleted after approval");
         engine.stop_session("s-live", "t-live").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prewarmed_codex_pool_claims_instantly_and_shutdown_reaps_zero_orphans() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pids.log");
+        let fake_codex = dir.path().join("fake-codex.sh");
+        // Records its PID on every spawn, replies to initialize & thread/start,
+        // and stays running until terminated so shutdown reaping is verified.
+        std::fs::write(
+            &fake_codex,
+            format!(
+                r#"#!/bin/sh
+echo "$$" >> "{}"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"id":1,"result":{{"serverInfo":{{"name":"fake-codex"}}}}}}'
+      ;;
+    *'"method":"thread/start"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      echo "{{\"id\":$id,\"result\":{{\"thread\":{{\"id\":\"th-$id\"}}}}}}"
+      ;;
+  esac
+done
+sleep 60
+"#,
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let make_cfg = |tab_id: &str| {
+            let mut env = std::collections::BTreeMap::new();
+            env.insert("RACCOON_TAB_ID".into(), tab_id.into());
+            env.insert(crate::hooks::TOKEN_ENV.into(), format!("tok-{tab_id}"));
+            StructuredSessionConfig {
+                session_id: "s-warm".into(),
+                tab_id: tab_id.into(),
+                provider: ProviderKind::Codex,
+                cwd: dir.path().to_path_buf(),
+                binary: Some(fake_codex.clone()),
+                model: None,
+                effort: None,
+                permission_mode: Some("default".into()),
+                provider_session_id: None,
+                account_key: "local".into(),
+                env,
+                extra_args: Vec::new(),
+                ollama: None,
+                custom_route: None,
+                auth_method: None,
+                api_key: None,
+                gcp_project: None,
+                gcp_location: None,
+                system_prompt_append: None,
+            }
+        };
+
+        let engine = StructuredChatEngine::new();
+        assert!(engine.prewarm_codex_server(&make_cfg("prewarm")).unwrap());
+        assert_eq!(engine.codex_pool().stats().idle_servers, 1);
+
+        // Claiming from two different tabs must reuse the single warm server in ms.
+        let t0 = Instant::now();
+        let info1 = engine.start_session(make_cfg("tab-1"), None).unwrap();
+        let info2 = engine.start_session(make_cfg("tab-2"), None).unwrap();
+        let claim_elapsed = t0.elapsed();
+        assert!(info1.alive && info2.alive);
+        assert!(
+            claim_elapsed < Duration::from_millis(200),
+            "claiming pre-warmed codex server took {claim_elapsed:?}"
+        );
+        assert_eq!(engine.codex_pool().stats().total_servers, 1);
+        assert_eq!(engine.codex_pool().stats().total_leases, 2);
+
+        // Wait briefly for the spawned script to record its PID, then shut down cleanly.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let pids: Vec<i32> = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                let parsed: Vec<i32> = text
+                    .lines()
+                    .filter_map(|l| l.trim().parse::<i32>().ok())
+                    .collect();
+                if !parsed.is_empty() {
+                    break parsed;
+                }
+            }
+            assert!(Instant::now() < deadline, "fake codex did not write pid");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(pids.len(), 1, "only ONE codex server process should have been spawned");
+
+        engine.shutdown_all();
+        assert_eq!(engine.codex_pool().stats().total_servers, 0);
+
+        // Verify the child process is completely gone (zero orphans).
+        let pid = pids[0];
+        let alive = unsafe { libc::kill(pid, 0) == 0 };
+        assert!(!alive, "pooled codex process {pid} leaked after shutdown_all()");
     }
 }

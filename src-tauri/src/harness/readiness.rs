@@ -153,6 +153,45 @@ pub fn check_account_binary(id: &str, path: Option<String>, dir: &std::path::Pat
 /// than the directory's own login.
 const ACCOUNT_CHECK_UNSET: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 
+/// Cached `--version` probe keyed by `(path, mtime, len)` so repeated readiness
+/// checks never re-spawn `<cli> --version` unless the binary changed on disk.
+fn cached_binary_version(path: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+
+    type Stamp = (Option<SystemTime>, u64);
+    static VERSION_CACHE: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Option<String>)>>> = OnceLock::new();
+    let cache = VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    let key = PathBuf::from(path);
+    let stamp = std::fs::metadata(&key)
+        .ok()
+        .map(|meta| (meta.modified().ok(), meta.len()));
+    if let Some(stamp) = stamp {
+        if let Some((cached_stamp, version)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            if *cached_stamp == stamp {
+                return version.clone();
+            }
+        }
+    }
+
+    let mut version = std::process::Command::new(path);
+    version.arg("--version").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
+    let parsed = crate::git::output_within(version, Duration::from_secs(3))
+        .ok()
+        .and_then(|text| super::executables::version_token(&text));
+
+    if let Some(stamp) = stamp {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(key, (stamp, parsed.clone()));
+    }
+    parsed
+}
+
 fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -> Readiness {
     // Only Codex needs serialization so concurrent probes on a fresh CODEX_HOME
     // do not race to initialize Codex's sqlite state database (PRO-152).
@@ -172,47 +211,68 @@ fn check_in(id: &str, path: Option<String>, account: Option<&std::path::Path>) -
         return result;
     }
     if let Some(path) = path {
-        let mut version = std::process::Command::new(&path);
-        version.arg("--version").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
-        if let Ok(text) = crate::git::output_within(version, Duration::from_secs(3)) {
-            // Only retain the version token, never arbitrary command output.
-            result.version = super::executables::version_token(&text);
-        }
-        result.state = match id {
-            "codex" => {
-                let home = match account {
-                    Some(dir) => Some(dir.to_path_buf()),
-                    None => codex_home_for_check(super::codex::home::user_root(), crate::store::root().ok().map(|root| root.join("codex"))),
-                };
-                super::codex::appserver::ask_with_timeout(
-                    super::codex::appserver::Where { codex_home: home.as_deref(), cwd: None },
-                    "account/read", json!({ "refreshToken": false }), Duration::from_secs(5),
-                ).map(|value| { (result.login_method, result.plan) = account_details("codex", &value); (result.account, result.organization) = account_identity("codex", &value); codex_state(&value) }).unwrap_or(State::Unknown)
-            }
-            "claude" => {
-                let mut command = std::process::Command::new(path);
-                command.args(["auth", "status", "--json"]).env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
-                if let Some(dir) = account {
-                    command.env("CLAUDE_CONFIG_DIR", dir);
-                    for name in ACCOUNT_CHECK_UNSET {
-                        command.env_remove(name);
+        let probe_auth = || -> (State, Option<String>, Option<String>, Option<String>, Option<String>) {
+            let (mut login_method, mut plan, mut acct, mut org) = (None, None, None, None);
+            let state = match id {
+                "codex" => {
+                    let home = match account {
+                        Some(dir) => Some(dir.to_path_buf()),
+                        None => codex_home_for_check(super::codex::home::user_root(), crate::store::root().ok().map(|root| root.join("codex"))),
+                    };
+                    super::codex::appserver::ask_with_timeout(
+                        super::codex::appserver::Where { codex_home: home.as_deref(), cwd: None },
+                        "account/read", json!({ "refreshToken": false }), Duration::from_secs(5),
+                    ).map(|value| {
+                        (login_method, plan) = account_details("codex", &value);
+                        (acct, org) = account_identity("codex", &value);
+                        codex_state(&value)
+                    }).unwrap_or(State::Unknown)
+                }
+                "claude" => {
+                    let mut command = std::process::Command::new(&path);
+                    command.args(["auth", "status", "--json"]).env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
+                    if let Some(dir) = account {
+                        command.env("CLAUDE_CONFIG_DIR", dir);
+                        for name in ACCOUNT_CHECK_UNSET {
+                            command.env_remove(name);
+                        }
+                    }
+                    crate::git::capture_within(command, Duration::from_secs(5)).ok()
+                        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+                        .map(|value| {
+                            (login_method, plan) = account_details("claude", &value);
+                            (acct, org) = account_identity("claude", &value);
+                            claude_state(&value)
+                        }).unwrap_or(State::Unknown)
+                }
+                "antigravity" => {
+                    let cfg = crate::agent_accounts::antigravity_login::load_auth_config("local");
+                    if cfg.has_api_key {
+                        login_method = Some("API key".to_owned());
+                        State::Ready
+                    } else {
+                        State::Unknown
                     }
                 }
-                crate::git::capture_within(command, Duration::from_secs(5)).ok()
-                    .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
-                    .map(|value| { (result.login_method, result.plan) = account_details("claude", &value); (result.account, result.organization) = account_identity("claude", &value); claude_state(&value) }).unwrap_or(State::Unknown)
-            }
-            "antigravity" => {
-                let cfg = crate::agent_accounts::antigravity_login::load_auth_config("local");
-                if cfg.has_api_key {
-                    result.login_method = Some("API key".to_owned());
-                    State::Ready
-                } else {
-                    State::Unknown
-                }
-            }
-            _ => State::Unknown,
+                _ => State::Unknown,
+            };
+            (state, login_method, plan, acct, org)
         };
+
+        // Run `--version` (mtime-cached) concurrently with the auth probe so
+        // cold readiness checks pay max(version, auth) instead of version + auth.
+        let (version, (state, login_method, plan, acct, org)) = std::thread::scope(|scope| {
+            let version_handle = scope.spawn(|| cached_binary_version(&path));
+            let auth_out = probe_auth();
+            let ver = version_handle.join().ok().flatten();
+            (ver, auth_out)
+        });
+        result.version = version;
+        result.state = state;
+        result.login_method = login_method;
+        result.plan = plan;
+        result.account = acct;
+        result.organization = org;
     } else { result.state = State::Missing; }
     // An API key saved in Settings → Agents that new tabs use (PRO-306) signs
     // an installed agent in: what New Session, the agent menu and the start
