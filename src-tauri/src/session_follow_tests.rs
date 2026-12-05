@@ -691,12 +691,11 @@ fn an_agent_that_has_yet_to_name_its_conversation_is_waited_for() {
     let pane = rig.launched("t1", CliKind::Claude, &transcript);
     append(&transcript, &claude_turns(1));
     rig.wait("a turn of the tab's conversation", || rig.said("t1").len() == 2);
-    // No hook closes a turn here; close it as the Stop hook would before exiting idle.
-    {
-        let rt = rig.runtime("t1");
-        let mut rt = rt.lock().unwrap();
-        rig.manager.end_open_turn(&mut rt, TurnStatus::Ok, None);
-    }
+    // Claude Code's Stop hook ends the turn, as it does when the model stops:
+    // the CLI is then exited idle, not mid-turn (which is a crash, PRO-605).
+    let token = match &rig.runtime("t1").lock().unwrap().engine { Engine::Cli(cli) => cli.origin.token.clone(), _ => panic!("the app's own CLI") };
+    rig.manager.on_hook(HookFrame { session: SESSION.into(), tab: "t1".into(), token, event: "Stop".into(), payload: json!({}) });
+    rig.wait("the Stop hook to end the turn", || rig.said("t1").last().is_some_and(|last| last == "turn Ok"));
     rig.exit(&pane);
     rig.wait("the tab to become a terminal", || rig.tab().follow.front == Front::Terminal);
     rig.wait("a shell in the tab's pane", || rig.manager.terminals.is_running(&pane));
@@ -902,11 +901,13 @@ fn a_fork_arrives_holding_its_parents_turns_and_they_are_history() {
 }
 
 #[cfg(unix)]
-/// An agent exited mid-turn while it was asking for permission. The pending
-/// ask is cancelled, and the tab stays an agent tab with a structured recovery
-/// banner instead of downgrading to a plain shell.
+/// An agent exited while it was asking for permission. Its turn was still
+/// open, so this is the mid-turn exit PRO-605 made recoverable: what it asked
+/// went with it (the ask is cancelled, and never comes back), and the tab
+/// stays the agent's with a "Failed" recovery banner that reading the log
+/// again raises the same, rather than becoming a plain shell.
 #[test]
-fn an_ask_left_unanswered_when_the_agent_exited_is_nothing_to_recover_from() {
+fn an_ask_left_unanswered_when_the_agent_exited_is_cancelled_and_the_turn_is_recoverable() {
     let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
     let transcript = rig.dir.path().join("claude.jsonl");
     let pane = rig.launched("t1", CliKind::Claude, &transcript);

@@ -22,6 +22,8 @@ export interface LiveSwarmBoardProps {
   currentHandle?: string;
   initialTab?: SwarmBoardTab;
   onSelectWorker?: (worker: SwarmWorker) => void;
+  /** Open a worker's own agent tab from its Members row, kept in the session's tab strip. */
+  onOpenWorkerTab?: (worker: SwarmWorker) => void;
   /** Hide SwarmBoardView's own expand button when hosted inside RightPanel (which has its own maximize button). */
   hideExpandToggle?: boolean;
   /** Whether clicking a worker also opens SwarmBoardView's inline inspector drawer (default true). */
@@ -34,6 +36,7 @@ export function LiveSwarmBoard({
   currentHandle = "coordinator",
   initialTab,
   onSelectWorker,
+  onOpenWorkerTab,
   hideExpandToggle = false,
   inlineWorkerInspector = true,
   className,
@@ -159,6 +162,7 @@ export function LiveSwarmBoard({
       onSendMessage={handleSendMessage}
       onMarkRead={markRead}
       onSelectWorker={onSelectWorker}
+      onOpenWorkerTab={onOpenWorkerTab}
       onAddWorker={handleAddWorker}
       onSwitchWorkerModel={switchWorkerModel}
       onKillWorker={killWorker}

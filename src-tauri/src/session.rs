@@ -7660,6 +7660,23 @@ impl SessionManager {
     /// [`Self::add_tab`] on agent account `account` (#980); without one, on
     /// the account its agent's other tabs in the session asked for.
     pub fn add_tab_on(&self, session_id: &str, tab: &crate::session_ops::NewTab, account: Option<&str>) -> Result<index::TabEntry> {
+        self.admit_new_tab(session_id, tab, || crate::session_ops::add_tab_entry_on(session_id, tab, account))
+    }
+
+    /// A live Swarm Mode worker's tab (`@worker_name`): admitted like any
+    /// new tab, marked as the worker's (`session_ops::TAB_SWARM_WORKER`), and
+    /// added without taking the session's active tab from the reader.
+    pub fn add_swarm_worker_tab(&self, session_id: &str, tab: &crate::session_ops::NewTab, worker_name: &str) -> Result<index::TabEntry> {
+        self.admit_new_tab(session_id, tab, || crate::session_ops::add_swarm_worker_tab_entry(session_id, tab, worker_name))
+    }
+
+    /// The checks every new agent tab passes before `add` puts it in its session.
+    fn admit_new_tab(
+        &self,
+        session_id: &str,
+        tab: &crate::session_ops::NewTab,
+        add: impl FnOnce() -> std::result::Result<index::TabEntry, String>,
+    ) -> Result<index::TabEntry> {
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_configuration()?; }
@@ -7667,7 +7684,7 @@ impl SessionManager {
         if sharing.sessions.contains_key(session_id) && !settings::allowed_while_shared(&index::permission_mode_or_default(tab.permission_mode.as_deref())) {
             bail!("New tabs in a shared session must use a permission mode other than Bypass.");
         }
-        let added = crate::session_ops::add_tab_entry_on(session_id, tab, account).map_err(|error| anyhow!(error))?;
+        let added = add().map_err(|error| anyhow!(error))?;
         self.first_starts.added(key_of(session_id, &added.id), Instant::now());
         Ok(added)
     }

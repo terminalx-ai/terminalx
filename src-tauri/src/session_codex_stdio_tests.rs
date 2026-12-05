@@ -1085,11 +1085,12 @@ fn cloud_launch_fixture(local: bool) {
     let received: Vec<serde_json::Value> = std::fs::read_to_string(bin.join("received")).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let started = received.iter().find(|frame| frame["method"] == "thread/start").expect("thread/start");
     assert_eq!(started["params"]["model"], "routed-model", "the route's model, not the tab's");
-    // Every version probe (the first launch's and any cached launch reuse) ran
-    // in the native home: the VM user's own Codex home is left as it was (#705).
+    // One version probe, in the native home: the first launch's check asks
+    // Codex once, and the launch's own check reuses that answer (PRO-605's
+    // cache, keyed on the binary and the workspace). The VM user's own Codex
+    // home is left as it was (#705).
     let probes = std::fs::read_to_string(bin.join("probes")).unwrap();
-    let probe_lines: Vec<&str> = probes.lines().collect();
-    assert!(!probe_lines.is_empty() && probe_lines.iter().all(|line| *line == native.to_str().unwrap()), "{probe_lines:?}");
+    assert_eq!(probes.lines().collect::<Vec<_>>(), [native.to_str().unwrap()]);
     assert!(!root.join("user-codex").exists(), "Codex made its temporary files in the VM user's home");
 
     // The terminal view: Codex's own terminal resumes the thread, whose rollout

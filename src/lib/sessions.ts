@@ -337,7 +337,10 @@ export async function refreshSessions() {
   const incoming = await api.listSessions();
   pruneReviewTabs(incoming);
   const before = state.sessions;
-  const sessions = incoming.map((session) => keepMessageTime(session, before.find((old) => old.id === session.id)));
+  const sessions = incoming.map((session) => {
+    const old = before.find((candidate) => candidate.id === session.id);
+    return keepActiveOffSwarmWorkers(keepMessageTime(session, old), old);
+  });
   set({ sessions });
   // The list was replaced wholesale: what is no longer in it has no row to be closed from.
   const kept = new Map(sessions.map((session) => [session.id, session]));
@@ -354,21 +357,30 @@ export async function refreshSessions() {
   }
 }
 
+/**
+ * A swarm worker's tab never takes the active tab from the reader on its
+ * own. The backend adds worker tabs without moving the active tab; a runtime
+ * from before that still does, and then names the worker active in every
+ * update after it. So whenever an update moves the active tab off a tab of
+ * the reader's that is still there onto a worker's, the reader's stays
+ * active: on the update that adds the worker and on each one that follows.
+ * The reader opening a worker here moves this window's active tab first
+ * (`setActiveTab`), so its echo is no change and passes.
+ */
+function keepActiveOffSwarmWorkers(next: SessionEntry, prev: SessionEntry | undefined): SessionEntry {
+  if (!prev?.activeTab || !next.activeTab || next.activeTab === prev.activeTab) return next;
+  const kept = next.tabs.find((tab) => tab.id === prev.activeTab);
+  const taking = next.tabs.find((tab) => tab.id === next.activeTab);
+  if (!kept || isSwarmWorkerTab(kept) || !isSwarmWorkerTab(taking)) return next;
+  return { ...next, activeTab: prev.activeTab };
+}
+
 export function upsertSession(s: SessionEntry) {
   if (s.worktreeRemoved) dropEditors((e) => e.sessionId === s.id && isReviewEditor(e));
   const i = state.sessions.findIndex((x) => x.id === s.id);
   const prev = i >= 0 ? state.sessions[i] : undefined;
   s = keepMessageTime(s, prev);
-  // Spawning background swarm worker tabs (`@worker-*`) must not steal focus from the active coordinator tab.
-  if (prev && prev.activeTab && s.activeTab && s.activeTab !== prev.activeTab) {
-    const prevActiveStillExists = s.tabs.some((tab) => tab.id === prev.activeTab);
-    const prevActiveTab = prev.tabs.find((tab) => tab.id === prev.activeTab);
-    const nextActiveTab = s.tabs.find((tab) => tab.id === s.activeTab);
-    const isNewlyAddedWorker = !!nextActiveTab && isSwarmWorkerTab(nextActiveTab) && !prev.tabs.some((tab) => tab.id === nextActiveTab.id);
-    if (prevActiveStillExists && !isSwarmWorkerTab(prevActiveTab) && isNewlyAddedWorker) {
-      s = { ...s, activeTab: prev.activeTab };
-    }
-  }
+  s = keepActiveOffSwarmWorkers(s, prev);
   // Its checkout was just removed: a shell left running there has no directory.
   if (s.worktreeRemoved && i >= 0 && !state.sessions[i].worktreeRemoved) void closeSessionShells(s.id);
   const sessions = i >= 0 ? state.sessions.map((x) => (x.id === s.id ? s : x)) : [...state.sessions, s];

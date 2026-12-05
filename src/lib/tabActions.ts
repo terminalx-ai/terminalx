@@ -146,6 +146,24 @@ export function setTabPinned(row: TabRow, tab: PeerTab, pinned: boolean) {
   arrange(row, { pinned: pinned ? [...row.layout.pinned, tab.key] : row.layout.pinned.filter((key) => key !== tab.key) }, keys);
 }
 
+/**
+ * Open a swarm worker's tab from the Swarm panel. A worker's tab is left out
+ * of its session's strip unless it is selected or pinned
+ * (`visibleSessionStripTabs`), so it is pinned here, and then shown: it stays
+ * in the strip when the reader switches to another tab, until they unpin it.
+ * `false` when this window has no such tab (the worker's tab was closed).
+ */
+export function openSwarmWorkerTab(sessionId: string, tabId: string): boolean {
+  const session = getSessionStore().sessions.find((candidate) => candidate.id === sessionId);
+  if (!session) return false;
+  const row = workspaceRow(session);
+  const tab = row.tabs.find((candidate) => candidate.kind === "agent" && candidate.id === tabId);
+  if (!tab) return false;
+  setTabPinned(row, tab, true);
+  openPeer(sessionId, { ...tab, pinned: true });
+  return true;
+}
+
 export function setTabMuted(row: TabRow, tab: PeerTab, muted: boolean) {
   const without = row.layout.muted.filter((key) => key !== tab.key);
   arrange(row, { muted: muted ? [...without, tab.key] : without });
