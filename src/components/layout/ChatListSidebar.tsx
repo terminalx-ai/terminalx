@@ -4,14 +4,14 @@ import { LocalSidebarSections } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { SquarePen } from "@/icons";
 import { AnnouncementCard } from "./AnnouncementCard";
-import { SidebarTitlebar, ViewMenu } from "./SidebarTitlebar";
+import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTitlebar";
 import { errorMessage } from "@/lib/api";
 import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useSidebarScrollRestore } from "./SessionSidebar";
+import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useSidebarScrollRestore } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -32,8 +32,14 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const visibility = useResolvedSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
-  const { sidebarLayout, sidebarSort } = usePrefs();
+  const prefs = usePrefs();
+  const { sidebarLayout, sidebarSort } = prefs;
   const byStatus = sidebarLayout === "status";
+  const envFilter = prefs.sidebarEnvironment;
+  const showLocal = envFilter !== "remote";
+  const showRemote = envFilter !== "local";
+  const metaHeld = useMetaHeld();
+  useAutoPin(store.sessions, prefs.sidebarAutoPin);
   const [error, setError] = useState<string | null>(null);
   const chatsPath = store.chatsPath ? canon(store.chatsPath) : null;
   const filter = useSidebarFilter();
@@ -50,9 +56,10 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         (session) =>
           !folded.has(session.id) &&
           !listedUnderBot(session, bots) &&
-          (visibility.showWorkerSessions || !isHiddenWorkerSession(session)),
+          (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
+          passesSidebarViewFilters(session, prefs, store.selectedSessionId),
       ),
-    [folded, bots, store.sessions, visibility.showWorkerSessions],
+    [folded, bots, store.sessions, store.selectedSessionId, visibility.showWorkerSessions, prefs],
   );
   const selectedRow = store.selectedSessionId ? (folded.get(store.selectedSessionId) ?? store.selectedSessionId) : null;
   const conversations = useMemo(
@@ -96,6 +103,19 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const hasSections = localSections.length > 0;
   const navRef = useRef<HTMLElement | null>(null);
   const scrollRestore = useSidebarScrollRestore(navRef);
+  const quickJumpValue = useMemo(() => {
+    const slots = new Map<string, number>();
+    if (showLocal) {
+      const push = (id: string) => {
+        if (slots.size >= 9 || slots.has(id)) return;
+        slots.set(id, slots.size + 1);
+      };
+      for (const s of pinned) push(s.id);
+      for (const { items } of sectioned.sections) for (const s of items) if (!s.archived) push(s.id);
+      for (const s of byStatus ? ungroupedConversations : live) push(s.id);
+    }
+    return { held: metaHeld, slots };
+  }, [showLocal, metaHeld, pinned, sectioned.sections, byStatus, ungroupedConversations, live]);
 
   return (
     <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden" data-testid="sidebar-rail">
@@ -118,6 +138,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
 
       <SidebarOrderError />
       <SidebarVisibilityContext.Provider value={visibility}>
+      <QuickJumpContext.Provider value={quickJumpValue}>
       <nav
         ref={navRef}
         onScroll={scrollRestore.onScroll}
@@ -127,50 +148,57 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         data-testid="conversation-list"
       >
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
-        {visibility.showBots && <BotsSidebarSection />}
+        {visibility.showBots && showLocal && <BotsSidebarSection />}
         <ListHeading label="Sessions" note={byStatus ? "by status" : hasSections ? "sections" : undefined} actions={<ViewMenu />} />
         {/* One drag scope: sessions move between the sections and the main list (PRO-174). */}
-        <SidebarDragScope>
-        <PinnedGroup sessions={pinned} selectedId={selectedRow} showArchived={showArchived}>{(session) => row(session, false, true)}</PinnedGroup>
-        <LocalSidebarSections groups={sectioned.sections} filtered={filter.active} groupByStatus={byStatus} renderSession={(session) => row(session)} />
-        {conversations.length === 0 && archived.length === 0 && filter.active ? (
-          // Nothing local passed; the organizations below may still hold something that did.
-          filter.count === 0 ? <FilteredEmpty text={filter.empty} /> : null
-        ) : conversations.length === 0 && archived.length === 0 && !hasSections ? (
-          <button
-            type="button"
-            onClick={newChat}
-            className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            <SquarePen className="size-4" />
-            Start a chat.
-          </button>
-        ) : (
+        {showLocal && (
+          <SidebarDragScope>
+          <PinnedGroup sessions={pinned} selectedId={selectedRow} showArchived={showArchived}>{(session) => row(session, false, true)}</PinnedGroup>
+          <LocalSidebarSections groups={sectioned.sections} filtered={filter.active} groupByStatus={byStatus} renderSession={(session) => row(session)} />
+          {conversations.length === 0 && archived.length === 0 && filter.active ? (
+            // Nothing local passed; the organizations below may still hold something that did.
+            filter.count === 0 ? <FilteredEmpty text={filter.empty} /> : null
+          ) : conversations.length === 0 && archived.length === 0 && !hasSections ? (
+            <button
+              type="button"
+              onClick={newChat}
+              className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <SquarePen className="size-4" />
+              Start a chat.
+            </button>
+          ) : (
+            <>
+              {hasSections && (byStatus ? ungroupedConversations : live).length > 0 && <ListHeading label="Other sessions" className="mt-3" />}
+              <ul className="flex flex-col" aria-label="Sessions">
+                {byStatus ? <SortableStatusGroups sessions={ungroupedConversations} onAdd={onNewSession}>{(session) => row(session)}</SortableStatusGroups> : <SidebarSortList items={live.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{live.map((session) => row(session))}</SidebarSortList>}
+                {!byStatus && removed.length > 0 && (
+                  <RemovedWorkspaces
+                    id="chats"
+                    count={new Set(removed.map((session) => session.removedWorkspace?.path ?? session.id)).size}
+                    opened={filter.active || removed.some((session) => session.id === store.selectedSessionId)}
+                  >
+                    <SidebarSortList items={removed.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{removed.map((session) => row(session))}</SidebarSortList>
+                  </RemovedWorkspaces>
+                )}
+                {ungroupedArchived.length > 0 && (
+                  <ArchivedSessions id="list" count={ungroupedArchived.length} opened={ungroupedArchived.some((session) => session.id === store.selectedSessionId)}>
+                    {byStatus ? <SortableStatusGroups sessions={ungroupedArchived} scope="local:archived">{(session) => row(session, true)}</SortableStatusGroups> : <SidebarSortList items={ungroupedArchived.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{ungroupedArchived.map((session) => row(session, true))}</SidebarSortList>}
+                  </ArchivedSessions>
+                )}
+              </ul>
+            </>
+          )}
+          </SidebarDragScope>
+        )}
+        {showRemote && (
           <>
-            {hasSections && (byStatus ? ungroupedConversations : live).length > 0 && <ListHeading label="Other sessions" className="mt-3" />}
-            <ul className="flex flex-col" aria-label="Sessions">
-              {byStatus ? <SortableStatusGroups sessions={ungroupedConversations} onAdd={onNewSession}>{(session) => row(session)}</SortableStatusGroups> : <SidebarSortList items={live.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{live.map((session) => row(session))}</SidebarSortList>}
-              {!byStatus && removed.length > 0 && (
-                <RemovedWorkspaces
-                  id="chats"
-                  count={new Set(removed.map((session) => session.removedWorkspace?.path ?? session.id)).size}
-                  opened={filter.active || removed.some((session) => session.id === store.selectedSessionId)}
-                >
-                  <SidebarSortList items={removed.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{removed.map((session) => row(session))}</SidebarSortList>
-                </RemovedWorkspaces>
-              )}
-              {ungroupedArchived.length > 0 && (
-                <ArchivedSessions id="list" count={ungroupedArchived.length} opened={ungroupedArchived.some((session) => session.id === store.selectedSessionId)}>
-                  {byStatus ? <SortableStatusGroups sessions={ungroupedArchived} scope="local:archived">{(session) => row(session, true)}</SortableStatusGroups> : <SidebarSortList items={ungroupedArchived.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{ungroupedArchived.map((session) => row(session, true))}</SidebarSortList>}
-                </ArchivedSessions>
-              )}
-            </ul>
+            <MachinesSection />
+            <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
           </>
         )}
-        </SidebarDragScope>
-        <MachinesSection />
-        <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
       </nav>
+      </QuickJumpContext.Provider>
       </SidebarVisibilityContext.Provider>
 
       <AnnouncementCard />

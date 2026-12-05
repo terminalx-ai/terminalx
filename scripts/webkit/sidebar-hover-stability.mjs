@@ -244,7 +244,12 @@ try {
       };
     });
 
-    // 7. Scroll position preserved across sidebar collapse & reopen
+    // 7. Expand per-project Show N More and verify scroll position preserved across sidebar collapse & reopen
+    const showMore = list.getByTestId("project-show-more").first();
+    if (await showMore.isVisible().catch(() => false)) {
+      await showMore.click();
+      await settle(page, 60);
+    }
     const scrolledTo = await list.evaluate((el) => {
       el.scrollTop = 140;
       el.dispatchEvent(new Event("scroll"));

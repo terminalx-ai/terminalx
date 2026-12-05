@@ -48,16 +48,16 @@ try {
     await row("one").hover();
     await row("one").getByRole("button", { name: /^Menu for/ }).focus();
     await page.keyboard.press("ArrowDown");
-    await page.getByRole("menuitem", { name: "Mark as unread", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "Mark Unread", exact: true }).waitFor();
     await page.keyboard.press("r");
-    await page.getByRole("menuitem", { name: "Mark as read", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "Mark Read", exact: true }).waitFor();
     await page.keyboard.press("Escape");
     await page.reload();
     await sidebar(page);
     await row("one").hover();
     await row("one").getByRole("button", { name: /^Menu for/ }).focus();
     await page.keyboard.press("ArrowDown");
-    await page.getByRole("menuitem", { name: "Mark as read", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "Mark Read", exact: true }).waitFor();
     await page.keyboard.press("Escape");
     // A real shortcut opens the first waiting session, and the next follows dashboard recency.
     // ⌥⌘L: "Meta", not "ControlOrMeta", which is Ctrl on a Linux host while the page is a Mac's (harness.mjs).

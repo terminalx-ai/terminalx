@@ -1,12 +1,12 @@
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
-import { thisComputer, fileManager } from "@/lib/platform";
+import { thisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
-import { createContext, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
-import { Archive, ArchiveRestore, ChevronDown, CircleDot, Copy, Ellipsis, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitPullRequest, GitPullRequestArrow, Github, Laptop, Link, Mail, Palette, Pencil, PictureInPicture2, Pin, Plus, Settings, Share2, SquarePen, SquareTerminal, Trash2 } from "@/icons";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
+import { Archive, ArchiveRestore, ChevronDown, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Settings, Share2, SquarePen, SquareTerminal, Trash2 } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -35,6 +35,7 @@ import {
   DropdownMenuTrigger,
   MenuItemText,
   MenuKbd,
+  MenuShortcut,
 } from "@/components/ui/menu";
 import { openSessionShare } from "@/lib/localSharing";
 import { showFloatingWindow } from "@/lib/floating";
@@ -46,18 +47,19 @@ import { archiveWithUndo } from "@/lib/archiveNotices";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { AccountSidebarEntry } from "@/components/account/AccountSidebarEntry";
 import { AnnouncementCard } from "./AnnouncementCard";
-import { SidebarTitlebar, ViewMenu } from "./SidebarTitlebar";
+import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTitlebar";
 import { IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
 import { cn } from "@/lib/cn";
-import { errorMessage } from "@/lib/api";
+import { agent, errorMessage } from "@/lib/api";
 import { reportError, showError } from "@/lib/errorToasts";
-import { setPrefs, usePrefs } from "@/lib/prefs";
+import { effectiveSidebarGroupBy, setPrefs, usePrefs } from "@/lib/prefs";
+import { openWorkspaceSplitPane } from "@/lib/workspaceSplitTree";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import { branchSessionsAsTabs } from "@/lib/tabLayouts";
 import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout";
 import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
-import { addProject, archiveSession, archiveSessions, conversationTitle, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
+import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, forkTab, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import { ROW_ATTRIBUTE, clearPicked, getPickedSessions, isPicked, pickOnClick, usePickedSessions } from "@/lib/rowSelection";
 import { SidebarBulkBar } from "./SidebarBulkBar";
@@ -371,12 +373,74 @@ export function rowStatusPill(
 
 const ShowAgents = createContext(false);
 
-/** Persisted scroll offset for the conversation list across sidebar collapse/expand toggles. */
-let savedConversationListScrollTop = 0;
+/** Quick-jump badge context: while holding Meta (⌘ on macOS, Ctrl elsewhere), rows 1–9 show keycap badges. */
+export const QuickJumpContext = createContext<{ held: boolean; slots: ReadonlyMap<string, number> }>({
+  held: false,
+  slots: new Map(),
+});
 
-/** Reset persisted scroll position (used by tests). */
+/** Tracks whether the primary command modifier (Meta on macOS, Control elsewhere) is currently held. */
+export function useMetaHeld(): boolean {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    const isMod = (event: globalThis.KeyboardEvent) => (isMac ? event.key === "Meta" : event.key === "Control");
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (isMod(event)) setHeld(true);
+    };
+    const onKeyUp = (event: globalThis.KeyboardEvent) => {
+      if (isMod(event) || (isMac ? !event.metaKey : !event.ctrlKey)) setHeld(false);
+    };
+    const reset = () => setHeld(false);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", reset);
+    document.addEventListener("visibilitychange", reset);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", reset);
+      document.removeEventListener("visibilitychange", reset);
+    };
+  }, []);
+  return held;
+}
+
+/** Automatically pin an unpinned session when its message activity advances while Auto Pin is enabled. */
+export function useAutoPin(sessions: readonly SessionEntry[], enabled: boolean) {
+  const seen = useRef<Map<string, string | null> | null>(null);
+  useEffect(() => {
+    if (!enabled) {
+      seen.current = null;
+      return;
+    }
+    if (seen.current === null) {
+      seen.current = new Map(sessions.map((s) => [s.id, s.lastMessageAt ?? null]));
+      return;
+    }
+    const prev = seen.current;
+    const next = new Map<string, string | null>();
+    for (const s of sessions) {
+      const stamp = s.lastMessageAt ?? null;
+      next.set(s.id, stamp);
+      const old = prev.get(s.id);
+      if (old !== undefined && stamp && stamp !== old && !s.pinned && !s.archived) {
+        void pinSession(s.id, true).catch(() => undefined);
+      }
+    }
+    seen.current = next;
+  }, [sessions, enabled]);
+}
+
+export const PROJECT_VISIBLE_LIMIT = 6;
+
+/** Persisted scroll offset and expanded "Show N More" projects across sidebar collapse/expand toggles. */
+let savedConversationListScrollTop = 0;
+const expandedProjectRows = new Set<string>();
+
+/** Reset persisted scroll position and expanded overflow state (used by tests). */
 export function resetSavedSidebarScrollTop() {
   savedConversationListScrollTop = 0;
+  expandedProjectRows.clear();
 }
 
 /** Restore and persist the sidebar list's vertical scroll position across unmounts (e.g. collapse/expand). */
@@ -452,7 +516,12 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const store = useSessionStore();
   const order = useSidebarOrder();
   const filter = useSidebarFilter();
-  const { sidebarSort } = usePrefs();
+  const prefs = usePrefs();
+  const { sidebarSort } = prefs;
+  const groupBy = effectiveSidebarGroupBy(prefs);
+  const envFilter = prefs.sidebarEnvironment;
+  const metaHeld = useMetaHeld();
+  useAutoPin(store.sessions, prefs.sidebarAutoPin);
   const [error, setError] = useState<string | null>(null);
   // A chat on its way into a project: the dialog that chooses how its new session starts there.
   const [moving, setMoving] = useState<{ session: SessionEntry; source: TabEntry; project: Project; worktree: boolean } | null>(null);
@@ -471,6 +540,10 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   // A bot's chats are listed under the bot (PRO-468), while Bots is on and the bot is there to list them.
   // Swarm/run child worker sessions stay hidden from the top-level sidebar list (accessible via the Swarm panel).
   const { bots } = useBotStore();
+  const hasViewFilter =
+    prefs.sidebarLastActivity !== "any" ||
+    !prefs.sidebarShowAutomations ||
+    !prefs.sidebarShowPlugins;
   const listed = useMemo(
     () =>
       store.sessions.filter(
@@ -478,9 +551,10 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
           !reviewers.has(session.id) &&
           !listedUnderBot(session, bots) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
-          (!filter.active || filter.shows(session.id)),
+          (!filter.active || filter.shows(session.id)) &&
+          passesSidebarViewFilters(session, prefs, store.selectedSessionId),
       ),
-    [filter, store.sessions, reviewers, bots, visibility.showWorkerSessions],
+    [filter, store.sessions, store.selectedSessionId, reviewers, bots, visibility.showWorkerSessions, prefs],
   );
   // Archived conversations never pass a filter, so Show archived shows nothing more while one is on.
   const showArchived = store.showArchived && filter.filter === "all";
@@ -491,15 +565,54 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const sectionedSessions = useMemo(() => groupLocalSessions(unpinned, localSections), [unpinned, localSections]);
   // Where a project nests the sessions others started (orchestration), a quick chat goes to its parent's project too.
   const nestChildren = useExperimentalSettings()?.orchestratorRuns === true;
-  const { groups: allGroups, chats, archivedChats } = useMemo(
-    () => groupConversations(sectionedSessions.ungrouped, store.projects, chatsPath, store.workspaces, store.selectedSessionId, !filter.active, showArchived, sidebarSort, order, nestChildren),
-    [sectionedSessions, store.projects, chatsPath, store.workspaces, store.selectedSessionId, filter.active, showArchived, sidebarSort, order, nestChildren],
+  const { groups: rawGroups, chats, archivedChats } = useMemo(
+    () => groupConversations(sectionedSessions.ungrouped, store.projects, chatsPath, store.workspaces, store.selectedSessionId, !filter.active && !hasViewFilter, showArchived, sidebarSort, order, nestChildren),
+    [sectionedSessions, store.projects, chatsPath, store.workspaces, store.selectedSessionId, filter.active, hasViewFilter, showArchived, sidebarSort, order, nestChildren],
   );
+
+  // Repo grouping merges checkouts sharing the same repository name when Group By → Repo is chosen.
+  const allGroups = useMemo(() => {
+    if (groupBy !== "repo") return rawGroups;
+    const byRepo = new Map<string, ConversationGroup>();
+    for (const group of rawGroups) {
+      const repoKey = group.name.toLowerCase();
+      const existing = byRepo.get(repoKey);
+      if (!existing) {
+        byRepo.set(repoKey, { ...group, sessions: [...group.sessions], archived: [...group.archived], branches: { ...group.branches } });
+      } else {
+        existing.sessions.push(...group.sessions);
+        existing.archived.push(...group.archived);
+        Object.assign(existing.branches, group.branches);
+      }
+    }
+    return [...byRepo.values()];
+  }, [rawGroups, groupBy]);
 
   // Hide project (02.14): out of the sidebar, its sessions still running. A filter that a hidden project's session
   // passes still shows it, and the open session keeps its project there.
   const groups = useMemo(() => allGroups.filter((group) => !group.project?.hidden || filter.active || group.sessions.some((session) => session.id === store.selectedSessionId)), [allGroups, filter.active, store.selectedSessionId]);
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden && !groups.some((group) => canon(group.path) === canon(project.path))), [projects, groups]);
+  const showLocal = envFilter !== "remote";
+  const showRemote = envFilter !== "local";
+  const quickJumpSlots = useMemo(() => {
+    const slots = new Map<string, number>();
+    if (!showLocal) return slots;
+    const push = (id: string) => {
+      if (slots.size >= 9 || slots.has(id)) return;
+      slots.set(id, slots.size + 1);
+    };
+    for (const s of orderConversations(pinned, store.selectedSessionId, showArchived, sidebarSort, order)) push(s.id);
+    for (const { items } of sectionedSessions.sections) {
+      for (const s of orderConversations(items, store.selectedSessionId, showArchived, sidebarSort, order)) push(s.id);
+    }
+    for (const group of groups) {
+      const live = group.sessions.filter((s) => !s.worktreeRemoved);
+      for (const s of live.slice(0, PROJECT_VISIBLE_LIMIT)) push(s.id);
+    }
+    for (const s of chats) push(s.id);
+    return slots;
+  }, [showLocal, pinned, sectionedSessions.sections, groups, chats, store.selectedSessionId, showArchived, sidebarSort, order]);
+  const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: quickJumpSlots }), [metaHeld, quickJumpSlots]);
   const run = (action: () => Promise<unknown>) => () => {
     action().then(() => setError(null), (cause) => setError(errorMessage(cause)));
   };
@@ -567,6 +680,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
 
       <SidebarOrderError />
       <SidebarVisibilityContext.Provider value={visibility}>
+      <QuickJumpContext.Provider value={quickJumpValue}>
       <ShowAgents.Provider value={showAgents}>
       <nav
         ref={navRef}
@@ -577,74 +691,86 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         data-testid="conversation-list"
       >
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
-        {visibility.showBots && <BotsSidebarSection />}
-        <ListHeading label={hasSections ? "Sections" : "Projects"} actions={<><ViewMenu />{!sectioned && addProjectMenu}</>} />
-        <PinnedGroup sessions={pinned} selectedId={store.selectedSessionId} showArchived={showArchived}>{(session) => sectionRow(session, true)}</PinnedGroup>
-        <LocalSidebarSections
-          groups={sectionedGroups}
-          filtered={filter.active}
-          renderSession={(session) => sectionRow(session)}
+        {visibility.showBots && showLocal && <BotsSidebarSection />}
+        <ListHeading
+          label={hasSections ? "Sections" : groupBy === "repo" ? "Repos" : groupBy === "environment" ? "Environments" : "Projects"}
+          actions={<><ViewMenu />{showLocal && !sectioned && addProjectMenu}</>}
         />
-        {groups.length === 0 && chats.length === 0 && filter.active ? (
-          // Nothing local passed; the organizations below may still hold something that did.
-          filter.count === 0 && pinned.length === 0 ? <FilteredEmpty text={filter.empty} /> : null
-        ) : groups.length === 0 && hiddenProjects.length === 0 && chats.length === 0 && archivedChats.length === 0 && !hasSections && pinned.length === 0 ? (
-          <button
-            type="button"
-            onClick={newChat}
-            className="mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel border border-dashed border-border-control bg-surface-subtle/60 px-3.5 py-6 text-center text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            <SquarePen className="size-4" />
-            Start a chat. It joins a project as soon as it works in one.
-          </button>
-        ) : (
+        {showLocal && (
           <>
-            {(groups.length > 0 || hiddenProjects.length > 0) && (
-              // With cloud organizations, Local is a row like theirs; beside sections, the projects get a heading of their own.
-              <ListSection
-                id="projects"
-                label={sectioned ? "Local" : "Projects"}
-                mark={sectioned ? <Laptop className="size-3.5 shrink-0 text-muted-foreground" /> : undefined}
-                note={sectioned ? thisComputer : undefined}
-                heading={sectioned || hasSections}
-                actions={sectioned ? addProjectMenu : undefined}
+            <PinnedGroup sessions={pinned} selectedId={store.selectedSessionId} showArchived={showArchived}>{(session) => sectionRow(session, true)}</PinnedGroup>
+            <LocalSidebarSections
+              groups={sectionedGroups}
+              filtered={filter.active}
+              renderSession={(session) => sectionRow(session)}
+            />
+            {groups.length === 0 && chats.length === 0 && filter.active ? (
+              // Nothing local passed; the organizations below may still hold something that did.
+              filter.count === 0 && pinned.length === 0 ? <FilteredEmpty text={filter.empty} /> : null
+            ) : groups.length === 0 && hiddenProjects.length === 0 && chats.length === 0 && archivedChats.length === 0 && !hasSections && pinned.length === 0 ? (
+              <button
+                type="button"
+                onClick={newChat}
+                className="mt-1 flex w-full flex-col items-center gap-1.5 rounded-panel border border-dashed border-border-control bg-surface-subtle/60 px-3.5 py-6 text-center text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               >
-                <SidebarSortList kind="projects" items={groups.map((group) => ({ id: canon(group.path), name: group.name }))}>
-                {groups.map((group) => (
-                  <ProjectGroup
-                    key={group.path}
-                    group={group}
-                    hasSections={hasSections}
-                    filtered={filter.active}
-                    selectedId={store.selectedSessionId}
-                    workspaces={store.workspaces[group.path] ?? []}
-                    openOverviewOnClick={visibility.projectHeaderOpensOverview}
-                    onNewSession={(place) => run(() => startChat({ projectPath: group.path, ...place }))()}
-                  />
-                ))}
-                </SidebarSortList>
-                <CleanupLine />
-                <HiddenProjects projects={hiddenProjects} />
-              </ListSection>
-            )}
-            {(chats.length > 0 || archivedChats.length > 0) && (
-              <ListSection id="chats" label="Chats">
-                <ul className="flex flex-col">
-                  <SidebarSortList items={chats.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{chats.map(chatRow)}</SidebarSortList>
-                  {archivedChats.length > 0 && (
-                    <ArchivedSessions id="chats" count={archivedChats.length} opened={archivedChats.some((session) => session.id === store.selectedSessionId)}>
-                      <SidebarSortList items={archivedChats.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{archivedChats.map(chatRow)}</SidebarSortList>
-                    </ArchivedSessions>
-                  )}
-                </ul>
-              </ListSection>
+                <SquarePen className="size-4" />
+                Start a chat. It joins a project as soon as it works in one.
+              </button>
+            ) : (
+              <>
+                {(groups.length > 0 || hiddenProjects.length > 0) && (
+                  // With cloud organizations or Environment grouping, Local is a row like theirs; beside sections, projects get a heading of their own.
+                  <ListSection
+                    id="projects"
+                    label={groupBy === "environment" ? "This Computer" : sectioned ? "Local" : "Projects"}
+                    mark={groupBy === "environment" ? <Monitor className="size-3.5 shrink-0 text-muted-foreground" /> : sectioned ? <Laptop className="size-3.5 shrink-0 text-muted-foreground" /> : undefined}
+                    note={sectioned && groupBy !== "environment" ? thisComputer : undefined}
+                    heading={sectioned || hasSections || groupBy === "environment"}
+                    actions={sectioned ? addProjectMenu : undefined}
+                  >
+                    <SidebarSortList kind="projects" items={groups.map((group) => ({ id: canon(group.path), name: group.name }))}>
+                    {groups.map((group) => (
+                      <ProjectGroup
+                        key={group.path}
+                        group={group}
+                        hasSections={hasSections}
+                        filtered={filter.active || hasViewFilter}
+                        selectedId={store.selectedSessionId}
+                        workspaces={store.workspaces[group.path] ?? []}
+                        openOverviewOnClick={visibility.projectHeaderOpensOverview}
+                        onNewSession={(place) => run(() => startChat({ projectPath: group.path, ...place }))()}
+                      />
+                    ))}
+                    </SidebarSortList>
+                    <CleanupLine />
+                    <HiddenProjects projects={hiddenProjects} />
+                  </ListSection>
+                )}
+                {(chats.length > 0 || archivedChats.length > 0) && (
+                  <ListSection id="chats" label="Chats">
+                    <ul className="flex flex-col">
+                      <SidebarSortList items={chats.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{chats.map(chatRow)}</SidebarSortList>
+                      {archivedChats.length > 0 && (
+                        <ArchivedSessions id="chats" count={archivedChats.length} opened={archivedChats.some((session) => session.id === store.selectedSessionId)}>
+                          <SidebarSortList items={archivedChats.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{archivedChats.map(chatRow)}</SidebarSortList>
+                        </ArchivedSessions>
+                      )}
+                    </ul>
+                  </ListSection>
+                )}
+              </>
             )}
           </>
         )}
-        <MachinesSection />
-        <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
+        {showRemote && (
+          <>
+            <MachinesSection />
+            <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
+          </>
+        )}
       </nav>
       </ShowAgents.Provider>
+      </QuickJumpContext.Provider>
       </SidebarVisibilityContext.Provider>
       {moving && (
         <ContinuationDialog
@@ -978,7 +1104,22 @@ function ProjectGroup({
   // under a fold of their own (#696): left in the list, they sat beside live work for good.
   const live = branches.filter((entry) => !entry.key.startsWith("removed:"));
   const removed = branches.filter((entry) => entry.key.startsWith("removed:"));
-  const shown = live;
+  const projectKey = canon(group.path);
+  const [showAllRows, setShowAllRows] = useState(() => expandedProjectRows.has(projectKey));
+  const expandAllRows = () => {
+    expandedProjectRows.add(projectKey);
+    setShowAllRows(true);
+  };
+  const selectedInOverflow = useMemo(
+    () =>
+      live
+        .slice(PROJECT_VISIBLE_LIMIT)
+        .some((entry) => entry.sessions.some((s) => s.id === selectedId || familyHolds(nested.workersOf, s.id, selectedId))),
+    [live, selectedId, nested.workersOf],
+  );
+  const collapsedOverflow = !filtered && !showAllRows && !selectedInOverflow && live.length > PROJECT_VISIBLE_LIMIT;
+  const shown = collapsedOverflow ? live.slice(0, PROJECT_VISIBLE_LIMIT) : live;
+  const hiddenRowCount = live.length - shown.length;
   const sortBranch = ({ key, branch, sessions }: { key: string; branch: string; sessions: SessionEntry[] }) => {
     if (key.startsWith("quick:")) return { id: `branch:${key}`, name: conversationTitle(sessions[0]), members: [sessions[0].id] };
     const tabbed = asTabs ? sessions.filter((session) => session.tabs.length > 0) : sessions;
@@ -1080,28 +1221,28 @@ function ProjectGroup({
           >
             <span className={cn("min-w-0 flex-1 truncate text-sm font-medium transition-colors", openOverviewOnClick && overviewOpen ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{group.name}</span>
           </button>
-          <RowActions trailingInset="chevron" open={menu.open}>
+          <RowActions trailingInset={open ? "none" : "chevron"} open={menu.open}>
+            <DropdownMenuTrigger asChild {...menu.trigger}>
+              <Button variant="ghost" size="icon-xs" aria-label={`Project menu for ${group.name}`}>
+                <EllipsisVertical />
+              </Button>
+            </DropdownMenuTrigger>
             <WithTooltip label={`New chat in ${group.name}`}>
               <Button variant="ghost" size="icon-xs" aria-label={`New chat in ${group.name}`} onClick={() => startSessionIn(group.path, null)}>
                 <Plus />
               </Button>
             </WithTooltip>
-            <DropdownMenuTrigger asChild {...menu.trigger}>
-              <Button variant="ghost" size="icon-xs" aria-label={`Project menu for ${group.name}`}>
-                <Ellipsis />
-              </Button>
-            </DropdownMenuTrigger>
           </RowActions>
-          {/* The fold sits at the row's end, after the hover actions, as on the section headers: shown on hover or
-              focus, and always while folded. It keeps its place when hidden so the actions never move onto it. */}
+          {/* Fold control: hidden visually when expanded so hover shows only (⋮ + +); stays focus-visible for keyboard and visible while collapsed. */}
           <button
             type="button"
             onClick={toggle}
             aria-expanded={open}
             aria-label={open ? `Collapse ${group.name}` : `Expand ${group.name}`}
             className={cn(
-              "flex size-5 shrink-0 items-center justify-center rounded-sm text-faint outline-none transition-opacity duration-150 hover:text-muted-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-              open && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 group-has-[[data-state=open]]/row:opacity-100",
+              open
+                ? "sr-only focus-visible:not-sr-only focus-visible:flex focus-visible:size-5 focus-visible:shrink-0 focus-visible:items-center focus-visible:justify-center focus-visible:rounded-sm focus-visible:text-faint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                : "flex size-5 shrink-0 items-center justify-center rounded-sm text-faint outline-none transition-opacity duration-150 hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
             )}
           >
             <ChevronDown className={cn("size-3 transition-transform duration-200", !open && "-rotate-90")} data-testid="project-fold" />
@@ -1191,6 +1332,18 @@ function ProjectGroup({
         <SidebarSortList items={shown.map(sortBranch)}>
           {shown.map(row)}
         </SidebarSortList>
+        {hiddenRowCount > 0 && (
+          <li>
+            <button
+              type="button"
+              data-testid="project-show-more"
+              onClick={expandAllRows}
+              className="flex h-8 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            >
+              Show {hiddenRowCount} More
+            </button>
+          </li>
+        )}
         {branches.length === 0 && group.archived.length === 0 && (hiddenArchived > 0 ? (
           // Only archived chats (PRO-386): it has chats, they are out of the list. The line shows them.
           <li>
@@ -1527,6 +1680,8 @@ type ConversationMenuProps = {
   branch: string | null;
   rename: (() => void) | null;
   renameBranch?: (() => void) | null;
+  /** Start another session on the row's branch (nested under More >). */
+  onNewSession?: NewSessionAction | null;
   /** The sessions the row stands for, which Select picks for the bulk bar. */
   ids?: string[];
   linkTo?: ConversationLinkActions | null;
@@ -1534,8 +1689,8 @@ type ConversationMenuProps = {
   standing?: boolean;
 };
 
-/** One action list for a conversation's ⋯, right-click and keyboard menus, in both sidebar layouts. */
-export function ConversationMenuItems({ session, branch, rename, renameBranch, ids = [session.id], linkTo, standing = false, contextMenu = false }: ConversationMenuProps & { contextMenu?: boolean }) {
+/** One grouped 3-section action menu for a conversation's ⋮, right-click and keyboard menus. */
+export function ConversationMenuItems({ session, branch, rename, renameBranch, onNewSession = null, ids = [session.id], linkTo, standing = false, contextMenu = false }: ConversationMenuProps & { contextMenu?: boolean }) {
   const Item = contextMenu ? ContextMenuItem : DropdownMenuItem;
   const Separator = contextMenu ? ContextMenuSeparator : DropdownMenuSeparator;
   const Sub = contextMenu ? ContextMenuSub : DropdownMenuSub;
@@ -1548,130 +1703,268 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, i
   const unread = store.sessions.filter((entry) => ids.includes(entry.id)).some(isUnread);
   const archiveKeys = useShortcutKeys("session.archive");
   const [error, setError] = useState<string | null>(null);
-  // The designed list (02.13): what the reader does most first, the rest a submenu away. Keys show only where one
-  // is bound: R and P act in this menu, Archive shows the reader's own key for it (none by default).
+  const project = useMemo(() => {
+    const targetPath = canon(session.link?.path ?? session.projectPath);
+    return store.projects.find((entry) => canon(entry.path) === targetPath) ?? null;
+  }, [store.projects, session.link?.path, session.projectPath]);
+  const projectName = project?.name ?? null;
+  const activeTabId = session.activeTab ?? session.tabs[0]?.id ?? null;
+  const runningTabs = session.tabs.filter((tab) => tab.status === "in_progress" || tab.status === "waiting");
+  const isRunning = runningTabs.length > 0;
+  const pinShortcut = isMac ? ["⌥", "⌘", "P"] : ["Ctrl", "Alt", "P"];
+  const archiveShortcut = archiveKeys.length ? archiveKeys : (isMac ? ["⌥", "⌘", "A"] : ["Ctrl", "Alt", "A"]);
+
+  const stopRunning = async () => {
+    for (const tab of runningTabs) {
+      try {
+        const interrupted = await agent.interrupt(session.id, tab.id);
+        if (!interrupted) await agent.stop(session.id, tab.id);
+      } catch {
+        await agent.stop(session.id, tab.id);
+      }
+    }
+  };
+
   return (
     <>
-      {session.tabs.length > 0 && <Item data-row-key="r" aria-keyshortcuts="R" onSelect={(event) => {
-        event.preventDefault();
-        setError(null);
-        void setSessionUnread(ids, !unread).catch((cause) => setError(errorMessage(cause)));
-      }}>
-        <Mail /> {unread ? "Mark as read" : "Mark as unread"}<MenuKbd keys="R" />
-      </Item>}
-      {error && <span role="alert" className="block px-2 text-xs text-destructive">{error}</span>}
-      <Item data-row-key="p" aria-keyshortcuts="P" onSelect={() => void pinSession(session.id, !session.pinned).catch(reportError(`Couldn't ${session.pinned ? "unpin" : "pin"} “${title}”`))}>
-        <Pin /> {session.pinned ? "Unpin" : "Pin"}<MenuKbd keys="P" />
-      </Item>
-      <ManualStatusMenu sessionId={session.id} status={session.manualStatus} contextMenu={contextMenu} />
-      <MoveToLocalSectionItems sessionIds={ids} home={store.projects.find((project) => project.path === session.projectPath)?.name} contextMenu={contextMenu} />
-      {linkTo && (
-        <Sub>
-          <SubTrigger>
-            <FolderInput /> Link to a project
-          </SubTrigger>
-          <SubContent className="w-60">
-            {linkTo.projects.map((project) =>
-              project.kind === "folder" ? (
-                <Item key={project.path} onSelect={() => linkTo.onMove(project, false)}>
-                  <ProjectGlyph project={project} /> <span className="truncate">{project.name}</span>
-                </Item>
-              ) : (
-                <Sub key={project.path}>
-                  <SubTrigger>
-                    <ProjectGlyph project={project} /> <span className="truncate">{project.name}</span>
-                  </SubTrigger>
-                  <SubContent>
-                    {/* A worktree first: the project's own checkout is shared with its other conversations. */}
-                    <Item onSelect={() => linkTo.onMove(project, true)}>
-                      <GitBranch /> On a new branch (worktree)
-                    </Item>
-                    <Item onSelect={() => linkTo.onMove(project, false)}>
-                      <FolderOpen /> In its main checkout
-                    </Item>
-                  </SubContent>
-                </Sub>
-              ),
-            )}
-            {linkTo.projects.length > 0 && <Separator />}
-            <Item onSelect={() => linkTo.onAddProject(false)}>
-              <FolderPlus /> Choose a folder…
-            </Item>
-            <Item onSelect={() => linkTo.onAddProject(true)}>
-              <GitBranch /> Choose a repo, new branch…
-            </Item>
-          </SubContent>
-        </Sub>
+      {/* Group 1: Rename, Pin This Conversation, Pin Entire Project, Mark Unread */}
+      {rename && (
+        <Item data-row-key="n" aria-keyshortcuts="N" onSelect={rename}>
+          <Pencil /> Rename
+        </Item>
       )}
+      <Item
+        data-row-key="p"
+        aria-keyshortcuts="P"
+        onSelect={() => void pinSession(session.id, !session.pinned).catch(reportError(`Couldn't ${session.pinned ? "unpin" : "pin"} “${title}”`))}
+      >
+        <Pin />
+        <span className="min-w-0 flex-1 truncate">{session.pinned ? "Unpin This Conversation" : "Pin This Conversation"}</span>
+        <MenuShortcut keys={pinShortcut} />
+      </Item>
+      {project && (
+        <Item
+          onSelect={() => void updateProject(project.path, { pinned: !project.pinned }).catch(reportError(`Couldn't ${project.pinned ? "unpin" : "pin"} “${project.name}”`))}
+        >
+          <Pin />
+          <span className="min-w-0 flex-1 truncate">{project.pinned ? "Unpin Entire Project" : "Pin Entire Project"}</span>
+        </Item>
+      )}
+      {session.tabs.length > 0 && (
+        <Item
+          data-row-key="r"
+          aria-keyshortcuts="R"
+          onSelect={(event) => {
+            event.preventDefault();
+            setError(null);
+            void setSessionUnread(ids, !unread).catch((cause) => setError(errorMessage(cause)));
+          }}
+        >
+          <CommentDot /> {unread ? "Mark Read" : "Mark Unread"}
+        </Item>
+      )}
+      {error && <span role="alert" className="block px-2 text-xs text-destructive">{error}</span>}
+
+      <Separator />
+
+      {/* Group 2: Copy >, Fork >, Split >, More > */}
       <Sub>
         <SubTrigger>
-          <ExternalLink /> Open in
+          <Copy /> Copy
         </SubTrigger>
-        <SubContent className="w-56">
-          <Item onSelect={() => void Promise.resolve().then(() => revealItemInDir(session.cwd)).catch(reportError(`Couldn't reveal “${title}” in ${fileManager}`))}>
-            <FolderOpen /> {fileManager}
+        <SubContent className="w-48 rounded-xl p-1.5">
+          <Item onSelect={() => copy(title, `the name of “${title}”`)}>
+            Conversation Name
+          </Item>
+          <Item onSelect={() => copy(session.id, `the ID of “${title}”`)}>
+            Conversation ID
+          </Item>
+          {projectName && (
+            <Item onSelect={() => copy(projectName, `the project name “${projectName}”`)}>
+              Project Name
+            </Item>
+          )}
+          <Item onSelect={() => void copyShareLink(session.id).catch(reportError(`Couldn't copy a link to “${title}”`))}>
+            <Link /> Copy link
+          </Item>
+        </SubContent>
+      </Sub>
+
+      <Sub>
+        <SubTrigger disabled={!activeTabId}>
+          <GitFork /> Fork
+        </SubTrigger>
+        <SubContent className="w-48 rounded-xl p-1.5">
+          <Item
+            disabled={!activeTabId}
+            onSelect={() => activeTabId && void forkSession(session.id, activeTabId).catch(reportError(`Couldn't fork “${title}”`))}
+          >
+            <GitFork /> Fork to New Session
+          </Item>
+          <Item
+            disabled={!activeTabId}
+            onSelect={() => activeTabId && void forkTab(session.id, activeTabId).catch(reportError(`Couldn't fork “${title}” into a new tab`))}
+          >
+            <SquarePen /> Fork to New Tab
+          </Item>
+        </SubContent>
+      </Sub>
+
+      <Sub>
+        <SubTrigger>
+          <Columns2 /> Split
+        </SubTrigger>
+        <SubContent className="w-52 rounded-xl p-1.5">
+          <Item
+            onSelect={() => {
+              selectSession(session.id);
+              openWorkspaceSplitPane(session.cwd, { direction: "horizontal", newKind: "chat", initialTitle: title, newTitle: "Chat" });
+            }}
+          >
+            <Columns2 /> Split Right
+          </Item>
+          <Item
+            onSelect={() => {
+              selectSession(session.id);
+              openWorkspaceSplitPane(session.cwd, { direction: "vertical", newKind: "chat", initialTitle: title, newTitle: "Chat" });
+            }}
+          >
+            <Rows2 /> Split Down
           </Item>
           {session.tabs.length > 0 && (
             <Item onSelect={() => void showFloatingWindow(session.id, session.activeTab).catch(reportError(`Couldn't open “${title}” in a floating window`))}>
-              <PictureInPicture2 /> Floating window
-            </Item>
-          )}
-          <Separator />
-          <Item onSelect={() => copy(session.cwd, `the path of “${title}”`)}>
-            <Copy /> Copy path
-          </Item>
-          {branch && (
-            <Item onSelect={() => copy(branch, `the branch name “${branch}”`)}>
-              <GitBranch /> Copy branch name
+              <PictureInPicture2 /> Floating Window
             </Item>
           )}
         </SubContent>
       </Sub>
-      {rename && (
-        <Item data-row-key="n" aria-keyshortcuts="N" onSelect={rename}>
-          <Pencil /> Rename…
-        </Item>
-      )}
-      {renameBranch && (
-        <Item onSelect={renameBranch}>
-          <GitBranch /> Rename branch…
-        </Item>
-      )}
-      <Item onSelect={() => void copyShareLink(session.id).catch(reportError(`Couldn't copy a link to “${title}”`))}>
-        <Link /> Copy link
-      </Item>
-      <Item onSelect={() => openSessionShare(session.id)}>
-        <Share2 /> Share session…
-      </Item>
-      {!isQuickChat(session) && (
-        <Sub>
-          <SubTrigger>
-            <CircleDot /> Issue and pull request
-          </SubTrigger>
-          <SubContent className="w-60">
-            <IssueItems session={session} />
-          </SubContent>
-        </Sub>
-      )}
-      {(!standing || session.worktreeRemoved || !!session.worktreeName) && <Separator />}
-      {session.worktreeRemoved && (
-        <Item onSelect={() => openWorkspaceRestore(session.id)}>
-          <FolderInput /> Restore workspace…
-        </Item>
-      )}
-      {session.worktreeName && !session.worktreeRemoved && (
-        <Item className="items-start" onSelect={() => openSettle(session)}>
-          <Folder className="mt-0.5" /> <MenuItemText label="Remove workspace…" hint="The conversations are kept" />
+
+      <Sub>
+        <SubTrigger>
+          <Ellipsis /> More
+        </SubTrigger>
+        <SubContent className="w-56 rounded-xl p-1.5">
+          <ManualStatusMenu sessionId={session.id} status={session.manualStatus} contextMenu={contextMenu} />
+          <MoveToLocalSectionItems sessionIds={ids} home={projectName ?? undefined} contextMenu={contextMenu} />
+          {onNewSession && (
+            <Item onSelect={onNewSession.run}>
+              <Plus /> {onNewSession.label}
+            </Item>
+          )}
+          {linkTo && (
+            <Sub>
+              <SubTrigger>
+                <FolderInput /> Link to a project
+              </SubTrigger>
+              <SubContent className="w-60 rounded-xl p-1.5">
+                {linkTo.projects.map((candidate) =>
+                  candidate.kind === "folder" ? (
+                    <Item key={candidate.path} onSelect={() => linkTo.onMove(candidate, false)}>
+                      <ProjectGlyph project={candidate} /> <span className="truncate">{candidate.name}</span>
+                    </Item>
+                  ) : (
+                    <Sub key={candidate.path}>
+                      <SubTrigger>
+                        <ProjectGlyph project={candidate} /> <span className="truncate">{candidate.name}</span>
+                      </SubTrigger>
+                      <SubContent className="rounded-xl p-1.5">
+                        <Item onSelect={() => linkTo.onMove(candidate, true)}>
+                          <GitBranch /> On a new branch (worktree)
+                        </Item>
+                        <Item onSelect={() => linkTo.onMove(candidate, false)}>
+                          <FolderOpen /> In its main checkout
+                        </Item>
+                      </SubContent>
+                    </Sub>
+                  ),
+                )}
+                {linkTo.projects.length > 0 && <Separator />}
+                <Item onSelect={() => linkTo.onAddProject(false)}>
+                  <FolderPlus /> Choose a folder…
+                </Item>
+                <Item onSelect={() => linkTo.onAddProject(true)}>
+                  <GitBranch /> Choose a repo, new branch…
+                </Item>
+              </SubContent>
+            </Sub>
+          )}
+          <Sub>
+            <SubTrigger>
+              <ExternalLink /> Open in
+            </SubTrigger>
+            <SubContent className="w-56 rounded-xl p-1.5">
+              <Item onSelect={() => void Promise.resolve().then(() => revealItemInDir(session.cwd)).catch(reportError(`Couldn't reveal “${title}” in ${fileManager}`))}>
+                <FolderOpen /> {fileManager}
+              </Item>
+              {session.tabs.length > 0 && (
+                <Item onSelect={() => void showFloatingWindow(session.id, session.activeTab).catch(reportError(`Couldn't open “${title}” in a floating window`))}>
+                  <PictureInPicture2 /> Floating window
+                </Item>
+              )}
+              <Separator />
+              <Item onSelect={() => copy(session.cwd, `the path of “${title}”`)}>
+                <Copy /> Copy path
+              </Item>
+              {branch && (
+                <Item onSelect={() => copy(branch, `the branch name “${branch}”`)}>
+                  <GitBranch /> Copy branch name
+                </Item>
+              )}
+            </SubContent>
+          </Sub>
+          {renameBranch && (
+            <Item onSelect={renameBranch}>
+              <GitBranch /> Rename branch…
+            </Item>
+          )}
+          <Item onSelect={() => openSessionShare(session.id)}>
+            <Share2 /> Share session…
+          </Item>
+          {!isQuickChat(session) && (
+            <Sub>
+              <SubTrigger>
+                <CircleDot /> Issue and pull request
+              </SubTrigger>
+              <SubContent className="w-60 rounded-xl p-1.5">
+                <IssueItems session={session} />
+              </SubContent>
+            </Sub>
+          )}
+          {(session.worktreeRemoved || !!session.worktreeName) && <Separator />}
+          {session.worktreeRemoved && (
+            <Item onSelect={() => openWorkspaceRestore(session.id)}>
+              <FolderInput /> Restore workspace…
+            </Item>
+          )}
+          {session.worktreeName && !session.worktreeRemoved && (
+            <Item className="items-start" onSelect={() => openSettle(session)}>
+              <Folder className="mt-0.5" /> <MenuItemText label="Remove workspace…" hint="The conversations are kept" />
+            </Item>
+          )}
+        </SubContent>
+      </Sub>
+
+      {/* Group 3: Stop (when active), Archive, Delete */}
+      {(!standing || isRunning) && <Separator />}
+      {isRunning && (
+        <Item onSelect={() => void stopRunning().catch(reportError(`Couldn't stop “${title}”`))}>
+          <CircleStop /> Stop
         </Item>
       )}
       {!standing && (
-        <Item data-row-key="a" aria-keyshortcuts="A" onSelect={() => void (session.archived ? archiveSession(session.id, false) : archiveWithUndo(session.id)).catch(reportError(`Couldn't ${session.archived ? "unarchive" : "archive"} “${title}”`))}>
-          <Archive /> {session.archived ? "Unarchive" : "Archive"}<MenuKbd keys={archiveKeys} />
+        <Item
+          data-row-key="a"
+          aria-keyshortcuts="A"
+          onSelect={() => void (session.archived ? archiveSession(session.id, false) : archiveWithUndo(session.id)).catch(reportError(`Couldn't ${session.archived ? "unarchive" : "archive"} “${title}”`))}
+        >
+          <Archive />
+          <span className="min-w-0 flex-1 truncate">{session.archived ? "Unarchive" : "Archive"}</span>
+          <MenuShortcut keys={archiveShortcut} />
         </Item>
       )}
       {!standing && (
         <Item destructive onSelect={() => void confirmDeleteSession(session)}>
-          <Trash2 /> Delete session…
+          <Trash2 /> Delete
         </Item>
       )}
     </>
@@ -1691,7 +1984,7 @@ export function rowMenuKeys(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 export function RowContextMenu(props: ConversationMenuProps) {
-  return <ContextMenuContent className="w-56" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}><ConversationMenuItems {...props} contextMenu /></ContextMenuContent>;
+  return <ContextMenuContent className="w-60 rounded-xl p-1.5" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}><ConversationMenuItems {...props} contextMenu /></ContextMenuContent>;
 }
 
 /**
@@ -1745,6 +2038,8 @@ export function ConversationRow({
 }) {
   const sort = useSidebarSortable(sortId);
   const visibility = useSidebarVisibility();
+  const prefs = usePrefs();
+  const quickJump = useContext(QuickJumpContext);
   const { selectedSessionId, workspaces } = useSessionStore();
   // A lead (PRO-281): its workers nest under it and fold with it; folded, their marks come up to its row. A lead
   // its coordinator started is one of its coordinator's rows and a lead too, with its own workers (PRO-364).
@@ -1789,6 +2084,32 @@ export function ConversationRow({
   const rename = () => openRenameSession(session.id);
   const extrasMode = visibility.showRowExtras ? "full" : "age";
   const menu = useRowMenu();
+  const worktreeSubtitle =
+    prefs.sidebarSubtitleWorktree && !worker && !removed
+      ? (session.worktreeName || (branch && branch !== "main" && branch !== "master" ? branch : null))
+      : null;
+  const prInfo = session.rowStatus?.branchStatus?.pr ?? null;
+  const prState: "merged" | "draft" | "failing" | "open" | null =
+    rowStatus.icon === "merged" || prInfo?.state === "MERGED"
+      ? "merged"
+      : rowStatus.icon === "draft" || prInfo?.draft
+        ? "draft"
+        : (rowStatus.icon === "failing" && (rowStatus.pr != null || prInfo != null)) || (prInfo?.state === "OPEN" && (prInfo.checks === "FAILURE" || prInfo.checks === "ERROR"))
+          ? "failing"
+          : rowStatus.pr != null || rowStatus.icon === "pr" || rowStatus.icon === "ready" || prInfo?.state === "OPEN"
+            ? "open"
+            : null;
+  const prNumber = rowStatus.pr ?? prInfo?.number ?? null;
+  const showPrDecoration =
+    prefs.sidebarDecorationsPr &&
+    !worker &&
+    !removed &&
+    !session.archived &&
+    prState !== null;
+  const jumpSlot = !worker && !inArchive
+    ? (quickJump.slots.get(session.id) ?? peers.map((peer) => quickJump.slots.get(peer.id)).find((slot) => slot !== undefined))
+    : undefined;
+  const showJumpBadge = quickJump.held && jumpSlot != null;
   return (
     <li ref={sort.ref} style={sort.style} className={family ? "[--own-indent:var(--indent,0px)]" : undefined} data-lead={family ? session.id : undefined} data-worker={worker ? session.id : undefined}
       data-try={worker && found ? found.number : undefined} data-earlier-try={earlierTry ? "" : undefined}>
@@ -1882,28 +2203,64 @@ export function ConversationRow({
               {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>removed</span>}
               {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>archived</span>}
               {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
-              {runLead && summary ? <LeadTrailing family={family} folded={folded} summary={summary} fallback={<SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />} />
+              {showPrDecoration && !showJumpBadge && (
+                <span
+                  data-testid="row-pr-decoration"
+                  data-pr-state={prState}
+                  title={
+                    prState === "merged"
+                      ? (prNumber ? `PR #${prNumber} merged` : "Pull request merged")
+                      : prState === "draft"
+                        ? (prNumber ? `Draft PR #${prNumber}` : "Draft pull request")
+                        : prState === "failing"
+                          ? (prNumber ? `PR #${prNumber} checks failing` : "Pull request checks failing")
+                          : (prNumber ? `PR #${prNumber}` : "Open pull request")
+                  }
+                  className={cn("inline-flex shrink-0 items-center", yieldsToRowActions)}
+                >
+                  {prState === "merged" ? (
+                    <GitMerge aria-hidden className="size-3.5 text-merged" />
+                  ) : prState === "draft" ? (
+                    <GitPullRequestDraft aria-hidden className="size-3.5 text-muted-foreground" />
+                  ) : (
+                    <GitPullRequest aria-hidden className={cn("size-3.5", prState === "failing" ? "text-destructive" : "text-add")} />
+                  )}
+                </span>
+              )}
+              {showJumpBadge ? (
+                <kbd
+                  data-testid="quick-jump-badge"
+                  className="inline-flex h-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-sans text-2xs font-medium text-muted-foreground tabular-nums hairline"
+                >
+                  {isMac ? "⌘" : "Ctrl+"}{jumpSlot}
+                </kbd>
+              ) : runLead && summary ? <LeadTrailing family={family} folded={folded} summary={summary} fallback={<SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />} />
                 : worker ? <WorkerTier piece={piece} found={found} session={session} />
                 : <SessionRowExtras sessions={peers} selected={selected} status={rowStatus} at={conversationTime(session)} mode={extrasMode} />}
             </span>
+            {worktreeSubtitle && (
+              <span data-testid="row-worktree-subtitle" className="flex w-full min-w-0 items-center gap-1 text-xs text-faint">
+                <GitBranch aria-hidden className="size-3 shrink-0 opacity-75" />
+                <span className="min-w-0 truncate">{worktreeSubtitle}</span>
+              </span>
+            )}
             {visibility.showDraftPreview && <DraftPreview text={draft} />}
           </button>)}
           <RowActions open={menu.open}>
             <ArchiveRowButton session={session} title={title} />
             {session.archived && <UnarchiveButton session={session} title={title} />}
-            {onNewSession && <NewSessionButton action={onNewSession} />}
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Menu for ${title}`}>
-                <Ellipsis />
+                <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>
           </RowActions>
         </div>
         </ContextMenuTrigger>
-        <RowContextMenu session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} ids={ids} linkTo={linkTo} />
+        <RowContextMenu session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} />
         </AsyncContextMenu>
-        <DropdownMenuContent align="end" className="w-56" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
-          <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} ids={ids} linkTo={linkTo} />
+        <DropdownMenuContent align="end" className="w-60 rounded-xl p-1.5" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
+          <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} />
         </DropdownMenuContent>
       </AsyncDropdownMenu>
       {family && leadExpanded && family.rows.length > 0 && (

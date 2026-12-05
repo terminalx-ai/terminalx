@@ -133,21 +133,31 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     for (const [name, title] of [["Chats with Atlas", "Check the runner"], ["Started by Atlas", "Fix the relay log"], ["Duty runs", "Morning look around"]]) {
       const menu = await openMenu(row(name, title));
       const items = menu.getAllByRole("menuitem").map((item) => item.textContent?.trim());
-      expect(items, title).toEqual(expect.arrayContaining(["Mark as unreadR", "PinP", "Rename…", "Copy link", "Share session…", "Archive", "Delete session…"]));
+      expect(items, title).toEqual(expect.arrayContaining([
+        "Rename",
+        expect.stringMatching(/^Pin This Conversation/),
+        "Mark Unread",
+        "Copy",
+        "Fork",
+        "Split",
+        "More",
+        expect.stringMatching(/^Archive/),
+        "Delete",
+      ]));
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     }
-    // The ⋯ on the row is the same list, for a pointer or the keyboard.
+    // The ⋮ on the row is the same list, for a pointer or the keyboard.
     fireEvent.keyDown(screen.getByRole("button", { name: "Menu for Check the runner" }), { key: "ArrowDown" });
     const menu = within(await screen.findByRole("menu"));
-    expect(menu.getByRole("menuitem", { name: "Rename…" })).toBeTruthy();
-    expect(menu.getByRole("menuitem", { name: "Delete session…" })).toBeTruthy();
+    expect(menu.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    expect(menu.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
   });
 
   it("renames a chat with the app's rename dialog, and the new name is the session's and its tab's", async () => {
     render(<Window />);
     const menu = await openMenu(row("Chats with Atlas", "Check the runner"));
-    fireEvent.click(menu.getByRole("menuitem", { name: "Rename…" }));
+    fireEvent.click(menu.getByRole("menuitem", { name: "Rename" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Rename session" }));
     const field = dialog.getByRole("textbox", { name: "Session title" }) as HTMLInputElement;
     expect(field.value).toBe("Check the runner");
@@ -189,7 +199,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     render(<Window />);
     expect(titles("Chats with Atlas")[0]).toBe("Home chat");
     const menu = await openMenu(row("Chats with Atlas", "Home chat"));
-    fireEvent.click(menu.getByRole("menuitem", { name: "Rename…" }));
+    fireEvent.click(menu.getByRole("menuitem", { name: "Rename" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Rename session" }));
     fireEvent.change(dialog.getByRole("textbox", { name: "Session title" }), { target: { value: "Atlas desk" } });
     fireEvent.click(dialog.getByRole("button", { name: "Rename" }));
@@ -205,9 +215,9 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     expect(screen.getByRole("button", { name: "Archive Check the runner" })).toBeTruthy();
     const menu = await openMenu(row("Chats with Atlas", "Home chat"));
     const items = menu.getAllByRole("menuitem").map((item) => item.textContent?.trim());
-    expect(items).toContain("Rename…");
-    expect(items).not.toContain("Archive");
-    expect(items).not.toContain("Delete session…");
+    expect(items).toContain("Rename");
+    expect(items.some((label) => /^Archive/.test(label ?? ""))).toBe(false);
+    expect(items).not.toContain("Delete");
   });
 
   it("archives a chat as any session is archived: it leaves the list, and Restore brings it back", async () => {
@@ -215,7 +225,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     act(() => store.selectSession("check"));
     expect(screen.getByTestId("session-view").getAttribute("data-session")).toBe("check");
     const menu = await openMenu(row("Chats with Atlas", "Check the runner"));
-    fireEvent.click(menu.getByRole("menuitem", { name: "Archive" }));
+    fireEvent.click(menu.getByRole("menuitem", { name: /^Archive/ }));
     await waitFor(() => expect(titles("Chats with Atlas")).toEqual(["Home chat"]));
     expect(calls("set_session_archived")).toEqual([{ sessionId: "check", archived: true }]);
     expect(calls("delete_session")).toEqual([]);
@@ -240,7 +250,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     render(<Window />);
     act(() => store.selectSession("check"));
     let menu = await openMenu(row("Chats with Atlas", "Check the runner"));
-    fireEvent.click(menu.getByRole("menuitem", { name: "Delete session…" }));
+    fireEvent.click(menu.getByRole("menuitem", { name: "Delete" }));
     const question = { name: 'Delete "Check the runner"?' };
     let confirm = within(await screen.findByRole("alertdialog", question));
     // Cancel keeps it.
@@ -250,7 +260,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     expect(titles("Chats with Atlas")).toEqual(["Home chat", "Check the runner"]);
 
     menu = await openMenu(row("Chats with Atlas", "Check the runner"));
-    fireEvent.click(menu.getByRole("menuitem", { name: "Delete session…" }));
+    fireEvent.click(menu.getByRole("menuitem", { name: "Delete" }));
     confirm = within(await screen.findByRole("alertdialog", question));
     fireEvent.click(confirm.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(calls("delete_session")).toEqual([{ sessionId: "check" }]));

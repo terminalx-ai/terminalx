@@ -231,9 +231,10 @@ describe("project context menus (PRO-187)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Menu for Talk here" }));
     let menu = await screen.findByRole("menu");
     const expected = items(menu);
-    expect(within(menu).getByRole("menuitem", { name: /^Remove workspace…/ })).toBeTruthy();
-    // The issue and PR links are a submenu away (PRO-386).
-    fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "Issue and pull request" }), { key: "ArrowRight" });
+    // Power actions live neatly inside More > so the top-level menu stays a crisp 3-group card.
+    fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+    expect(await screen.findByRole("menuitem", { name: /^Remove workspace…/ })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Issue and pull request" }), { key: "ArrowRight" });
     expect(await screen.findByRole("menuitem", { name: linked ? "Unlink #187" : "Link to issue…" })).toBeTruthy();
     expect(screen.getByRole("menuitemcheckbox", { name: "Don’t share this session" }).getAttribute("aria-checked")).toBe(String(linked));
     for (const input of ["right-click", "Shift+F10"]) {
@@ -351,14 +352,19 @@ describe("the conversation list", () => {
     await act(async () => { await store.refreshHarnesses(); });
     mount();
     const web = screen.getByRole("group", { name: "web" });
-    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "New session on main" })); });
+    const runBranchAction = async (rowLabel: string, itemLabel: string) => {
+      fireEvent.contextMenu(within(web).getByRole("button", { name: rowLabel }));
+      const menu = await screen.findByRole("menu");
+      fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+      await act(async () => { fireEvent.click(await screen.findByRole("menuitem", { name: itemLabel })); });
+    };
+    await runBranchAction("main, Talk here", "New session on main");
     expect(store.getSessionStore().newSessionPreset).toEqual({ projectPath: "/repos/web", cwd: "/repos/web" });
     // A branch checked out nowhere keeps its base branch until the first prompt.
-    expect(within(web).queryByRole("button", { name: "New session on old" })).toBeNull();
-    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "New workspace from old" })); });
+    await runBranchAction("old, Talk gone-branch", "New workspace from old");
     expect(store.getSessionStore().newSessionPreset).toEqual({ projectPath: "/repos/web", cwd: null, fromBranch: "old" });
     // A worktree's branch has its folder, listed or not.
-    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "New session on raccoon/fix-login" })); });
+    await runBranchAction("raccoon/fix-login, Talk tree", "New session on raccoon/fix-login");
     expect(store.getSessionStore().newSessionPreset).toEqual({ projectPath: "/repos/web", cwd: "/repos/web/.worktrees/fix-login" });
     expect(mocks.invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
   });
@@ -657,7 +663,9 @@ describe("renaming from the sidebar", () => {
     mount();
     try {
       fireEvent.contextMenu(screen.getByRole("button", { name: "detached at 3f2a91c, Talk crane" }));
-      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename branch…" }));
+      const menu = await screen.findByRole("menu");
+      fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
       // No dialog for a branch that is not there: the toast says why, and what to do.
       expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
       const toast = await screen.findByRole("alert");
@@ -692,7 +700,9 @@ describe("renaming from the sidebar", () => {
     mount();
     try {
       fireEvent.contextMenu(screen.getByRole("button", { name: "detached at 3f2a91c, Talk crane" }));
-      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename branch…" }));
+      const menu = await screen.findByRole("menu");
+      fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
       await act(async () => fireEvent.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Create a branch here" })));
       const alerts = await screen.findAllByRole("alert");
       expect(alerts.map((alert) => alert.textContent)).toEqual([
@@ -715,7 +725,14 @@ describe("renaming from the sidebar", () => {
   };
   const createBranchFrom = async (row: HTMLElement) => {
     fireEvent.contextMenu(row);
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename branch…" }));
+    const menu = await screen.findByRole("menu");
+    const direct = within(menu).queryByRole("menuitem", { name: "Rename branch…" });
+    if (direct) {
+      fireEvent.click(direct);
+    } else {
+      fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
+    }
     await act(async () => fireEvent.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Create a branch here" })));
   };
 
@@ -764,14 +781,24 @@ describe("renaming from the sidebar", () => {
     }
   });
 
-  it("offers a developer's few actions on a right-click", async () => {
+  it("offers a grouped 3-section menu on a right-click", async () => {
     withTrees();
     await bootTwo();
     mount();
     fireEvent.contextMenu(screen.getByRole("button", { name: "dc/crane, Talk crane" }));
     const menu = await screen.findByRole("menu");
-    // The designed order (02.13, PRO-386): keys shown only where one is bound.
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual(["Mark as unreadR", "PinP", "Set status", "Move to section", "Open in", "Rename…", "Rename branch…", "Copy link", "Share session…", "Issue and pull request", "Remove workspace…The conversations are kept", "Archive", "Delete session…"]);
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
+      "Rename",
+      expect.stringMatching(/^Pin This Conversation/),
+      "Pin Entire Project",
+      "Mark Unread",
+      "Copy",
+      "Fork",
+      "Split",
+      "More",
+      expect.stringMatching(/^Archive/),
+      "Delete",
+    ]);
   });
 
   it("renames a branch's row by its label, never showing its worktree, and its git branch only when asked", async () => {
@@ -779,7 +806,8 @@ describe("renaming from the sidebar", () => {
     await bootTwo();
     mount();
     fireEvent.contextMenu(screen.getByRole("button", { name: "dc/crane, Talk crane" }));
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename branch…" }));
+    fireEvent.keyDown(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
     const name = (await screen.findByRole("textbox", { name: "Name" })) as HTMLInputElement;
     expect(name.value).toBe("dc/crane");
     fireEvent.change(name, { target: { value: "Pricing research" } });
@@ -796,7 +824,8 @@ describe("renaming from the sidebar", () => {
     mount();
     const row = screen.getByRole("button", { name: "Payments, Talk crane" });
     fireEvent.contextMenu(row);
-    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename branch…" }));
+    fireEvent.keyDown(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename branch…" }));
     const name = (await screen.findByRole("textbox", { name: "Name" })) as HTMLInputElement;
     expect(name.value).toBe("Payments");
     fireEvent.change(name, { target: { value: "Billing" } });
@@ -830,7 +859,7 @@ describe("renaming from the sidebar", () => {
     else {
       if (entry === "context menu") fireEvent.contextMenu(row);
       else fireEvent.keyDown(screen.getByRole("button", { name: "Menu for Talk crane" }), { key: "ArrowDown" });
-      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename…" }));
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" }));
     }
     const input = await screen.findByRole("textbox", { name: "Session title" });
     expect((input as HTMLInputElement).value).toBe("Talk crane");
@@ -906,8 +935,9 @@ it("offers checkout cleanup separately from conversation deletion in the active 
   await boot([session("cleanup", "/repos/web", new Date().toISOString(), { cwd: "/repos/web/.raccoon/worktrees/cleanup", worktreeName: "cleanup" })]);
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Menu for Talk cleanup" }));
+  expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
   const item = await screen.findByRole("menuitem", { name: /^Remove workspace…/ });
-  expect(screen.getByRole("menuitem", { name: "Delete session…" })).toBeTruthy();
   fireEvent.click(item);
   const dialogs = await import("@/lib/dialogs");
   const Probe = () => <div data-testid="cleanup-request">{JSON.stringify(dialogs.useDialogs().workspaceRemove)}</div>;
@@ -941,6 +971,7 @@ it.each(["simple", "list"] as const)("offers Restore workspace for a removed con
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
   fireEvent.click(screen.getByRole("button", { name: "Menu for Talk restore" }));
+  fireEvent.keyDown(await screen.findByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
   fireEvent.click(await screen.findByRole("menuitem", { name: "Restore workspace…" }));
   const dialogs = await import("@/lib/dialogs");
   const Probe = () => <div data-testid="restore-request">{dialogs.useDialogs().workspaceRestore}</div>;
@@ -1000,7 +1031,7 @@ describe("the archive (#718)", () => {
   const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
   const showArchived = () => {
     fireEvent.click(screen.getByRole("button", { name: /^View/ }));
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Show archived" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Archived Only" }));
   };
   const archiveCalls = () => mocks.invoke.mock.calls.filter(([command]) => command === "set_sessions_archived").map(([, args]) => args);
 
@@ -1207,11 +1238,11 @@ describe("row extras and unread reminders (PRO-179)", () => {
     fireEvent.keyDown(menu, { key: "r", metaKey: true });
     expect(mocks.invoke.mock.calls.some(([command]) => command === "set_tab_unread")).toBe(false);
     fireEvent.keyDown(menu, { key: "r" });
-    await screen.findByRole("menuitem", { name: "Mark as read" });
+    await screen.findByRole("menuitem", { name: "Mark Read" });
     expect(mocks.invoke).toHaveBeenCalledWith("set_tab_unread", { sessionId: "reminder", tabId: "reminder-tab", unread: true });
     expect(store.getSessionStore().sessions[0].tabs[0]).toMatchObject({ markedUnread: true, status: "waiting" });
     fireEvent.keyDown(menu, { key: "r" });
-    await screen.findByRole("menuitem", { name: "Mark as unread" });
+    await screen.findByRole("menuitem", { name: "Mark Unread" });
     expect(store.getSessionStore().sessions[0].tabs[0]).toMatchObject({ markedUnread: false, status: "waiting" });
   });
 });
@@ -1347,9 +1378,10 @@ describe("custom order (PRO-169)", () => {
     await act(async () => { await ordering.saveSidebarOrder({ custom: false }); });
     mount();
     fireEvent.keyDown(screen.getByTestId("sidebar-filter"), { key: "ArrowDown" });
-    expect((await screen.findByRole("menuitemradio", { name: "Updated" })).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("menuitemcheckbox", { name: "Custom order" }).getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Custom order" }));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Sort By/ }), { key: "ArrowRight" });
+    expect((await screen.findByRole("menuitemradio", { name: "Last Updated" })).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: "Manual Order" }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Manual Order" }));
     // The handle names the displayed conversation, not its hidden generated branch.
     await screen.findByRole("button", { name: "Reorder Talk older" });
     const rowIds = () => [...screen.getByTestId("conversation-list").querySelectorAll("[data-row-sessions]")].map((row) => row.getAttribute("data-row-sessions"));
@@ -1357,20 +1389,20 @@ describe("custom order (PRO-169)", () => {
     act(() => prefs.setPrefs({ sidebarLayout: "list" }));
     await screen.findByRole("button", { name: "Reorder Talk older" });
     expect(rowIds()).toEqual(["older", "recent"]);
-    // Updated and Created are one choice; Custom order is a checkbox beside them, and checked it wins.
-    const choose = async (current: string, next: string) => {
+    const choose = async (currentLabel: string, nextLabel: string, expectedPref: "updated" | "created" | "custom") => {
       fireEvent.keyDown(screen.getByTestId("sidebar-filter"), { key: "ArrowDown" });
-      const choices = [...await Promise.all(["Updated", "Created"].map((name) => screen.findByRole("menuitemradio", { name }))), screen.getByRole("menuitemcheckbox", { name: "Custom order" })];
-      expect(choices.filter((item) => item.getAttribute("aria-checked") === "true").map((item) => item.textContent)).toEqual([current === "Custom" ? "Custom order" : current]);
-      fireEvent.click(next === "Custom" ? screen.getByRole("menuitemcheckbox", { name: "Custom order" }) : screen.getByRole("menuitemradio", { name: next }));
-      await waitFor(() => expect(prefs.getPrefs().sidebarSort).toBe(next.toLowerCase()));
+      fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Sort By/ }), { key: "ArrowRight" });
+      const choices = await Promise.all(["Last Updated", "Last Prompt", "Manual Order"].map((name) => screen.findByRole("menuitemradio", { name })));
+      expect(choices.filter((item) => item.getAttribute("aria-checked") === "true").map((item) => item.textContent?.trim())).toEqual([currentLabel]);
+      fireEvent.click(screen.getByRole("menuitemradio", { name: nextLabel }));
+      await waitFor(() => expect(prefs.getPrefs().sidebarSort).toBe(expectedPref));
     };
-    await choose("Custom", "Created");
+    await choose("Manual Order", "Last Prompt", "created");
     expect(rowIds()).toEqual(["recent", "older"]);
     expect(screen.queryByRole("button", { name: /Reorder/ })).toBeNull();
-    await choose("Created", "Custom");
+    await choose("Last Prompt", "Manual Order", "custom");
     expect(rowIds()).toEqual(["older", "recent"]);
-    await choose("Custom", "Updated");
+    await choose("Manual Order", "Last Updated", "updated");
     expect(rowIds()).toEqual(["recent", "older"]);
     expect(screen.queryByRole("button", { name: /Reorder/ })).toBeNull();
     expect(saved.sessions).toEqual(["older", "recent"]);
@@ -1555,11 +1587,15 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     expect(rowMeta.className).toContain("group-hover/row:opacity-0");
     expect(rowMeta.className).toContain("empty:hidden");
 
-    // Project header RowActions reserves space for the trailing fold chevron without layout shift.
+    // Project header RowActions aligns flush right when expanded (showing only ⋮ + +), and reserves space for the fold chevron when collapsed.
     const web = screen.getByRole("group", { name: "web" });
     const projectHeader = within(web).getByRole("button", { name: "web" }).parentElement!;
     const projectActions = projectHeader.querySelector("[data-row-actions]") as HTMLElement;
     expect(projectActions.className).toContain("absolute");
+    expect(projectActions.className).toContain("right-1");
+    expect(within(projectActions).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Project menu for web", "New chat in web"]);
+    expect(within(rowActions).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Archive Talk s2", "Menu for Talk s2"]);
+    fireEvent.click(within(web).getByRole("button", { name: "web" }));
     expect(projectActions.className).toContain("right-6");
   });
 
@@ -1614,5 +1650,167 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     const list2 = screen.getByTestId("conversation-list");
     expect(list2.scrollTop).toBe(180);
     resetSavedSidebarScrollTop();
+  });
+});
+
+describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", () => {
+  afterEach(async () => {
+    const { clearMarkAllReadNotices } = await import("./SidebarTitlebar");
+    act(() => clearMarkAllReadNotices());
+    prefs.setPrefs({
+      sidebarLayout: "simple",
+      sidebarGroupBy: "project",
+      sidebarLastActivity: "any",
+      sidebarEnvironment: "all",
+      sidebarShowAutomations: true,
+      sidebarShowPlugins: true,
+      sidebarSubtitleWorktree: false,
+      sidebarDecorationsPr: true,
+      sidebarAutoPin: false,
+    });
+  });
+
+  it("opens a compact 4-row View popover by default and expands Advanced flyouts on click", async () => {
+    await boot([session("s1", "/repos/web", new Date().toISOString())]);
+    mount();
+    fireEvent.click(screen.getByTestId("sidebar-filter"));
+    const popover = await screen.findByTestId("sidebar-view-popover");
+    const collapsedItems = [...popover.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent?.trim());
+    expect(collapsedItems).toEqual(["Group ByProject", "Sort ByLast Updated", "Archived Only", "Advanced"]);
+
+    fireEvent.click(within(popover).getByTestId("view-advanced-toggle"));
+    const expandedItems = [...popover.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent?.trim());
+    expect(expandedItems).toEqual([
+      "Group ByProject",
+      "Sort ByLast Updated",
+      "Archived Only",
+      "Advanced",
+      "Filters",
+      "Subtitle",
+      "Decorations",
+      "Auto Pin",
+      "Mark All as Read",
+    ]);
+
+    fireEvent.keyDown(within(popover).getByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    expect(await screen.findByRole("menuitemradio", { name: "Repo" })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: "Environment" })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: "Status" })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: "None" })).toBeTruthy();
+  });
+
+  it("marks all unread conversations as read and restores them via the Undo toast", async () => {
+    const unreadState = new Map<string, boolean>([["u1", true], ["u2", true]]);
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "set_tab_unread") {
+        const { sessionId, unread } = args as { sessionId: string; tabId: string; unread: boolean };
+        unreadState.set(sessionId, unread);
+        sessions = sessions.map((entry) =>
+          entry.id !== sessionId ? entry : { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, markedUnread: unread })) },
+        );
+        return;
+      }
+      return base(command, args);
+    });
+    const now = new Date().toISOString();
+    const mkUnread = (id: string) => ({
+      ...session(id, "/repos/web", now, { branch: `feat/${id}` }),
+      tabs: [{ id: `${id}-tab`, title: `Talk ${id}`, harness: "claude", model: "", permissionMode: "auto", status: "idle" as const, markedUnread: true, created: now, modified: now }],
+    });
+    await boot([mkUnread("u1"), mkUnread("u2"), session("read", "/repos/web", now, { branch: "main" })]);
+    mount();
+
+    fireEvent.click(screen.getByTestId("sidebar-filter"));
+    fireEvent.click(await screen.findByTestId("view-advanced-toggle"));
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Mark All as Read" }));
+    });
+
+    const toast = await screen.findByTestId("mark-all-read-toast");
+    expect(toast.textContent).toContain("Marked 2 conversations as read");
+    expect(unreadState.get("u1")).toBe(false);
+    expect(unreadState.get("u2")).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+    });
+    await waitFor(() => expect(screen.queryByTestId("mark-all-read-toast")).toBeNull());
+    expect(unreadState.get("u1")).toBe(true);
+    expect(unreadState.get("u2")).toBe(true);
+  });
+
+  it("shows worktree subtitles, PR decorations, per-project Show N More, and Meta quick-jump badges", async () => {
+    const now = Date.now();
+    const at = (mins: number) => new Date(now - mins * 60_000).toISOString();
+    const nine = Array.from({ length: 9 }, (_, i) =>
+      session(`s${i + 1}`, "/repos/web", at(i + 1), {
+        branch: `feat/branch-${i + 1}`,
+        worktreeName: `wt-${i + 1}`,
+        rowStatus: i === 0
+          ? {
+              tabs: [],
+              branch: "feat/branch-1",
+              branchStatus: {
+                branch: "feat/branch-1",
+                checked: true,
+                headMatches: true,
+                pr: { number: 42, state: "MERGED", draft: false, mergeable: "UNKNOWN", mergeStateStatus: "CLEAN", checks: "pass", inMergeQueue: false },
+              },
+            }
+          : undefined,
+      }),
+    );
+    await boot(nine);
+    act(() => store.selectSession(null));
+    mount();
+
+    // Collapses > 6 rows into Show 3 More, and expands on click.
+    const web = screen.getByRole("group", { name: "web" });
+    expect(web.querySelectorAll("[data-row-sessions]").length).toBe(6);
+    const showMore = within(web).getByTestId("project-show-more");
+    expect(showMore.textContent).toBe("Show 3 More");
+
+    // PR decoration is visible on sessions with a PR when Decorations → Pull Requests is on.
+    expect(within(web).getByTestId("row-pr-decoration").getAttribute("data-pr-state")).toBe("merged");
+    act(() => prefs.setPrefs({ sidebarDecorationsPr: false }));
+    expect(within(web).queryByTestId("row-pr-decoration")).toBeNull();
+
+    // Worktree subtitle stays hidden by default and appears when Subtitle → Worktree is enabled.
+    expect(within(web).queryByTestId("row-worktree-subtitle")).toBeNull();
+    act(() => prefs.setPrefs({ sidebarSubtitleWorktree: true }));
+    expect(within(web).getAllByTestId("row-worktree-subtitle")[0].textContent).toBe("wt-1");
+
+    // Holding primary modifier displays quick-jump badges 1..6 (and clears on release).
+    const { isMac } = await import("@/lib/platform");
+    act(() => { fireEvent.keyDown(window, { key: isMac ? "Meta" : "Control", metaKey: isMac, ctrlKey: !isMac }); });
+    const badges = within(web).getAllByTestId("quick-jump-badge").map((el) => el.textContent);
+    expect(badges).toEqual([1, 2, 3, 4, 5, 6].map((n) => `${isMac ? "⌘" : "Ctrl+"}${n}`));
+    act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
+    expect(within(web).queryByTestId("quick-jump-badge")).toBeNull();
+
+    // Clicking Show 3 More reveals all 9 rows.
+    fireEvent.click(showMore);
+    expect(web.querySelectorAll("[data-row-sessions]").length).toBe(9);
+    expect(within(web).queryByTestId("project-show-more")).toBeNull();
+  });
+
+  it("exposes Copy >, Fork >, Split >, Pin Entire Project, and Stop on active sessions in the context menu", async () => {
+    const now = new Date().toISOString();
+    const active = {
+      ...session("run1", "/repos/web", now, { branch: "feat/active" }),
+      tabs: [{ id: "run1-tab", title: "Active Run", harness: "claude", model: "", permissionMode: "auto", status: "in_progress" as const, created: now, modified: now }],
+    };
+    await boot([active]);
+    mount();
+    fireEvent.contextMenu(screen.getByRole("button", { name: "feat/active, Active Run" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "Stop" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Pin Entire Project" })).toBeTruthy();
+    fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "Copy" }), { key: "ArrowRight" });
+    expect(await screen.findByRole("menuitem", { name: "Conversation Name" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Conversation ID" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Project Name" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
   });
 });
