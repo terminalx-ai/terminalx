@@ -112,7 +112,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
               <ChevronDown className="text-faint" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="min-w-[12rem] max-w-[var(--radix-dropdown-menu-content-available-width)] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
+          <DropdownMenuContent align="start" className="min-w-[12rem] max-w-[var(--radix-dropdown-menu-content-available-width)]">
             <DropdownMenuLabel>Model</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={modelId} onValueChange={selectModel}>
               {modelGroups(models).map((group) => (

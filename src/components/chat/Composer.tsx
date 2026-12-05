@@ -1877,7 +1877,7 @@ export function Composer({
                 <ChevronDown className="size-3 text-faint" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-[15rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+            <DropdownMenuContent align="start" className="min-w-[15rem]">
               {!noModels && (
                 <ModelSearchInput
                   value={modelQuery}
@@ -1892,7 +1892,7 @@ export function Composer({
                     No models match “{modelQuery.trim()}”
                   </div>
                 ) : (
-                  <div className="max-h-60 overflow-y-auto scrollbar-thin py-1">
+                  <div className="max-h-60 overflow-y-auto overscroll-contain scrollbar-thin py-1">
                     <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={(id) => { pickModel(id); modelMenu.root.onOpenChange(false); }}>
                       {filteredModels.map((m) => {
                         const note = m.id === tab.requestedModel ? "switching…" : m.id === model?.id && runs ? `latest · ${prettyModelId(runs)}` : modelNote(m, models);
@@ -1961,7 +1961,7 @@ export function Composer({
                     />
                   </DropdownMenuSubContent>
                 ) : (
-                  <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                  <DropdownMenuSubContent className="min-w-[14rem]">
                     <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={pickModel}>
                       {modelGroups(models).map((group) => (
                         <Fragment key={group.title ?? "models"}>
@@ -2250,7 +2250,7 @@ function PermissionChip({ permissions: p, onOpen, microphone, planShortcut }: { 
           <ChevronDown className="size-3 text-faint" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[16rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+      <DropdownMenuContent align="start" className="min-w-[16rem]">
         <DropdownMenuLabel>Permissions</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={p.picked ?? p.reported} onValueChange={p.onChoose}>
           {/* A mode set in the terminal that the picker does not offer is still the one in force. */}

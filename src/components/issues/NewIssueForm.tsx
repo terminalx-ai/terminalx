@@ -403,7 +403,7 @@ export function NewIssueForm({
                     <ChevronDown className="text-faint" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto scrollbar-thin">
+                <DropdownMenuContent align="start">
                   <DropdownMenuLabel>Team</DropdownMenuLabel>
                   {teams.map((each) => (
                     <DropdownMenuItem
@@ -512,8 +512,9 @@ export function NewIssueForm({
                   aria-label="Assignees"
                   sideOffset={4}
                   align="start"
-                  collisionPadding={8}
-                  className="z-(--z-menu) w-64 max-w-[calc(100vw-16px)] overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in"
+                  collisionPadding={12}
+                  sticky="always"
+                  className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in"
                 >
                   {optionsError ? (
                     <div role="alert" className="px-3 py-2 text-xs text-destructive">{optionsError}</div>
@@ -585,7 +586,8 @@ export function NewIssueForm({
                 <Popover.Content
                   align="start"
                   sideOffset={4}
-                  collisionPadding={8}
+                  collisionPadding={12}
+                  sticky="always"
                   className="z-(--z-menu) w-64 max-w-[calc(100vw-1rem)] rounded-lg bg-popover pt-1.5 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
                 >
                   {scope ? (
@@ -606,7 +608,7 @@ export function NewIssueForm({
                       <span className="truncate">{state?.name ?? "Status"}</span>
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) max-w-[18rem] overflow-y-auto scrollbar-thin">
+                  <DropdownMenuContent align="start" className="max-w-[18rem]">
                     {!options ? (
                       <p className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint">
                         {optionsError ?? (

@@ -105,15 +105,16 @@ export function BaseBranchMenu({
         <Popover.Content
           align="start"
           sideOffset={8}
-          collisionPadding={8}
+          collisionPadding={12}
+          sticky="always"
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             input.current?.focus();
           }}
           data-testid="base-branch-menu"
-          className="z-(--z-menu) w-[330px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg bg-popover text-xs text-popover-foreground shadow-surface hairline animate-fade-in"
+          className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-[330px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-popover text-xs text-popover-foreground shadow-surface hairline animate-fade-in"
         >
-          <div className="flex h-9 items-center gap-2 border-b border-hairline px-2.5">
+          <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-2.5">
             <Search className="size-[13px] shrink-0 text-faint" aria-hidden />
             <input
               ref={input}
@@ -140,9 +141,9 @@ export function BaseBranchMenu({
               className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint"
             />
           </div>
-          <div className="p-1">
-            <div className="px-2.5 pb-1 pt-1.5 text-2xs font-medium uppercase tracking-[.08em] text-faint">Start the worktree from</div>
-            <div ref={list} id={`${id}-list`} role="listbox" aria-label="Base branch" className="max-h-64 overflow-y-auto scrollbar-thin">
+          <div className="flex min-h-0 flex-1 flex-col p-1">
+            <div className="shrink-0 px-2.5 pb-1 pt-1.5 text-2xs font-medium uppercase tracking-[.08em] text-faint">Start the worktree from</div>
+            <div ref={list} id={`${id}-list`} role="listbox" aria-label="Base branch" className="min-h-0 flex-1 max-h-64 overflow-y-auto overscroll-contain scrollbar-thin">
               {rows.map(({ branch, second, byline }, index) => (
                 <button
                   key={branch.name}

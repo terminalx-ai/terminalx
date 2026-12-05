@@ -103,15 +103,15 @@ export function PeopleChip({ people, selected, onChange }: { people: OverviewPer
         <Chip icon={chosen.length ? <UserRound aria-hidden /> : <Users aria-hidden />} active={chosen.length > 0} aria-label={`People: ${label}`}>{label}</Chip>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="start" sideOffset={6} collisionPadding={8} aria-label="Filter by people"
-          className="z-(--z-menu) w-[270px] rounded-xl bg-popover p-1.5 text-popover-foreground shadow-surface hairline animate-fade-in">
-          <div className="mx-0.5 mb-1 flex h-8 items-center gap-2 rounded-md border border-hairline px-2.5">
+        <Popover.Content align="start" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Filter by people"
+          className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-[270px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl bg-popover p-1.5 text-popover-foreground shadow-surface hairline animate-fade-in">
+          <div className="mx-0.5 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-md border border-hairline px-2.5">
             <Search aria-hidden className="size-[13px] shrink-0 text-faint" />
             <input autoFocus value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter people" aria-label="Filter people"
               onKeyDown={(e) => { if (e.key !== "Escape") e.stopPropagation(); }}
               className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint" />
           </div>
-          <div role="group" aria-label="People" className="max-h-72 overflow-y-auto scrollbar-thin">
+          <div role="group" aria-label="People" className="min-h-0 flex-1 max-h-72 overflow-y-auto overscroll-contain scrollbar-thin">
             <PersonRow checked={!chosen.length} onToggle={() => onChange([])} label="Anyone" />
             {shown.map((person) => (
               <PersonRow key={person.id} checked={chosen.includes(person.id)} onToggle={() => toggle(person.id)} label={person.name}
@@ -119,7 +119,7 @@ export function PeopleChip({ people, selected, onChange }: { people: OverviewPer
             ))}
             {!shown.length && <div className="px-2.5 py-2 text-xs text-faint">No one matches.</div>}
           </div>
-          <p className="mx-2.5 mb-1 mt-1.5 border-t border-hairline pt-2 text-xs leading-4 text-faint">Owner filter is saved on {thisComputer}. Local sessions count as yours.</p>
+          <p className="mx-2.5 mb-1 mt-1.5 shrink-0 border-t border-hairline pt-2 text-xs leading-4 text-faint">Owner filter is saved on {thisComputer}. Local sessions count as yours.</p>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -192,7 +192,7 @@ export function DisplayMenu({ preferences, onChange, columns = TABLE_COLUMNS }: 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Chip icon={<SlidersHorizontal aria-hidden />}>Display</Chip></DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-(--radix-dropdown-menu-content-available-height) w-[220px] overflow-y-auto scrollbar-thin">
+      <DropdownMenuContent align="end" className="w-[220px]">
         <div className="px-1.5 pb-2 pt-1.5">
           <div role="group" aria-label="Dashboard view" className="flex w-full items-center rounded-md border border-hairline p-0.5">
             {(["table", "board"] as const).map((view) => (
@@ -235,7 +235,7 @@ export function FilterChip({ count, children }: { count: number; children: React
           {count > 0 ? <span className="rounded-full bg-accent/20 px-1.5 text-2xs text-foreground tabular-nums">{count}</span> : undefined}
         </Chip>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-(--radix-dropdown-menu-content-available-height) w-56 overflow-y-auto scrollbar-thin">
+      <DropdownMenuContent align="end" className="w-56">
         {children}
       </DropdownMenuContent>
     </DropdownMenu>

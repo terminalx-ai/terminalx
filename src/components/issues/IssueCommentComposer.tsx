@@ -252,6 +252,10 @@ export function IssueCommentComposer({
       setMention(null);
     }
   };
+  const mentionListRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    mentionListRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [active, offered.length]);
   useEffect(() => {
     const el = area.current;
     if (!el) return;
@@ -308,7 +312,7 @@ export function IssueCommentComposer({
           </Button>
         </MarkdownEditor>
         {offered.length > 0 && (
-          <ul role="listbox" aria-label="Mention someone" className="mt-1 max-w-72 overflow-hidden rounded-md bg-popover py-1 shadow-md hairline">
+          <ul ref={mentionListRef} role="listbox" aria-label="Mention someone" className="mt-1 max-h-60 max-w-72 overflow-y-auto overscroll-contain rounded-md bg-popover py-1 shadow-md hairline scrollbar-thin">
             {offered.map((person, index) => (
               <li
                 key={person.id}

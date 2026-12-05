@@ -46,7 +46,7 @@ export function ModelSearchInput({
   shortcutHint?: string;
 }) {
   return (
-    <div className="flex items-center gap-1.5 border-b border-hairline px-2 py-1.5" data-testid="model-picker-search-wrap">
+    <div className="sticky -top-1.5 z-10 flex items-center gap-1.5 border-b border-hairline bg-popover px-2 py-1.5" data-testid="model-picker-search-wrap">
       <Search aria-hidden className="size-3 shrink-0 text-faint" />
       <input
         ref={inputRef}

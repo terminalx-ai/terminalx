@@ -525,7 +525,7 @@ function ProjectPicker({ projects, chosen, onProject }: { projects: AgentProject
           <ChevronDown className="text-faint" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
+      <DropdownMenuContent align="start">
         <DropdownMenuLabel>Project</DropdownMenuLabel>
         {projects.length === 0 && <DropdownMenuLabel className="font-normal text-faint">This machine lists no projects.</DropdownMenuLabel>}
         <DropdownMenuRadioGroup value={chosen?.projectId ?? ""} onValueChange={onProject}>

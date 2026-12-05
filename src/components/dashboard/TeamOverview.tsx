@@ -143,7 +143,7 @@ export function useTeamOverview<T extends TeamRow>(
       <DropdownMenuTrigger asChild>
         <Button variant={selected.length ? "secondary" : "ghost"} size="sm">{byLabel}</Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-64 overflow-y-auto scrollbar-thin">
+      <DropdownMenuContent align="start" className="w-64">
         <DropdownMenuLabel>Filter people</DropdownMenuLabel>
         <input aria-label="Filter people" placeholder="Filter people" value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }} className="mx-2 mb-2 w-[calc(100%-1rem)] rounded bg-well px-2 py-1 text-xs" />
         <DropdownMenuItem onSelect={() => choose([])}>Anyone</DropdownMenuItem>

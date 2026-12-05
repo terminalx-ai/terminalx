@@ -135,9 +135,10 @@ export function ComposerOptionsMenu({
           side="top"
           align="start"
           sideOffset={8}
-          collisionPadding={8}
+          collisionPadding={12}
+          sticky="always"
           data-testid="composer-plus-popover"
-          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
+          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
         >
           {hasPrimaryActions && (
             <div className="flex flex-col gap-0.5">

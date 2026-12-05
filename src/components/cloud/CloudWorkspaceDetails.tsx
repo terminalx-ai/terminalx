@@ -178,8 +178,8 @@ function WorkspaceDetailsControl({ item }: { item: CloudWorkspaceListItem }) {
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild><button type="button" aria-label="Workspace details" title="Workspace details" className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground"><Info className="size-3.5" /></button></Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content aria-label="Workspace details" align="start" sideOffset={6} collisionPadding={8}
-          className="z-(--z-menu) max-h-(--radix-popover-content-available-height) w-96 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline">
+        <Popover.Content aria-label="Workspace details" align="start" sideOffset={6} collisionPadding={12} sticky="always"
+          className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-96 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline">
           {open && <CloudWorkspaceDetailsCard item={item} onRestart={() => { setOpen(false); setRestart(true); }} />}
         </Popover.Content>
       </Popover.Portal>

@@ -685,7 +685,7 @@ function AddAsker({ bot, busy, onAdd }: { bot: Bot; busy: boolean; onAdd: (asker
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />} Add a person or a bot
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="max-h-[360px] w-[280px] overflow-y-auto">
+        <DropdownMenuContent align="start" className="max-h-[min(360px,var(--radix-dropdown-menu-content-available-height))] w-[280px]">
           <DropdownMenuLabel>Bots</DropdownMenuLabel>
           {bots.length === 0 && <p className="px-2 py-1.5 text-xs text-faint">No other bot to add.</p>}
           {bots.map((other) => (

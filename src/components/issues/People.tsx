@@ -125,8 +125,8 @@ export function PeoplePicker({
   }, [active]);
 
   return (
-    <div className="flex min-w-0 flex-col">
-      <div className="flex h-8 items-center gap-1.5 border-b border-hairline px-2">
+    <div className="flex min-h-0 max-h-full min-w-0 flex-1 flex-col">
+      <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline px-2">
         <Search className="size-3.5 shrink-0 text-faint" />
         <input
           autoFocus
@@ -147,8 +147,8 @@ export function PeoplePicker({
           className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
         />
       </div>
-      {actions && <div className="flex flex-col border-b border-hairline p-1">{actions}</div>}
-      <div ref={listRef} role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} className="max-h-64 overflow-y-auto p-1 scrollbar-thin">
+      {actions && <div className="flex shrink-0 flex-col border-b border-hairline p-1">{actions}</div>}
+      <div ref={listRef} role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} className="min-h-0 flex-1 max-h-64 overflow-y-auto overscroll-contain p-1 scrollbar-thin">
         {shown.length === 0 ? (
           <div className="px-2 py-1.5 text-xs text-faint">{emptyText}</div>
         ) : (

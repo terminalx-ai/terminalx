@@ -99,7 +99,7 @@ export function useFileMention(
     menu:
       open && token && key ? (
         <CaretPopover field={field} index={token.start} anchorKey={JSON.stringify([cwd, token.start])} label="Files" onDismiss={() => setDismissed(key)} testId="file-mention-popover">
-          <div ref={list} role="listbox" aria-label="Files" className="max-h-72 overflow-y-auto scrollbar-thin p-1 text-xs">
+          <div ref={list} role="listbox" aria-label="Files" className="min-h-0 flex-1 max-h-72 overflow-y-auto overscroll-contain scrollbar-thin p-1 text-xs">
             <div className="px-2.5 pb-1 pt-1.5 text-2xs font-medium uppercase tracking-[.08em] text-faint">Files</div>
             {hits.length === 0 && <div className="px-2.5 py-2 text-xs text-muted-foreground">{loading ? "Searching files…" : "No matching file"}</div>}
             {hits.map((hit, row) => (

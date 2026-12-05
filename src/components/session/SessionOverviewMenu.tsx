@@ -1063,9 +1063,10 @@ export function SessionOverviewMenu({
           side="bottom"
           sideOffset={8}
           collisionPadding={12}
+          sticky="always"
           aria-labelledby={titleId}
           data-testid="session-overview-menu"
-          className="z-(--z-menu) max-h-[calc(100vh-88px)] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-2xl border border-border/80 bg-popover text-popover-foreground shadow-2xl outline-none scrollbar-thin motion-safe:data-[state=open]:animate-menu-in"
+          className="z-(--z-menu) max-h-[min(calc(100vh-88px),var(--radix-popover-content-available-height))] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-2xl border border-border/80 bg-popover text-popover-foreground shadow-2xl outline-none scrollbar-thin motion-safe:data-[state=open]:animate-menu-in"
         >
           {/* Sticky card header */}
           <div className="sticky top-0 z-10 flex items-center justify-between bg-popover/95 px-3.5 py-2.5 backdrop-blur-sm">

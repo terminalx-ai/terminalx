@@ -441,7 +441,7 @@ export function WorkspaceTabStrip({
                 onCloseAutoFocus={(event) => {
                   if (editingKeyRef.current) event.preventDefault();
                 }}
-                className="max-h-(--radix-context-menu-content-available-height) w-[286px] max-w-[calc(100vw-1rem)] overflow-y-auto"
+                className="w-[286px] max-w-[calc(100vw-1rem)]"
               >
                 {row.remote
                   ? <RemoteTabMenuItems row={row} tab={tab} selected={selected} readOnlyReason={readOnlyReason} />
@@ -478,7 +478,7 @@ function AllTabsMenu({ row, active, describe }: { row: TabRow; active: string | 
           </Button>
         </DropdownMenuTrigger>
       </WithTooltip>
-      <DropdownMenuContent align="end" className="max-h-[70vh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto">
+      <DropdownMenuContent align="end" className="max-h-[min(70dvh,var(--radix-dropdown-menu-content-available-height))] w-80 max-w-[calc(100vw-1rem)]">
         <DropdownMenuLabel>Tabs in this workspace</DropdownMenuLabel>
         {row.tabs.map((tab) => {
           const { label, state, kind } = describe(tab);

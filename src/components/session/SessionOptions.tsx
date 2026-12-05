@@ -65,8 +65,9 @@ export function SessionOptions({
         <Popover.Content
           align="start"
           sideOffset={6}
-          collisionPadding={8}
-          className="z-(--z-menu) flex w-[24rem] max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-xl bg-popover p-2 text-popover-foreground shadow-surface hairline animate-fade-in"
+          collisionPadding={12}
+          sticky="always"
+          className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[24rem] max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto overscroll-contain rounded-xl bg-popover p-2 text-popover-foreground shadow-surface hairline scrollbar-thin animate-fade-in"
         >
           {onUseWorktreeChange && (
             <label className="flex items-start justify-between gap-3 rounded-lg px-2 py-1.5 text-xs">

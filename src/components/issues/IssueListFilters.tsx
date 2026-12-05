@@ -151,7 +151,7 @@ function ChoicesStatus({ choices, what }: { choices: FilterChoices; what: string
   return null;
 }
 
-const popoverClass = "z-(--z-menu) w-64 max-w-[calc(100vw-16px)] overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in";
+const popoverClass = "z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in";
 
 function AssigneeFilterMenu({
   filter,
@@ -193,7 +193,7 @@ function AssigneeFilterMenu({
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content aria-label="Filter by assignee" sideOffset={4} align="start" collisionPadding={8} className={popoverClass}>
+        <Popover.Content aria-label="Filter by assignee" sideOffset={4} align="start" collisionPadding={12} sticky="always" className={popoverClass}>
           {choices.error || (choices.loading && !choices.people.length) ? (
             <>
               <div className="flex flex-col border-b border-hairline p-1">
@@ -248,6 +248,7 @@ function LabelFilterMenu({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) setQuery("");
   }, [open]);
@@ -258,6 +259,9 @@ function LabelFilterMenu({
     return all.filter((label) => !words || label.name.toLowerCase().includes(words));
   }, [all, query]);
   useEffect(() => setActive(0), [query]);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
   const toggle = (name: string) => onChange(labels.includes(name) ? labels.filter((each) => each !== name) : [...labels, name]);
   const label = labels.length === 0 ? "Labels" : labels.length === 1 ? labels[0] : `${labels.length} labels`;
 
@@ -277,8 +281,8 @@ function LabelFilterMenu({
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content aria-label="Filter by labels" sideOffset={4} align="start" collisionPadding={8} className={popoverClass}>
-          <div className="flex h-8 items-center gap-1.5 border-b border-hairline px-2">
+        <Popover.Content aria-label="Filter by labels" sideOffset={4} align="start" collisionPadding={12} sticky="always" className={popoverClass}>
+          <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline px-2">
             <Search className="size-3.5 shrink-0 text-faint" />
             <input
               autoFocus
@@ -299,7 +303,7 @@ function LabelFilterMenu({
             />
           </div>
           <ChoicesStatus choices={choices} what="labels" />
-          <div role="listbox" aria-label="Labels" aria-multiselectable className="max-h-64 overflow-y-auto p-1 scrollbar-thin">
+          <div ref={listRef} role="listbox" aria-label="Labels" aria-multiselectable className="min-h-0 flex-1 max-h-64 overflow-y-auto overscroll-contain p-1 scrollbar-thin">
             {!choices.loading && shown.length === 0 && <div className="px-2 py-1.5 text-xs text-faint">{all.length ? "No labels match." : "There are no labels here."}</div>}
             {shown.map((each, index) => {
               const on = labels.includes(each.name);
@@ -307,6 +311,7 @@ function LabelFilterMenu({
                 <div
                   key={each.name}
                   role="option"
+                  data-index={index}
                   aria-selected={on}
                   onMouseEnter={() => setActive(index)}
                   onMouseDown={(e) => e.preventDefault()}
@@ -320,7 +325,7 @@ function LabelFilterMenu({
               );
             })}
           </div>
-          <div className="flex items-center gap-2 border-t border-hairline px-3 py-1.5 text-2xs text-faint">
+          <div className="flex shrink-0 items-center gap-2 border-t border-hairline px-3 py-1.5 text-2xs text-faint">
             <span className="min-w-0 flex-1">{provider === "github" ? "Issues with all of these" : "Issues with any of these"}</span>
             {labels.length > 0 && (
               <button type="button" onClick={() => onChange([])} className="shrink-0 hover:text-foreground">

@@ -63,7 +63,8 @@ export function PickerMenu({
       role="listbox"
       aria-label={title}
       className={cn(
-        "max-h-72 overflow-y-auto scrollbar-thin p-1.5",
+        "min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin p-1.5",
+        embedded ? "max-h-72" : "max-h-[min(18rem,50dvh)]",
         !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-xl border-[0.5px] border-hairline bg-popover shadow-[var(--shadow-elevated),inset_0_0_0_0.5px_var(--card-edge,transparent)] animate-fade-in",
       )}
     >

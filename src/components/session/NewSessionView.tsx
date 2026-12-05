@@ -1513,7 +1513,7 @@ export function NewSessionView({
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                  <DropdownMenuContent align="start">
                     {/* A heading only over something: no "Local" above nothing when there are no local projects. */}
                     {store.projects.length > 0 && <DropdownMenuLabel>{cloudChoices.length ? "Local" : "Projects"}</DropdownMenuLabel>}
                     {store.projects.map((p) => (
@@ -1731,9 +1731,10 @@ export function NewSessionView({
                       side="top"
                       align="start"
                       sideOffset={8}
-                      collisionPadding={8}
+                      collisionPadding={12}
+                      sticky="always"
                       data-testid="new-session-plus-popover"
-                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
+                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
                     >
                       {!remote && (
                         <div className="flex flex-col gap-0.5">
@@ -1961,13 +1962,13 @@ export function NewSessionView({
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="min-w-[15rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                  <DropdownMenuContent align="start" className="min-w-[15rem]">
                     <DropdownMenuSub>
                       <DropdownMenuSubTrigger data-testid="agent-menu-agent">
                         <span className="flex-1">Agent</span>
                         <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{menuSelection.harness?.name ?? "Choose an agent"}</span>
                       </DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                      <DropdownMenuSubContent className="min-w-[14rem]">
                         {(() => {
                           const renderItem = (h: (typeof menuSelection.harnesses)[number]) => {
                             const state = menuSelection.readiness?.[h.id]?.state;
@@ -1994,7 +1995,7 @@ export function NewSessionView({
                                   <span className="text-muted-foreground">More agents</span>
                                   <span className="ml-auto pl-3 text-2xs text-faint">{notInstalled.length} not installed</span>
                                 </DropdownMenuSubTrigger>
-                                <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                                <DropdownMenuSubContent className="min-w-[14rem]">
                                   {notInstalled.map(renderItem)}
                                 </DropdownMenuSubContent>
                               </DropdownMenuSub>
@@ -2027,7 +2028,7 @@ export function NewSessionView({
                             <span>Model</span>
                             <span className="ml-auto max-w-[10rem] truncate pl-3 text-2xs text-faint">{modelText}</span>
                           </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className="min-w-[12rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                          <DropdownMenuSubContent className="min-w-[12rem]">
                             <DropdownMenuRadioGroup value={menuSelection.modelId} onValueChange={menuSelection.selectModel}>
                               {modelGroups(menuSelection.models).map((group) => (
                                 <Fragment key={group.title ?? "models"}>

@@ -62,9 +62,11 @@ export function RuntimeStatus({ tier }: { tier: "full" | "compact" | "icon" }) {
           side="top"
           align="end"
           sideOffset={5}
+          collisionPadding={12}
+          sticky="always"
           data-status-context-exempt
           onContextMenu={(event) => { suppressNativeContextMenu(event); event.stopPropagation(); }}
-          className="z-(--z-menu) w-[24rem] max-w-[calc(100vw-2rem)] rounded-xl bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
+          className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[24rem] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
         >
           <OutdatedRuntimeDetails epoch={runtime.epoch} outdated={outdated} />
         </PopoverPrimitive.Content>

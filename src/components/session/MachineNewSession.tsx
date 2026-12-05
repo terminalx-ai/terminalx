@@ -325,7 +325,7 @@ export function MachineProjectMenu({ draft, disabled }: { draft: MachineDraft; d
           <ChevronDown className="size-3 text-faint" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] max-w-[20rem] overflow-y-auto">
+      <DropdownMenuContent align="start" className="max-w-[20rem]">
         <DropdownMenuLabel>Projects on {draft.name}</DropdownMenuLabel>
         {draft.projects.length === 0 && <div className="px-2 pb-1.5 text-xs text-faint">{draft.name} has no projects yet. Add one there first.</div>}
         {draft.projects.map((project) => (
@@ -381,7 +381,7 @@ export function MachineBranchMenu({ draft, base, onBase, disabled }: { draft: Ma
           <ChevronDown className="size-3 text-faint" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] max-w-[20rem] overflow-y-auto">
+      <DropdownMenuContent align="start" className="max-w-[20rem]">
         <DropdownMenuLabel>New worktree from</DropdownMenuLabel>
         {locked && <div className="max-w-64 px-2 pb-1.5 text-xs leading-snug text-muted-foreground">{locked}</div>}
         <DropdownMenuItem onSelect={() => onBase(null)}>

@@ -305,6 +305,7 @@ export function toggleLabel(chosen: string[], label: LabelOption, all: LabelOpti
 export function LabelChooser({ labels, error, chosen, onChange }: { labels: LabelOption[] | null; error?: string | null; chosen: string[]; onChange: (chosen: string[]) => void }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
   const all = labels ?? [];
   const groups = useMemo(() => new Map(all.filter((label) => label.isGroup).map((label) => [label.name, label])), [all]);
   const rows = useMemo(() => {
@@ -316,6 +317,9 @@ export function LabelChooser({ labels, error, chosen, onChange }: { labels: Labe
   }, [all, groups, query]);
   const flat = useMemo(() => [...rows.loose, ...rows.grouped.flatMap((each) => each.labels)], [rows]);
   useEffect(() => setActive(0), [query]);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
 
   const toggle = (label: LabelOption) => onChange(toggleLabel(chosen, label, all));
 
@@ -362,7 +366,7 @@ export function LabelChooser({ labels, error, chosen, onChange }: { labels: Labe
           className="min-w-0 flex-1 bg-transparent py-1 text-xs outline-none placeholder:text-faint"
         />
       </div>
-      <div role="listbox" aria-label="Labels" aria-multiselectable className="min-h-0 flex-1 overflow-y-auto scrollbar-thin p-1">
+      <div ref={listRef} role="listbox" aria-label="Labels" aria-multiselectable className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin p-1">
         {!labels && !error && (
           <div className="flex items-center gap-1.5 px-2 py-2 text-xs text-faint">
             <Loader2 className="size-3.5 animate-spin" /> Loading labels…
@@ -452,7 +456,8 @@ export function IssueLabels({
             <PopoverPrimitive.Content
               align="start"
               sideOffset={4}
-              collisionPadding={8}
+              collisionPadding={12}
+              sticky="always"
               className="z-(--z-menu) w-64 max-w-[calc(100vw-1rem)] rounded-lg bg-popover pt-1.5 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
             >
               <LabelPicker edits={edits} onClose={onClose} />

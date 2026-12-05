@@ -450,7 +450,7 @@ export function SessionNode({
                   />
                 )}
               </ContextMenuTrigger>
-              <ContextMenuContent className="max-h-(--radix-context-menu-content-available-height) overflow-y-auto">
+              <ContextMenuContent>
                 <TabMenuItems row={row} tab={peer} selected={selected && activePeer ? { kind: activePeer.kind, id: activePeer.id } : null} />
               </ContextMenuContent>
             </ContextMenu>
