@@ -175,8 +175,8 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50";
   return <>
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
-    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="mb-2 grid gap-1.5 rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs shadow-sm" data-held-tray="">
-    <div className="flex min-h-6 items-center gap-2">
+    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="mb-2 grid min-w-0 gap-1.5 rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs shadow-sm" data-held-tray="">
+    <div className="flex min-h-6 min-w-0 items-center gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="shrink-0 text-xs font-medium text-foreground/90">Queued Messages</span>
         <span
@@ -216,7 +216,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
         </button>
       </span>
     </div>
-    {expanded && count > 0 && <ol className="grid max-h-[40vh] gap-0.5 overflow-y-auto scrollbar-thin">
+    {expanded && count > 0 && <ol className="grid max-h-[40vh] min-w-0 gap-0.5 overflow-y-auto scrollbar-thin">
       {queue.items.map((item, index) => {
         const attachments = [...item.images.map(image => ({ name: image.name ?? "Image", image: true })), ...(item.files ?? []).map(file => ({ name: file.name, image: false }))];
         const about = row?.(item.id);
@@ -264,7 +264,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
           {count > 1 && <span className="w-4 shrink-0 font-mono text-2xs tabular-nums text-faint">{index + 1}</span>}
           {about?.author && <span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground" data-held-author="">{about.author}:</span>}
           <span className="min-w-0 flex-1 truncate text-sm text-foreground/95" title={item.text}>{item.text || (item.images.length ? "Image attachment" : "Attached files")}</span>
-          {attachments.map((attachment, i) => <span key={i} className="inline-flex h-5 min-w-0 max-w-40 shrink-0 items-center gap-1 rounded-control border border-border-subtle bg-surface-subtle px-1.5 text-2xs text-muted-foreground" title={attachment.name}>
+          {attachments.map((attachment, i) => <span key={i} className="inline-flex h-5 min-w-0 max-w-32 shrink items-center gap-1 rounded-control border border-border-subtle bg-surface-subtle px-1.5 text-2xs text-muted-foreground" title={attachment.name}>
             {attachment.image ? <Image aria-hidden className="size-3 shrink-0" /> : <FileText aria-hidden className="size-3 shrink-0" />}
             <span className="truncate">{attachment.name}</span>
           </span>)}

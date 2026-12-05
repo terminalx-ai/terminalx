@@ -126,17 +126,18 @@ try {
     page.on("pageerror", (error) => console.error(error));
     await page.getByTestId("sidebar-rail").waitFor();
     await page.keyboard.press("Meta+n");
-    const dialog = page.getByTestId("new-session-dialog");
+    const promptInput = page.locator("[data-new-session-prompt]");
+    const composer = page.locator("[data-composer-box]").filter({ has: promptInput });
     const prompt = "First line\n\nCheck the attached notes.";
-    await dialog.locator("[data-new-session-prompt]").fill(prompt);
+    await promptInput.fill(prompt);
     const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=", "base64");
-    await dialog.locator('input[type="file"]').setInputFiles([
+    await composer.locator('input[type="file"]').setInputFiles([
       { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes") },
       { name: "pixel.png", mimeType: "image/png", buffer: pixel },
     ]);
-    await dialog.getByText("notes.md", { exact: true }).waitFor();
-    await dialog.getByText("pixel.png", { exact: true }).waitFor();
-    await dialog.getByRole("button", { name: "Create", exact: true }).click();
+    await composer.getByText("notes.md", { exact: true }).waitFor();
+    await composer.getByText("pixel.png", { exact: true }).waitFor();
+    await composer.getByRole("button", { name: "Create", exact: true }).click();
     await page.waitForFunction(() => !!window.__firstSend);
     assert.equal(await page.evaluate(() => window.__createRequest.useWorktree), true);
     assert.deepEqual(await page.evaluate(() => window.__storedAttachments.files.map(({ name }) => name)), ["notes.md"]);
@@ -155,7 +156,7 @@ try {
     await first.getByText("Running the setup script · pnpm install").waitFor();
     await first.getByText("Your first message is held and sent as soon as Claude Code is ready.").waitFor();
     assert.equal(await chat.getByText(/Nothing here yet|Loading the conversation/).count(), 0);
-    await dialog.waitFor({ state: "detached" });
+    await promptInput.waitFor({ state: "detached" });
     if (shots && outcome !== "failure") await page.screenshot({ path: join(shots, `session-start-${colorScheme}.png`), animations: "disabled" });
 
     await page.evaluate(() => window.__finishSetup());
