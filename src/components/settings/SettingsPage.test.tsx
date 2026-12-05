@@ -1,4 +1,4 @@
-import { AppearanceTab, AgentsTab } from "./SettingsSections";
+import { AGENTS_SUBTITLE, AppearanceTab, AgentsTab } from "./SettingsSections";
 import { SETTINGS_SECTIONS } from "./settingsRegistry";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -675,18 +675,26 @@ it("does not move focus out of an open dialog when a row link arrives", () => {
 describe("consolidated page introductions (#1152)", () => {
   it.each(["machines", "agents"] as const)("renders one %s description associated with its heading", async (section) => {
     render(<SettingsPage initialTab={section} onBack={vi.fn()} />);
+    const expectedSubtitle = section === "agents" ? AGENTS_SUBTITLE : SETTINGS_SECTIONS[section].subtitle;
     const heading = screen.getByRole("heading", { level: 2, name: SETTINGS_SECTIONS[section].title });
     const description = document.getElementById(heading.getAttribute("aria-describedby")!);
-    expect(description?.textContent).toContain(SETTINGS_SECTIONS[section].subtitle);
-    expect(screen.getAllByText(SETTINGS_SECTIONS[section].subtitle, { exact: false })).toHaveLength(1);
+    expect(description?.textContent).toContain(expectedSubtitle);
+    expect(screen.getAllByText(expectedSubtitle, { exact: false })).toHaveLength(1);
     if (section === "machines") expect(within(description!).getByRole("button", { name: "Machines guide" })).toBeTruthy();
     await act(async () => {});
   });
 
-  it("retains the complete introduction when Agents is rendered standalone", async () => {
+  it("retains the concise introduction when Agents is rendered standalone", async () => {
     render(<AgentsTab />);
-    expect(screen.getByText(SETTINGS_SECTIONS.agents.subtitle)).toBeTruthy();
+    expect(screen.getByText(AGENTS_SUBTITLE)).toBeTruthy();
     await act(async () => {});
+  });
+
+  it("renders Application as the heading when viewing Updates & About", () => {
+    render(<SettingsPage initialTab="about" onBack={vi.fn()} />);
+    expect(screen.getByRole("heading", { level: 2, name: "Application" })).toBeTruthy();
+    const advanced = screen.getByTestId("about-advanced-settings") as HTMLDetailsElement;
+    expect(advanced.open).toBe(false);
   });
 });
 

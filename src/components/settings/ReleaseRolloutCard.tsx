@@ -192,7 +192,7 @@ export function ReleaseRolloutCard({
       aria-label="Release rollout and update safety"
       data-testid="release-rollout-card"
       className={cn(
-        "tx-card-calm flex flex-col gap-3.5 p-4 text-xs text-foreground",
+        "flex flex-col gap-3.5 rounded-xl border border-hairline bg-veil-card/40 p-4 text-xs text-foreground",
         className,
       )}
     >
@@ -245,8 +245,8 @@ export function ReleaseRolloutCard({
                 variant={showChannelSwitch ? "outline" : "ghost"}
                 className={
                   showChannelSwitch
-                    ? "border-border-control bg-background/75 hover:bg-surface-hover"
-                    : "h-7 px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                    ? "rounded-full border-border-control bg-background/75 hover:bg-surface-hover"
+                    : "h-7 rounded-full px-2.5 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
                 }
                 onClick={onCheckRollout}
               >
@@ -280,12 +280,12 @@ export function ReleaseRolloutCard({
             <Button
               size="sm"
               variant="outline"
-              className="border-border-control bg-background/80 hover:bg-surface-hover"
+              className="rounded-full border-border-control bg-background/80 hover:bg-surface-hover"
               onClick={clearPendingDowngrade}
             >
               Keep {currentChannel === "beta" ? "Beta" : "Stable"}
             </Button>
-            <Button size="sm" variant="destructive" onClick={confirmDowngrade}>
+            <Button size="sm" variant="destructive" className="rounded-full" onClick={confirmDowngrade}>
               Switch anyway (acknowledge reset risk)
             </Button>
           </div>
@@ -384,6 +384,7 @@ export function ReleaseRolloutCard({
             (remoteUpdate.phase === "prepared" || remoteUpdate.phase === "readyToApply") && (
               <Button
                 size="sm"
+                className="rounded-full"
                 onClick={() => onApplyRemoteUpdate(remoteUpdate.token)}
               >
                 {remoteUpdate.phase === "readyToApply" ? "Apply & restart" : "Prepare apply"}

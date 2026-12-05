@@ -73,9 +73,8 @@ beforeEach(() => {
   ];
 });
 afterEach(cleanup);
-/** A project's pages, nested under its row while it is open (PRO-387). */
+/** A project's pages, shown in a strip below the project heading (PRO-387). */
 const projectPages = (name: string) => within(screen.getByRole("group", { name: `${name} settings` }));
-const breadcrumb = () => screen.getByRole("navigation", { name: "Breadcrumb" }).textContent;
 
 describe("registry navigation", () => {
   // PRO-375: the row moved from General to Account; a link to its old id still opens it there.
@@ -102,13 +101,12 @@ describe("registry navigation", () => {
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
     expect(projectPages("Two").getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.getByRole("heading", { name: "General" })).toBeTruthy();
-    expect(breadcrumb()).toBe("ProjectsTwoGeneral");
+    expect(screen.getByRole("heading", { name: "Two", level: 2 })).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Delete merged workspaces of Two" })).toBeTruthy();
     expect(screen.queryByLabelText("Archive script")).toBeNull();
     fireEvent.click(projectPages("Two").getByRole("button", { name: "Scripts" }));
     expect(screen.getByRole("heading", { name: "Scripts", level: 2 })).toBeTruthy();
-    expect(breadcrumb()).toBe("ProjectsTwoScripts");
+    expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
     expect(document.querySelector("[data-setting-highlight]")).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Scripts", level: 2 }));
     fireEvent.change(await screen.findByLabelText("Archive script"), { target: { value: "docker compose down" } });
@@ -143,7 +141,7 @@ describe("registry navigation", () => {
     fireEvent.click(group.getByRole("button", { name: "One" }));
     expect(group.getByRole("button", { name: "One" }).getAttribute("aria-pressed")).toBe("true");
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("false");
-    expect(breadcrumb()).toBe("ProjectsOneGeneral");
+    expect(screen.getByRole("heading", { name: "One", level: 2 })).toBeTruthy();
     expect(view.container.querySelector('[data-setting-id="repositories.mergedCleanup"]')?.getAttribute("data-setting-instance")).toBe("/repos/one");
     expect(screen.getByRole("radiogroup", { name: "Delete merged workspaces of One" })).toBeTruthy();
     expect(screen.queryByRole("radiogroup", { name: "Delete merged workspaces of Two" })).toBeNull();
@@ -183,7 +181,7 @@ describe("registry navigation", () => {
 
 it("opens a repository row link on the named project and marks its row", () => {
   const view = render(<SettingsPage initialTab="repositories.mergedCleanup" initialProjectPath="/repos/two" onBack={vi.fn()} />);
-  expect(breadcrumb()).toBe("ProjectsTwoGeneral");
+  expect(screen.getByRole("heading", { name: "Two", level: 2 })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
   expect(view.container.querySelector('[data-setting-id="repositories.mergedCleanup"]')?.getAttribute("data-setting-instance")).toBe("/repos/two");
 });
@@ -191,7 +189,7 @@ it("opens a repository row link on the named project and marks its row", () => {
 // ⌘K, a toast's Open setting and a terminalx://settings/<row-id> link name a row, not a repository (PRO-127).
 it("opens a repository row that names no repository on the first listed one, and marks the row", () => {
   const view = render(<SettingsPage initialTab="repositories.mergedCleanup" onBack={vi.fn()} />);
-  expect(breadcrumb()).toBe("ProjectsOneGeneral");
+  expect(screen.getByRole("heading", { name: "One", level: 2 })).toBeTruthy();
   expect(screen.getByRole("button", { name: "One" }).getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByText("Choose a project to view its settings.")).toBeNull();
   expect(view.container.querySelector('[data-setting-id="repositories.mergedCleanup"]')?.getAttribute("data-setting-instance")).toBe("/repos/one");
@@ -200,7 +198,8 @@ it("opens a repository row that names no repository on the first listed one, and
 it("opens a repository row that names no repository on the one already open", () => {
   const view = render(<SettingsPage initialTab="repositories.mergedCleanup" initialProjectPath="/repos/two" onBack={vi.fn()} />);
   view.rerender(<SettingsPage initialTab="repositories.scripts" openRequest={1} onBack={vi.fn()} />);
-  expect(breadcrumb()).toBe("ProjectsTwoScripts");
+  expect(screen.getByRole("heading", { name: "Scripts", level: 2 })).toBeTruthy();
+  expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
   expect(view.container.querySelector('[data-setting-id="repositories.scripts"]')?.getAttribute("data-setting-instance")).toBe("/repos/two");
 });
 
@@ -211,7 +210,7 @@ it("does not choose a repository for the person when no row was asked for", () =
 
 it("lists folder projects and explains why Git cleanup does not apply to them", () => {
   render(<SettingsPage initialTab="repositories.mergedCleanup" initialProjectPath="/notes" onBack={vi.fn()} />);
-  expect(breadcrumb()).toBe("ProjectsNotesGeneral");
+  expect(screen.getByRole("heading", { name: "Notes", level: 2 })).toBeTruthy();
   expect(projectPages("Notes").getAllByRole("button").map((button) => button.textContent)).toEqual(["General"]);
   expect(screen.getByText("Workspace cleanup is available for Git repositories. This project is a folder.")).toBeTruthy();
   expect(screen.queryByRole("radiogroup", { name: "Delete merged workspaces of Notes" })).toBeNull();

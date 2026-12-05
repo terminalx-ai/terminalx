@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry, TabEntry } from "@/types/session";
 
@@ -106,7 +106,7 @@ describe("PRO-147 General behavior settings", () => {
     expect(bindingsOf("composer.send")).toEqual(["enter"]);
     expect(bindingsOf("composer.newLine")).toEqual(["shift+enter"]);
 
-    const radios = screen.getAllByRole("radio");
+    const radios = within(screen.getByRole("radiogroup", { name: "Send key" })).getAllByRole("radio");
     expect(radios).toHaveLength(2);
     fireEvent.click(radios[1]);
 
@@ -136,12 +136,16 @@ describe("PRO-147 General behavior settings", () => {
     const { getPrefs } = await import("@/lib/prefs");
 
     render(<GeneralBehaviorRows />);
-    const select = screen.getByLabelText("Follow-ups while the agent works") as HTMLSelectElement;
-    expect(select.value).toBe("now");
-    fireEvent.change(select, { target: { value: "hold" } });
+    const group = screen.getByRole("radiogroup", { name: "Follow-ups while the agent works" });
+    const queue = within(group).getByRole("radio", { name: "Queue" });
+    const steer = within(group).getByRole("radio", { name: "Steer" });
+    expect(steer.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(queue);
     expect(getPrefs().followUps).toBe("hold");
-    fireEvent.change(select, { target: { value: "now" } });
+    expect(queue.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(steer);
     expect(getPrefs().followUps).toBe("now");
+    expect(steer.getAttribute("aria-checked")).toBe("true");
   });
 
   it("binds Desktop notifications to the Rust flag and stops banners immediately when turned off", async () => {

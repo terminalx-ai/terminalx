@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Volume2 } from "@/icons";
+import { ChevronsUpDown, Volume2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { RegisteredSetting, type SettingId } from "./settingsRegistry";
+import { SETTINGS_PILL_SELECT_CLASS, SETTINGS_PILL_SELECT_WRAPPER_CLASS } from "./SettingsCard";
 import { COMPLETION_SOUND_GROUPS, resolveCompletionSound, type CompletionSoundId } from "@/lib/completionSounds";
 import { loadDesktopNotifications, setDesktopNotifications, useDesktopNotifications } from "@/lib/desktopNotifications";
 import { playCompletionSound } from "@/lib/notify";
@@ -79,15 +80,15 @@ export function FollowUpsRow() {
       setting="general.followUps"
       description={`Choose whether follow-ups queue until the turn ends or steer the agent immediately. ${altHint}`}
       control={
-        <select
+        <Segmented<"hold" | "now">
           aria-label="Follow-ups while the agent works"
           value={prefs.followUps}
-          onChange={(event) => setPrefs({ followUps: event.target.value as "now" | "hold" })}
-          className="h-7 rounded-control border border-border-control bg-surface-subtle px-2.5 text-xs text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          <option value="hold">Queue</option>
-          <option value="now">Steer</option>
-        </select>
+          onChange={(followUps) => setPrefs({ followUps })}
+          options={[
+            { value: "hold", label: "Queue" },
+            { value: "now", label: "Steer" },
+          ]}
+        />
       }
     />
   );
@@ -129,7 +130,7 @@ export function DesktopNotificationsRow() {
       />
       {error && (
         <div
-          className="-mt-1 mb-3 rounded-control border border-pill-error-border bg-pill-error-bg px-3 py-2 text-xs text-pill-error-fg"
+          className="px-4 py-2.5 text-xs text-pill-error-fg"
           role="alert"
         >
           {error}
@@ -154,27 +155,31 @@ export function CompletionSoundRow() {
       label="Completion sound"
       control={
         <div className="flex items-center gap-2">
-          <select
-            aria-label="Completion sound"
-            value={selected}
-            onChange={(event) => onChange(event.target.value as CompletionSoundId)}
-            className="h-7 rounded-control border border-border-control bg-surface-subtle px-2.5 text-xs text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            <option value="none">No sound</option>
-            {COMPLETION_SOUND_GROUPS.map((group) => (
-              <optgroup key={group.label} label={group.label}>
-                {group.options.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+          <span className={`${SETTINGS_PILL_SELECT_WRAPPER_CLASS} min-w-[9.5rem]`}>
+            <select
+              aria-label="Completion sound"
+              value={selected}
+              onChange={(event) => onChange(event.target.value as CompletionSoundId)}
+              className={SETTINGS_PILL_SELECT_CLASS}
+            >
+              <option value="none">No sound</option>
+              {COMPLETION_SOUND_GROUPS.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.options.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
+          </span>
           <Button
             type="button"
             size="sm"
             variant="outline"
+            className="rounded-full"
             disabled={selected === "none"}
             onClick={() => playCompletionSound(selected, { force: true })}
           >

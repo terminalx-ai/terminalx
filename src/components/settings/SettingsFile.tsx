@@ -20,7 +20,7 @@ export function SettingsFileRow() {
   if (!file) return null;
   return <RegisteredSetting setting="general.settingsFile" description={<span className="font-mono">{shownPath(file)}</span>} control={
     file.exists ? <span className="text-xs text-muted-foreground">Reloads when edited</span> :
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => {
+      <Button size="sm" variant="outline" className="rounded-full" disabled={busy} onClick={() => {
         setBusy(true);
         void createSettingsFile().finally(() => setBusy(false));
       }}>Create settings file</Button>

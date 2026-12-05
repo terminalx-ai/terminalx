@@ -15,18 +15,18 @@ import { BadgeLegend, LAYERED_BADGES } from "./SettingSources";
 import { SettingRowActions } from "./SettingRowActions";
 import { isLocalKey } from "@/types/target";
 
-/** Labels and fields at the size of the setting rows around them: 13px (PRO-374). */
-const fieldClass = "h-8 w-full rounded-md border border-border bg-well px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+/** Labels and fields at the size of the setting rows around them: 12px (PRO-374). */
+const fieldClass = "h-8 w-full rounded-lg border border-hairline-strong bg-well px-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
 
 export function LayeredConfiguration() {
   const { projects } = useSessionStore();
   const [project, setProject] = useState("");
   const repositoryId = useId();
   const local = projects.filter((p) => p.kind !== "folder" && isLocalKey(p.path) && !p.archived);
-  return <RegisteredSetting setting="general.layeredConfiguration"><section className="flex flex-col gap-3 border-b border-hairline py-3.5" aria-label="Layered configuration">
+  return <RegisteredSetting setting="general.layeredConfiguration"><section className="flex flex-col gap-3 px-4 py-3.5" aria-label="Layered configuration">
     {/* Its one “…” sits beside Branch prefix, the value it sets (design 09.23). */}
-    <h3 className="text-xs font-medium">Layered configuration</h3>
-    <p className="-mt-2 text-xs text-muted-foreground">Managed settings take priority, followed by repository local, repository shared, user settings and defaults. Changes apply to new launches.</p>
+    <h3 className="text-sm font-medium text-foreground">Layered configuration</h3>
+    <p className="-mt-2 text-xs leading-relaxed text-muted-foreground">Managed settings take priority, followed by repository local, repository shared, user settings and defaults. Changes apply to new launches.</p>
     <div className="flex flex-col gap-1"><label htmlFor={repositoryId} className="text-xs font-medium">Repository</label>
       <select id={repositoryId} className={fieldClass} value={project} onChange={(e) => setProject(e.target.value)}>
         <option value="">User settings</option>
@@ -156,7 +156,7 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
     {project && resolved?.trust?.required && <div className="rounded-md border border-hairline p-3">
       <p className="text-sm">This repository has shared settings that need your trust before work can start.</p>
       <p className="my-2 break-words font-mono text-xs">{resolved.trust.keys.join(", ")}</p>
-      <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+      <Button size="sm" className="rounded-full" disabled={busy} onClick={() => void run(async () => {
         const trusted = await configuration.review(project);
         install(await configuration.resolve(project));
         setNotice(trusted ? "Shared configuration trusted." : "Not trusted. Nothing was started.");
@@ -200,7 +200,7 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
         <option value="repositoryLocal">Save for this repository (local)</option><option value="repositoryShared">Repository shared (committed)</option>
       </select>
     </div>}
-    {notice?.startsWith("Automatic refresh") && <div><Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => { install(await configuration.resolve(project)); setLoadError(null); })}>Refresh configuration</Button></div>}
+    {notice?.startsWith("Automatic refresh") && <div><Button size="sm" variant="outline" className="rounded-full" disabled={busy} onClick={() => void run(async () => { install(await configuration.resolve(project)); setLoadError(null); })}>Refresh configuration</Button></div>}
     <BadgeLegend kinds={LAYERED_BADGES} />
     {resolved && Object.keys(resolved.values).some((key) => key.startsWith("environment.")) && <table className="w-full text-left text-xs" aria-label="Resolved environment sources">
       <thead><tr><th className="py-2">Variable</th><th>Source</th><th>Status</th></tr></thead>
