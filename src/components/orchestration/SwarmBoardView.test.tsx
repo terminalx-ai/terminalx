@@ -92,109 +92,54 @@ afterEach(() => {
   cleanup();
 });
 
-describe("SwarmBoardView (PRO-616)", () => {
-  it("renders worker roster cards with model, state badge, slice, and machine target", () => {
-    render(<SwarmBoardView state={mockBoardState} />);
+describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
+  it("defaults to Overview tab with clean 2-line header, GOAL, Running, Threads, and The team cards", () => {
+    const onSelectWorker = vi.fn();
+    render(<SwarmBoardView state={mockBoardState} isLive onSelectWorker={onSelectWorker} />);
 
-    const counts = screen.getByTestId("swarm-status-counts");
-    expect(counts.textContent).toContain("1 working");
-    expect(counts.textContent).toContain("1 waiting");
-    expect(counts.textContent).toContain("1 blocked");
-    expect(counts.textContent).toContain("2 unread");
+    // Default active tab is Overview, with all 5 underline tabs present
+    expect(screen.getByTestId("swarm-tab-overview").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("swarm-tab-board").textContent).toContain("3");
+    expect(screen.getByTestId("swarm-tab-members").textContent).toContain("3");
+    expect(screen.getByTestId("swarm-tab-graph")).toBeTruthy();
+    expect(screen.getByTestId("swarm-tab-raw")).toBeTruthy();
+    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Live");
 
-    const orchCard = screen.getByTestId("swarm-worker-card-p3-orchestration");
-    expect(orchCard.textContent).toContain("claude-sonnet-4-6");
-    expect(orchCard.textContent).toContain("Working");
-    expect(orchCard.textContent).toContain("Swarm Board + Task DAG");
-    expect(orchCard.textContent).toContain("ssh:gpu-host-1");
+    // Clean header has no bloated status counter pills
+    expect(screen.queryByTestId("swarm-status-counts")).toBeNull();
 
-    const rpcCard = screen.getByTestId("swarm-worker-card-p3-rpc");
-    expect(rpcCard.textContent).toContain("Blocked");
-    expect(rpcCard.textContent).toContain("vm:vm-eu-1");
-  });
-
-  it("filters chronological hive messages by thread, search query, and unread toggle", () => {
-    render(<SwarmBoardView state={mockBoardState} />);
-
-    expect(screen.getByTestId("swarm-message-1")).toBeTruthy();
-    expect(screen.getByTestId("swarm-message-2")).toBeTruthy();
-    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
-
-    // Select RPC thread -> only seq 2 visible
-    fireEvent.click(screen.getByTestId("swarm-thread-t-rpc"));
-    expect(screen.queryByTestId("swarm-message-1")).toBeNull();
-    expect(screen.getByTestId("swarm-message-2")).toBeTruthy();
-    expect(screen.queryByTestId("swarm-message-3")).toBeNull();
-
-    // Reset to all threads, then toggle unread only -> seq 2 and 3 visible
-    fireEvent.click(screen.getByTestId("swarm-thread-all"));
-    fireEvent.click(screen.getByTestId("swarm-unread-filter"));
-    expect(screen.queryByTestId("swarm-message-1")).toBeNull();
-    expect(screen.getByTestId("swarm-message-2")).toBeTruthy();
-    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
-
-    // Search query narrows to seq 3
-    fireEvent.change(screen.getByTestId("swarm-search-input"), {
-      target: { value: "MachineTarget" },
-    });
-    expect(screen.queryByTestId("swarm-message-2")).toBeNull();
-    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
-  });
-
-  it("supports quick-reply with @mention prefill and submits parsed mentions", () => {
-    const onSendMessage = vi.fn();
-    const onMarkRead = vi.fn();
-
-    render(
-      <SwarmBoardView
-        state={mockBoardState}
-        onSendMessage={onSendMessage}
-        onMarkRead={onMarkRead}
-      />,
+    // Overview cards: GOAL, Running, Progress, Threads, The team
+    expect(screen.getByTestId("swarm-overview-goal").textContent).toContain("GOAL");
+    expect(screen.getByTestId("swarm-overview-goal").textContent).toContain(
+      "Phase 3 Delivery Swarm",
+    );
+    expect(screen.getByTestId("swarm-overview-running").textContent).toContain("Running");
+    expect(screen.getByTestId("swarm-overview-progress")).toBeTruthy();
+    expect(screen.getByTestId("swarm-overview-thread-t-dag").textContent).toContain("Task DAG");
+    expect(screen.getByTestId("swarm-overview-thread-t-rpc").textContent).toContain(
+      "RPC Unification",
     );
 
-    // Click Mark read
-    fireEvent.click(screen.getByTestId("swarm-mark-read"));
-    expect(onMarkRead).toHaveBeenCalledWith(3);
-
-    // Click Reply on message #2 (from p3-rpc in thread t-rpc)
-    fireEvent.click(screen.getByTestId("swarm-reply-btn-2"));
-    const banner = screen.getByTestId("swarm-replying-banner");
-    expect(banner.textContent).toContain("Replying to #2 (@p3-rpc)");
-
-    const input = screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
-    expect(input.value).toBe("@p3-rpc (re #2) ");
-
-    // Insert additional @mention via quick pill
-    fireEvent.click(screen.getByTestId("swarm-mention-pill-p3-orchestration"));
-    fireEvent.change(input, {
-      target: { value: `${input.value}Please sync host schema.` },
-    });
-
-    fireEvent.click(screen.getByTestId("swarm-composer-send"));
-
-    expect(onSendMessage).toHaveBeenCalledTimes(1);
-    expect(onSendMessage).toHaveBeenCalledWith({
-      text: "@p3-rpc (re #2) @p3-orchestration Please sync host schema.",
-      threadId: "t-rpc",
-      replyToSeq: 2,
-      mentions: ["p3-rpc", "p3-orchestration"],
-    });
-
-    // Clicking an inline @mention filters the feed
-    const msg3 = screen.getByTestId("swarm-message-3");
-    const mentionBtn = within(msg3).getByRole("button", { name: "@p3-rpc" });
-    fireEvent.click(mentionBtn);
-    expect(screen.getByTestId("active-mention-filter").textContent).toContain("@p3-rpc");
+    // The team featured card defaults to Coordinator; clicking worker tile selects it
+    expect(screen.getByTestId("swarm-team-featured").textContent).toContain("Coordinator");
+    const orchTile = screen.getByTestId("swarm-worker-card-p3-orchestration");
+    expect(screen.getByTestId("swarm-worker-pulse-p3-orchestration").className).toContain(
+      "animate-pulse-soft",
+    );
+    fireEvent.click(orchTile);
+    expect(onSelectWorker).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "p3-orchestration" }),
+    );
+    expect(screen.getByTestId("swarm-team-featured").textContent).toContain("@p3-orchestration");
   });
 
-  it("renders structured Overview facts (goal, tasks, progress, threads, revision) without fabricating state", () => {
-    // Without a published overview, switching to Overview shows an honest empty state
+  it("renders structured Overview facts (revision, goal, threads, tasks, progress, notes, and host telemetry)", () => {
     const { rerender } = render(<SwarmBoardView state={mockBoardState} />);
-    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
+
+    // Expanding progress summary without published overview shows honest empty-tasks note
+    fireEvent.click(within(screen.getByTestId("swarm-overview-progress")).getByRole("button"));
     expect(screen.getByTestId("swarm-overview-empty")).toBeTruthy();
 
-    // With a published overview, renders revision badge, goal, threads, tasks, owners, progress, and notes
     const stateWithOverview: SwarmBoardState = {
       ...mockBoardState,
       overview: {
@@ -259,7 +204,7 @@ describe("SwarmBoardView (PRO-616)", () => {
     const uiTask = screen.getByTestId("swarm-overview-task-task-ui");
     expect(uiTask.getAttribute("data-task-state")).toBe("active");
     expect(uiTask.textContent).toContain("2/3");
-    expect(uiTask.textContent).toContain("@p3-orchestration");
+    expect(uiTask.textContent).toContain("p3-orchestration");
     expect(uiTask.textContent).toContain("Hive graph next");
 
     const unstatedTask = screen.getByTestId("swarm-overview-task-task-unstated");
@@ -270,67 +215,110 @@ describe("SwarmBoardView (PRO-616)", () => {
     expect(screen.getByTestId("swarm-host-errors").textContent).toContain("1 err");
   });
 
-  it("renders the Hive mention graph with weighted edges and supports inline Add/Switch/Kill roster controls", async () => {
+  it("renders full-width Board feed with collapsible filter popover, search, member chips, and on-demand reply composer", () => {
+    const onSendMessage = vi.fn();
+    const onMarkRead = vi.fn();
+
+    render(
+      <SwarmBoardView
+        state={mockBoardState}
+        initialTab="board"
+        onSendMessage={onSendMessage}
+        onMarkRead={onMarkRead}
+      />,
+    );
+
+    // Full-width feed without permanent filter bar or permanent bottom composer
+    expect(screen.getByTestId("swarm-message-1")).toBeTruthy();
+    expect(screen.getByTestId("swarm-message-2")).toBeTruthy();
+    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
+    expect(screen.getByTestId("swarm-message-targets-3").textContent).toContain("@p3-rpc");
+    expect(screen.queryByTestId("swarm-filters-panel")).toBeNull();
+    expect(screen.queryByTestId("swarm-composer-form")).toBeNull();
+
+    // Open filter popover -> filter by thread, unread, and member pill
+    fireEvent.click(screen.getByTestId("swarm-filter-toggle"));
+    expect(screen.getByTestId("swarm-filters-panel")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("swarm-filter-thread"), { target: { value: "t-rpc" } });
+    expect(screen.queryByTestId("swarm-message-1")).toBeNull();
+    expect(screen.getByTestId("swarm-message-2")).toBeTruthy();
+    expect(screen.queryByTestId("swarm-message-3")).toBeNull();
+
+    fireEvent.change(screen.getByTestId("swarm-filter-thread"), { target: { value: "" } });
+    fireEvent.change(screen.getByTestId("swarm-filter-category"), { target: { value: "unread" } });
+    expect(screen.queryByTestId("swarm-message-1")).toBeNull();
+    expect(screen.getByTestId("swarm-message-2")).toBeTruthy();
+    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("swarm-search-input"), {
+      target: { value: "MachineTarget" },
+    });
+    expect(screen.queryByTestId("swarm-message-2")).toBeNull();
+    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
+
+    // Mark read & reset filters
+    fireEvent.click(screen.getByTestId("swarm-mark-read"));
+    expect(onMarkRead).toHaveBeenCalledWith(3);
+    fireEvent.click(screen.getByTestId("swarm-clear-filters"));
+    fireEvent.click(screen.getByTestId("swarm-filter-toggle"));
+
+    // Reply on message #2 opens on-demand composer with prefilled mention
+    fireEvent.click(screen.getByTestId("swarm-reply-btn-2"));
+    expect(screen.getByTestId("swarm-replying-banner").textContent).toContain(
+      "Replying to #2 (@p3-rpc)",
+    );
+    const input = screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
+    expect(input.value).toBe("@p3-rpc (re #2) ");
+
+    fireEvent.click(screen.getByTestId("swarm-mention-pill-p3-orchestration"));
+    fireEvent.change(input, {
+      target: { value: `${input.value}Please sync host schema.` },
+    });
+    fireEvent.click(screen.getByTestId("swarm-composer-send"));
+
+    expect(onSendMessage).toHaveBeenCalledWith({
+      text: "@p3-rpc (re #2) @p3-orchestration Please sync host schema.",
+      threadId: "t-rpc",
+      replyToSeq: 2,
+      mentions: ["p3-rpc", "p3-orchestration"],
+    });
+
+    // Clicking an inline @mention filters the feed
+    const msg3 = screen.getByTestId("swarm-message-3");
+    const mentionBtns = within(msg3).getAllByRole("button", { name: "@p3-rpc" });
+    fireEvent.click(mentionBtns[mentionBtns.length - 1]);
+    expect(screen.getByTestId("active-mention-filter").textContent).toContain("@p3-rpc");
+  });
+
+  it("supports Members tab single-column roster with Add Worker, Switch Model, and Kill controls", () => {
     const onAddWorker = vi.fn();
     const onSwitchWorkerModel = vi.fn();
     const onKillWorker = vi.fn();
-    const onSelectWorker = vi.fn();
 
-    const stateWithChannel: SwarmBoardState = {
+    const stateWithWorkspace: SwarmBoardState = {
       ...mockBoardState,
-      messages: [
-        ...mockBoardState.messages,
-        {
-          seq: 4,
-          sender: "p3-orchestration",
-          text: "@#frontend-ui @coordinator synced graph styles",
-          createdAt: "2026-12-03T18:12:00Z",
-          threadId: "t-dag",
-        },
-      ],
+      workers: mockBoardState.workers.map((w) =>
+        w.name === "p3-orchestration" ? { ...w, workspaceMode: "share" as const } : w,
+      ),
     };
 
     render(
       <SwarmBoardView
-        state={stateWithChannel}
+        state={stateWithWorkspace}
+        initialTab="members"
         onAddWorker={onAddWorker}
         onSwitchWorkerModel={onSwitchWorkerModel}
         onKillWorker={onKillWorker}
-        onSelectWorker={onSelectWorker}
       />,
     );
 
-    // @#channel token rendered on Board feed
-    expect(screen.getByRole("button", { name: "@#frontend-ui" })).toBeTruthy();
-
-    // Switch to Graph tab -> Hive honeycomb renders first, then Mentions network graph
-    fireEvent.click(screen.getByTestId("swarm-tab-graph"));
-    expect(screen.getByTestId("swarm-hive-honeycomb")).toBeTruthy();
-    expect(screen.getByTestId("swarm-honeycomb-cell-coordinator")).toBeTruthy();
-    expect(screen.getByTestId("swarm-honeycomb-cell-p3-orchestration")).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("swarm-graph-mode-mentions"));
-    expect(screen.getByTestId("swarm-hive-graph")).toBeTruthy();
-    expect(screen.getByTestId("swarm-hive-node-coordinator")).toBeTruthy();
-    expect(screen.getByTestId("swarm-hive-node-p3-orchestration")).toBeTruthy();
-    expect(screen.getByTestId("swarm-hive-edge-p3-orchestration-p3-rpc")).toBeTruthy();
-    expect(
-      screen.getByTestId("swarm-hive-edge-p3-orchestration-coordinator").getAttribute("data-weight"),
-    ).toBe("1");
-
-    // Clicking a node invokes onSelectWorker and opens inline Worker Inspector
-    fireEvent.click(screen.getByTestId("swarm-hive-node-p3-rpc"));
-    expect(onSelectWorker).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "p3-rpc" }),
-    );
-    expect(screen.getByTestId("swarm-worker-inspector").textContent).toContain("@p3-rpc");
-
-    // Switch to Members tab -> roster table + inline Add / Switch Model / Kill
-    fireEvent.click(screen.getByTestId("swarm-tab-members"));
     expect(screen.getByTestId("swarm-members-table")).toBeTruthy();
-    expect(screen.getByTestId("swarm-member-row-p3-orchestration")).toBeTruthy();
+    const orchRow = screen.getByTestId("swarm-member-row-p3-orchestration");
+    expect(orchRow.textContent).toContain("claude-sonnet-4-6");
+    expect(orchRow.textContent).toContain("Swarm Board + Task DAG");
 
-    // Inline + Add Worker
+    // Inline + Add Worker via quiet '+' icon
     fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
     fireEvent.change(screen.getByTestId("swarm-add-worker-name"), {
       target: { value: "verifier" },
@@ -352,7 +340,11 @@ describe("SwarmBoardView (PRO-616)", () => {
       brief: "Run verification suite",
     });
 
-    // Inline Switch Model on p3-orchestration
+    // Click p3-orchestration row to reveal Switch Model + workspace metadata
+    fireEvent.click(within(orchRow).getByRole("button"));
+    expect(screen.getByTestId("swarm-worker-workspace-p3-orchestration").textContent).toContain(
+      "worktree",
+    );
     fireEvent.click(screen.getByTestId("swarm-switch-model-btn-p3-orchestration"));
     fireEvent.change(screen.getByTestId("swarm-switch-model-input-p3-orchestration"), {
       target: { value: "next-gen-model" },
@@ -360,79 +352,18 @@ describe("SwarmBoardView (PRO-616)", () => {
     fireEvent.click(screen.getByTestId("swarm-switch-model-save-p3-orchestration"));
     expect(onSwitchWorkerModel).toHaveBeenCalledWith("p3-orchestration", "next-gen-model");
 
-    // Inline Kill on p3-rpc (and coordinator has no Kill button)
+    // Click coordinator row -> no Kill button; click p3-rpc row -> Kill works
+    const coordRow = screen.getByTestId("swarm-member-row-coordinator");
+    fireEvent.click(within(coordRow).getByRole("button"));
     expect(screen.queryByTestId("swarm-kill-worker-btn-coordinator")).toBeNull();
+
+    const rpcRow = screen.getByTestId("swarm-member-row-p3-rpc");
+    fireEvent.click(within(rpcRow).getByRole("button"));
     fireEvent.click(screen.getByTestId("swarm-kill-worker-btn-p3-rpc"));
     expect(onKillWorker).toHaveBeenCalledWith("p3-rpc");
   });
 
-  it("supports clickable @mention filter chips with All reset, working pulse indicator, and Enter submit", () => {
-    const onSendMessage = vi.fn();
-    const stateWithWorkspace: SwarmBoardState = {
-      ...mockBoardState,
-      workers: mockBoardState.workers.map((w) =>
-        w.name === "p3-orchestration"
-          ? ({ ...w, workspaceMode: "share" } as typeof w)
-          : w,
-      ),
-    };
-
-    render(
-      <SwarmBoardView
-        state={stateWithWorkspace}
-        tasks={[
-          { id: "tk-1", title: "Wire tiers", status: "done", dependsOn: [], threadId: "t-dag" },
-          { id: "tk-2", title: "Polish badges", status: "inProgress", dependsOn: ["tk-1"], threadId: "t-dag" },
-        ]}
-        onSendMessage={onSendMessage}
-      />,
-    );
-
-    // Working badge carries subtle animate-pulse-soft indicator & workspace metadata renders
-    expect(
-      screen.getByTestId("swarm-worker-pulse-p3-orchestration").className,
-    ).toContain("animate-pulse-soft");
-    expect(screen.getByTestId("swarm-worker-workspace-p3-orchestration").textContent).toContain(
-      "worktree",
-    );
-    expect(screen.getByTestId("swarm-thread-tasks-t-dag").textContent).toContain("1/2 tasks");
-
-    // Distinct target mention badge rendered on message #3
-    expect(screen.getByTestId("swarm-message-targets-3").textContent).toContain("@p3-rpc");
-
-    // Click @mention filter chip -> active state & filtered feed
-    const allChip = screen.getByTestId("swarm-mention-filter-reset");
-    const rpcChip = screen.getByTestId("swarm-mention-filter-p3-rpc");
-    expect(allChip.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(rpcChip);
-    expect(rpcChip.getAttribute("aria-pressed")).toBe("true");
-    expect(allChip.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.queryByTestId("swarm-message-2")).toBeNull();
-    expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
-
-    // Clicking "All" resets mention filter
-    fireEvent.click(allChip);
-    expect(allChip.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("swarm-message-2")).toBeTruthy();
-
-    // Composer Enter submits and Escape cancels reply banner
-    fireEvent.click(screen.getByTestId("swarm-reply-btn-2"));
-    expect(screen.getByTestId("swarm-replying-banner")).toBeTruthy();
-    const input = screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(screen.queryByTestId("swarm-replying-banner")).toBeNull();
-
-    fireEvent.change(input, { target: { value: "@p3-orchestration Ready for check" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(onSendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        text: "@p3-orchestration Ready for check",
-        mentions: ["p3-orchestration"],
-      }),
-    );
-  });
-
-  it("supports all 5 underline tabs, Graph Task DAG mode, Raw JSON inspector, maximize toggle, Done/Decisions filters, and verbose message folding", () => {
+  it("supports Graph (Hive, Mentions, DAG), Raw JSON inspector, expand toggle, Done/Decisions filters, and verbose message folding", () => {
     const verboseText = [
       "You have just started. Your assignment (recorded on the board as #9):",
       "MANDATORY RULES: Keep all features intact and verify tests.",
@@ -450,7 +381,7 @@ describe("SwarmBoardView (PRO-616)", () => {
         {
           seq: 4,
           sender: "coordinator",
-          text: "@p3-rpc [decision] Approved schema v2 for host IDs.",
+          text: "@#frontend-ui @p3-rpc [decision] Approved schema v2 for host IDs.",
           createdAt: "2026-12-03T18:14:00Z",
           threadId: "t-rpc",
         },
@@ -465,25 +396,26 @@ describe("SwarmBoardView (PRO-616)", () => {
     };
 
     const onExportGraphSvg = vi.fn();
+    const onSelectWorker = vi.fn();
     render(
       <SwarmBoardView
         state={richState}
         onExportGraphSvg={onExportGraphSvg}
+        onSelectWorker={onSelectWorker}
         tasks={[
           { id: "tk-1", title: "Wire tiers", status: "done", dependsOn: [], threadId: "t-dag" },
-          { id: "tk-2", title: "Polish badges", status: "inProgress", dependsOn: ["tk-1"], threadId: "t-dag" },
+          {
+            id: "tk-2",
+            title: "Polish badges",
+            status: "inProgress",
+            dependsOn: ["tk-1"],
+            threadId: "t-dag",
+          },
         ]}
       />,
     );
 
-    // 5 tabs present
-    expect(screen.getByTestId("swarm-tab-overview")).toBeTruthy();
-    expect(screen.getByTestId("swarm-tab-board")).toBeTruthy();
-    expect(screen.getByTestId("swarm-tab-members")).toBeTruthy();
-    expect(screen.getByTestId("swarm-tab-graph")).toBeTruthy();
-    expect(screen.getByTestId("swarm-tab-raw")).toBeTruthy();
-
-    // Maximize / expand toggle
+    // Expand / maximize toggle
     const expandBtn = screen.getByTestId("swarm-expand-toggle");
     expect(screen.getByTestId("swarm-board-view").getAttribute("data-expanded")).toBe("false");
     fireEvent.click(expandBtn);
@@ -491,34 +423,56 @@ describe("SwarmBoardView (PRO-616)", () => {
     fireEvent.click(expandBtn);
     expect(screen.getByTestId("swarm-board-view").getAttribute("data-expanded")).toBe("false");
 
-    // Verbose technical message folded by default with expandable details toggle
+    // Board: @#channel token, verbose folding, and Done/Decisions category filters
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    expect(screen.getByRole("button", { name: "@#frontend-ui" })).toBeTruthy();
+
     const detailsToggle = screen.getByTestId("swarm-message-details-toggle-5");
     expect(detailsToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTestId("swarm-message-5").textContent).not.toContain("Line 7 extra technical instructions");
+    expect(screen.getByTestId("swarm-message-5").textContent).not.toContain(
+      "Line 7 extra technical instructions",
+    );
     fireEvent.click(detailsToggle);
     expect(detailsToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByTestId("swarm-message-5").textContent).toContain("Line 7 extra technical instructions");
+    expect(screen.getByTestId("swarm-message-5").textContent).toContain(
+      "Line 7 extra technical instructions",
+    );
 
-    // Board category filters: Done and Decisions
-    fireEvent.click(screen.getByTestId("swarm-board-filter-done"));
+    fireEvent.click(screen.getByTestId("swarm-filter-toggle"));
+    fireEvent.change(screen.getByTestId("swarm-filter-category"), { target: { value: "done" } });
     expect(screen.getByTestId("swarm-message-3")).toBeTruthy();
     expect(screen.queryByTestId("swarm-message-4")).toBeNull();
 
-    fireEvent.click(screen.getByTestId("swarm-board-filter-decisions"));
+    fireEvent.change(screen.getByTestId("swarm-filter-category"), {
+      target: { value: "decisions" },
+    });
     expect(screen.getByTestId("swarm-message-4")).toBeTruthy();
     expect(screen.queryByTestId("swarm-message-3")).toBeNull();
 
-    // Graph -> Export SVG pill works on Hive mode, then Task DAG sub-mode renders integrated TaskDagDock
+    // Graph -> Hive honeycomb, Export SVG, Mentions directed graph + inspector, and Task DAG
     fireEvent.click(screen.getByTestId("swarm-tab-graph"));
+    expect(screen.getByTestId("swarm-hive-honeycomb")).toBeTruthy();
+    expect(screen.getByTestId("swarm-honeycomb-cell-coordinator")).toBeTruthy();
+    expect(screen.getByTestId("swarm-honeycomb-cell-p3-orchestration")).toBeTruthy();
+
     fireEvent.click(screen.getByTestId("swarm-graph-export"));
     expect(onExportGraphSvg).toHaveBeenCalledWith(expect.stringContaining("<svg"), "hive");
+
+    fireEvent.click(screen.getByTestId("swarm-graph-mode-mentions"));
+    expect(screen.getByTestId("swarm-hive-graph")).toBeTruthy();
+    expect(screen.getByTestId("swarm-hive-node-coordinator")).toBeTruthy();
+    expect(screen.getByTestId("swarm-hive-edge-p3-orchestration-p3-rpc")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("swarm-hive-node-p3-rpc"));
+    expect(onSelectWorker).toHaveBeenCalledWith(expect.objectContaining({ name: "p3-rpc" }));
+    expect(screen.getByTestId("swarm-worker-inspector").textContent).toContain("@p3-rpc");
 
     fireEvent.click(screen.getByTestId("swarm-graph-mode-dag"));
     expect(screen.getByTestId("task-dag-dock")).toBeTruthy();
     expect(screen.getByTestId("dag-node-tk-1")).toBeTruthy();
     expect(screen.getByTestId("dag-node-tk-2")).toBeTruthy();
 
-    // Raw tab renders live JSON inspector + copy button + scope toggles
+    // Raw tab renders members.json, board.jsonl, view.json + Copy button
     fireEvent.click(screen.getByTestId("swarm-tab-raw"));
     expect(screen.getByTestId("swarm-raw-panel")).toBeTruthy();
     expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"swarmId": "swarm-1"');

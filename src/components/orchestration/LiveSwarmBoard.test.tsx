@@ -1,5 +1,5 @@
 import "@testing-library/dom";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -122,9 +122,9 @@ describe("LiveSwarmBoard", () => {
     await waitFor(() => {
       expect(screen.getByTestId("swarm-board-view")).toBeTruthy();
     });
-    expect(screen.getByTestId("swarm-message-1").textContent).toContain(
-      "@all Kickoff live swarm board.",
-    );
+
+    // Default tab is Overview
+    expect(screen.getByTestId("swarm-tab-overview").getAttribute("aria-selected")).toBe("true");
 
     // Push live worker addition + message over swarm_board_event
     const addedEvent: SwarmBoardEvent = {
@@ -161,12 +161,19 @@ describe("LiveSwarmBoard", () => {
       mocks.eventHandler?.({ payload: postedEvent });
     });
 
+    // Overview team strip reflects the new worker tile
     expect(screen.getByTestId("swarm-worker-card-worker-1")).toBeTruthy();
+
+    // Switch to Board tab to verify live feed + compose & send message
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    expect(screen.getByTestId("swarm-message-1").textContent).toContain(
+      "@all Kickoff live swarm board.",
+    );
     expect(screen.getByTestId("swarm-message-2").textContent).toContain(
       "Backend tests green.",
     );
 
-    // Compose and send a live message
+    fireEvent.click(screen.getByTestId("swarm-compose-toggle"));
     const input = screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "@worker-1 Ship it!" } });
     fireEvent.click(screen.getByTestId("swarm-composer-send"));
@@ -243,7 +250,7 @@ describe("LiveSwarmBoard", () => {
     render(<LiveSwarmBoard swarmId="swarm-live-42" />);
     await waitFor(() => expect(screen.getByTestId("swarm-board-view")).toBeTruthy());
 
-    // Push live overviewPublished event
+    // Push live overviewPublished event (Overview is default tab)
     const overviewEvent: SwarmBoardEvent = {
       kind: "overviewPublished",
       swarmId: "swarm-live-42",
@@ -259,8 +266,8 @@ describe("LiveSwarmBoard", () => {
               id: "t1",
               title: "Wire LiveSwarmBoard",
               owners: ["worker-ui"],
-              state: "done",
-              progress: { done: 1, total: 1 },
+              state: "active",
+              progress: { done: 1, total: 2 },
             },
           ],
           threads: [],
@@ -271,11 +278,14 @@ describe("LiveSwarmBoard", () => {
       mocks.eventHandler?.({ payload: overviewEvent });
     });
 
-    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
     expect(screen.getByTestId("swarm-overview-revision").textContent).toContain("rev #2");
     expect(screen.getByTestId("swarm-overview-task-t1").textContent).toContain("Wire LiveSwarmBoard");
 
-    // Switch model via IPC
+    // Switch to Members tab, expand worker-ui row, and invoke Switch Model + Kill IPC
+    fireEvent.click(screen.getByTestId("swarm-tab-members"));
+    const row = screen.getByTestId("swarm-member-row-worker-ui");
+    fireEvent.click(within(row).getByRole("button"));
+
     fireEvent.click(screen.getByTestId("swarm-switch-model-btn-worker-ui"));
     fireEvent.change(screen.getByTestId("swarm-switch-model-input-worker-ui"), {
       target: { value: "model-b" },

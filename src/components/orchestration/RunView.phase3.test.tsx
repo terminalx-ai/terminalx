@@ -219,6 +219,6 @@ describe("RunView Phase 3 tabs (Swarm Board & Task DAG)", () => {
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("swarm_get_snapshot", { swarmId: "swarm-live-42" }),
     );
-    expect(await screen.findByText(/Swarm started from \/swarm command/)).toBeTruthy();
+    expect((await screen.findAllByText(/Swarm started from \/swarm command/)).length).toBeGreaterThan(0);
   });
 });

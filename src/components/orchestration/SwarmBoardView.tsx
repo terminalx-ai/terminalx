@@ -1,63 +1,55 @@
 /**
- * Interactive 5-Tab Swarm Board, Structured Overview, Members Telemetry,
- * Hive/Mentions/Task-DAG Graph, and Raw JSON Inspector (PRO-616 / PRO-624).
+ * Single-Column 5-Tab Swarm View: Overview, Board, Members, Graph, and Raw
+ * (PRO-616 / PRO-624).
  *
- * Onyx Workbench 5-underline-tab Swarm panel layout:
- * - Tabs: Overview | Board | Members | Graph | Raw (+ header Maximize/Expand toggle)
- * - Overview: Swarm Goal header card, Running/Active status summary, Threads/Workstreams
- *   progress list, and Team/Workers roster cards with pixel-art bee mascot avatars
- * - Board: Chronological feed with filter chips (All / Mentions / Done / Decisions / Member
- *   filter / Unread), concise human-readable message cards (verbose technical payloads folded
- *   behind an expandable details toggle), quick-reply `@mention` composer, and persistent thin
- *   scrollbars
- * - Members: Clean roster table with role, model, state badge, workspace & host target,
- *   token/turn telemetry (`tabular-nums`), and inline + Add Worker / Switch Model / Kill
- * - Graph: Segmented toggle between Hive (honeycomb SVG worker grid), Mentions (directed
- *   `@mention` network graph), and Task DAG (`TaskDagDock` integrated cleanly as a sub-mode)
- * - Raw: Monospace JSON inspector of live swarm plan + board state with Copy button
- * - Inline Worker Session Inspector keeps worker details & messages inspectable right inside
- *   the Swarm panel without hunting through the left sidebar.
+ * Calm, single-column Onyx layout:
+ * - Compact 2-line sticky header (`Swarm` + `Live` status on line 1;
+ *   `Overview | Board N | Members N | Graph | Raw` underline strip on line 2).
+ * - Overview (default): GOAL card, Running tasks card, collapsible progress bar,
+ *   collapsible Threads list, and "The team" featured worker card + avatar strip.
+ * - Board: Full-width borderless chronological feed with sleek search bar,
+ *   collapsible filter popover, and on-demand reply/post composer.
+ * - Members: Full-width search + coordinator featured row + grouped member rows
+ *   with expandable Switch Model / Inspect / Kill actions and inline Add Worker.
+ * - Graph: Replay scrubber + segmented `Hive | Mentions | DAG` switcher with
+ *   hexagonal Hive map, directed Mentions graph, and integrated Task DAG.
+ * - Raw: Monospace JSON/JSONL inspector (`members.json | board.jsonl | view.json`)
+ *   with size indicator and Copy action.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
-  Activity,
-  AtSign,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import {
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
-  CircleAlert,
   CircleCheck,
   CircleDashed,
-  Cloud,
-  Code,
   Copy,
   CornerUpLeft,
-  Cpu,
   Download,
-  ExternalLink,
-  FolderOpen,
-  GitBranch,
-  Hash,
-  Hexagon,
-  Hourglass,
-  Laptop,
-  LoaderCircle,
+  ListFilter,
   Maximize2,
   Minimize2,
-  Network,
+  Pause,
+  Play,
   Plus,
   Search,
   Send,
-  Server,
-  SlidersHorizontal,
-  Square,
+  SkipBack,
+  SquarePen,
   Trash2,
-  Users,
   X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
 import {
+  SwarmAllAvatar,
   SwarmHiveGraph,
   SwarmHoneycombGraph,
   SwarmMascotAvatar,
@@ -81,12 +73,9 @@ import {
   type PublishedSwarmOverview,
   type SwarmBoardState,
   type SwarmHostStats,
-  type SwarmMachineKind,
   type SwarmMessage,
   type SwarmOverviewTask,
   type SwarmOverviewTaskState,
-  type SwarmThreadGroup,
-  type SwarmThreadStatus,
   type SwarmWorker,
   type SwarmWorkerState,
 } from "@/lib/swarmBoard";
@@ -118,13 +107,13 @@ export interface SwarmBoardViewProps {
   overview?: PublishedSwarmOverview | null;
   /** Optional explicit host telemetry stats (defaults to `state.hostStats`). */
   hostStats?: SwarmHostStats | null;
-  /** Initial active view tab (`overview` when overview exists, else `board`; `"hive"` maps to `"graph"`). */
+  /** Initial active view tab (defaults to `"overview"`; `"hive"` maps to `"graph"`). */
   initialTab?: SwarmBoardTab;
   /** Handle of the current viewer/sender when composing quick replies (defaults to `"coordinator"`). */
   currentHandle?: string;
-  /** Optional swarm plan tasks to surface task count badges and synthesize Graph -> Task DAG. */
+  /** Optional swarm plan tasks to surface task progress and synthesize Graph -> DAG. */
   tasks?: readonly SwarmPlanTask[];
-  /** Optional explicit Task DAG rendered inside Graph -> Task DAG sub-view. */
+  /** Optional explicit Task DAG rendered inside Graph -> DAG sub-view. */
   dag?: TaskDag | null;
   /** Optional raw snapshot payload for the Raw JSON inspector (defaults to composed live state). */
   rawPayload?: unknown;
@@ -134,13 +123,13 @@ export interface SwarmBoardViewProps {
   expanded?: boolean;
   /** Optional callback invoked when the header expand/maximize toggle is clicked. */
   onToggleExpand?: (next: boolean) => void;
-  /** Called when the user submits a message from the quick-reply / `@worker` composer. */
+  /** Called when the user submits a message from the on-demand reply / post composer. */
   onSendMessage?: (draft: SwarmMessageDraft) => void;
   /** Called when the user marks the board read up to the latest message seq. */
   onMarkRead?: (upToSeq: number) => void;
-  /** Called when a user clicks a worker card/row to inspect or focus that worker's live tab. */
+  /** Called when a user clicks a worker tile/row/node to inspect or focus that worker. */
   onSelectWorker?: (worker: SwarmWorker) => void;
-  /** Called when the user adds a worker inline from the roster. */
+  /** Called when the user adds a worker inline from the Members tab. */
   onAddWorker?: (draft: AddWorkerDraft) => Promise<unknown> | void;
   /** Called when the user switches a worker's model inline. */
   onSwitchWorkerModel?: (name: string, model: string) => Promise<unknown> | void;
@@ -154,105 +143,6 @@ export interface SwarmBoardViewProps {
   onExportGraphSvg?: (svgMarkup: string, mode: "hive" | "mentions") => void;
   className?: string;
 }
-
-const WORKER_STATE_META: Record<
-  SwarmWorkerState,
-  {
-    label: string;
-    icon: typeof CircleCheck;
-    badgeClass: string;
-    dotClass: string;
-    cardClass?: string;
-    pulse?: boolean;
-    spin?: boolean;
-  }
-> = {
-  working: {
-    label: "Working",
-    icon: LoaderCircle,
-    badgeClass: "border-accent/35 bg-accent/10 text-accent",
-    dotClass: "bg-accent",
-    pulse: true,
-    spin: true,
-  },
-  waiting: {
-    label: "Waiting",
-    icon: Hourglass,
-    badgeClass: "border-hairline bg-well text-muted-foreground",
-    dotClass: "bg-muted-foreground/60",
-  },
-  blocked: {
-    label: "Blocked",
-    icon: CircleAlert,
-    badgeClass: "border-destructive/35 bg-destructive/10 text-destructive",
-    dotClass: "bg-destructive",
-    cardClass: "border-destructive/35",
-  },
-  done: {
-    label: "Done",
-    icon: CircleCheck,
-    badgeClass: "border-add/35 bg-add/10 text-add",
-    dotClass: "bg-add",
-  },
-  stopped: {
-    label: "Stopped",
-    icon: Square,
-    badgeClass: "border-hairline bg-well text-faint",
-    dotClass: "bg-faint",
-    cardClass: "opacity-80",
-  },
-  killed: {
-    label: "Killed",
-    icon: CircleDashed,
-    badgeClass: "border-hairline bg-well text-faint line-through",
-    dotClass: "bg-faint/60",
-    cardClass: "opacity-65",
-  },
-};
-
-const OVERVIEW_TASK_STATE_META: Record<
-  SwarmOverviewTaskState,
-  { label: string; className: string }
-> = {
-  queued: { label: "Queued", className: "border-hairline bg-well text-muted-foreground" },
-  active: { label: "Active", className: "border-accent/35 bg-accent/10 text-accent" },
-  blocked: {
-    label: "Blocked",
-    className: "border-destructive/35 bg-destructive/10 text-destructive",
-  },
-  review: { label: "Review", className: "border-warning/40 bg-warning/15 text-foreground" },
-  done: { label: "Done", className: "border-add/35 bg-add/10 text-add" },
-  failed: {
-    label: "Failed",
-    className: "border-destructive/40 bg-destructive/15 text-destructive",
-  },
-};
-
-const THREAD_STATUS_META: Record<
-  SwarmThreadStatus,
-  { label: string; groupTitle: string; dotClass: string; badgeClass: string }
-> = {
-  blocked: {
-    label: "Blocked",
-    groupTitle: "Needs attention",
-    dotClass: "bg-destructive",
-    badgeClass: "border-destructive/30 bg-destructive/10 text-destructive",
-  },
-  active: {
-    label: "Active",
-    groupTitle: "Active threads",
-    dotClass: "bg-accent",
-    badgeClass: "border-accent/30 bg-accent/10 text-accent",
-  },
-  completed: {
-    label: "Completed",
-    groupTitle: "Completed",
-    dotClass: "bg-add",
-    badgeClass: "border-add/30 bg-add/10 text-add",
-  },
-};
-
-const THREAD_STATUS_ORDER: readonly SwarmThreadStatus[] = ["blocked", "active", "completed"];
 
 const WORKSPACE_MODE_LABEL: Record<SwarmWorkspaceMode, string> = {
   inherit: "shared root",
@@ -268,7 +158,11 @@ const BOILERPLATE_MARKER_RE =
 
 interface WorkerTelemetry {
   tokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedTokens?: number;
   turns?: number;
+  steps?: number;
   brief?: string;
   worktreePath?: string;
   lastPostSeq?: number;
@@ -283,25 +177,65 @@ function getWorkerTelemetry(worker: SwarmWorker): WorkerTelemetry {
   const ext = worker as SwarmWorker & {
     tokens?: number;
     tokenCount?: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedTokens?: number;
     turns?: number;
     turnCount?: number;
+    steps?: number;
+    stepCount?: number;
     brief?: string;
     worktreePath?: string;
     lastPostSeq?: number;
   };
   return {
     tokens: typeof ext.tokens === "number" ? ext.tokens : ext.tokenCount,
+    inputTokens: typeof ext.inputTokens === "number" ? ext.inputTokens : undefined,
+    outputTokens: typeof ext.outputTokens === "number" ? ext.outputTokens : undefined,
+    cachedTokens: typeof ext.cachedTokens === "number" ? ext.cachedTokens : undefined,
     turns: typeof ext.turns === "number" ? ext.turns : ext.turnCount,
+    steps: typeof ext.steps === "number" ? ext.steps : ext.stepCount,
     brief: ext.brief,
     worktreePath: ext.worktreePath,
     lastPostSeq: ext.lastPostSeq,
   };
 }
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
-  return String(tokens);
+function formatNumberWithCommas(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+function formatBytesSize(text: string): string {
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function formatMessageTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  let hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const period = hours >= 12 ? "PM" : "AM";
+  hours = hours % 12 || 12;
+  return `${hours}:${minutes} ${period}`;
+}
+
+function formatDurationSpan(messages: readonly SwarmMessage[]): string {
+  if (messages.length < 2) return "";
+  const first = new Date(messages[0].createdAt).getTime();
+  const last = new Date(messages[messages.length - 1].createdAt).getTime();
+  if (Number.isNaN(first) || Number.isNaN(last) || last <= first) return "";
+  const totalSec = Math.round((last - first) / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    return `over ${hrs}h ${mins % 60}m`;
+  }
+  if (mins > 0) return `over ${mins}m ${secs}s`;
+  return `over ${secs}s`;
 }
 
 function isDecisionMessage(msg: SwarmMessage): boolean {
@@ -325,9 +259,10 @@ function summarizeSwarmMessage(text: string): {
     .map((line) => line.replace(/<\/?[A-Z_]+>/g, "").trim())
     .filter((line) => line.length > 0 && !/^[-=]{3,}$/.test(line) && !/^```/.test(line));
 
-  const picked = meaningful.slice(0, 2).join(" ");
-  const summary = picked.length > 200 ? `${picked.slice(0, 199).trimEnd()}…` : picked || text.slice(0, 200);
-  const hiddenLines = Math.max(1, lines.length - 2);
+  const picked = meaningful.slice(0, 3).join(" ");
+  const summary =
+    picked.length > 240 ? `${picked.slice(0, 239).trimEnd()}…` : picked || text.slice(0, 240);
+  const hiddenLines = Math.max(1, lines.length - 3);
   return { summary, isVerbose: true, hiddenLines };
 }
 
@@ -390,90 +325,187 @@ function buildSynthesizedTaskDag(
   return null;
 }
 
-function normalizeInitialTab(
-  initialTab: SwarmBoardTab | undefined,
-  hasOverview: boolean,
-): NormalizedSwarmTab {
-  if (!initialTab) return hasOverview ? "overview" : "board";
+function normalizeInitialTab(initialTab: SwarmBoardTab | undefined): NormalizedSwarmTab {
+  if (!initialTab) return "overview";
   if (initialTab === "hive") return "graph";
   return initialTab;
 }
 
-function MachineIcon({ kind, className }: { kind: SwarmMachineKind; className?: string }) {
-  if (kind === "cloud-vm") return <Cloud aria-hidden className={className} />;
-  if (kind === "ssh") return <Server aria-hidden className={className} />;
-  return <Laptop aria-hidden className={className} />;
+interface UnifiedTask {
+  id: string;
+  title: string;
+  owners: string[];
+  state?: SwarmOverviewTaskState;
+  progress?: { done: number; total: number };
+  note?: string;
+  threadId?: string;
 }
 
-function formatShortTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toISOString().slice(11, 16);
+interface UnifiedThread {
+  id: string;
+  title: string;
+  goal?: string;
+  status: "waiting" | "blocked" | "running" | "done";
+  tasks: UnifiedTask[];
 }
 
-function OverviewTaskCard({ task }: { task: SwarmOverviewTask }) {
-  const stateMeta = task.state ? OVERVIEW_TASK_STATE_META[task.state] : null;
-  const pct =
-    task.progress && task.progress.total > 0
-      ? Math.max(0, Math.min(100, Math.round((task.progress.done / task.progress.total) * 100)))
-      : null;
+function planStatusToOverviewState(status: SwarmPlanTask["status"]): SwarmOverviewTaskState {
+  switch (status) {
+    case "done":
+    case "skipped":
+      return "done";
+    case "inProgress":
+      return "active";
+    case "blocked":
+      return "blocked";
+    default:
+      return "queued";
+  }
+}
+
+function deriveThreadStatus(
+  tasks: readonly UnifiedTask[],
+  fallback?: "active" | "blocked" | "completed",
+): "waiting" | "blocked" | "running" | "done" {
+  if (tasks.length > 0) {
+    if (tasks.every((t) => t.state === "done")) return "done";
+    if (tasks.some((t) => t.state === "blocked" || t.state === "failed")) return "blocked";
+    if (tasks.some((t) => t.state === "review")) return "waiting";
+    if (tasks.some((t) => t.state === "active")) return "running";
+    return "waiting";
+  }
+  if (fallback === "completed") return "done";
+  if (fallback === "blocked") return "blocked";
+  return "waiting";
+}
+
+function TaskStatusDot({
+  state,
+  reduced,
+}: {
+  state?: SwarmOverviewTaskState;
+  reduced: boolean;
+}) {
+  if (state === "done") {
+    return (
+      <span
+        aria-hidden
+        className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full bg-add/20 text-add"
+      >
+        <Check className="size-2.5 stroke-[2.5]" />
+      </span>
+    );
+  }
+  if (state === "active") {
+    return (
+      <span
+        aria-hidden
+        className={cn(
+          "inline-block size-3.5 shrink-0 rounded-full border-2 border-accent border-r-transparent",
+          !reduced && "animate-spin",
+        )}
+      />
+    );
+  }
+  if (state === "blocked" || state === "failed") {
+    return (
+      <span
+        aria-hidden
+        className="inline-block size-3.5 shrink-0 rounded-full border-2 border-destructive"
+      />
+    );
+  }
+  if (state === "review") {
+    return (
+      <span
+        aria-hidden
+        className="inline-block size-3.5 shrink-0 rounded-full border-2 border-warning"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden
+      className="inline-block size-3.5 shrink-0 rounded-full border border-dashed border-muted-foreground/60"
+    />
+  );
+}
+
+function MiniWorkerChip({
+  handle,
+  state,
+  onClick,
+}: {
+  handle: string;
+  state?: SwarmWorkerState;
+  onClick?: () => void;
+}) {
+  const norm = normalizeHandle(handle) || handle;
+  const isCoord = norm === "coordinator";
+  const content = (
+    <>
+      <SwarmMascotAvatar name={norm} state={state} isCoordinator={isCoord} size={14} variant="inline" />
+      <span className="truncate max-w-28">{norm}</span>
+    </>
+  );
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-well/85 pl-1 pr-2 text-2xs font-medium text-foreground/85 transition-colors hover:bg-well hover:text-foreground"
+      >
+        {content}
+      </button>
+    );
+  }
+  return (
+    <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-well/85 pl-1 pr-2 text-2xs font-medium text-foreground/85">
+      {content}
+    </span>
+  );
+}
+
+function ProgressDonut({ done, total }: { done: number; total: number }) {
+  const ratio = total > 0 ? Math.max(0, Math.min(1, done / total)) : 0;
+  const radius = 6.5;
+  const circ = 2 * Math.PI * radius;
+  const dash = ratio * circ;
+
+  if (total > 0 && done >= total) {
+    return (
+      <span
+        aria-hidden
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-add/20 text-add"
+      >
+        <Check className="size-2.5 stroke-[2.5]" />
+      </span>
+    );
+  }
 
   return (
-    <div
-      data-testid={`swarm-overview-task-${task.id}`}
-      data-task-state={task.state ?? "unspecified"}
-      className="flex flex-col gap-1.5 rounded-xl border border-hairline bg-card p-3 shadow-surface transition-colors hover:border-hairline-strong"
-    >
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-xs font-medium text-foreground">{task.title}</span>
-        {stateMeta && (
-          <span
-            className={cn(
-              "ml-auto inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-2xs font-medium",
-              stateMeta.className,
-            )}
-          >
-            {stateMeta.label}
-          </span>
-        )}
-      </div>
-
-      {task.owners.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1">
-          {task.owners.map((owner) => (
-            <span
-              key={owner}
-              className="rounded-full border border-hairline bg-well/80 px-2 py-0.5 font-mono text-2xs text-muted-foreground"
-            >
-              @{normalizeHandle(owner) || owner}
-            </span>
-          ))}
-        </div>
+    <svg aria-hidden width={16} height={16} viewBox="0 0 16 16" className="shrink-0 -rotate-90">
+      <circle
+        cx={8}
+        cy={8}
+        r={radius}
+        fill="none"
+        className="stroke-well"
+        strokeWidth={2}
+      />
+      {dash > 0 && (
+        <circle
+          cx={8}
+          cy={8}
+          r={radius}
+          fill="none"
+          className="stroke-add"
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeDasharray={`${dash.toFixed(1)} ${circ.toFixed(1)}`}
+        />
       )}
-
-      {task.progress && task.progress.total > 0 && (
-        <div className="flex items-center gap-2">
-          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-well">
-            <div
-              className={cn(
-                "h-full rounded-full transition-all",
-                task.state === "done"
-                  ? "bg-add"
-                  : task.state === "failed" || task.state === "blocked"
-                    ? "bg-destructive"
-                    : "bg-accent",
-              )}
-              style={{ width: `${pct ?? 0}%` }}
-            />
-          </div>
-          <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-            {task.progress.done}/{task.progress.total}
-          </span>
-        </div>
-      )}
-
-      {task.note && <p className="text-2xs leading-relaxed text-muted-foreground">{task.note}</p>}
-    </div>
+    </svg>
   );
 }
 
@@ -506,50 +538,98 @@ export function SwarmBoardView({
   const effectiveHostStats = hostStats !== undefined ? hostStats : (state.hostStats ?? null);
 
   const [activeTab, setActiveTab] = useState<NormalizedSwarmTab>(() =>
-    normalizeInitialTab(initialTab, Boolean(effectiveOverview)),
+    normalizeInitialTab(initialTab),
   );
-  const [graphMode, setGraphMode] = useState<SwarmGraphMode>(() =>
-    initialTab === "hive" ? "hive" : "hive",
-  );
+  const [graphMode, setGraphMode] = useState<SwarmGraphMode>("hive");
   const [internalExpanded, setInternalExpanded] = useState(false);
   const isExpanded = controlledExpanded !== undefined ? controlledExpanded : internalExpanded;
 
+  // Overview state
+  const [selectedTeamHandle, setSelectedTeamHandle] = useState<string | null>(null);
+  const [progressExpanded, setProgressExpanded] = useState(false);
+  const [threadOpenMap, setThreadOpenMap] = useState<Record<string, boolean>>({});
+
+  // Board filter & composer state
   const [query, setQuery] = useState("");
-  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
-  const [workerFilter, setWorkerFilter] = useState<string | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [fromFilter, setFromFilter] = useState<string>("");
   const [mentionFilter, setMentionFilter] = useState<string | null>(null);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<SwarmBoardCategoryFilter>("all");
   const [onlyUnread, setOnlyUnread] = useState(false);
+  const [autoFollow, setAutoFollow] = useState(true);
   const [expandedMessages, setExpandedMessages] = useState<Record<number, boolean>>({});
-
-  // Inline worker session inspector (keeps worker inspection inside the Swarm panel)
-  const [inspectedWorkerName, setInspectedWorkerName] = useState<string | null>(null);
-
-  // Raw JSON inspector state
-  const [rawScope, setRawScope] = useState<"full" | "plan" | "board">("full");
-  const [rawCopied, setRawCopied] = useState(false);
-
-  // Graph SVG export state
-  const graphContainerRef = useRef<HTMLDivElement>(null);
-  const [graphExported, setGraphExported] = useState(false);
-
+  const [composerOpen, setComposerOpen] = useState(false);
   const [draftText, setDraftText] = useState("");
   const [replyTo, setReplyTo] = useState<SwarmMessage | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const feedScrollRef = useRef<HTMLDivElement>(null);
 
-  // Inline roster actions state
+  // Members tab state
+  const [memberQuery, setMemberQuery] = useState("");
+  const [expandedMemberHandle, setExpandedMemberHandle] = useState<string | null>(null);
+  const [retiredOpen, setRetiredOpen] = useState(false);
   const [addFormOpen, setAddFormOpen] = useState(false);
   const [newWorkerName, setNewWorkerName] = useState("");
   const [newWorkerBrief, setNewWorkerBrief] = useState("");
   const [newWorkerModel, setNewWorkerModel] = useState("");
   const [newWorkerWorkspace, setNewWorkerWorkspace] = useState<SwarmWorkspaceMode>("share");
   const [addBusy, setAddBusy] = useState(false);
-
   const [switchingWorker, setSwitchingWorker] = useState<string | null>(null);
   const [switchModelDraft, setSwitchModelDraft] = useState("");
   const [switchBusy, setSwitchBusy] = useState(false);
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
 
+  // Graph state (replay scrubber, mentions toggles, inline worker inspector)
+  const [replayIndex, setReplayIndex] = useState<number | null>(null);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [hideInactive, setHideInactive] = useState(false);
+  const [expandAllMentions, setExpandAllMentions] = useState(true);
+  const [inspectedWorkerName, setInspectedWorkerName] = useState<string | null>(null);
+  const graphContainerRef = useRef<HTMLDivElement>(null);
+  const [graphExported, setGraphExported] = useState(false);
+
+  // Raw JSON inspector state
+  const [rawScope, setRawScope] = useState<"full" | "board" | "plan">("full");
+  const [rawCopied, setRawCopied] = useState(false);
+
+  const normalizedCurrent = normalizeHandle(currentHandle);
+  const counts = useMemo(() => getSwarmStatusCounts(state), [state]);
+  const threadGroups = useMemo(() => groupMessagesByThread(state), [state]);
+
+  const workerByHandle = useMemo(() => {
+    const map = new Map<string, SwarmWorker>();
+    for (const w of state.workers) {
+      map.set(normalizeHandle(w.name), w);
+    }
+    return map;
+  }, [state.workers]);
+
+  const latestMessageByWorker = useMemo(() => {
+    const map = new Map<string, SwarmMessage>();
+    for (const msg of state.messages) {
+      const h = normalizeHandle(msg.sender);
+      const prev = map.get(h);
+      if (!prev || msg.seq >= prev.seq) map.set(h, msg);
+    }
+    return map;
+  }, [state.messages]);
+
+  const postsByWorker = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const msg of state.messages) {
+      const h = normalizeHandle(msg.sender);
+      map.set(h, (map.get(h) ?? 0) + 1);
+    }
+    return map;
+  }, [state.messages]);
+
+  const headSeq = useMemo(
+    () => state.messages.reduce((max, msg) => Math.max(max, msg.seq), state.lastReadSeq),
+    [state.messages, state.lastReadSeq],
+  );
+
+  // Escape collapses expanded fullscreen state
   useEffect(() => {
     if (!isExpanded || controlledExpanded !== undefined) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -559,98 +639,222 @@ export function SwarmBoardView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isExpanded, controlledExpanded]);
 
+  // Auto-follow newest message on Board when Follow is enabled
+  useEffect(() => {
+    if (activeTab !== "board" || !autoFollow) return;
+    const el = feedScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [activeTab, autoFollow, state.messages.length]);
+
+  // Replay playback timer on Graph tab
+  useEffect(() => {
+    if (!replayPlaying) return;
+    const total = state.messages.length;
+    if (total === 0) {
+      setReplayPlaying(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setReplayIndex((prev) => {
+        const cur = prev === null ? 0 : prev;
+        if (cur >= total) {
+          setReplayPlaying(false);
+          return null;
+        }
+        return cur + 1;
+      });
+    }, 850);
+    return () => window.clearInterval(timer);
+  }, [replayPlaying, state.messages.length]);
+
   const handleToggleExpand = () => {
     const next = !isExpanded;
     if (controlledExpanded === undefined) setInternalExpanded(next);
     onToggleExpand?.(next);
   };
 
-  const normalizedCurrent = normalizeHandle(currentHandle);
-  const counts = useMemo(() => getSwarmStatusCounts(state), [state]);
-  const threadGroups = useMemo(() => groupMessagesByThread(state), [state]);
-  const visibleWorkers = useMemo(
-    () => filterSwarmWorkers(state.workers, query),
-    [state.workers, query],
+  // Unified tasks & threads for Overview (prefers published overview, falls back to plan tasks & threads)
+  const { unifiedTasks, unifiedThreads } = useMemo(() => {
+    if (effectiveOverview) {
+      const ov = effectiveOverview.overview;
+      const taskList: UnifiedTask[] = ov.tasks.map((t: SwarmOverviewTask) => ({
+        id: t.id,
+        title: t.title,
+        owners: t.owners,
+        state: t.state,
+        progress: t.progress,
+        note: t.note,
+      }));
+      const taskById = new Map(taskList.map((t) => [t.id, t]));
+      const assignedIds = new Set<string>();
+
+      const threadsList: UnifiedThread[] = ov.threads.map((th) => {
+        const thTasks = th.tasks
+          .map((id) => taskById.get(id))
+          .filter((t): t is UnifiedTask => Boolean(t));
+        for (const t of thTasks) assignedIds.add(t.id);
+        return {
+          id: th.id,
+          title: th.title,
+          goal: th.goal,
+          status: deriveThreadStatus(thTasks),
+          tasks: thTasks,
+        };
+      });
+
+      const orphanTasks = taskList.filter((t) => !assignedIds.has(t.id));
+      if (orphanTasks.length > 0) {
+        threadsList.push({
+          id: "unassigned-tasks",
+          title: threadsList.length === 0 ? "Tasks" : "Other tasks",
+          status: deriveThreadStatus(orphanTasks),
+          tasks: orphanTasks,
+        });
+      }
+
+      return { unifiedTasks: taskList, unifiedThreads: threadsList };
+    }
+
+    const planList: UnifiedTask[] = (tasks ?? []).map((t) => ({
+      id: t.id,
+      title: t.title,
+      owners: t.owner ? [t.owner] : [],
+      state: planStatusToOverviewState(t.status),
+      threadId: t.threadId,
+    }));
+
+    const threadsList: UnifiedThread[] = state.threads.map((th) => {
+      const thTasks = planList.filter((t) => (t.threadId ?? "general") === th.id);
+      return {
+        id: th.id,
+        title: th.title,
+        goal: th.goal,
+        status: deriveThreadStatus(thTasks, th.status),
+        tasks: thTasks,
+      };
+    });
+
+    return { unifiedTasks: planList, unifiedThreads: threadsList };
+  }, [effectiveOverview, tasks, state.threads]);
+
+  // Running tasks (active, review, blocked, or non-done tasks owned by a working worker)
+  const runningTasks = useMemo(() => {
+    const active = unifiedTasks.filter(
+      (t) =>
+        t.state === "active" ||
+        t.state === "review" ||
+        t.state === "blocked" ||
+        (t.state !== "done" &&
+          t.owners.some((o) => workerByHandle.get(normalizeHandle(o))?.state === "working")),
+    );
+    if (selectedTeamHandle) {
+      return active.filter((t) =>
+        t.owners.some((o) => normalizeHandle(o) === selectedTeamHandle),
+      );
+    }
+    return active;
+  }, [unifiedTasks, workerByHandle, selectedTeamHandle]);
+
+  const doneTasksCount = useMemo(
+    () => unifiedTasks.filter((t) => t.state === "done").length,
+    [unifiedTasks],
+  );
+  const openThreadsCount = useMemo(
+    () => unifiedThreads.filter((th) => th.status !== "done").length,
+    [unifiedThreads],
   );
 
-  const baseFilteredMessages = useMemo(
-    () =>
-      filterSwarmMessages(state, {
-        query,
-        worker: workerFilter ?? undefined,
-        mention: mentionFilter ?? undefined,
-        threadId: selectedThreadId ?? undefined,
-        onlyUnread,
-      }),
-    [state, query, workerFilter, mentionFilter, selectedThreadId, onlyUnread],
-  );
+  // Board filtered messages
+  const baseFilteredMessages = useMemo(() => {
+    const list = filterSwarmMessages(state, {
+      query,
+      mention: mentionFilter ?? undefined,
+      threadId: selectedThreadId ?? undefined,
+      onlyUnread,
+    });
+    if (!fromFilter) return list;
+    const normFrom = normalizeHandle(fromFilter);
+    return list.filter((m) => normalizeHandle(m.sender) === normFrom);
+  }, [state, query, fromFilter, mentionFilter, selectedThreadId, onlyUnread]);
 
   const visibleMessages = useMemo(() => {
     if (categoryFilter === "all") return baseFilteredMessages;
-    if (categoryFilter === "done") {
-      return baseFilteredMessages.filter((msg) => Boolean(msg.isDone));
-    }
-    if (categoryFilter === "decisions") {
-      return baseFilteredMessages.filter((msg) => isDecisionMessage(msg));
-    }
-    // "mentions"
-    return baseFilteredMessages.filter((msg) => getMessageMentions(msg).length > 0);
+    if (categoryFilter === "done") return baseFilteredMessages.filter((m) => Boolean(m.isDone));
+    if (categoryFilter === "decisions") return baseFilteredMessages.filter((m) => isDecisionMessage(m));
+    return baseFilteredMessages.filter((m) => getMessageMentions(m).length > 0);
   }, [baseFilteredMessages, categoryFilter]);
 
-  const categoryCounts = useMemo(() => {
-    let mentions = 0;
-    let done = 0;
-    let decisions = 0;
-    for (const msg of state.messages) {
-      if (getMessageMentions(msg).length > 0) mentions += 1;
-      if (msg.isDone) done += 1;
-      if (isDecisionMessage(msg)) decisions += 1;
-    }
-    return { all: state.messages.length, mentions, done, decisions };
-  }, [state.messages]);
+  const hasActiveBoardFilters = Boolean(
+    fromFilter || mentionFilter || selectedThreadId || onlyUnread || categoryFilter !== "all",
+  );
 
-  const postsByWorker = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const msg of state.messages) {
-      const handle = normalizeHandle(msg.sender);
-      map.set(handle, (map.get(handle) ?? 0) + 1);
-    }
-    return map;
-  }, [state.messages]);
+  const clearBoardFilters = () => {
+    setQuery("");
+    setFromFilter("");
+    setMentionFilter(null);
+    setSelectedThreadId(null);
+    setCategoryFilter("all");
+    setOnlyUnread(false);
+  };
 
-  const threadTitleById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const group of threadGroups) {
-      map.set(group.thread.id, group.thread.title);
-    }
-    return map;
-  }, [threadGroups]);
+  // Members tab filtered & grouped lists
+  const visibleMembers = useMemo(
+    () => filterSwarmWorkers(state.workers, memberQuery),
+    [state.workers, memberQuery],
+  );
+  const coordinatorWorker = useMemo(
+    () => visibleMembers.find((w) => normalizeHandle(w.name) === "coordinator") ?? null,
+    [visibleMembers],
+  );
+  const nonCoordinatorMembers = useMemo(
+    () => visibleMembers.filter((w) => normalizeHandle(w.name) !== "coordinator"),
+    [visibleMembers],
+  );
+  const workingMembers = useMemo(
+    () => nonCoordinatorMembers.filter((w) => w.state === "working"),
+    [nonCoordinatorMembers],
+  );
+  const blockedMembers = useMemo(
+    () => nonCoordinatorMembers.filter((w) => w.state === "blocked"),
+    [nonCoordinatorMembers],
+  );
+  const standingByMembers = useMemo(
+    () => nonCoordinatorMembers.filter((w) => w.state === "waiting" || w.state === "done"),
+    [nonCoordinatorMembers],
+  );
+  const retiredMembers = useMemo(
+    () => nonCoordinatorMembers.filter((w) => w.state === "stopped" || w.state === "killed"),
+    [nonCoordinatorMembers],
+  );
 
-  const tasksByThreadId = useMemo(() => {
-    const map = new Map<string, { total: number; done: number; blocked: number }>();
-    for (const task of tasks ?? []) {
-      const tid = task.threadId ?? "general";
-      const cur = map.get(tid) ?? { total: 0, done: 0, blocked: 0 };
-      cur.total += 1;
-      if (task.status === "done" || task.status === "skipped") cur.done += 1;
-      if (task.status === "blocked") cur.blocked += 1;
-      map.set(tid, cur);
+  // Overview "The team" featured worker
+  const overviewCoordinator = useMemo(
+    () =>
+      state.workers.find((w) => normalizeHandle(w.name) === "coordinator") ??
+      state.workers[0] ??
+      null,
+    [state.workers],
+  );
+  const overviewNonCoordWorkers = useMemo(
+    () => state.workers.filter((w) => w !== overviewCoordinator),
+    [state.workers, overviewCoordinator],
+  );
+  const featuredWorker = useMemo(() => {
+    if (selectedTeamHandle) {
+      const found = workerByHandle.get(selectedTeamHandle);
+      if (found) return found;
     }
-    return map;
-  }, [tasks]);
+    return overviewCoordinator;
+  }, [selectedTeamHandle, workerByHandle, overviewCoordinator]);
 
-  const groupedThreadsByStatus = useMemo(() => {
-    const buckets = new Map<SwarmThreadStatus, SwarmThreadGroup[]>();
-    for (const group of threadGroups) {
-      const list = buckets.get(group.thread.status) ?? [];
-      list.push(group);
-      buckets.set(group.thread.status, list);
-    }
-    return THREAD_STATUS_ORDER.map((status) => ({
-      status,
-      groups: buckets.get(status) ?? [],
-    })).filter((section) => section.groups.length > 0);
-  }, [threadGroups]);
+  // Graph replay messages
+  const effectiveReplayCount =
+    replayIndex === null ? state.messages.length : Math.min(replayIndex, state.messages.length);
+  const replayMessages = useMemo(
+    () => state.messages.slice(0, effectiveReplayCount),
+    [state.messages, effectiveReplayCount],
+  );
+  const replayDuration = useMemo(() => formatDurationSpan(replayMessages), [replayMessages]);
 
   const effectiveDag = useMemo(
     () => dag ?? buildSynthesizedTaskDag(state, tasks, effectiveOverview),
@@ -659,9 +863,8 @@ export function SwarmBoardView({
 
   const inspectedWorker = useMemo(() => {
     if (!inspectedWorkerName) return null;
-    const key = normalizeHandle(inspectedWorkerName);
-    return state.workers.find((w) => normalizeHandle(w.name) === key) ?? null;
-  }, [inspectedWorkerName, state.workers]);
+    return workerByHandle.get(normalizeHandle(inspectedWorkerName)) ?? null;
+  }, [inspectedWorkerName, workerByHandle]);
 
   const inspectedWorkerMessages = useMemo(() => {
     if (!inspectedWorker) return [];
@@ -672,87 +875,73 @@ export function SwarmBoardView({
     );
   }, [inspectedWorker, state.messages]);
 
+  // Raw tab content
+  const rawFileName =
+    rawScope === "board"
+      ? "board.jsonl"
+      : rawScope === "plan"
+        ? "view.json"
+        : "members.json";
+
   const rawJsonText = useMemo(() => {
-    const data =
-      rawScope === "plan"
-        ? {
-            swarmId: state.swarmId,
-            title: state.title,
-            overview: effectiveOverview,
-            tasks: tasks ?? [],
-            threads: state.threads,
-          }
-        : rawScope === "board"
-          ? {
-              swarmId: state.swarmId,
-              lastReadSeq: state.lastReadSeq,
-              messages: state.messages,
-            }
-          : rawPayload ?? {
-              swarmId: state.swarmId,
-              title: state.title,
-              lastReadSeq: state.lastReadSeq,
-              overview: effectiveOverview,
-              hostStats: effectiveHostStats,
-              workers: state.workers,
-              threads: state.threads,
-              tasks: tasks ?? [],
-              messages: state.messages,
-            };
-    return JSON.stringify(data, null, 2);
+    if (rawScope === "board") {
+      if (state.messages.length === 0) return "";
+      return state.messages.map((m) => JSON.stringify(m)).join("\n");
+    }
+    if (rawScope === "plan") {
+      return JSON.stringify(
+        {
+          swarmId: state.swarmId,
+          title: state.title,
+          overview: effectiveOverview,
+          tasks: tasks ?? [],
+          threads: state.threads,
+        },
+        null,
+        2,
+      );
+    }
+    const membersData = rawPayload ?? {
+      swarmId: state.swarmId,
+      title: state.title,
+      lastReadSeq: state.lastReadSeq,
+      workers: state.workers,
+      threads: state.threads,
+      overview: effectiveOverview,
+      hostStats: effectiveHostStats,
+      tasks: tasks ?? [],
+    };
+    return JSON.stringify(membersData, null, 2);
   }, [rawScope, rawPayload, state, effectiveOverview, effectiveHostStats, tasks]);
 
-  const headSeq = useMemo(
-    () => state.messages.reduce((max, msg) => Math.max(max, msg.seq), state.lastReadSeq),
-    [state.messages, state.lastReadSeq],
-  );
+  const rawSizeLabel = useMemo(() => formatBytesSize(rawJsonText), [rawJsonText]);
 
-  const hasActiveFilters = Boolean(
-    query.trim() ||
-      workerFilter ||
-      mentionFilter ||
-      selectedThreadId ||
-      onlyUnread ||
-      categoryFilter !== "all",
-  );
-
-  const clearFilters = () => {
-    setQuery("");
-    setWorkerFilter(null);
-    setMentionFilter(null);
-    setSelectedThreadId(null);
-    setCategoryFilter("all");
-    setOnlyUnread(false);
-  };
-
-  const handleInspectWorker = (worker: SwarmWorker, toggleBoardFilter = false) => {
-    const handle = normalizeHandle(worker.name);
-    if (toggleBoardFilter) {
-      setWorkerFilter((prev) => (prev === handle ? null : handle));
-    }
-    setInspectedWorkerName((prev) => (prev === handle ? null : handle));
-    onSelectWorker?.(worker);
-  };
-
-  const insertMention = (handle: string, targetReply?: SwarmMessage) => {
-    const normalized = normalizeHandle(handle);
-    if (!normalized) return;
+  // Actions
+  const openComposerWithReply = (targetReply?: SwarmMessage) => {
+    setComposerOpen(true);
     setActiveTab("board");
     if (targetReply) {
+      const normalized = normalizeHandle(targetReply.sender);
       setReplyTo(targetReply);
       const prefix = formatMentionReplyPrefix(normalized, targetReply.seq);
       setDraftText((prev) => (prev.trim().startsWith(`@${normalized}`) ? prev : `${prefix}${prev}`));
-    } else {
-      setDraftText((prev) => {
-        const token = `@${normalized}`;
-        if (!prev.trim()) return `${token} `;
-        return prev.endsWith(" ") ? `${prev}${token} ` : `${prev} ${token} `;
-      });
     }
-    inputRef.current?.focus();
+    window.setTimeout(() => inputRef.current?.focus(), 0);
   };
 
-  const handleSubmit = (event?: FormEvent) => {
+  const insertMention = (handle: string) => {
+    const normalized = normalizeHandle(handle);
+    if (!normalized) return;
+    setComposerOpen(true);
+    setDraftText((prev) => {
+      const token = `@${normalized}`;
+      if (!prev.trim()) return `${token} `;
+      return prev.endsWith(" ") ? `${prev}${token} ` : `${prev} ${token} `;
+    });
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
+  const handleSubmitMessage = (event?: FormEvent) => {
     event?.preventDefault();
     const trimmed = draftText.trim();
     if (!trimmed) return;
@@ -770,12 +959,16 @@ export function SwarmBoardView({
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      handleSubmit();
+      handleSubmitMessage();
       return;
     }
-    if (event.key === "Escape" && replyTo) {
+    if (event.key === "Escape") {
       event.preventDefault();
-      setReplyTo(null);
+      if (replyTo) {
+        setReplyTo(null);
+      } else {
+        setComposerOpen(false);
+      }
     }
   };
 
@@ -802,8 +995,7 @@ export function SwarmBoardView({
     }
   };
 
-  const handleSwitchModelSubmit = async (event: FormEvent, workerName: string) => {
-    event.preventDefault();
+  const handleSwitchModelSubmit = async (workerName: string) => {
     const nextModel = switchModelDraft.trim();
     if (!nextModel || !onSwitchWorkerModel) return;
     setSwitchBusy(true);
@@ -822,2055 +1014,2084 @@ export function SwarmBoardView({
     try {
       await onKillWorker(workerName);
     } finally {
-      setKillingWorker((curr) => (curr === workerName ? null : curr));
+      setKillingWorker(null);
     }
   };
 
-  const handleCopyRaw = () => {
-    void copyText(rawJsonText)
-      .then(() => {
-        setRawCopied(true);
-        window.setTimeout(() => setRawCopied(false), 1500);
-      })
-      .catch(() => {});
+  const handleCopyRaw = async () => {
+    await copyText(rawJsonText);
+    setRawCopied(true);
+    window.setTimeout(() => setRawCopied(false), 1600);
   };
 
   const handleExportGraphSvg = () => {
-    if (graphMode !== "hive" && graphMode !== "mentions") return;
-    const svgEl = graphContainerRef.current?.querySelector("svg");
-    if (!svgEl) return;
-    const cloned = svgEl.cloneNode(true) as SVGSVGElement;
-    if (!cloned.getAttribute("xmlns")) {
-      cloned.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-    }
-    const serialized = new XMLSerializer().serializeToString(cloned);
-    onExportGraphSvg?.(serialized, graphMode);
-    try {
-      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-        const blob = new Blob([serialized], { type: "image/svg+xml;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = `${state.swarmId || "swarm"}-${graphMode}.svg`;
-        anchor.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
-    } catch {
-      void copyText(serialized).catch(() => {});
+    if (graphMode === "dag") return;
+    const svg = graphContainerRef.current?.querySelector("svg");
+    if (!svg) return;
+    const serialized = new XMLSerializer().serializeToString(svg);
+    const markup = serialized.startsWith("<?xml")
+      ? serialized
+      : `<?xml version="1.0" encoding="UTF-8"?>\n${serialized}`;
+    if (onExportGraphSvg) {
+      onExportGraphSvg(markup, graphMode);
+    } else if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      const blob = new Blob([markup], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${state.swarmId || "swarm"}-${graphMode}.svg`;
+      a.click();
+      URL.revokeObjectURL(url);
     }
     setGraphExported(true);
-    window.setTimeout(() => setGraphExported(false), 1500);
+    window.setTimeout(() => setGraphExported(false), 1600);
   };
 
-  const mentionTargets = useMemo(() => {
-    const seen = new Set<string>(["coordinator", "all"]);
-    const handles = ["coordinator", "all"];
-    for (const w of state.workers) {
-      const normalized = normalizeHandle(w.name);
-      if (normalized && !seen.has(normalized)) {
-        seen.add(normalized);
-        handles.push(normalized);
-      }
-    }
-    return handles;
-  }, [state.workers]);
-
-  const draftMentions = useMemo(() => new Set(extractMentions(draftText)), [draftText]);
-
-  const mentionFilterOptions = useMemo(() => {
-    const countsByHandle = new Map<string, number>();
-    for (const msg of state.messages) {
-      for (const handle of getMessageMentions(msg)) {
-        countsByHandle.set(handle, (countsByHandle.get(handle) ?? 0) + 1);
-      }
-    }
-    const ordered: string[] = [];
-    const seen = new Set<string>();
-    for (const target of mentionTargets) {
-      if (!seen.has(target)) {
-        seen.add(target);
-        ordered.push(target);
-      }
-    }
-    for (const handle of countsByHandle.keys()) {
-      if (!seen.has(handle)) {
-        seen.add(handle);
-        ordered.push(handle);
-      }
-    }
-    return ordered.map((handle) => ({
-      handle,
-      count: countsByHandle.get(handle) ?? 0,
-    }));
-  }, [mentionTargets, state.messages]);
-
-  // Structured overview lookup: tasks by id + ungrouped tasks
-  const overviewLayout = useMemo(() => {
-    if (!effectiveOverview) return null;
-    const taskById = new Map<string, SwarmOverviewTask>();
-    for (const task of effectiveOverview.overview.tasks) {
-      taskById.set(task.id, task);
-    }
-    const groupedIds = new Set<string>();
-    const threads = effectiveOverview.overview.threads.map((thread) => {
-      const items: SwarmOverviewTask[] = [];
-      for (const tid of thread.tasks) {
-        const found = taskById.get(tid);
-        if (found) {
-          groupedIds.add(tid);
-          items.push(found);
-        }
-      }
-      return { thread, tasks: items };
-    });
-    const ungrouped = effectiveOverview.overview.tasks.filter((t) => !groupedIds.has(t.id));
-    return { threads, ungrouped };
-  }, [effectiveOverview]);
-
-  const renderAddWorkerForm = () => {
-    if (!addFormOpen || !onAddWorker) return null;
-    return (
-      <form
-        onSubmit={(event) => void handleAddWorkerSubmit(event)}
-        data-testid="swarm-add-worker-form"
-        className="flex flex-col gap-2 rounded-xl border border-accent/35 bg-card p-3 shadow-surface"
-      >
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <input
-            type="text"
-            required
-            value={newWorkerName}
-            onChange={(event) => setNewWorkerName(event.target.value)}
-            placeholder="Worker handle (e.g. ui-tests)"
-            aria-label="Worker handle"
-            data-testid="swarm-add-worker-name"
-            className="h-7 rounded-lg border border-hairline bg-background px-2.5 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
-          />
-          <input
-            type="text"
-            value={newWorkerModel}
-            onChange={(event) => setNewWorkerModel(event.target.value)}
-            placeholder="Model (inherit coordinator)"
-            aria-label="Worker model"
-            data-testid="swarm-add-worker-model"
-            className="h-7 rounded-lg border border-hairline bg-background px-2.5 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
-          />
-          <select
-            aria-label="Worker workspace mode"
-            data-testid="swarm-add-worker-workspace"
-            value={newWorkerWorkspace}
-            onChange={(event) => setNewWorkerWorkspace(event.target.value as SwarmWorkspaceMode)}
-            className="h-7 rounded-lg border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
-          >
-            <option value="inherit">Shared workspace (inherit)</option>
-            <option value="share">Isolated worktree (share)</option>
-            <option value="branch">Branch clone (branch)</option>
-          </select>
-        </div>
-        <div className="flex items-end gap-2">
-          <textarea
-            rows={2}
-            required
-            value={newWorkerBrief}
-            onChange={(event) => setNewWorkerBrief(event.target.value)}
-            placeholder="Assignment brief: owned files and done criteria…"
-            aria-label="Worker brief"
-            data-testid="swarm-add-worker-brief"
-            className="min-h-12 flex-1 resize-none rounded-lg border border-hairline bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
-          />
-          <div className="flex shrink-0 items-center gap-1">
-            <Button type="button" size="xs" variant="ghost" onClick={() => setAddFormOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              size="xs"
-              variant="accent"
-              disabled={addBusy || !newWorkerName.trim() || !newWorkerBrief.trim()}
-              data-testid="swarm-add-worker-submit"
-            >
-              {addBusy ? "Adding…" : "Spawn"}
-            </Button>
-          </div>
-        </div>
-      </form>
-    );
-  };
-
-  const renderWorkerCard = (worker: SwarmWorker, compact = false) => {
-    const meta = WORKER_STATE_META[worker.state];
-    const StateIcon = meta.icon;
+  const handleSelectWorkerAction = (worker: SwarmWorker) => {
     const handle = normalizeHandle(worker.name);
-    const isSelected = workerFilter === handle || inspectedWorkerName === handle;
-    const isCoordinator = handle === "coordinator";
-    const isKilled = worker.state === "killed";
+    setInspectedWorkerName((prev) => (prev === handle ? null : handle));
+    onSelectWorker?.(worker);
+  };
+
+  const isThreadExpanded = (th: UnifiedThread) => {
+    if (threadOpenMap[th.id] !== undefined) return threadOpenMap[th.id];
+    return th.status !== "done";
+  };
+
+  const hostErrorCount = effectiveHostStats
+    ? Array.isArray(effectiveHostStats.errors)
+      ? effectiveHostStats.errors.length
+      : effectiveHostStats.errors
+    : 0;
+
+  const renderMemberRow = (worker: SwarmWorker, isCoord = false) => {
+    const handle = normalizeHandle(worker.name);
     const effectiveModel = getWorkerEffectiveModel(worker);
-    const workspaceMode = getWorkerWorkspaceMode(worker);
-    const isSwitching = switchingWorker === worker.name;
-    const showRole = worker.role && normalizeHandle(worker.role) !== handle;
+    const telemetry = getWorkerTelemetry(worker);
+    const wsMode = getWorkerWorkspaceMode(worker);
+    const latestMsg = latestMessageByWorker.get(handle);
+    const lastSeq = latestMsg?.seq ?? telemetry.lastPostSeq;
+    const isExpandedRow = expandedMemberHandle === handle;
+    const isSwitching = switchingWorker === handle;
+    const isKilling = killingWorker === handle;
+
+    const metaParts: string[] = [];
+    if (effectiveModel) metaParts.push(effectiveModel);
+    if (lastSeq && lastSeq > 0) metaParts.push(`#${lastSeq}`);
+    if (telemetry.turns !== undefined) {
+      metaParts.push(`${telemetry.turns} ${telemetry.turns === 1 ? "turn" : "turns"}`);
+    }
+    if (telemetry.steps !== undefined) {
+      metaParts.push(`${telemetry.steps} ${telemetry.steps === 1 ? "step" : "steps"}`);
+    }
+    if (telemetry.tokens !== undefined) {
+      let tokStr = `${formatNumberWithCommas(telemetry.tokens)} tokens`;
+      if (
+        telemetry.inputTokens !== undefined &&
+        telemetry.outputTokens !== undefined &&
+        telemetry.cachedTokens !== undefined
+      ) {
+        tokStr += ` (${formatNumberWithCommas(telemetry.inputTokens)} in / ${formatNumberWithCommas(telemetry.outputTokens)} out / ${formatNumberWithCommas(telemetry.cachedTokens)} cached)`;
+      }
+      metaParts.push(tokStr);
+    } else if (!isCoord) {
+      if (wsMode && wsMode !== "inherit") metaParts.push(WORKSPACE_MODE_LABEL[wsMode]);
+      const hostLabel = formatMachineTargetLabel(worker.machineTarget);
+      if (hostLabel && hostLabel !== "local") metaParts.push(hostLabel);
+    }
+
+    const snippet = latestMsg
+      ? summarizeSwarmMessage(latestMsg.text).summary
+      : telemetry.brief || worker.ownedSlice || "";
 
     return (
       <div
         key={worker.id}
-        data-testid={`swarm-worker-card-${worker.name}`}
+        data-testid={`swarm-member-row-${handle}`}
         className={cn(
-          "flex flex-col gap-2 rounded-xl border shadow-surface transition-all",
-          compact ? "p-2" : "p-3",
-          isSelected
-            ? "border-accent/60 bg-selected ring-1 ring-accent/20"
-            : cn("border-hairline bg-card hover:border-hairline-strong", meta.cardClass),
+          "rounded-xl px-2.5 py-2.5 -mx-2.5 transition-colors hover:bg-well/45",
+          (worker.state === "stopped" || worker.state === "killed") && "opacity-70",
         )}
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            setExpandedMemberHandle((prev) => (prev === handle ? null : handle));
+            onSelectWorker?.(worker);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setExpandedMemberHandle((prev) => (prev === handle ? null : handle));
+              onSelectWorker?.(worker);
+            }
+          }}
+          className="flex cursor-pointer items-start gap-3 text-left"
+        >
+          <div className="relative mt-0.5 shrink-0">
             <SwarmMascotAvatar
+              name={worker.name}
               state={worker.state}
-              isCoordinator={isCoordinator}
-              size={compact ? 22 : 26}
+              isCoordinator={isCoord}
+              size={44}
+              className="rounded-xl"
             />
-            <div className="min-w-0">
-              <button
-                type="button"
-                onClick={() => handleInspectWorker(worker, true)}
-                className="inline-flex max-w-full items-center gap-1.5 text-left text-xs font-semibold text-foreground transition-colors hover:text-accent"
-                title={
-                  worker.tabId
-                    ? `Inspect @${worker.name} & focus worker tab`
-                    : `Inspect @${worker.name} & filter feed`
-                }
-              >
-                <span
-                  aria-hidden
-                  data-testid={`swarm-worker-dot-${worker.name}`}
-                  className={cn(
-                    "size-2 shrink-0 rounded-full",
-                    meta.dotClass,
-                    meta.pulse && !reduced && "animate-pulse-soft",
-                  )}
-                />
-                <span className="truncate">@{worker.name}</span>
-                {worker.tabId && (
-                  <ExternalLink aria-hidden className="size-2.5 shrink-0 text-muted-foreground" />
-                )}
-              </button>
-              {showRole && <p className="truncate text-2xs text-faint">{worker.role}</p>}
-            </div>
-          </div>
-          <span
-            className={cn(
-              "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium",
-              meta.badgeClass,
-            )}
-            data-worker-state={worker.state}
-          >
-            {meta.pulse ? (
+            {worker.state === "working" && (
               <span
+                data-testid={`swarm-worker-pulse-${handle}`}
                 aria-hidden
-                data-testid={`swarm-worker-pulse-${worker.name}`}
                 className={cn(
-                  "size-1.5 rounded-full",
-                  meta.dotClass,
+                  "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-add ring-2 ring-background",
                   !reduced && "animate-pulse-soft",
                 )}
               />
-            ) : (
-              <StateIcon
+            )}
+            {worker.state === "blocked" && (
+              <span
                 aria-hidden
-                className={cn("size-2.5", meta.spin && !reduced && "animate-spin")}
+                className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-destructive ring-2 ring-background"
               />
             )}
-            {meta.label}
-          </span>
-        </div>
+          </div>
 
-        <p
-          className={cn(
-            "text-2xs leading-relaxed text-muted-foreground",
-            compact ? "line-clamp-1" : "line-clamp-2",
-          )}
-          title={worker.ownedSlice}
-        >
-          {worker.ownedSlice}
-        </p>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <span className="shrink-0 text-xs font-semibold text-foreground">
+                @{worker.name}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                {isCoord ? worker.role || "Coordinator" : worker.ownedSlice || worker.role || ""}
+              </span>
+            </div>
 
-        {isSwitching && onSwitchWorkerModel && (
-          <form
-            onSubmit={(event) => void handleSwitchModelSubmit(event, worker.name)}
-            data-testid={`swarm-switch-model-form-${worker.name}`}
-            className="flex items-center gap-1"
-          >
-            <input
-              type="text"
-              value={switchModelDraft}
-              onChange={(event) => setSwitchModelDraft(event.target.value)}
-              placeholder="Model id…"
-              aria-label={`Switch model for @${worker.name}`}
-              data-testid={`swarm-switch-model-input-${worker.name}`}
-              className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-background px-1.5 text-2xs text-foreground outline-none focus:border-ring"
-            />
-            <Button
-              type="submit"
-              size="xs"
-              variant="accent"
-              disabled={switchBusy || !switchModelDraft.trim()}
-              data-testid={`swarm-switch-model-save-${worker.name}`}
-            >
-              Save
-            </Button>
-            <button
-              type="button"
-              aria-label="Cancel model switch"
-              onClick={() => {
-                setSwitchingWorker(null);
-                setSwitchModelDraft("");
-              }}
-              className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-            >
-              <X aria-hidden className="size-3" />
-            </button>
-          </form>
-        )}
-
-        <div className="mt-auto flex flex-wrap items-center gap-1 border-t border-hairline/70 pt-2">
-          <span
-            className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 font-mono text-2xs text-muted-foreground"
-            title={`Model: ${effectiveModel || "inherited"}`}
-          >
-            <Cpu aria-hidden className="size-2.5 shrink-0" />
-            <span className="max-w-28 truncate">{effectiveModel || "inherited"}</span>
-          </span>
-          <span
-            className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 font-mono text-2xs text-muted-foreground"
-            data-machine-kind={worker.machineTarget.kind}
-          >
-            <MachineIcon kind={worker.machineTarget.kind} className="size-2.5 shrink-0" />
-            <span className="max-w-24 truncate">
-              {formatMachineTargetLabel(worker.machineTarget)}
-            </span>
-          </span>
-          {workspaceMode && (
-            <span
-              data-testid={`swarm-worker-workspace-${worker.name}`}
-              className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground"
-              title={`Workspace mode: ${workspaceMode}`}
-            >
-              {workspaceMode === "inherit" ? (
-                <FolderOpen aria-hidden className="size-2.5 shrink-0" />
-              ) : (
-                <GitBranch aria-hidden className="size-2.5 shrink-0" />
-              )}
-              <span>{WORKSPACE_MODE_LABEL[workspaceMode]}</span>
-            </span>
-          )}
-
-          <div className="ml-auto flex items-center gap-0.5">
-            {!isKilled && onSwitchWorkerModel && (
-              <button
-                type="button"
-                data-testid={`swarm-switch-model-btn-${worker.name}`}
-                aria-label={`Switch model for @${worker.name}`}
-                title={`Switch model for @${worker.name}`}
-                onClick={() => {
-                  setSwitchingWorker(worker.name);
-                  setSwitchModelDraft(effectiveModel);
-                }}
-                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-veil-raised hover:text-accent"
-              >
-                <SlidersHorizontal aria-hidden className="size-3" />
-              </button>
+            {metaParts.length > 0 && (
+              <p className="mt-0.5 font-mono text-2xs leading-snug tabular-nums text-muted-foreground">
+                {metaParts.join(" · ")}
+              </p>
             )}
-            {!isKilled && !isCoordinator && onKillWorker && (
-              <button
-                type="button"
-                data-testid={`swarm-kill-worker-btn-${worker.name}`}
-                aria-label={`Kill @${worker.name}`}
-                title={`Kill @${worker.name}`}
-                disabled={killingWorker === worker.name}
-                onClick={() => void handleKillWorker(worker.name)}
-                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+
+            {snippet && (
+              <p
+                className={cn(
+                  "mt-1 text-xs leading-relaxed",
+                  isCoord || worker.state === "working"
+                    ? "line-clamp-2 text-foreground/85"
+                    : "truncate text-muted-foreground",
+                )}
               >
-                <Trash2 aria-hidden className="size-3" />
-              </button>
+                {snippet}
+              </p>
             )}
-            <button
-              type="button"
-              onClick={() => insertMention(worker.name)}
-              aria-label={`Mention @${worker.name}`}
-              title={`Insert @${worker.name} in composer`}
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-veil-raised hover:text-accent"
-            >
-              <AtSign aria-hidden className="size-3" />
-            </button>
           </div>
         </div>
+
+        {/* Subtle on-click action row (Switch model / Filter posts / Kill) */}
+        {isExpandedRow && (
+          <div
+            data-testid={`swarm-member-actions-${handle}`}
+            className="mt-2.5 ml-14 flex flex-wrap items-center gap-1.5 border-t border-hairline/70 pt-2"
+          >
+            {wsMode && (
+              <span
+                data-testid={`swarm-worker-workspace-${handle}`}
+                className="rounded-md bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+              >
+                {WORKSPACE_MODE_LABEL[wsMode]}
+              </span>
+            )}
+            <span className="rounded-md bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+              {formatMachineTargetLabel(worker.machineTarget)}
+            </span>
+
+            <span className="flex-1" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setFromFilter(handle);
+                setActiveTab("board");
+              }}
+              className="inline-flex h-6 items-center rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+            >
+              View posts
+            </button>
+
+            {onSwitchWorkerModel && worker.state !== "killed" && !isSwitching && (
+              <button
+                type="button"
+                data-testid={`swarm-switch-model-btn-${handle}`}
+                onClick={() => {
+                  setSwitchingWorker(handle);
+                  setSwitchModelDraft(effectiveModel);
+                }}
+                className="inline-flex h-6 items-center rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+              >
+                Switch model
+              </button>
+            )}
+
+            {onKillWorker && !isCoord && worker.state !== "killed" && (
+              <button
+                type="button"
+                data-testid={`swarm-kill-worker-btn-${handle}`}
+                disabled={isKilling}
+                onClick={() => void handleKillWorker(worker.name)}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-2xs font-medium text-destructive/85 transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+              >
+                <Trash2 aria-hidden className="size-3" />
+                {isKilling ? "Killing…" : "Kill"}
+              </button>
+            )}
+
+            {isSwitching && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSwitchModelSubmit(worker.name);
+                }}
+                className="mt-1.5 flex w-full items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  data-testid={`swarm-switch-model-input-${handle}`}
+                  value={switchModelDraft}
+                  onChange={(e) => setSwitchModelDraft(e.target.value)}
+                  placeholder="Target model…"
+                  className="h-7 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-2xs text-foreground outline-none focus:border-accent"
+                />
+                <Button
+                  type="submit"
+                  size="xs"
+                  disabled={switchBusy || !switchModelDraft.trim()}
+                  data-testid={`swarm-switch-model-save-${handle}`}
+                >
+                  Save
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setSwitchingWorker(null)}
+                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-well hover:text-foreground"
+                >
+                  <X aria-hidden className="size-3.5" />
+                </button>
+              </form>
+            )}
+          </div>
+        )}
       </div>
     );
   };
 
-  const tabs: readonly { id: NormalizedSwarmTab; label: string; badge?: string }[] = [
-    {
-      id: "overview",
-      label: "Overview",
-      badge: effectiveOverview ? `r${effectiveOverview.revision}` : undefined,
-    },
-    {
-      id: "board",
-      label: "Board",
-      badge: counts.unreadMessages > 0 ? String(counts.unreadMessages) : String(counts.totalMessages),
-    },
-    {
-      id: "members",
-      label: "Members",
-      badge: String(counts.totalWorkers),
-    },
-    {
-      id: "graph",
-      label: "Graph",
-    },
-    {
-      id: "raw",
-      label: "Raw",
-    },
-  ];
-
   return (
-    <section
-      aria-label="Swarm board"
+    <div
       data-testid="swarm-board-view"
       data-expanded={isExpanded ? "true" : "false"}
       className={cn(
-        "flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-hairline bg-card text-foreground shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
-        isExpanded && "fixed inset-4 z-50 shadow-2xl",
+        "flex h-full min-h-0 flex-col bg-background text-foreground",
+        isExpanded && "fixed inset-3 z-(--z-dialog) overflow-hidden rounded-2xl border border-hairline shadow-elevated",
         className,
       )}
     >
-      {/* Top Header */}
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline bg-raised/60 px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <SwarmMascotAvatar
-            isCoordinator
-            state={counts.working > 0 ? "working" : counts.blocked > 0 ? "blocked" : "waiting"}
-            size={28}
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-sm font-semibold tracking-tight text-foreground">
-                {state.title}
-              </h2>
-              {isLive && (
-                <span
-                  data-testid="swarm-live-badge"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-add/35 bg-add/10 px-2 py-0.5 text-2xs font-medium text-add"
-                >
-                  <span
-                    aria-hidden
-                    className={cn("size-1.5 rounded-full bg-add", !reduced && "animate-pulse-soft")}
-                  />
-                  Live
-                </span>
-              )}
-            </div>
-            <p className="text-2xs tabular-nums text-muted-foreground">
-              {counts.totalWorkers} {counts.totalWorkers === 1 ? "member" : "members"} ·{" "}
-              {counts.totalMessages} {counts.totalMessages === 1 ? "post" : "posts"}
-              {threadGroups.length > 0 && (
-                <>
-                  {" "}
-                  · {threadGroups.length} {threadGroups.length === 1 ? "thread" : "threads"}
-                </>
-              )}
-            </p>
-          </div>
-        </div>
+      {/* 2-Line Ultra-Clean Sticky Header */}
+      <header className="shrink-0 border-b border-hairline bg-background">
+        {/* Line 1: Title + Live status + subtle expand icon */}
+        <div className="mx-auto flex max-w-[760px] items-center justify-between gap-2 px-4 pt-3 pb-1">
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">Swarm</h2>
 
-        {/* Status Summary Chips */}
-        <div className="flex flex-wrap items-center gap-1.5" data-testid="swarm-status-counts">
-          <Chip className="rounded-full border-accent/30 bg-accent/10 tabular-nums text-accent">
+          <div className="flex items-center gap-2">
             <span
-              aria-hidden
-              className={cn(
-                "size-1.5 rounded-full bg-accent",
-                counts.working > 0 && !reduced && "animate-pulse-soft",
-              )}
-            />
-            {counts.working} working
-          </Chip>
-          <Chip className="rounded-full tabular-nums text-muted-foreground">
-            {counts.waiting} waiting
-          </Chip>
-          {counts.done > 0 && (
-            <Chip className="rounded-full border-add/30 bg-add/10 tabular-nums text-add">
-              {counts.done} done
-            </Chip>
-          )}
-          {counts.blocked > 0 && (
-            <Chip className="rounded-full border-destructive/35 bg-destructive/10 tabular-nums text-destructive">
-              {counts.blocked} blocked
-            </Chip>
-          )}
-          <button
-            type="button"
-            data-testid="swarm-unread-filter"
-            aria-pressed={onlyUnread}
-            onClick={() => {
-              setActiveTab("board");
-              setOnlyUnread((prev) => !prev);
-            }}
-            className={cn(
-              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-              onlyUnread
-                ? "border-accent bg-accent text-accent-foreground shadow-surface"
-                : counts.unreadMessages > 0
-                  ? "border-accent/40 bg-accent/10 text-accent hover:bg-accent/20"
-                  : "border-hairline bg-well text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <span>{counts.unreadMessages} unread</span>
-          </button>
-        </div>
-
-        {/* Host Telemetry */}
-        {effectiveHostStats && (
-          <div
-            data-testid="swarm-host-stats"
-            className="flex flex-wrap items-center gap-1.5 text-2xs"
-          >
-            <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2 py-0.5 text-muted-foreground">
-              <Activity
+              data-testid="swarm-live-indicator"
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <span
                 aria-hidden
                 className={cn(
-                  "size-3",
-                  effectiveHostStats.busy && "text-accent",
-                  effectiveHostStats.busy && !reduced && "animate-pulse-soft",
+                  "size-1.5 rounded-full",
+                  isLive ? "bg-add" : "bg-muted-foreground/60",
+                  isLive && !reduced && "animate-pulse-soft",
                 )}
               />
-              <span className="tabular-nums">{effectiveHostStats.toolEvents} tools</span>
+              {isLive ? "Live" : "Synced"}
             </span>
-            {effectiveHostStats.toolFailures > 0 && (
-              <span
-                data-testid="swarm-host-tool-failures"
-                className="inline-flex items-center gap-1 rounded-full border border-destructive/35 bg-destructive/10 px-2 py-0.5 font-medium tabular-nums text-destructive"
-              >
-                {effectiveHostStats.toolFailures} failed
-              </span>
-            )}
-            {(() => {
-              const errList = Array.isArray(effectiveHostStats.errors)
-                ? effectiveHostStats.errors
-                : [];
-              const errCount = Array.isArray(effectiveHostStats.errors)
-                ? errList.length
-                : effectiveHostStats.errors;
-              return errCount > 0 ? (
-                <span
-                  data-testid="swarm-host-errors"
-                  title={errList.length > 0 ? errList.join("\n") : undefined}
-                  className="inline-flex items-center gap-1 rounded-full border border-destructive/35 bg-destructive/10 px-2 py-0.5 font-medium tabular-nums text-destructive"
-                >
-                  {errCount} err
-                </span>
-              ) : null;
-            })()}
-          </div>
-        )}
 
-        {/* Right Controls: Search + Mark read + Maximize/Expand */}
-        <div className="ml-auto flex items-center gap-1.5">
-          <label className="relative flex items-center">
-            <Search
-              aria-hidden
-              className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
-            />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search workers, @mentions, #seq…"
-              aria-label="Search swarm board"
-              data-testid="swarm-search-input"
-              className="h-7 w-44 rounded-full border border-hairline bg-background pl-7 pr-2.5 text-xs text-foreground placeholder:text-faint outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/25 sm:w-52"
-            />
-          </label>
-          {counts.unreadMessages > 0 && onMarkRead && (
-            <Button
-              size="xs"
-              variant="outline"
-              data-testid="swarm-mark-read"
-              onClick={() => onMarkRead(headSeq)}
+            <button
+              type="button"
+              data-testid="swarm-expand-toggle"
+              onClick={handleToggleExpand}
+              aria-label={isExpanded ? "Restore swarm panel" : "Expand swarm panel"}
+              title={isExpanded ? "Restore" : "Expand"}
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:bg-well/70 hover:text-foreground"
             >
-              <Check aria-hidden />
-              Mark read
-            </Button>
-          )}
-          <button
-            type="button"
-            data-testid="swarm-expand-toggle"
-            aria-label={isExpanded ? "Restore swarm panel size" : "Maximize swarm panel"}
-            aria-pressed={isExpanded}
-            title={isExpanded ? "Restore panel" : "Maximize panel"}
-            onClick={handleToggleExpand}
-            className={cn(
-              "grid size-7 shrink-0 place-items-center rounded-full border border-hairline text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
-              isExpanded && "border-accent/40 bg-accent/15 text-accent",
-            )}
-          >
-            {isExpanded ? (
-              <Minimize2 aria-hidden className="size-3.5" />
-            ) : (
-              <Maximize2 aria-hidden className="size-3.5" />
-            )}
-          </button>
+              {isExpanded ? (
+                <Minimize2 aria-hidden className="size-3.5" />
+              ) : (
+                <Maximize2 aria-hidden className="size-3.5" />
+              )}
+            </button>
+          </div>
         </div>
-      </header>
 
-      {/* Calm 5-Underline-Tab Navigation: Overview | Board | Members | Graph | Raw */}
-      <div className="flex items-center justify-between gap-2 border-b border-hairline bg-card/85 px-4">
-        <div
+        {/* Line 2: 5-Tab Underline Navigation */}
+        <nav
           role="tablist"
-          aria-label="Swarm panel tabs"
-          data-testid="swarm-board-tabs"
-          className="flex items-center gap-1 overflow-x-auto scrollbar-thin"
+          aria-label="Swarm views"
+          className="mx-auto flex max-w-[760px] items-center gap-5 overflow-x-auto px-4 scrollbar-none"
         >
-          {tabs.map((entry) => {
-            const active = activeTab === entry.id;
+          {(
+            [
+              { id: "overview", label: "Overview", count: null },
+              { id: "board", label: "Board", count: state.messages.length },
+              { id: "members", label: "Members", count: state.workers.length },
+              { id: "graph", label: "Graph", count: null },
+              { id: "raw", label: "Raw", count: null },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.id;
             return (
               <button
-                key={entry.id}
+                key={tab.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                data-testid={`swarm-tab-${entry.id}`}
-                onClick={() => setActiveTab(entry.id)}
+                data-testid={`swarm-tab-${tab.id}`}
+                onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "relative inline-flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "relative inline-flex h-8 shrink-0 items-center gap-1.5 border-b-2 text-xs font-medium transition-colors",
                   active
-                    ? "border-accent text-foreground"
-                    : "border-transparent text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                    ? "border-foreground text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
-                <span>{entry.label}</span>
-                {entry.badge && (
-                  <span
-                    className={cn(
-                      "rounded-full px-1.5 py-0.5 font-mono text-2xs tabular-nums",
-                      active
-                        ? "bg-accent/12 text-accent"
-                        : "bg-well text-faint",
-                    )}
-                  >
-                    {entry.badge}
+                <span>{tab.label}</span>
+                {tab.count !== null && (
+                  <span className="font-normal tabular-nums text-muted-foreground">
+                    {tab.count}
                   </span>
                 )}
               </button>
             );
           })}
-        </div>
+        </nav>
+      </header>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {hasActiveFilters && (
-            <button
-              type="button"
-              data-testid="swarm-clear-filters"
-              onClick={clearFilters}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+      {/* ================================================================= */}
+      {/* TAB 1: OVERVIEW (Default — single column matching 04_swarm_overview_tab.png) */}
+      {/* ================================================================= */}
+      {activeTab === "overview" && (
+        <div
+          role="tabpanel"
+          data-testid="swarm-overview-panel"
+          className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
+        >
+          <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-4 py-3.5 pb-8">
+            {/* GOAL Card */}
+            <section
+              data-testid="swarm-overview-goal"
+              className="rounded-xl border border-hairline bg-card/55 px-3.5 py-3"
             >
-              <X aria-hidden className="size-3" />
-              Clear filters
-            </button>
-          )}
-          {onAddWorker && (
-            <Button
-              size="xs"
-              variant="outline"
-              data-testid="swarm-add-worker-toggle"
-              onClick={() => setAddFormOpen((prev) => !prev)}
-            >
-              <Plus aria-hidden />
-              Add Worker
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {/* Inline Add Worker Form (shown right below tabs when toggled from any tab) */}
-      {addFormOpen && onAddWorker && (
-        <div className="border-b border-hairline bg-well/25 px-4 py-2.5">{renderAddWorkerForm()}</div>
-      )}
-
-      {/* Main Content + Optional Inline Worker Inspector */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {/* TAB 1: OVERVIEW */}
-          {activeTab === "overview" && (
-            <div
-              data-testid="swarm-overview-panel"
-              className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto bg-background p-4 scrollbar-thin"
-            >
-              {/* Goal Header Card & Running Summary */}
-              {effectiveOverview && overviewLayout ? (
-                <div
-                  data-testid="swarm-overview-goal"
-                  className="flex flex-col gap-2 rounded-xl border border-hairline bg-card p-4 shadow-surface"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <SwarmMascotAvatar
-                        isCoordinator
-                        state={counts.working > 0 ? "working" : "waiting"}
-                        size={26}
-                      />
-                      <h3 className="text-sm font-semibold text-foreground">
-                        {effectiveOverview.overview.goal?.title || state.title}
-                      </h3>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        data-testid="swarm-overview-revision"
-                        className="rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 font-mono text-2xs font-medium tabular-nums text-accent"
-                      >
-                        rev #{effectiveOverview.revision}
-                      </span>
-                      <span className="rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
-                        {effectiveOverview.source} · {formatShortTime(effectiveOverview.updatedAt)}
-                      </span>
-                    </div>
-                  </div>
-                  {effectiveOverview.overview.goal?.line && (
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {effectiveOverview.overview.goal.line}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div
-                  data-testid="swarm-overview-empty"
-                  className="flex flex-col gap-2 rounded-xl border border-dashed border-hairline bg-card/60 p-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground">
-                      {state.title} — No structured overview published yet
-                    </span>
-                    <span className="rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
-                      {counts.working} active · {counts.waiting} waiting
-                    </span>
-                  </div>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    Verified goal and task progress appear once{" "}
-                    <code className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-2xs text-foreground">
-                      @coordinator
-                    </code>{" "}
-                    calls{" "}
-                    <code className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-2xs text-foreground">
-                      publish_overview
-                    </code>
-                    . Completion state is never inferred from idle status or chat prose.
-                  </p>
-                </div>
-              )}
-
-              {/* Running / Active Status Summary Bar */}
-              <div
-                data-testid="swarm-overview-summary"
-                className="grid grid-cols-2 gap-2.5 sm:grid-cols-4"
-              >
-                <div className="rounded-xl border border-hairline bg-card px-3 py-2.5 shadow-surface">
-                  <div className="text-2xs text-muted-foreground">Active workers</div>
-                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-accent">
-                    {counts.working}
-                    <span className="ml-1 text-2xs font-normal text-muted-foreground">
-                      / {counts.totalWorkers}
-                    </span>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-hairline bg-card px-3 py-2.5 shadow-surface">
-                  <div className="text-2xs text-muted-foreground">Waiting / Done</div>
-                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                    {counts.waiting}
-                    <span className="mx-1 text-faint">/</span>
-                    <span className="text-add">{counts.done}</span>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-hairline bg-card px-3 py-2.5 shadow-surface">
-                  <div className="text-2xs text-muted-foreground">Threads</div>
-                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                    {threadGroups.length}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-hairline bg-card px-3 py-2.5 shadow-surface">
-                  <div className="text-2xs text-muted-foreground">Board posts</div>
-                  <div className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                    {counts.totalMessages}
-                    {counts.unreadMessages > 0 && (
-                      <span className="ml-1.5 text-2xs font-medium text-accent">
-                        ({counts.unreadMessages} new)
-                      </span>
-                    )}
-                  </div>
-                </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  GOAL
+                </span>
+                {effectiveOverview && (
+                  <span
+                    data-testid="swarm-overview-revision"
+                    className="font-mono text-2xs tabular-nums text-muted-foreground"
+                  >
+                    rev #{effectiveOverview.revision}
+                  </span>
+                )}
               </div>
-
-              {/* Structured Overview Threads & Tasks */}
-              {overviewLayout && (
-                <>
-                  {overviewLayout.threads.map(({ thread, tasks: threadTasks }) => (
-                    <section
-                      key={thread.id}
-                      data-testid={`swarm-overview-thread-${thread.id}`}
-                      className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-well/25 p-3.5"
-                    >
-                      <div className="flex flex-col gap-0.5">
-                        <h3 className="text-xs font-semibold text-foreground">{thread.title}</h3>
-                        {thread.goal && (
-                          <p className="text-2xs text-muted-foreground">{thread.goal}</p>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {threadTasks.map((task) => (
-                          <OverviewTaskCard key={task.id} task={task} />
-                        ))}
-                      </div>
-                    </section>
-                  ))}
-
-                  {overviewLayout.ungrouped.length > 0 && (
-                    <section
-                      data-testid="swarm-overview-ungrouped"
-                      className="flex flex-col gap-2"
-                    >
-                      <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        Tasks
-                      </span>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {overviewLayout.ungrouped.map((task) => (
-                          <OverviewTaskCard key={task.id} task={task} />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                </>
+              <p className="mt-1 text-sm font-semibold leading-snug text-foreground">
+                {effectiveOverview?.overview.goal?.title || state.title || "Swarm"}
+              </p>
+              {effectiveOverview?.overview.goal?.line && (
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                  {effectiveOverview.overview.goal.line}
+                </p>
               )}
+            </section>
 
-              {/* Threads / Workstreams Progress List */}
-              {threadGroups.length > 0 && (
-                <section
-                  data-testid="swarm-overview-workstreams"
-                  className="flex flex-col gap-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Threads &amp; Workstreams
-                    </span>
-                    <span className="font-mono text-2xs tabular-nums text-faint">
-                      {threadGroups.length}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    {threadGroups.map((group) => {
-                      const statusMeta = THREAD_STATUS_META[group.thread.status];
-                      const taskStats = tasksByThreadId.get(group.thread.id);
-                      const pct =
-                        taskStats && taskStats.total > 0
-                          ? Math.round((taskStats.done / taskStats.total) * 100)
-                          : group.thread.status === "completed"
-                            ? 100
-                            : 0;
+            {/* Running N Card */}
+            {(runningTasks.length > 0 || counts.working > 0) && (
+              <section
+                data-testid="swarm-overview-running"
+                className="rounded-xl border border-hairline bg-card/55 px-3.5 py-3"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full bg-accent ring-2 ring-accent/25"
+                  />
+                  <span className="text-xs font-semibold text-foreground">Running</span>
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {runningTasks.length > 0 ? runningTasks.length : counts.working}
+                  </span>
+                </div>
+
+                {runningTasks.length > 0 ? (
+                  <ul className="mt-2.5 flex flex-col divide-y divide-hairline/70">
+                    {runningTasks.map((task) => {
+                      const primaryOwner = task.owners[0];
+                      const ownerWorker = primaryOwner
+                        ? workerByHandle.get(normalizeHandle(primaryOwner))
+                        : undefined;
                       return (
-                        <button
-                          key={group.thread.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedThreadId(group.thread.id);
-                            setActiveTab("board");
-                          }}
-                          className="flex flex-col gap-1.5 rounded-xl border border-hairline bg-card p-3 text-left shadow-surface transition-colors hover:border-hairline-strong"
+                        <li
+                          key={`running-${task.id}`}
+                          className="flex items-start gap-2.5 py-2 first:pt-2 last:pb-0"
                         >
-                          <div className="flex items-center gap-2">
-                            <span
-                              aria-hidden
-                              className={cn("size-2 shrink-0 rounded-full", statusMeta.dotClass)}
-                            />
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {group.thread.title}
-                            </span>
-                            <span
-                              className={cn(
-                                "ml-auto shrink-0 rounded-full border px-2 py-0.5 text-2xs font-medium",
-                                statusMeta.badgeClass,
-                              )}
-                            >
-                              {statusMeta.label}
-                            </span>
+                          <div className="mt-0.5">
+                            <TaskStatusDot state={task.state} reduced={reduced} />
                           </div>
-                          {taskStats && taskStats.total > 0 && (
+                          <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-well">
-                                <div
-                                  className={cn(
-                                    "h-full rounded-full",
-                                    group.thread.status === "completed" ? "bg-add" : "bg-accent",
-                                  )}
-                                  style={{ width: `${pct}%` }}
+                              <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+                                {task.title}
+                              </span>
+                              {primaryOwner && (
+                                <MiniWorkerChip
+                                  handle={primaryOwner}
+                                  state={ownerWorker?.state}
+                                  onClick={() => {
+                                    if (ownerWorker) handleSelectWorkerAction(ownerWorker);
+                                  }}
                                 />
-                              </div>
-                              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-                                {taskStats.done}/{taskStats.total} tasks
-                              </span>
+                              )}
                             </div>
-                          )}
-                          <div className="flex items-center gap-2 text-2xs text-faint tabular-nums">
-                            <span>{group.messages.length} msgs</span>
-                            <span aria-hidden>·</span>
-                            <span>{group.participants.length} agents</span>
-                            {group.unreadCount > 0 && (
-                              <span className="ml-auto font-medium text-accent">
-                                {group.unreadCount} unread
-                              </span>
+                            {task.note && (
+                              <p className="mt-0.5 truncate text-2xs text-muted-foreground">
+                                {task.note}
+                              </p>
                             )}
                           </div>
-                        </button>
+                        </li>
                       );
                     })}
-                  </div>
-                </section>
-              )}
-
-              {/* Team / Workers Roster Cards */}
-              <section className="flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <Users aria-hidden className="size-3.5 text-muted-foreground" />
-                    <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Team &amp; Workers
-                    </span>
-                    <span className="rounded-full bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-faint">
-                      {visibleWorkers.length}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("members")}
-                    className="text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    View table →
-                  </button>
-                </div>
-                <div
-                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
-                  data-testid="swarm-worker-roster"
-                >
-                  {visibleWorkers.map((worker) => renderWorkerCard(worker))}
-                  {visibleWorkers.length === 0 && (
-                    <p className="col-span-full py-2 text-xs text-muted-foreground">
-                      No workers match "{query}".
-                    </p>
-                  )}
-                </div>
-              </section>
-            </div>
-          )}
-
-          {/* TAB 2: BOARD */}
-          {activeTab === "board" && (
-            <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[248px_1fr]">
-              {/* Left Rail: Goal Threads + Compact Team Roster */}
-              <aside
-                aria-label="Goal threads"
-                data-testid="swarm-threads-list"
-                className="flex flex-col gap-2 overflow-y-auto border-b border-hairline bg-well/25 p-3 scrollbar-thin md:border-b-0 md:border-r"
-              >
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between px-1 pb-0.5">
-                    <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Goal Threads
-                    </span>
-                    <span className="font-mono text-2xs tabular-nums text-faint">
-                      {threadGroups.length}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    data-testid="swarm-thread-all"
-                    aria-pressed={selectedThreadId === null}
-                    onClick={() => setSelectedThreadId(null)}
-                    className={cn(
-                      "flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
-                      selectedThreadId === null
-                        ? "border-hairline-strong bg-card font-medium text-foreground shadow-surface"
-                        : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                    )}
-                  >
-                    <span>All threads</span>
-                    <span className="rounded-full bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
-                      {state.messages.length}
-                    </span>
-                  </button>
-
-                  {groupedThreadsByStatus.map((section) => {
-                    const statusMeta = THREAD_STATUS_META[section.status];
-                    const showGroupHeader = groupedThreadsByStatus.length > 1;
-                    return (
-                      <div key={section.status} className="mt-1 flex flex-col gap-1">
-                        {showGroupHeader && (
-                          <div className="flex items-center justify-between px-1.5 pt-1">
-                            <span className="text-2xs font-semibold uppercase tracking-wide text-faint">
-                              {statusMeta.groupTitle}
-                            </span>
-                            <span className="font-mono text-2xs tabular-nums text-faint">
-                              {section.groups.length}
-                            </span>
-                          </div>
-                        )}
-                        {section.groups.map((group) => {
-                          const active = selectedThreadId === group.thread.id;
-                          const taskStats = tasksByThreadId.get(group.thread.id);
-                          const showGoalSubtitle =
-                            group.thread.goal &&
-                            group.thread.goal.trim() !== group.thread.title.trim();
-
-                          return (
-                            <button
-                              key={group.thread.id}
-                              type="button"
-                              data-testid={`swarm-thread-${group.thread.id}`}
-                              aria-pressed={active}
-                              onClick={() =>
-                                setSelectedThreadId((prev) =>
-                                  prev === group.thread.id ? null : group.thread.id,
-                                )
-                              }
-                              className={cn(
-                                "flex flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition-all",
-                                active
-                                  ? "border-accent/50 bg-card text-foreground shadow-surface ring-1 ring-accent/15"
-                                  : "border-transparent text-muted-foreground hover:border-hairline hover:bg-card/60 hover:text-foreground",
-                              )}
-                            >
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  aria-hidden
-                                  className={cn(
-                                    "size-1.5 shrink-0 rounded-full",
-                                    statusMeta.dotClass,
-                                  )}
-                                />
-                                <span className="truncate text-xs font-medium text-foreground">
-                                  {group.thread.title}
+                  </ul>
+                ) : (
+                  <ul className="mt-2.5 flex flex-col divide-y divide-hairline/70">
+                    {state.workers
+                      .filter((w) => w.state === "working")
+                      .map((w) => {
+                        const latest = latestMessageByWorker.get(normalizeHandle(w.name));
+                        return (
+                          <li
+                            key={`active-worker-${w.id}`}
+                            className="flex items-start gap-2.5 py-2 first:pt-2 last:pb-0"
+                          >
+                            <div className="mt-0.5">
+                              <TaskStatusDot state="active" reduced={reduced} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+                                  {w.ownedSlice || w.role || `@${w.name}`}
                                 </span>
-                                {group.unreadCount > 0 && (
-                                  <span className="ml-auto shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-2xs font-semibold tabular-nums text-accent-foreground">
-                                    {group.unreadCount}
-                                  </span>
-                                )}
+                                <MiniWorkerChip
+                                  handle={w.name}
+                                  state={w.state}
+                                  onClick={() => handleSelectWorkerAction(w)}
+                                />
                               </div>
-
-                              {showGoalSubtitle && (
-                                <p className="truncate text-2xs text-muted-foreground">
-                                  {group.thread.goal}
+                              {latest && (
+                                <p className="mt-0.5 truncate text-2xs text-muted-foreground">
+                                  {summarizeSwarmMessage(latest.text).summary}
                                 </p>
                               )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                  </ul>
+                )}
+              </section>
+            )}
 
-                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-2xs text-faint">
-                                <span className="tabular-nums">{group.messages.length} msgs</span>
-                                <span aria-hidden>·</span>
-                                <span className="tabular-nums">
-                                  {group.participants.length} agents
-                                </span>
-                                {taskStats && taskStats.total > 0 && (
-                                  <span
-                                    data-testid={`swarm-thread-tasks-${group.thread.id}`}
-                                    className="ml-auto rounded-full border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground"
-                                  >
-                                    {taskStats.done}/{taskStats.total} tasks
-                                  </span>
-                                )}
-                                {!taskStats && (
+            {/* Collapsible Progress Summary Row */}
+            <section
+              data-testid="swarm-overview-progress"
+              className="overflow-hidden rounded-xl border border-hairline bg-card/55"
+            >
+              <button
+                type="button"
+                aria-expanded={progressExpanded}
+                onClick={() => setProgressExpanded((v) => !v)}
+                className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-well/40"
+              >
+                <ProgressDonut done={doneTasksCount} total={unifiedTasks.length} />
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {unifiedTasks.length > 0 ? (
+                    <>
+                      <strong className="font-semibold text-foreground">
+                        {doneTasksCount} of {unifiedTasks.length}
+                      </strong>{" "}
+                      tasks done
+                    </>
+                  ) : (
+                    <>
+                      <strong className="font-semibold text-foreground">
+                        {state.workers.length}
+                      </strong>{" "}
+                      {state.workers.length === 1 ? "member" : "members"} · {state.messages.length}{" "}
+                      {state.messages.length === 1 ? "post" : "posts"}
+                    </>
+                  )}
+                </span>
+
+                <span className="ml-auto inline-flex items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
+                  <span>
+                    {openThreadsCount} {openThreadsCount === 1 ? "thread" : "threads"} open
+                  </span>
+                  <ChevronDown
+                    aria-hidden
+                    className={cn(
+                      "size-3.5 transition-transform",
+                      progressExpanded && "rotate-180",
+                    )}
+                  />
+                </span>
+              </button>
+
+              {progressExpanded && (
+                <div className="border-t border-hairline px-3.5 py-2.5 space-y-2">
+                  {unifiedTasks.length === 0 ? (
+                    <p
+                      data-testid="swarm-overview-empty"
+                      className="text-2xs text-muted-foreground"
+                    >
+                      No structured tasks published yet. Activity updates automatically as the
+                      coordinator reports progress.
+                    </p>
+                  ) : (
+                    <ul className="flex flex-col divide-y divide-hairline/60">
+                      {unifiedTasks.map((t) => (
+                        <li key={`prog-${t.id}`} className="flex items-center gap-2 py-1.5 text-xs">
+                          <TaskStatusDot state={t.state} reduced={reduced} />
+                          <span className="min-w-0 flex-1 truncate text-foreground/90">
+                            {t.title}
+                          </span>
+                          {t.progress && t.progress.total > 0 && (
+                            <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                              {t.progress.done}/{t.progress.total}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {effectiveHostStats && (
+                    <div
+                      data-testid="swarm-host-stats"
+                      className="flex flex-wrap items-center gap-2 border-t border-hairline/60 pt-2 font-mono text-2xs tabular-nums text-muted-foreground"
+                    >
+                      <span>{effectiveHostStats.toolEvents} tools</span>
+                      {effectiveHostStats.toolFailures > 0 && (
+                        <span
+                          data-testid="swarm-host-tool-failures"
+                          className="text-warning"
+                        >
+                          {effectiveHostStats.toolFailures} failed
+                        </span>
+                      )}
+                      {hostErrorCount > 0 && (
+                        <span
+                          data-testid="swarm-host-errors"
+                          className="text-destructive"
+                        >
+                          {hostErrorCount} err
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Threads Section */}
+            {unifiedThreads.length > 0 && (
+              <section className="space-y-2 pt-1">
+                <h3 className="text-xs font-semibold text-foreground">Threads</h3>
+                {unifiedThreads.map((th) => {
+                  const open = isThreadExpanded(th);
+                  const thDone = th.tasks.filter((t) => t.state === "done").length;
+                  const thTotal = th.tasks.length;
+                  const statusLabel =
+                    th.status === "done"
+                      ? "Done"
+                      : th.status === "blocked"
+                        ? "Blocked"
+                        : th.status === "running"
+                          ? "Active"
+                          : "Waiting";
+
+                  const cardTone =
+                    th.status === "blocked"
+                      ? "border-destructive/35 bg-card/55"
+                      : th.status === "waiting"
+                        ? "border-warning/35 bg-card/55"
+                        : th.status === "done"
+                          ? "border-hairline bg-transparent"
+                          : "border-hairline bg-card/55";
+
+                  const dotTone =
+                    th.status === "done"
+                      ? "bg-add"
+                      : th.status === "blocked"
+                        ? "bg-destructive"
+                        : th.status === "running"
+                          ? "bg-accent"
+                          : "bg-warning";
+
+                  const statusTextTone =
+                    th.status === "waiting"
+                      ? "text-warning"
+                      : th.status === "blocked"
+                        ? "text-destructive"
+                        : "text-muted-foreground";
+
+                  return (
+                    <div
+                      key={th.id}
+                      data-testid={`swarm-overview-thread-${th.id}`}
+                      className={cn("rounded-xl border px-3.5 py-2.5", cardTone)}
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={open}
+                        onClick={() =>
+                          setThreadOpenMap((prev) => ({ ...prev, [th.id]: !open }))
+                        }
+                        className="flex w-full items-center gap-2 text-left"
+                      >
+                        <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dotTone)} />
+                        <span className="min-w-0 truncate text-xs font-semibold text-foreground">
+                          {th.title}
+                        </span>
+                        <span className={cn("shrink-0 text-2xs", statusTextTone)}>
+                          {statusLabel}
+                        </span>
+
+                        <span className="ml-auto inline-flex shrink-0 items-center gap-2">
+                          {thTotal > 0 && (
+                            <>
+                              <span
+                                aria-hidden
+                                className="inline-flex h-1 w-7 overflow-hidden rounded-full bg-well"
+                              >
+                                <span
+                                  className="h-full bg-add"
+                                  style={{ width: `${Math.round((thDone / thTotal) * 100)}%` }}
+                                />
+                                {thDone < thTotal && (
                                   <span
                                     className={cn(
-                                      "ml-auto rounded-full border px-1.5 py-0.5 text-2xs font-medium",
-                                      statusMeta.badgeClass,
+                                      "h-full flex-1",
+                                      th.status === "blocked"
+                                        ? "bg-destructive/75"
+                                        : th.status === "waiting"
+                                          ? "bg-warning/75"
+                                          : "bg-accent/75",
+                                    )}
+                                  />
+                                )}
+                              </span>
+                              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                                {thDone}/{thTotal}
+                              </span>
+                            </>
+                          )}
+                          {open ? (
+                            <ChevronDown aria-hidden className="size-3.5 text-muted-foreground" />
+                          ) : (
+                            <ChevronRight aria-hidden className="size-3.5 text-muted-foreground" />
+                          )}
+                        </span>
+                      </button>
+
+                      {open && th.tasks.length > 0 && (
+                        <ul className="mt-2.5 ml-4 flex flex-col gap-2 border-t border-hairline/75 pt-2.5">
+                          {th.tasks.map((task) => {
+                            const primaryOwner = task.owners[0];
+                            const ownerWorker = primaryOwner
+                              ? workerByHandle.get(normalizeHandle(primaryOwner))
+                              : undefined;
+                            return (
+                              <li
+                                key={task.id}
+                                data-testid={`swarm-overview-task-${task.id}`}
+                                data-task-state={task.state ?? "unspecified"}
+                                className="flex items-center gap-2 text-xs"
+                              >
+                                <TaskStatusDot state={task.state} reduced={reduced} />
+                                <div className="min-w-0 flex-1">
+                                  <span
+                                    className={cn(
+                                      "block truncate",
+                                      task.state === "done"
+                                        ? "text-muted-foreground"
+                                        : "text-foreground/90",
                                     )}
                                   >
-                                    {statusMeta.label}
+                                    {task.title}
+                                  </span>
+                                  {task.note && (
+                                    <span className="block truncate text-2xs text-muted-foreground">
+                                      {task.note}
+                                    </span>
+                                  )}
+                                </div>
+                                {task.progress && task.progress.total > 0 && (
+                                  <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                                    {task.progress.done}/{task.progress.total}
                                   </span>
                                 )}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Compact Workers Section inside Board sidebar for quick click-to-filter/inspect */}
-                <div className="mt-2 flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-                  <div className="flex items-center justify-between px-1">
-                    <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Members
-                    </span>
-                    <span className="font-mono text-2xs tabular-nums text-faint">
-                      {visibleWorkers.length}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-1.5" data-testid="swarm-worker-roster">
-                    {visibleWorkers.map((worker) => renderWorkerCard(worker, true))}
-                  </div>
-                </div>
-              </aside>
-
-              {/* Chronological Feed + Filter Chips + Composer */}
-              <div className="flex min-h-0 flex-col bg-background">
-                {/* Category & @mention Filter Chips Bar */}
-                <div
-                  data-testid="swarm-mention-filter-bar"
-                  role="group"
-                  aria-label="Filter board messages"
-                  className="flex flex-wrap items-center gap-1.5 border-b border-hairline bg-well/25 px-4 py-2"
-                >
-                  {/* Category filter pills: All | Mentions | Done | Decisions */}
-                  {(
-                    [
-                      { id: "all", label: "All", count: categoryCounts.all },
-                      { id: "mentions", label: "Mentions", count: categoryCounts.mentions },
-                      { id: "done", label: "Done", count: categoryCounts.done },
-                      { id: "decisions", label: "Decisions", count: categoryCounts.decisions },
-                    ] as const
-                  ).map((cat) => {
-                    const active = categoryFilter === cat.id && !mentionFilter && !workerFilter;
-                    const catActive = categoryFilter === cat.id;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        data-testid={
-                          cat.id === "all"
-                            ? "swarm-mention-filter-reset"
-                            : `swarm-board-filter-${cat.id}`
-                        }
-                        aria-pressed={cat.id === "all" ? active : catActive}
-                        onClick={() => {
-                          setCategoryFilter(cat.id);
-                          if (cat.id === "all") {
-                            setMentionFilter(null);
-                            setWorkerFilter(null);
-                          }
-                        }}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                          (cat.id === "all" ? active : catActive)
-                            ? "border-accent/50 bg-accent/15 text-accent"
-                            : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:text-foreground",
-                        )}
-                      >
-                        <span>{cat.label}</span>
-                        {cat.id !== "all" && cat.count > 0 && (
-                          <span className="font-mono text-2xs tabular-nums text-faint">
-                            {cat.count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-
-                  <span aria-hidden className="mx-0.5 h-3.5 w-px bg-hairline" />
-
-                  {/* Member / @mention filter chips */}
-                  {mentionFilterOptions.map(({ handle, count }) => {
-                    const active = mentionFilter === handle;
-                    return (
-                      <button
-                        key={handle}
-                        type="button"
-                        data-testid={`swarm-mention-filter-${handle}`}
-                        aria-pressed={active}
-                        onClick={() =>
-                          setMentionFilter((prev) => (prev === handle ? null : handle))
-                        }
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                          active
-                            ? "border-accent bg-accent text-accent-foreground shadow-surface"
-                            : "border-hairline bg-card text-muted-foreground hover:border-accent/40 hover:text-foreground",
-                        )}
-                      >
-                        <span>@{handle}</span>
-                        {count > 0 && (
-                          <span
-                            className={cn(
-                              "font-mono text-2xs tabular-nums",
-                              active ? "text-accent-foreground/80" : "text-faint",
-                            )}
-                          >
-                            {count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-
-                  {(workerFilter || mentionFilter) && (
-                    <div className="ml-auto flex flex-wrap items-center gap-1.5 text-2xs">
-                      {workerFilter && (
-                        <button
-                          type="button"
-                          data-testid="active-worker-filter"
-                          onClick={() => setWorkerFilter(null)}
-                          className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 font-medium text-accent transition-colors hover:bg-accent/20"
-                        >
-                          worker: @{workerFilter}
-                          <X aria-hidden className="size-2.5" />
-                        </button>
-                      )}
-                      {mentionFilter && (
-                        <button
-                          type="button"
-                          data-testid="active-mention-filter"
-                          onClick={() => setMentionFilter(null)}
-                          className="inline-flex items-center gap-1 rounded-full border border-mention/40 bg-mention/10 px-2 py-0.5 font-medium text-mention transition-colors hover:bg-mention/20"
-                        >
-                          mention: @{mentionFilter}
-                          <X aria-hidden className="size-2.5" />
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Message Feed */}
-                <div
-                  className="flex-1 space-y-2.5 overflow-y-auto px-4 py-3.5 scrollbar-thin"
-                  data-testid="swarm-message-feed"
-                  role="log"
-                  aria-live="polite"
-                >
-                  {visibleMessages.map((msg) => {
-                    const isUnread = msg.seq > state.lastReadSeq;
-                    const { summary, isVerbose, hiddenLines } = summarizeSwarmMessage(msg.text);
-                    const detailsOpen = Boolean(expandedMessages[msg.seq]);
-                    const renderedText = isVerbose && !detailsOpen ? summary : msg.text;
-                    const segments = tokenizeMessageContent(renderedText);
-                    const threadName = msg.threadId ? threadTitleById.get(msg.threadId) : undefined;
-                    const targets = getMessageMentions(msg);
-                    const isSelfAuthor = normalizeHandle(msg.sender) === normalizedCurrent;
-                    const isDecision = isDecisionMessage(msg);
-
-                    return (
-                      <article
-                        key={msg.seq}
-                        data-testid={`swarm-message-${msg.seq}`}
-                        data-unread={isUnread ? "true" : "false"}
-                        className={cn(
-                          "group rounded-xl border px-3.5 py-2.5 text-xs transition-colors",
-                          isUnread
-                            ? "border-hairline border-l-2 border-l-accent bg-accent/[0.04] shadow-surface"
-                            : "border-hairline bg-card hover:border-hairline-strong",
-                        )}
-                      >
-                        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-2xs tabular-nums text-faint">
-                            #{msg.seq}
-                          </span>
-
-                          {/* Author badge */}
-                          <button
-                            type="button"
-                            onClick={() => setWorkerFilter(normalizeHandle(msg.sender))}
-                            className={cn(
-                              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-semibold transition-colors",
-                              isSelfAuthor
-                                ? "border-accent/30 bg-accent/10 text-accent hover:bg-accent/20"
-                                : "border-hairline bg-well text-foreground hover:border-accent/40 hover:text-accent",
-                            )}
-                          >
-                            @{msg.sender}
-                          </button>
-
-                          {/* Target mention badges */}
-                          {targets.length > 0 && (
-                            <span
-                              className="inline-flex flex-wrap items-center gap-1 text-2xs text-faint"
-                              data-testid={`swarm-message-targets-${msg.seq}`}
-                            >
-                              <span aria-hidden>→</span>
-                              {targets.map((target) => (
-                                <span
-                                  key={target}
-                                  className="rounded-full border border-mention/25 bg-mention/10 px-2 py-0.5 font-medium text-mention"
-                                >
-                                  @{target}
-                                </span>
-                              ))}
-                            </span>
-                          )}
-
-                          {msg.isDone && (
-                            <span className="inline-flex items-center gap-0.5 rounded-full border border-add/30 bg-add/10 px-2 py-0.5 text-2xs font-semibold text-add">
-                              <Check aria-hidden className="size-2.5" />
-                              DONE
-                            </span>
-                          )}
-                          {isDecision && (
-                            <span className="rounded-full border border-warning/35 bg-warning/12 px-2 py-0.5 text-2xs font-medium text-warning">
-                              Decision
-                            </span>
-                          )}
-                          {isUnread && (
-                            <span className="rounded-full bg-accent/15 px-2 py-0.5 text-2xs font-semibold text-accent">
-                              NEW
-                            </span>
-                          )}
-                          {threadName && !selectedThreadId && (
-                            <span className="rounded-full border border-hairline bg-well/70 px-2 py-0.5 text-2xs text-muted-foreground">
-                              {threadName}
-                            </span>
-                          )}
-                          {typeof msg.replyToSeq === "number" && (
-                            <span className="font-mono text-2xs text-faint">
-                              re #{msg.replyToSeq}
-                            </span>
-                          )}
-                          <span className="ml-auto font-mono text-2xs tabular-nums text-faint">
-                            {formatShortTime(msg.createdAt)}
-                          </span>
-                          <button
-                            type="button"
-                            data-testid={`swarm-reply-btn-${msg.seq}`}
-                            onClick={() => insertMention(msg.sender, msg)}
-                            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
-                          >
-                            <CornerUpLeft aria-hidden className="size-3" />
-                            Reply
-                          </button>
-                        </div>
-
-                        <p className="whitespace-pre-wrap break-words leading-relaxed text-foreground/95">
-                          {segments.map((segment, index) => {
-                            if (segment.kind === "mention") {
-                              const isFiltered = mentionFilter === segment.handle;
-                              return (
-                                <button
-                                  key={index}
-                                  type="button"
-                                  onClick={() =>
-                                    setMentionFilter((prev) =>
-                                      prev === segment.handle ? null : segment.handle,
-                                    )
-                                  }
-                                  className={cn(
-                                    "mx-0.5 inline-flex items-center rounded-md px-1 py-0.5 font-medium transition-colors",
-                                    isFiltered
-                                      ? "bg-accent text-accent-foreground"
-                                      : "bg-mention/15 text-mention hover:bg-mention/25",
-                                  )}
-                                >
-                                  {segment.value}
-                                </button>
-                              );
-                            }
-                            if (segment.kind === "channel") {
-                              return (
-                                <button
-                                  key={index}
-                                  type="button"
-                                  data-channel-mention={segment.channel}
-                                  onClick={() =>
-                                    setQuery((prev) =>
-                                      prev === segment.value ? "" : segment.value,
-                                    )
-                                  }
-                                  className="mx-0.5 inline-flex items-center gap-0.5 rounded-md border border-accent/25 bg-well px-1.5 py-0.5 font-mono text-2xs font-medium text-foreground transition-colors hover:border-accent/50 hover:text-accent"
-                                >
-                                  <Hash aria-hidden className="size-2.5 text-accent" />
-                                  {segment.value}
-                                </button>
-                              );
-                            }
-                            if (segment.kind === "seqRef") {
-                              return (
-                                <span
-                                  key={index}
-                                  className="rounded border border-hairline bg-well px-1 font-mono text-2xs text-muted-foreground"
-                                >
-                                  {segment.value}
-                                </span>
-                              );
-                            }
-                            return <span key={index}>{segment.value}</span>;
+                                {primaryOwner && (
+                                  <MiniWorkerChip
+                                    handle={primaryOwner}
+                                    state={ownerWorker?.state}
+                                    onClick={() => {
+                                      if (ownerWorker) handleSelectWorkerAction(ownerWorker);
+                                    }}
+                                  />
+                                )}
+                              </li>
+                            );
                           })}
+                        </ul>
+                      )}
+
+                      {open && th.tasks.length === 0 && th.goal && (
+                        <p className="mt-2 ml-4 border-t border-hairline/75 pt-2 text-2xs text-muted-foreground">
+                          {th.goal}
                         </p>
-
-                        {isVerbose && (
-                          <div className="mt-2 border-t border-hairline/60 pt-1.5">
-                            <button
-                              type="button"
-                              data-testid={`swarm-message-details-toggle-${msg.seq}`}
-                              aria-expanded={detailsOpen}
-                              onClick={() =>
-                                setExpandedMessages((prev) => ({
-                                  ...prev,
-                                  [msg.seq]: !prev[msg.seq],
-                                }))
-                              }
-                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
-                            >
-                              {detailsOpen ? (
-                                <ChevronDown aria-hidden className="size-3" />
-                              ) : (
-                                <ChevronRight aria-hidden className="size-3" />
-                              )}
-                              {detailsOpen
-                                ? "Hide details"
-                                : `Show details (+${hiddenLines} ${hiddenLines === 1 ? "line" : "lines"})`}
-                            </button>
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })}
-
-                  {visibleMessages.length === 0 && (
-                    <div
-                      data-testid="swarm-empty-feed"
-                      className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-hairline bg-card/50 py-10 text-center text-xs text-muted-foreground"
-                    >
-                      <p>No hive messages match the current filters.</p>
-                      {hasActiveFilters && (
-                        <Button size="xs" variant="outline" onClick={clearFilters}>
-                          Reset filters
-                        </Button>
                       )}
                     </div>
-                  )}
-                </div>
+                  );
+                })}
+              </section>
+            )}
 
-                {/* Quick-Reply / @worker Mention Composer */}
-                <form
-                  onSubmit={handleSubmit}
-                  data-testid="swarm-composer-form"
-                  className="border-t border-hairline bg-composer px-4 py-3"
-                >
-                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-2xs font-semibold uppercase tracking-wide text-faint">
-                      Mention
+            {/* The team Section */}
+            {state.workers.length > 0 && (
+              <section data-testid="swarm-overview-team" className="space-y-2.5 pt-2">
+                <h3 className="text-xs font-semibold text-foreground">The team</h3>
+
+                {featuredWorker && (
+                  <button
+                    type="button"
+                    data-testid="swarm-team-featured"
+                    onClick={() => {
+                      onSelectWorker?.(featuredWorker);
+                      setExpandedMemberHandle(normalizeHandle(featuredWorker.name));
+                      setActiveTab("members");
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl border border-hairline bg-card/55 p-3 text-left transition-colors hover:border-hairline-strong"
+                  >
+                    <SwarmMascotAvatar
+                      name={featuredWorker.name}
+                      state={featuredWorker.state}
+                      isCoordinator={normalizeHandle(featuredWorker.name) === "coordinator"}
+                      size={56}
+                      className="rounded-xl"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-foreground">
+                        {normalizeHandle(featuredWorker.name) === "coordinator"
+                          ? "Coordinator"
+                          : `@${featuredWorker.name}`}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                        {(() => {
+                          const latest = latestMessageByWorker.get(
+                            normalizeHandle(featuredWorker.name),
+                          );
+                          if (latest) return summarizeSwarmMessage(latest.text).summary;
+                          return (
+                            featuredWorker.ownedSlice ||
+                            featuredWorker.role ||
+                            getWorkerEffectiveModel(featuredWorker) ||
+                            "Standing by"
+                          );
+                        })()}
+                      </p>
+                    </div>
+                  </button>
+                )}
+
+                {/* Horizontal square worker avatar tile strip */}
+                <div className="flex flex-wrap items-start gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="swarm-team-tile-all"
+                    onClick={() => setSelectedTeamHandle(null)}
+                    className="group flex w-12 flex-col items-center gap-1"
+                  >
+                    <SwarmAllAvatar
+                      size={44}
+                      className={cn(
+                        "rounded-xl transition-shadow",
+                        selectedTeamHandle === null
+                          ? "ring-2 ring-foreground"
+                          : "group-hover:ring-2 group-hover:ring-foreground/25",
+                      )}
+                    />
+                    <span
+                      className={cn(
+                        "max-w-full truncate text-2xs",
+                        selectedTeamHandle === null
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      All
                     </span>
-                    {mentionTargets.map((handle) => {
-                      const included = draftMentions.has(handle);
-                      return (
-                        <button
-                          key={handle}
-                          type="button"
-                          data-testid={`swarm-mention-pill-${handle}`}
-                          aria-pressed={included}
-                          onClick={() => insertMention(handle)}
+                  </button>
+
+                  {overviewNonCoordWorkers.map((worker) => {
+                    const handle = normalizeHandle(worker.name);
+                    const selected = selectedTeamHandle === handle;
+                    return (
+                      <button
+                        key={worker.id}
+                        type="button"
+                        data-testid={`swarm-worker-card-${handle}`}
+                        onClick={() => {
+                          setSelectedTeamHandle((prev) => (prev === handle ? null : handle));
+                          onSelectWorker?.(worker);
+                        }}
+                        className="group relative flex w-12 flex-col items-center gap-1"
+                      >
+                        <div className="relative">
+                          <SwarmMascotAvatar
+                            name={worker.name}
+                            state={worker.state}
+                            size={44}
+                            className={cn(
+                              "rounded-xl transition-shadow",
+                              selected
+                                ? "ring-2 ring-foreground"
+                                : "group-hover:ring-2 group-hover:ring-foreground/25",
+                            )}
+                          />
+                          {worker.state === "working" && (
+                            <span
+                              data-testid={`swarm-worker-pulse-${handle}`}
+                              aria-hidden
+                              className={cn(
+                                "absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-add ring-2 ring-background",
+                                !reduced && "animate-pulse-soft",
+                              )}
+                            />
+                          )}
+                          {worker.state === "blocked" && (
+                            <span
+                              aria-hidden
+                              className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-destructive ring-2 ring-background"
+                            />
+                          )}
+                        </div>
+                        <span
                           className={cn(
-                            "rounded-full border px-2 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                            included
-                              ? "border-accent/50 bg-accent/15 text-accent"
-                              : "border-hairline bg-card text-muted-foreground hover:border-accent/40 hover:text-accent",
+                            "max-w-full truncate text-2xs",
+                            selected
+                              ? "font-medium text-foreground"
+                              : "text-muted-foreground",
                           )}
                         >
                           @{handle}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 2: BOARD (Full-width single column — 02 & 03 screenshots)      */}
+      {/* ================================================================= */}
+      {activeTab === "board" && (
+        <div
+          role="tabpanel"
+          data-testid="swarm-board-tab-panel"
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          {/* Sticky Top Search + Filter Popover Bar */}
+          <div className="shrink-0 bg-background">
+            <div className="mx-auto flex max-w-[760px] flex-col gap-2 px-4 pt-3 pb-2">
+              <div className="flex items-center gap-1.5">
+                <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-transparent bg-well/70 px-2.5 text-muted-foreground transition-colors focus-within:border-accent/55 focus-within:bg-background">
+                  <Search aria-hidden className="size-3.5 shrink-0" />
+                  <input
+                    type="search"
+                    data-testid="swarm-search-input"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search"
+                    aria-label="Search board messages"
+                    className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      aria-label="Clear search"
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      <X aria-hidden className="size-3.5" />
+                    </button>
+                  )}
+                </label>
+
+                <button
+                  type="button"
+                  data-testid="swarm-filter-toggle"
+                  aria-expanded={filtersOpen}
+                  aria-label="Toggle board filters"
+                  title="Filters"
+                  onClick={() => setFiltersOpen((v) => !v)}
+                  className={cn(
+                    "relative inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors",
+                    filtersOpen
+                      ? "bg-well text-foreground"
+                      : "text-muted-foreground hover:bg-well/70 hover:text-foreground",
+                  )}
+                >
+                  <ListFilter aria-hidden className="size-4" />
+                  {hasActiveBoardFilters && (
+                    <span
+                      aria-hidden
+                      className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent ring-2 ring-background"
+                    />
+                  )}
+                </button>
+
+                {onSendMessage && (
+                  <button
+                    type="button"
+                    data-testid="swarm-compose-toggle"
+                    aria-expanded={composerOpen}
+                    aria-label="Post message"
+                    title="Post message to board"
+                    onClick={() => {
+                      setComposerOpen((v) => !v);
+                      if (!composerOpen) {
+                        window.setTimeout(() => inputRef.current?.focus(), 0);
+                      }
+                    }}
+                    className={cn(
+                      "inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors",
+                      composerOpen
+                        ? "bg-well text-foreground"
+                        : "text-muted-foreground hover:bg-well/70 hover:text-foreground",
+                    )}
+                  >
+                    <SquarePen aria-hidden className="size-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Collapsible Filter Panel (matches 03_swarm_board_filters.png) */}
+              {filtersOpen && (
+                <div
+                  data-testid="swarm-filters-panel"
+                  className="flex flex-col gap-2 pt-0.5 pb-1"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      data-testid="swarm-filter-from"
+                      aria-label="Filter by sender"
+                      value={fromFilter}
+                      onChange={(e) => setFromFilter(e.target.value)}
+                      className={cn(
+                        "h-7 rounded-md bg-transparent px-2 text-xs outline-none transition-colors hover:bg-well/70",
+                        fromFilter ? "bg-well text-foreground" : "text-muted-foreground",
+                      )}
+                    >
+                      <option value="">From anyone</option>
+                      {state.workers.map((w) => {
+                        const h = normalizeHandle(w.name);
+                        return (
+                          <option key={w.id} value={h}>
+                            From @{h}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    <select
+                      data-testid="swarm-filter-to"
+                      aria-label="Filter by recipient"
+                      value={mentionFilter ?? ""}
+                      onChange={(e) => setMentionFilter(e.target.value || null)}
+                      className={cn(
+                        "h-7 rounded-md bg-transparent px-2 text-xs outline-none transition-colors hover:bg-well/70",
+                        mentionFilter ? "bg-well text-foreground" : "text-muted-foreground",
+                      )}
+                    >
+                      <option value="">To anyone</option>
+                      <option value="all">@all</option>
+                      {state.workers.map((w) => {
+                        const h = normalizeHandle(w.name);
+                        return (
+                          <option key={w.id} value={h}>
+                            To @{h}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    <select
+                      data-testid="swarm-filter-category"
+                      aria-label="Filter by type"
+                      value={onlyUnread ? "unread" : categoryFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === "unread") {
+                          setOnlyUnread(true);
+                          setCategoryFilter("all");
+                        } else {
+                          setOnlyUnread(false);
+                          setCategoryFilter(val as SwarmBoardCategoryFilter);
+                        }
+                      }}
+                      className={cn(
+                        "h-7 rounded-md bg-transparent px-2 text-xs outline-none transition-colors hover:bg-well/70",
+                        onlyUnread || categoryFilter !== "all"
+                          ? "bg-well text-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      <option value="all">All types</option>
+                      <option value="mentions">Mentions</option>
+                      <option value="done">Done</option>
+                      <option value="decisions">Decisions</option>
+                      <option value="unread">Unread ({counts.unreadMessages})</option>
+                    </select>
+
+                    {threadGroups.length > 1 && (
+                      <select
+                        data-testid="swarm-filter-thread"
+                        aria-label="Filter by thread"
+                        value={selectedThreadId ?? ""}
+                        onChange={(e) => setSelectedThreadId(e.target.value || null)}
+                        className={cn(
+                          "h-7 max-w-44 truncate rounded-md bg-transparent px-2 text-xs outline-none transition-colors hover:bg-well/70",
+                          selectedThreadId ? "bg-well text-foreground" : "text-muted-foreground",
+                        )}
+                      >
+                        <option value="">All threads</option>
+                        {threadGroups.map((g) => (
+                          <option key={g.thread.id} value={g.thread.id}>
+                            {g.thread.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground select-none">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoFollow}
+                        onClick={() => setAutoFollow((v) => !v)}
+                        className={cn(
+                          "relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors",
+                          autoFollow ? "bg-foreground/80" : "bg-well",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "inline-block size-2.5 rounded-full bg-background transition-transform",
+                            autoFollow ? "translate-x-3" : "translate-x-0.5",
+                          )}
+                        />
+                      </button>
+                      <span>Follow</span>
+                    </label>
+                  </div>
+
+                  {/* Member count pills row (matches 03_swarm_board_filters.png) */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-thin">
+                    {state.workers.map((w) => {
+                      const handle = normalizeHandle(w.name);
+                      const postCount = postsByWorker.get(handle) ?? 0;
+                      const isActive = fromFilter === handle;
+                      const isSelf = handle === normalizedCurrent;
+                      return (
+                        <button
+                          key={w.id}
+                          type="button"
+                          data-testid={`swarm-member-filter-${handle}`}
+                          aria-pressed={isActive}
+                          onClick={() => setFromFilter((prev) => (prev === handle ? "" : handle))}
+                          className={cn(
+                            "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-2xs transition-colors",
+                            isActive
+                              ? "bg-foreground text-background font-medium"
+                              : fromFilter
+                                ? "border border-hairline text-muted-foreground hover:text-foreground"
+                                : "bg-well text-foreground hover:bg-well/80",
+                          )}
+                        >
+                          <span>{isSelf ? `${handle} (you)` : handle}</span>
+                          <span
+                            className={cn(
+                              "tabular-nums",
+                              isActive ? "text-background/75" : "text-muted-foreground",
+                            )}
+                          >
+                            {postCount}
+                          </span>
                         </button>
                       );
                     })}
-                    {replyTo && (
-                      <span
-                        data-testid="swarm-replying-banner"
-                        className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-2xs font-medium text-accent"
+
+                    {onMarkRead && counts.unreadMessages > 0 && (
+                      <button
+                        type="button"
+                        data-testid="swarm-mark-read"
+                        onClick={() => onMarkRead(headSeq)}
+                        className="ml-auto inline-flex h-6 shrink-0 items-center rounded-full px-2.5 text-2xs text-accent transition-colors hover:bg-accent/10"
                       >
-                        <CornerUpLeft aria-hidden className="size-2.5" />
-                        Replying to #{replyTo.seq} (@{replyTo.sender})
-                        <button
-                          type="button"
-                          aria-label="Cancel reply"
-                          onClick={() => setReplyTo(null)}
-                          className="rounded-full p-0.5 hover:bg-accent/20 hover:text-foreground"
-                        >
-                          <X aria-hidden className="size-2.5" />
-                        </button>
-                      </span>
+                        Mark read
+                      </button>
+                    )}
+
+                    {hasActiveBoardFilters && (
+                      <button
+                        type="button"
+                        data-testid="swarm-clear-filters"
+                        onClick={clearBoardFilters}
+                        className="inline-flex h-6 shrink-0 items-center rounded-full px-2 text-2xs text-muted-foreground hover:text-foreground"
+                      >
+                        Reset
+                      </button>
                     )}
                   </div>
+                </div>
+              )}
 
-                  <div className="flex flex-col gap-2 rounded-2xl border border-hairline bg-card p-2.5 shadow-surface transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
-                    <textarea
-                      ref={inputRef}
-                      rows={2}
-                      value={draftText}
-                      onChange={(event) => setDraftText(event.target.value)}
-                      onKeyDown={handleComposerKeyDown}
-                      placeholder={`Post as @${currentHandle} (use @coordinator, @all, or @worker)…`}
-                      aria-label="Swarm board message"
-                      data-testid="swarm-composer-input"
-                      className="min-h-12 w-full resize-none bg-transparent px-1 py-0.5 text-xs leading-relaxed text-foreground placeholder:text-faint outline-none"
-                    />
-                    <div className="flex items-center justify-between gap-2 border-t border-hairline/70 pt-1.5">
-                      <span className="text-2xs text-faint">
-                        Enter to send · Shift+Enter for newline
+              {/* Active mention chip indicator when clicked inline while filter panel is closed */}
+              {!filtersOpen && (mentionFilter || fromFilter || selectedThreadId) && (
+                <div
+                  data-testid="active-mention-filter"
+                  className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground"
+                >
+                  <span>Filtered:</span>
+                  {fromFilter && (
+                    <span className="rounded-full bg-well px-2 py-0.5 font-mono text-foreground">
+                      from @{fromFilter}
+                    </span>
+                  )}
+                  {mentionFilter && (
+                    <span className="rounded-full bg-well px-2 py-0.5 font-mono text-foreground">
+                      @{mentionFilter}
+                    </span>
+                  )}
+                  {selectedThreadId && (
+                    <span className="rounded-full bg-well px-2 py-0.5 text-foreground">
+                      {threadGroups.find((g) => g.thread.id === selectedThreadId)?.thread.title ??
+                        selectedThreadId}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={clearBoardFilters}
+                    className="text-muted-foreground hover:text-foreground underline"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+
+              {/* On-Demand Compact Composer (ONLY shown when toggled or replying) */}
+              {onSendMessage && (composerOpen || replyTo) && (
+                <form
+                  onSubmit={handleSubmitMessage}
+                  data-testid="swarm-composer-form"
+                  className="mt-1 rounded-xl border border-hairline bg-card/70 p-2.5 space-y-2"
+                >
+                  {replyTo && (
+                    <div
+                      data-testid="swarm-replying-banner"
+                      className="flex items-center justify-between gap-2 text-2xs text-muted-foreground"
+                    >
+                      <span>
+                        Replying to <strong className="font-mono text-foreground">#{replyTo.seq}</strong>{" "}
+                        (@{normalizeHandle(replyTo.sender)})
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setReplyTo(null)}
+                        aria-label="Cancel reply"
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        <X aria-hidden className="size-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  <textarea
+                    ref={inputRef}
+                    data-testid="swarm-composer-input"
+                    rows={2}
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    onKeyDown={handleComposerKeyDown}
+                    placeholder={`Post as @${normalizedCurrent} (use @worker or @all)…`}
+                    className="w-full resize-none bg-transparent text-xs leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {state.workers.slice(0, 5).map((w) => {
+                        const h = normalizeHandle(w.name);
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            data-testid={`swarm-mention-pill-${h}`}
+                            onClick={() => insertMention(h)}
+                            className="rounded-full bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                          >
+                            @{h}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        data-testid="swarm-mention-pill-all"
+                        onClick={() => insertMention("all")}
+                        className="rounded-full bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        @all
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setComposerOpen(false);
+                          setReplyTo(null);
+                        }}
+                        className="h-6 rounded-md px-2 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+                      >
+                        Cancel
+                      </button>
                       <Button
                         type="submit"
                         size="xs"
-                        variant="accent"
-                        data-testid="swarm-composer-send"
                         disabled={!draftText.trim()}
+                        data-testid="swarm-composer-send"
                       >
-                        <Send aria-hidden />
+                        <Send aria-hidden className="size-3" />
                         Send
                       </Button>
                     </div>
                   </div>
                 </form>
-              </div>
+              )}
             </div>
-          )}
+          </div>
 
-          {/* TAB 3: MEMBERS */}
-          {activeTab === "members" && (
-            <div
-              data-testid="swarm-members-panel"
-              className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto bg-background p-4 scrollbar-thin"
-            >
-              <div className="overflow-x-auto rounded-xl border border-hairline bg-card shadow-surface scrollbar-thin">
-                <table
-                  data-testid="swarm-members-table"
-                  className="w-full min-w-[640px] border-collapse text-left text-xs"
-                >
-                  <thead>
-                    <tr className="border-b border-hairline bg-well/45 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      <th className="px-3.5 py-2.5">Member</th>
-                      <th className="px-3 py-2.5">State</th>
-                      <th className="px-3 py-2.5">Model</th>
-                      <th className="px-3 py-2.5">Workspace</th>
-                      <th className="px-3 py-2.5 text-right">Telemetry</th>
-                      <th className="px-3.5 py-2.5 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-hairline/70">
-                    {visibleWorkers.map((worker) => {
-                      const meta = WORKER_STATE_META[worker.state];
-                      const StateIcon = meta.icon;
-                      const handle = normalizeHandle(worker.name);
-                      const isCoordinator = handle === "coordinator";
-                      const isKilled = worker.state === "killed";
-                      const effectiveModel = getWorkerEffectiveModel(worker);
-                      const workspaceMode = getWorkerWorkspaceMode(worker);
-                      const telemetry = getWorkerTelemetry(worker);
-                      const postCount = postsByWorker.get(handle) ?? 0;
-                      const isSwitching = switchingWorker === worker.name;
-                      const isInspected = inspectedWorkerName === handle;
-
-                      return (
-                        <tr
-                          key={worker.id}
-                          data-testid={`swarm-member-row-${worker.name}`}
-                          className={cn(
-                            "transition-colors hover:bg-well/35",
-                            isInspected && "bg-selected/70",
-                          )}
-                        >
-                          <td className="px-3.5 py-2.5">
-                            <button
-                              type="button"
-                              onClick={() => handleInspectWorker(worker)}
-                              className="flex items-center gap-2.5 text-left outline-none focus-visible:underline"
-                            >
-                              <SwarmMascotAvatar
-                                state={worker.state}
-                                isCoordinator={isCoordinator}
-                                size={24}
-                              />
-                              <div className="min-w-0">
-                                <div className="font-semibold text-foreground">
-                                  @{worker.name}
-                                </div>
-                                <div className="max-w-52 truncate text-2xs text-muted-foreground">
-                                  {worker.role || worker.ownedSlice}
-                                </div>
-                              </div>
-                            </button>
-                          </td>
-
-                          <td className="px-3 py-2.5">
-                            <span
-                              className={cn(
-                                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium",
-                                meta.badgeClass,
-                              )}
-                              data-worker-state={worker.state}
-                            >
-                              {meta.pulse ? (
-                                <span
-                                  aria-hidden
-                                  className={cn(
-                                    "size-1.5 rounded-full",
-                                    meta.dotClass,
-                                    !reduced && "animate-pulse-soft",
-                                  )}
-                                />
-                              ) : (
-                                <StateIcon
-                                  aria-hidden
-                                  className={cn(
-                                    "size-2.5",
-                                    meta.spin && !reduced && "animate-spin",
-                                  )}
-                                />
-                              )}
-                              {meta.label}
-                            </span>
-                          </td>
-
-                          <td className="px-3 py-2.5">
-                            {isSwitching && onSwitchWorkerModel ? (
-                              <form
-                                onSubmit={(event) => void handleSwitchModelSubmit(event, worker.name)}
-                                data-testid={`swarm-switch-model-form-${worker.name}`}
-                                className="flex items-center gap-1"
-                              >
-                                <input
-                                  type="text"
-                                  value={switchModelDraft}
-                                  onChange={(event) => setSwitchModelDraft(event.target.value)}
-                                  placeholder="Model id…"
-                                  aria-label={`Switch model for @${worker.name}`}
-                                  data-testid={`swarm-switch-model-input-${worker.name}`}
-                                  className="h-6 w-32 rounded-md border border-hairline bg-background px-1.5 font-mono text-2xs text-foreground outline-none focus:border-ring"
-                                />
-                                <Button
-                                  type="submit"
-                                  size="xs"
-                                  variant="accent"
-                                  disabled={switchBusy || !switchModelDraft.trim()}
-                                  data-testid={`swarm-switch-model-save-${worker.name}`}
-                                >
-                                  Save
-                                </Button>
-                                <button
-                                  type="button"
-                                  aria-label="Cancel model switch"
-                                  onClick={() => {
-                                    setSwitchingWorker(null);
-                                    setSwitchModelDraft("");
-                                  }}
-                                  className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-                                >
-                                  <X aria-hidden className="size-3" />
-                                </button>
-                              </form>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 font-mono text-2xs text-muted-foreground">
-                                <Cpu aria-hidden className="size-2.5 shrink-0" />
-                                {effectiveModel || "inherited"}
-                              </span>
-                            )}
-                          </td>
-
-                          <td className="px-3 py-2.5">
-                            <div className="flex flex-wrap items-center gap-1">
-                              {workspaceMode && (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground">
-                                  {workspaceMode === "inherit" ? (
-                                    <FolderOpen aria-hidden className="size-2.5 shrink-0" />
-                                  ) : (
-                                    <GitBranch aria-hidden className="size-2.5 shrink-0" />
-                                  )}
-                                  {WORKSPACE_MODE_LABEL[workspaceMode]}
-                                </span>
-                              )}
-                              <span
-                                className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 font-mono text-2xs text-muted-foreground"
-                                data-machine-kind={worker.machineTarget.kind}
-                              >
-                                <MachineIcon
-                                  kind={worker.machineTarget.kind}
-                                  className="size-2.5 shrink-0"
-                                />
-                                {formatMachineTargetLabel(worker.machineTarget)}
-                              </span>
-                            </div>
-                          </td>
-
-                          <td className="px-3 py-2.5 text-right font-mono text-2xs tabular-nums text-muted-foreground">
-                            <div className="flex flex-col items-end">
-                              <span>
-                                {telemetry.turns !== undefined
-                                  ? `${telemetry.turns} turns`
-                                  : `${postCount} ${postCount === 1 ? "post" : "posts"}`}
-                              </span>
-                              {telemetry.tokens !== undefined && (
-                                <span className="text-faint">
-                                  {formatCompactTokens(telemetry.tokens)} tok
-                                </span>
-                              )}
-                              {telemetry.tokens === undefined &&
-                                typeof worker.lastReadSeq === "number" && (
-                                  <span className="text-faint">read #{worker.lastReadSeq}</span>
-                                )}
-                            </div>
-                          </td>
-
-                          <td className="px-3.5 py-2.5">
-                            <div className="flex items-center justify-end gap-1">
-                              {!isKilled && onSwitchWorkerModel && (
-                                <button
-                                  type="button"
-                                  data-testid={`swarm-switch-model-btn-${worker.name}`}
-                                  aria-label={`Switch model for @${worker.name}`}
-                                  title={`Switch model for @${worker.name}`}
-                                  onClick={() => {
-                                    setSwitchingWorker(worker.name);
-                                    setSwitchModelDraft(effectiveModel);
-                                  }}
-                                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-veil-raised hover:text-accent"
-                                >
-                                  <SlidersHorizontal aria-hidden className="size-3" />
-                                </button>
-                              )}
-                              {!isKilled && !isCoordinator && onKillWorker && (
-                                <button
-                                  type="button"
-                                  data-testid={`swarm-kill-worker-btn-${worker.name}`}
-                                  aria-label={`Kill @${worker.name}`}
-                                  title={`Kill @${worker.name}`}
-                                  disabled={killingWorker === worker.name}
-                                  onClick={() => void handleKillWorker(worker.name)}
-                                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
-                                >
-                                  <Trash2 aria-hidden className="size-3" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => insertMention(worker.name)}
-                                aria-label={`Mention @${worker.name}`}
-                                title={`Insert @${worker.name} in composer`}
-                                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-veil-raised hover:text-accent"
-                              >
-                                <AtSign aria-hidden className="size-3" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {visibleWorkers.length === 0 && (
-                      <tr>
-                        <td
-                          colSpan={6}
-                          className="px-4 py-8 text-center text-xs text-muted-foreground"
-                        >
-                          No members match "{query}".
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 4: GRAPH (Hive Honeycomb | Mentions Network | Task DAG) */}
-          {activeTab === "graph" && (
-            <div
-              data-testid="swarm-graph-panel"
-              className="flex min-h-0 flex-1 flex-col bg-background"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-well/25 px-4 py-2">
+          {/* Full-Width Single-Column Borderless Message Feed */}
+          <div
+            ref={feedScrollRef}
+            data-testid="swarm-feed"
+            className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
+          >
+            <div className="mx-auto flex max-w-[760px] flex-col px-4 pb-8">
+              {visibleMessages.length === 0 ? (
                 <div
-                  role="group"
-                  aria-label="Graph visualization mode"
-                  data-testid="swarm-graph-mode-toggle"
-                  className="inline-flex items-center gap-0.5 rounded-full border border-hairline bg-well p-0.5"
+                  data-testid="swarm-feed-empty"
+                  className="flex flex-col items-center justify-center gap-2 py-16 text-center text-xs text-muted-foreground"
                 >
-                  {(
-                    [
-                      { id: "hive", label: "Hive", icon: Hexagon },
-                      { id: "mentions", label: "Mentions", icon: Network },
-                      { id: "dag", label: "Task DAG", icon: GitBranch },
-                    ] as const
-                  ).map((item) => {
-                    const active = graphMode === item.id;
-                    const Icon = item.icon;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        data-testid={`swarm-graph-mode-${item.id}`}
-                        aria-pressed={active}
-                        onClick={() => setGraphMode(item.id)}
-                        className={cn(
-                          "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                          active
-                            ? "bg-card text-foreground shadow-surface"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        <Icon aria-hidden className="size-3" />
-                        <span>{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-2xs text-muted-foreground">
-                    {graphMode === "hive"
-                      ? "Click any cell to inspect member state"
-                      : graphMode === "mentions"
-                        ? "Directed @mention traffic across members"
-                        : "Topological task dependency tiers"}
-                  </span>
-                  {(graphMode === "hive" || graphMode === "mentions") && (
+                  <p className="font-medium text-foreground">
+                    {hasActiveBoardFilters || query.trim()
+                      ? "No matching posts"
+                      : "No posts on the board yet"}
+                  </p>
+                  <p className="max-w-xs text-2xs text-muted-foreground">
+                    {hasActiveBoardFilters || query.trim()
+                      ? "Try clearing your search or filters to see all swarm activity."
+                      : "Updates from the coordinator and workers will appear here in chronological order."}
+                  </p>
+                  {(hasActiveBoardFilters || query.trim()) && (
                     <button
                       type="button"
-                      data-testid="swarm-graph-export"
-                      onClick={handleExportGraphSvg}
-                      className="inline-flex items-center gap-1 rounded-full border border-hairline bg-card px-2.5 py-1 text-2xs font-medium text-muted-foreground shadow-surface transition-colors hover:border-hairline-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                      onClick={clearBoardFilters}
+                      className="mt-1 rounded-md bg-well px-2.5 py-1 text-2xs font-medium text-foreground hover:bg-well/80"
                     >
-                      {graphExported ? (
-                        <Check aria-hidden className="size-3 text-add" />
-                      ) : (
-                        <Download aria-hidden className="size-3" />
-                      )}
-                      <span>{graphExported ? "Exported" : "Export"}</span>
+                      Clear filters
                     </button>
                   )}
                 </div>
-              </div>
+              ) : (
+                visibleMessages.map((msg) => {
+                  const senderHandle = normalizeHandle(msg.sender);
+                  const senderWorker = workerByHandle.get(senderHandle);
+                  const isCoord = senderHandle === "coordinator";
+                  const mentions = getMessageMentions(msg);
+                  const summaryInfo = summarizeSwarmMessage(msg.text);
+                  const isExpandedMsg = Boolean(expandedMessages[msg.seq]);
+                  const bodyText =
+                    summaryInfo.isVerbose && !isExpandedMsg ? summaryInfo.summary : msg.text;
+                  const segments = tokenizeMessageContent(bodyText);
 
-              <div ref={graphContainerRef} className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
-                {graphMode === "hive" && (
-                  <SwarmHoneycombGraph
-                    workers={state.workers}
-                    messages={state.messages}
-                    selectedWorker={inspectedWorkerName ?? workerFilter}
-                    onSelectWorker={(worker) => handleInspectWorker(worker)}
-                  />
-                )}
-                {graphMode === "mentions" && (
-                  <SwarmHiveGraph
-                    workers={state.workers}
-                    messages={state.messages}
-                    selectedWorker={inspectedWorkerName ?? workerFilter}
-                    onSelectWorker={(worker) => handleInspectWorker(worker)}
-                  />
-                )}
-                {graphMode === "dag" && (
-                  <div className="p-3" data-testid="swarm-graph-dag-container">
-                    {effectiveDag && effectiveDag.nodes.length > 0 ? (
-                      <TaskDagDock
-                        dag={effectiveDag}
-                        onApproveGate={onApproveGate}
-                        onRejectGate={onRejectGate}
-                        onStartNode={onStartNode}
+                  return (
+                    <article
+                      key={msg.seq}
+                      data-testid={`swarm-message-${msg.seq}`}
+                      className="group flex items-start gap-2.5 py-2.5"
+                    >
+                      <SwarmMascotAvatar
+                        name={msg.sender}
+                        state={senderWorker?.state}
+                        isCoordinator={isCoord}
+                        size={24}
+                        className="mt-0.5 rounded-md"
                       />
-                    ) : (
-                      <div
-                        data-testid="swarm-graph-dag-empty"
-                        className="flex min-h-56 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-hairline bg-card/50 p-6 text-center text-xs text-muted-foreground"
-                      >
-                        <GitBranch aria-hidden className="size-4 text-faint" />
-                        <p className="font-medium text-foreground">No task dependency graph yet</p>
-                        <p className="max-w-sm text-2xs text-muted-foreground">
-                          Tasks added to the swarm plan or published overview appear here as
-                          topological dependency tiers.
-                        </p>
+
+                      <div className="min-w-0 flex-1">
+                        {/* Header: @from -> @to   ...   #seq · 12:32 AM */}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFromFilter((prev) => (prev === senderHandle ? "" : senderHandle))
+                              }
+                              className="text-xs font-semibold text-foreground hover:underline"
+                            >
+                              @{senderHandle || msg.sender}
+                            </button>
+
+                            {mentions.length > 0 && (
+                              <span
+                                data-testid={`swarm-message-targets-${msg.seq}`}
+                                className="inline-flex flex-wrap items-baseline gap-1 text-2xs text-muted-foreground"
+                              >
+                                <span aria-hidden className="text-faint">
+                                  →
+                                </span>
+                                {mentions.map((target, idx) => (
+                                  <button
+                                    key={target}
+                                    type="button"
+                                    onClick={() =>
+                                      setMentionFilter((prev) => (prev === target ? null : target))
+                                    }
+                                    className="hover:text-foreground hover:underline"
+                                  >
+                                    @{target}
+                                    {idx < mentions.length - 1 ? "," : ""}
+                                  </button>
+                                ))}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {onSendMessage && (
+                              <button
+                                type="button"
+                                data-testid={`swarm-reply-btn-${msg.seq}`}
+                                aria-label={`Reply to #${msg.seq}`}
+                                title="Reply"
+                                onClick={() => openComposerWithReply(msg)}
+                                className="inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-well hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                              >
+                                <CornerUpLeft aria-hidden className="size-3" />
+                              </button>
+                            )}
+                            <span className="font-mono text-2xs whitespace-nowrap tabular-nums text-muted-foreground">
+                              #{msg.seq} · {formatMessageTime(msg.createdAt)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Body */}
+                        <div className="mt-1 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/90">
+                          {segments.map((seg, idx) => {
+                            if (seg.kind === "mention") {
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() =>
+                                    setMentionFilter((prev) =>
+                                      prev === seg.handle ? null : seg.handle,
+                                    )
+                                  }
+                                  className="mx-0.5 inline rounded bg-well px-1 py-0.5 font-medium text-foreground transition-colors hover:bg-well/70"
+                                >
+                                  {seg.value}
+                                </button>
+                              );
+                            }
+                            if (seg.kind === "channel") {
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => setQuery(seg.value)}
+                                  className="mx-0.5 inline rounded bg-accent/15 px-1 py-0.5 font-mono text-2xs font-medium text-accent transition-colors hover:bg-accent/25"
+                                >
+                                  {seg.value}
+                                </button>
+                              );
+                            }
+                            if (seg.kind === "seqRef") {
+                              return (
+                                <code
+                                  key={idx}
+                                  className="mx-0.5 rounded bg-well px-1 py-0.5 font-mono text-2xs text-foreground"
+                                >
+                                  {seg.value}
+                                </code>
+                              );
+                            }
+                            return <span key={idx}>{seg.value}</span>;
+                          })}
+                        </div>
+
+                        {summaryInfo.isVerbose && (
+                          <button
+                            type="button"
+                            data-testid={`swarm-message-details-toggle-${msg.seq}`}
+                            aria-expanded={isExpandedMsg}
+                            onClick={() =>
+                              setExpandedMessages((prev) => ({
+                                ...prev,
+                                [msg.seq]: !prev[msg.seq],
+                              }))
+                            }
+                            className="mt-1 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                          >
+                            {isExpandedMsg
+                              ? "Show less"
+                              : `Show more (${summaryInfo.hiddenLines} more lines)`}
+                          </button>
+                        )}
                       </div>
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 3: MEMBERS (Full-width single column — 05_swarm_members_tab.png) */}
+      {/* ================================================================= */}
+      {activeTab === "members" && (
+        <div
+          role="tabpanel"
+          data-testid="swarm-members-table"
+          className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
+        >
+          <div className="mx-auto flex max-w-[760px] flex-col px-4 py-3 pb-8">
+            {/* Search members + quiet + Add Worker trigger */}
+            <div className="mb-3 flex items-center gap-1.5">
+              <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-transparent bg-well/70 px-2.5 text-muted-foreground transition-colors focus-within:border-accent/55 focus-within:bg-background">
+                <Search aria-hidden className="size-3.5 shrink-0" />
+                <input
+                  type="search"
+                  data-testid="swarm-members-search"
+                  value={memberQuery}
+                  onChange={(e) => setMemberQuery(e.target.value)}
+                  placeholder="Search members"
+                  aria-label="Search members"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+                />
+                {memberQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setMemberQuery("")}
+                    aria-label="Clear member search"
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <X aria-hidden className="size-3.5" />
+                  </button>
+                )}
+              </label>
+
+              {onAddWorker && (
+                <button
+                  type="button"
+                  data-testid="swarm-add-worker-toggle"
+                  aria-expanded={addFormOpen}
+                  aria-label="Add worker"
+                  title="Add worker"
+                  onClick={() => setAddFormOpen((v) => !v)}
+                  className={cn(
+                    "inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors",
+                    addFormOpen
+                      ? "bg-well text-foreground"
+                      : "text-muted-foreground hover:bg-well/70 hover:text-foreground",
+                  )}
+                >
+                  <Plus aria-hidden className="size-4" />
+                </button>
+              )}
+            </div>
+
+            {/* Inline Add Worker Form (collapsed until '+' clicked) */}
+            {onAddWorker && addFormOpen && (
+              <form
+                onSubmit={handleAddWorkerSubmit}
+                data-testid="swarm-add-worker-form"
+                className="mb-4 space-y-2 rounded-xl border border-hairline bg-card/65 p-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-foreground">Add worker</span>
+                  <button
+                    type="button"
+                    onClick={() => setAddFormOpen(false)}
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <X aria-hidden className="size-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    required
+                    data-testid="swarm-add-worker-name"
+                    value={newWorkerName}
+                    onChange={(e) => setNewWorkerName(e.target.value)}
+                    placeholder="Worker handle (e.g. verifier)"
+                    className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-accent"
+                  />
+                  <input
+                    type="text"
+                    data-testid="swarm-add-worker-model"
+                    value={newWorkerModel}
+                    onChange={(e) => setNewWorkerModel(e.target.value)}
+                    placeholder="Model (optional)"
+                    className="h-7 rounded-md border border-hairline bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-accent"
+                  />
+                  <select
+                    data-testid="swarm-add-worker-workspace"
+                    value={newWorkerWorkspace}
+                    onChange={(e) => setNewWorkerWorkspace(e.target.value as SwarmWorkspaceMode)}
+                    className="h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus:border-accent"
+                  >
+                    <option value="inherit">shared root</option>
+                    <option value="share">worktree</option>
+                    <option value="branch">branch clone</option>
+                  </select>
+                </div>
+
+                <textarea
+                  required
+                  rows={2}
+                  data-testid="swarm-add-worker-brief"
+                  value={newWorkerBrief}
+                  onChange={(e) => setNewWorkerBrief(e.target.value)}
+                  placeholder="Worker brief: what they own and what done looks like…"
+                  className="w-full resize-none rounded-md border border-hairline bg-background p-2 text-xs text-foreground outline-none focus:border-accent"
+                />
+
+                <div className="flex justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setAddFormOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="xs"
+                    disabled={addBusy || !newWorkerName.trim() || !newWorkerBrief.trim()}
+                    data-testid="swarm-add-worker-submit"
+                  >
+                    {addBusy ? "Adding…" : "Add worker"}
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {/* Coordinator Featured Row */}
+            {coordinatorWorker && (
+              <div className="mb-3 border-b border-hairline pb-2">
+                {renderMemberRow(coordinatorWorker, true)}
+              </div>
+            )}
+
+            {/* WORKING N */}
+            {workingMembers.length > 0 && (
+              <section className="mb-3.5">
+                <h3 className="mb-1 flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <span>WORKING</span>
+                  <span className="font-normal tabular-nums text-faint">
+                    {workingMembers.length}
+                  </span>
+                </h3>
+                <div className="flex flex-col">
+                  {workingMembers.map((w) => renderMemberRow(w, false))}
+                </div>
+              </section>
+            )}
+
+            {/* NEEDS ATTENTION N (Blocked) */}
+            {blockedMembers.length > 0 && (
+              <section className="mb-3.5">
+                <h3 className="mb-1 flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-destructive/90">
+                  <span>NEEDS ATTENTION</span>
+                  <span className="font-normal tabular-nums text-faint">
+                    {blockedMembers.length}
+                  </span>
+                </h3>
+                <div className="flex flex-col">
+                  {blockedMembers.map((w) => renderMemberRow(w, false))}
+                </div>
+              </section>
+            )}
+
+            {/* STANDING BY N */}
+            {standingByMembers.length > 0 && (
+              <section className="mb-3.5">
+                <h3 className="mb-1 flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <span>STANDING BY</span>
+                  <span className="font-normal tabular-nums text-faint">
+                    {standingByMembers.length}
+                  </span>
+                </h3>
+                <div className="flex flex-col">
+                  {standingByMembers.map((w) => renderMemberRow(w, false))}
+                </div>
+              </section>
+            )}
+
+            {/* RETIRED N (Collapsible) */}
+            {retiredMembers.length > 0 && (
+              <section className="mt-1 border-t border-hairline pt-2.5">
+                <button
+                  type="button"
+                  aria-expanded={retiredOpen}
+                  onClick={() => setRetiredOpen((v) => !v)}
+                  className="flex w-full items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground"
+                >
+                  <span>RETIRED</span>
+                  <span className="font-normal tabular-nums text-faint">
+                    {retiredMembers.length}
+                  </span>
+                  <ChevronDown
+                    aria-hidden
+                    className={cn(
+                      "ml-auto size-3.5 transition-transform",
+                      retiredOpen && "rotate-180",
                     )}
+                  />
+                </button>
+                {retiredOpen && (
+                  <div className="mt-1 flex flex-col">
+                    {retiredMembers.map((w) => renderMemberRow(w, false))}
                   </div>
                 )}
-              </div>
-            </div>
-          )}
+              </section>
+            )}
 
-          {/* TAB 5: RAW JSON INSPECTOR */}
-          {activeTab === "raw" && (
-            <div
-              data-testid="swarm-raw-panel"
-              className="flex min-h-0 flex-1 flex-col bg-background"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-well/25 px-4 py-2">
-                <div className="flex items-center gap-2">
-                  <Code aria-hidden className="size-3.5 text-muted-foreground" />
-                  <div
-                    role="group"
-                    aria-label="Raw JSON scope"
-                    className="inline-flex items-center gap-0.5 rounded-full border border-hairline bg-well p-0.5"
+            {visibleMembers.length === 0 && (
+              <p className="py-12 text-center text-xs text-muted-foreground">
+                No members match &ldquo;{memberQuery}&rdquo;.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 4: GRAPH (Hive | Mentions | DAG — 06 & 09 screenshots)         */}
+      {/* ================================================================= */}
+      {activeTab === "graph" && (
+        <div
+          role="tabpanel"
+          data-testid="swarm-graph-panel"
+          className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
+        >
+          <div className="mx-auto flex h-full max-w-[760px] flex-col gap-2.5 px-4 py-3 pb-8">
+            {/* Replay Scrubber Row (Hive & Mentions) */}
+            {graphMode !== "dag" && (
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex items-center gap-0.5 text-muted-foreground">
+                  <button
+                    type="button"
+                    aria-label="Jump to start"
+                    title="Jump to start"
+                    disabled={state.messages.length === 0}
+                    onClick={() => {
+                      setReplayPlaying(false);
+                      setReplayIndex(0);
+                    }}
+                    className="inline-flex size-7 items-center justify-center rounded-md hover:bg-well hover:text-foreground disabled:opacity-35"
                   >
-                    {(
-                      [
-                        { id: "full", label: "Full State" },
-                        { id: "plan", label: "Plan & Tasks" },
-                        { id: "board", label: "Board Feed" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        data-testid={`swarm-raw-scope-${opt.id}`}
-                        aria-pressed={rawScope === opt.id}
-                        onClick={() => setRawScope(opt.id)}
-                        className={cn(
-                          "rounded-full px-2.5 py-0.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                          rawScope === opt.id
-                            ? "bg-card text-foreground shadow-surface"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {opt.label}
-                      </button>
+                    <SkipBack aria-hidden className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Previous post"
+                    title="Previous post"
+                    disabled={effectiveReplayCount <= 0}
+                    onClick={() => {
+                      setReplayPlaying(false);
+                      setReplayIndex(Math.max(0, effectiveReplayCount - 1));
+                    }}
+                    className="inline-flex size-7 items-center justify-center rounded-md hover:bg-well hover:text-foreground disabled:opacity-35"
+                  >
+                    <ChevronLeft aria-hidden className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={replayPlaying ? "Pause replay" : "Play replay"}
+                    title={replayPlaying ? "Pause" : "Play"}
+                    disabled={state.messages.length === 0}
+                    onClick={() => {
+                      if (!replayPlaying && replayIndex === null) setReplayIndex(0);
+                      setReplayPlaying((p) => !p);
+                    }}
+                    className="inline-flex size-7 items-center justify-center rounded-md bg-well text-foreground hover:bg-well/80 disabled:opacity-35"
+                  >
+                    {replayPlaying ? (
+                      <Pause aria-hidden className="size-3.5" />
+                    ) : (
+                      <Play aria-hidden className="size-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next post"
+                    title="Next post"
+                    disabled={effectiveReplayCount >= state.messages.length}
+                    onClick={() => {
+                      setReplayPlaying(false);
+                      const next = Math.min(state.messages.length, effectiveReplayCount + 1);
+                      setReplayIndex(next >= state.messages.length ? null : next);
+                    }}
+                    className="inline-flex size-7 items-center justify-center rounded-md hover:bg-well hover:text-foreground disabled:opacity-35"
+                  >
+                    <ChevronRight aria-hidden className="size-3.5" />
+                  </button>
+                </div>
+
+                <input
+                  type="range"
+                  aria-label="Replay position"
+                  min={0}
+                  max={state.messages.length}
+                  value={effectiveReplayCount}
+                  onChange={(e) => {
+                    setReplayPlaying(false);
+                    const val = Number(e.target.value);
+                    setReplayIndex(val >= state.messages.length ? null : val);
+                  }}
+                  className="h-1 flex-1 cursor-pointer accent-foreground"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplayPlaying(false);
+                    setReplayIndex(null);
+                  }}
+                  className={cn(
+                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2 text-2xs transition-colors",
+                    replayIndex === null
+                      ? "text-foreground font-medium"
+                      : "text-muted-foreground hover:bg-well hover:text-foreground",
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      replayIndex === null ? "bg-add" : "bg-faint",
+                    )}
+                  />
+                  Live
+                </button>
+              </div>
+            )}
+
+            {/* Sub-toolbar: Post span + Hive | Mentions | DAG segmented control + Export */}
+            <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+              <span className="tabular-nums">
+                <strong className="font-medium text-foreground">
+                  {effectiveReplayCount} {effectiveReplayCount === 1 ? "post" : "posts"}
+                </strong>
+                {replayDuration ? ` ${replayDuration}` : ""}
+              </span>
+
+              <span className="flex-1" />
+
+              <div
+                role="group"
+                aria-label="Graph view mode"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-well/80 p-0.5"
+              >
+                {(
+                  [
+                    { id: "hive", label: "Hive" },
+                    { id: "mentions", label: "Mentions" },
+                    { id: "dag", label: "DAG" },
+                  ] as const
+                ).map((mode) => {
+                  const active = graphMode === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      data-testid={`swarm-graph-mode-${mode.id}`}
+                      aria-pressed={active}
+                      onClick={() => setGraphMode(mode.id)}
+                      className={cn(
+                        "h-6 rounded-md px-2.5 text-2xs font-medium transition-colors",
+                        active
+                          ? "bg-background text-foreground shadow-surface"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {graphMode === "mentions" && (
+                <>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 select-none">
+                    <input
+                      type="checkbox"
+                      checked={hideInactive}
+                      onChange={(e) => setHideInactive(e.target.checked)}
+                      className="accent-foreground"
+                    />
+                    <span>Hide inactive</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 select-none">
+                    <input
+                      type="checkbox"
+                      checked={expandAllMentions}
+                      onChange={(e) => setExpandAllMentions(e.target.checked)}
+                      className="accent-foreground"
+                    />
+                    <span>Expand @all</span>
+                  </label>
+                </>
+              )}
+
+              {graphMode !== "dag" && (
+                <button
+                  type="button"
+                  data-testid="swarm-graph-export"
+                  onClick={handleExportGraphSvg}
+                  className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-2xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+                >
+                  {graphExported ? (
+                    <Check aria-hidden className="size-3 text-add" />
+                  ) : (
+                    <Download aria-hidden className="size-3" />
+                  )}
+                  <span>{graphExported ? "Exported" : "Export"}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Graph Canvas */}
+            <div ref={graphContainerRef} className="flex min-h-60 flex-1 flex-col">
+              {graphMode === "hive" && (
+                <SwarmHoneycombGraph
+                  workers={state.workers}
+                  messages={replayMessages}
+                  threads={state.threads}
+                  tasks={tasks}
+                  overview={effectiveOverview?.overview ?? null}
+                  selectedWorker={inspectedWorkerName}
+                  onSelectWorker={handleSelectWorkerAction}
+                />
+              )}
+
+              {graphMode === "mentions" && (
+                <SwarmHiveGraph
+                  workers={state.workers}
+                  messages={replayMessages}
+                  hideInactive={hideInactive}
+                  expandAll={expandAllMentions}
+                  selectedWorker={inspectedWorkerName}
+                  onSelectWorker={handleSelectWorkerAction}
+                />
+              )}
+
+              {graphMode === "dag" &&
+                (effectiveDag ? (
+                  <TaskDagDock
+                    dag={effectiveDag}
+                    onApproveGate={onApproveGate}
+                    onRejectGate={onRejectGate}
+                    onStartNode={onStartNode}
+                    className="min-h-0 flex-1"
+                  />
+                ) : (
+                  <div className="flex min-h-48 flex-1 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-hairline p-6 text-center text-xs text-muted-foreground">
+                    <CircleDashed aria-hidden className="size-5 text-faint" />
+                    <p className="font-medium text-foreground">No task dependencies yet</p>
+                    <p className="text-2xs text-muted-foreground">
+                      Tasks added to the swarm plan will render as an interactive DAG here.
+                    </p>
+                  </div>
+                ))}
+            </div>
+
+            {/* Inline Worker Inspector (opens only when a worker node/bee is clicked) */}
+            {inspectedWorker && (
+              <section
+                data-testid="swarm-worker-inspector"
+                className="rounded-xl border border-hairline bg-card/65 p-3 space-y-2"
+              >
+                <div className="flex items-center gap-2.5">
+                  <SwarmMascotAvatar
+                    name={inspectedWorker.name}
+                    state={inspectedWorker.state}
+                    isCoordinator={normalizeHandle(inspectedWorker.name) === "coordinator"}
+                    size={28}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-foreground">
+                      @{inspectedWorker.name}
+                    </p>
+                    <p className="truncate font-mono text-2xs text-muted-foreground">
+                      {getWorkerEffectiveModel(inspectedWorker) || "default model"} ·{" "}
+                      {inspectedWorker.state} · {inspectedWorkerMessages.length}{" "}
+                      {inspectedWorkerMessages.length === 1 ? "post" : "posts"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFromFilter(normalizeHandle(inspectedWorker.name));
+                      setActiveTab("board");
+                    }}
+                    className="rounded-md bg-well px-2 py-1 text-2xs font-medium text-foreground hover:bg-well/80"
+                  >
+                    Filter board
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Close inspector"
+                    onClick={() => setInspectedWorkerName(null)}
+                    className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-well hover:text-foreground"
+                  >
+                    <X aria-hidden className="size-3.5" />
+                  </button>
+                </div>
+
+                {inspectedWorker.ownedSlice && (
+                  <p className="text-xs text-muted-foreground">{inspectedWorker.ownedSlice}</p>
+                )}
+
+                {inspectedWorkerMessages.length > 0 && (
+                  <div className="border-t border-hairline/70 pt-2 space-y-1">
+                    {inspectedWorkerMessages.slice(-3).map((m) => (
+                      <p key={m.seq} className="truncate text-2xs text-muted-foreground">
+                        <span className="font-mono text-foreground">#{m.seq}</span>{" "}
+                        {summarizeSwarmMessage(m.text).summary}
+                      </p>
                     ))}
                   </div>
-                </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  data-testid="swarm-raw-copy"
-                  onClick={handleCopyRaw}
-                >
-                  {rawCopied ? <Check aria-hidden className="text-add" /> : <Copy aria-hidden />}
-                  {rawCopied ? "Copied JSON" : "Copy JSON"}
-                </Button>
-              </div>
-              <pre
-                data-testid="swarm-raw-json"
-                className="min-h-0 flex-1 overflow-auto bg-background p-4 font-mono text-2xs leading-relaxed text-foreground/90 scrollbar-thin"
-              >
-                {rawJsonText}
-              </pre>
-            </div>
-          )}
+                )}
+              </section>
+            )}
+          </div>
         </div>
+      )}
 
-        {/* Inline Worker Session Inspector Drawer (inside the Swarm panel) */}
-        {inspectedWorker && (
-          <aside
-            aria-label={`Worker inspector for @${inspectedWorker.name}`}
-            data-testid="swarm-worker-inspector"
-            className="flex w-72 shrink-0 flex-col border-l border-hairline bg-card/95 lg:w-80"
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-hairline bg-raised/60 px-3.5 py-2.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <SwarmMascotAvatar
-                  state={inspectedWorker.state}
-                  isCoordinator={normalizeHandle(inspectedWorker.name) === "coordinator"}
-                  size={24}
-                />
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-foreground">
-                    @{inspectedWorker.name}
-                  </div>
-                  <div className="truncate text-2xs text-muted-foreground">
-                    {inspectedWorker.role || WORKER_STATE_META[inspectedWorker.state].label}
-                  </div>
-                </div>
+      {/* ================================================================= */}
+      {/* TAB 5: RAW (Monospace JSON inspector — 07_swarm_raw_tab.png)       */}
+      {/* ================================================================= */}
+      {activeTab === "raw" && (
+        <div
+          role="tabpanel"
+          data-testid="swarm-raw-panel"
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="mx-auto flex h-full w-full max-w-[760px] flex-col gap-2 px-4 py-3 pb-6">
+            <div className="flex items-center justify-between gap-2">
+              <div
+                role="group"
+                aria-label="Raw snapshot file"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-well/80 p-0.5 font-mono text-2xs"
+              >
+                {(
+                  [
+                    { id: "full", label: "members.json" },
+                    { id: "board", label: "board.jsonl" },
+                    { id: "plan", label: "view.json" },
+                  ] as const
+                ).map((scope) => {
+                  const active = rawScope === scope.id;
+                  return (
+                    <button
+                      key={scope.id}
+                      type="button"
+                      data-testid={`swarm-raw-scope-${scope.id}`}
+                      aria-pressed={active}
+                      onClick={() => setRawScope(scope.id)}
+                      className={cn(
+                        "h-6 rounded-md px-2.5 transition-colors",
+                        active
+                          ? "bg-background font-medium text-foreground shadow-surface"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {scope.label}
+                    </button>
+                  );
+                })}
               </div>
+
               <button
                 type="button"
-                data-testid="swarm-worker-inspector-close"
-                aria-label="Close worker inspector"
-                onClick={() => setInspectedWorkerName(null)}
-                className="grid size-6 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+                data-testid="swarm-raw-copy"
+                onClick={() => void handleCopyRaw()}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
               >
-                <X aria-hidden className="size-3.5" />
+                {rawCopied ? (
+                  <CircleCheck aria-hidden className="size-3.5 text-add" />
+                ) : (
+                  <Copy aria-hidden className="size-3.5" />
+                )}
+                <span>{rawCopied ? "Copied" : "Copy"}</span>
               </button>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5 text-xs scrollbar-thin">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium",
-                    WORKER_STATE_META[inspectedWorker.state].badgeClass,
-                  )}
-                >
-                  {WORKER_STATE_META[inspectedWorker.state].label}
-                </span>
-                <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground">
-                  <Cpu aria-hidden className="size-2.5" />
-                  {getWorkerEffectiveModel(inspectedWorker) || "inherited"}
-                </span>
-                <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground">
-                  <MachineIcon kind={inspectedWorker.machineTarget.kind} className="size-2.5" />
-                  {formatMachineTargetLabel(inspectedWorker.machineTarget)}
-                </span>
-              </div>
-
-              <div className="rounded-xl border border-hairline bg-well/40 p-2.5">
-                <div className="mb-1 text-2xs font-semibold uppercase tracking-wide text-faint">
-                  Owned slice
-                </div>
-                <p className="text-xs leading-relaxed text-foreground">
-                  {inspectedWorker.ownedSlice}
-                </p>
-                {getWorkerTelemetry(inspectedWorker).worktreePath && (
-                  <p className="mt-1.5 truncate font-mono text-2xs text-muted-foreground">
-                    {getWorkerTelemetry(inspectedWorker).worktreePath}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => insertMention(inspectedWorker.name)}
-                >
-                  <AtSign aria-hidden />
-                  Mention
-                </Button>
-                {inspectedWorker.tabId && onSelectWorker && (
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    onClick={() => onSelectWorker(inspectedWorker)}
-                  >
-                    <ExternalLink aria-hidden />
-                    Focus session
-                  </Button>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Recent board activity
-                  </span>
-                  <span className="font-mono text-2xs tabular-nums text-faint">
-                    {inspectedWorkerMessages.length}
-                  </span>
-                </div>
-                {inspectedWorkerMessages.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-hairline p-2.5 text-2xs text-muted-foreground">
-                    No messages from or mentioning @{inspectedWorker.name} yet.
-                  </p>
-                ) : (
-                  inspectedWorkerMessages.slice(-8).map((msg) => {
-                    const { summary } = summarizeSwarmMessage(msg.text);
-                    return (
-                      <div
-                        key={msg.seq}
-                        className="rounded-lg border border-hairline bg-background p-2 text-2xs"
-                      >
-                        <div className="mb-0.5 flex items-center justify-between gap-1 text-faint">
-                          <span className="font-medium text-foreground">@{msg.sender}</span>
-                          <span className="font-mono tabular-nums">
-                            #{msg.seq} · {formatShortTime(msg.createdAt)}
-                          </span>
-                        </div>
-                        <p className="line-clamp-3 leading-relaxed text-muted-foreground">
-                          {summary}
-                        </p>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+            <div className="text-2xs tabular-nums text-muted-foreground">
+              {rawFileName} · {rawSizeLabel}
             </div>
-          </aside>
-        )}
-      </div>
-    </section>
+
+            <pre
+              data-testid="swarm-raw-json"
+              tabIndex={0}
+              className="min-h-0 flex-1 overflow-auto rounded-xl bg-well/60 p-3.5 font-mono text-2xs leading-relaxed break-words whitespace-pre-wrap text-foreground/85 scrollbar-thin select-text"
+            >
+              {rawJsonText || "{}"}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
