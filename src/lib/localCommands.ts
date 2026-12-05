@@ -2,15 +2,16 @@ import { files as filesApi } from "@/lib/api";
 import type { ComposerCommandList, ComposerCommands } from "@/lib/cloudComposer";
 
 const commandCache = new Map<string, ComposerCommandList>();
+const harnessFallbackCache = new Map<string, ComposerCommandList>();
 
 const commandsAsked = new Map<string, Promise<ComposerCommandList>>();
 
-/** A local tab's commands: asked of the harness once per directory. */
+/** A local tab's commands: asked of the harness once per directory, with SWR fallback across worktrees. */
 export function localCommands(cwd: string, harness: string): ComposerCommands {
   const key = `${cwd}|${harness}`;
   return {
     key,
-    known: () => commandCache.get(key) ?? null,
+    known: () => commandCache.get(key) ?? harnessFallbackCache.get(harness) ?? null,
     load: () => {
       const known = commandCache.get(key);
       if (known) return Promise.resolve(known);
@@ -21,6 +22,7 @@ export function localCommands(cwd: string, harness: string): ComposerCommands {
         .then((commands) => {
           const list = { commands, note: null };
           commandCache.set(key, list);
+          if (commands.length) harnessFallbackCache.set(harness, list);
           return list;
         })
         .finally(() => commandsAsked.delete(key));

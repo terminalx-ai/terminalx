@@ -37,6 +37,16 @@ import { api, errorMessage, experimental, type FileInput, type ImageInput, type 
 import { issuePrompt, issuePromptWithComments, issueWorktreeName } from "@/lib/issueSession";
 import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
 import { clearNewSessionPreset, createChat, createQuickChat, linkSessionIssue, refreshHarnesses, runNewSessionHere, startSessionIn, startCloudSessionIn, selectProject, selectProjectInSidebar, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
+import { dropOptimisticTabLog, reconcileOptimisticTabLog, showFirstMessage } from "@/lib/agentEvents";
+import {
+  createOptimisticSessionId,
+  createOptimisticTabId,
+  getOptimisticSessionHost,
+  subscribeOptimisticRollback,
+  takeOptimisticRollback,
+} from "@/lib/optimisticSession";
+import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
+import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
@@ -180,6 +190,14 @@ export function NewSessionView({
   }, [modal, text]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    preloadChatChunks();
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   /** The organization whose running limit refused the last cloud start, to offer stopping a workspace. */
   const [limitOrg, setLimitOrg] = useState<string | null>(null);
   /** The organization the last cloud start's error is about, so a missing login opens that organization's page. */
@@ -336,7 +354,9 @@ export function NewSessionView({
     const at = preset?.cwd ?? project?.path;
     // Never a local path for a cloud or machine draft.
     if (!at || !isGit || cloud || machine) return setStatus(null);
-    api.workStatus(at).then((s) => !cancelled && setStatus(s)).catch(() => {});
+    const cached = peekWorkStatus(at);
+    if (cached) setStatus(cached);
+    fetchWorkStatus(at).then((s) => !cancelled && setStatus(s)).catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -437,6 +457,22 @@ export function NewSessionView({
   const keymap = useKeymap();
   const sendKeys = keymap["composer.send"][0];
   const attach = useAttachments({ textareaRef: ref, draft: text, onDraftChange: setText });
+  // Restore draft, attachments, and inline error if an optimistic session creation rolled back.
+  useEffect(() => {
+    const restore = () => {
+      const rolled = takeOptimisticRollback();
+      if (!rolled) return;
+      setText(rolled.text);
+      setError(rolled.error);
+      const restoreInputs: FileInput[] = [
+        ...rolled.images.map((img) => ({ name: img.name ?? "image.png", data: img.data, mediaType: img.mediaType })),
+        ...rolled.files,
+      ];
+      if (restoreInputs.length) void attach.addInputs(restoreInputs).catch(() => {});
+    };
+    restore();
+    return subscribeOptimisticRollback(restore);
+  }, [attach.addInputs]); // eslint-disable-line react-hooks/exhaustive-deps
   // Refused chips are never sent, and alone make no prompt.
   const hasImages = attach.images.length + attach.files.length > 0;
 
@@ -456,8 +492,8 @@ export function NewSessionView({
         ? !!cloud.project && !!harness && text.trim().length > 0 && !hasImages && !busy && cloud.project.selected && cloud.mayStart === true && (!placement.blocked || retryingCloudCreate)
         : projectless
           ? !!harness && available && (text.trim().length > 0 || hasImages) && !busy
-          : !!project && !!harness && available && (text.trim().length > 0 || hasImages || !!issue || !!pullRequest) && (!useWorktree || !!preset?.cwd || !!workspaceName) && !busy && !prMention.attaching,
-    [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, useWorktree, preset?.cwd, workspaceName, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
+          : !!project && !!harness && available && (text.trim().length > 0 || hasImages || !!issue || !!pullRequest) && !busy && !prMention.attaching,
+    [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
   );
 
   const cloudRequest = (): CloudSessionRequest => ({
@@ -641,22 +677,123 @@ export function NewSessionView({
   const createProjectless = async () => {
     if (!harness || !canSend) return;
     if (dictation.dictating) await stopDictation();
+    const promptText = text;
+    const title = promptText.trim().split("\n")[0].slice(0, 60);
+    const images = [...attach.images];
+    const files = [...attach.files];
+    const chosenQuickCwd = quickCwd;
+    const sectionId = store.newSessionSectionId;
+    const optimisticHost = getOptimisticSessionHost();
+
+    if (optimisticHost) {
+      const optId = createOptimisticSessionId();
+      const optTabId = createOptimisticTabId();
+      const nowIso = new Date().toISOString();
+      const requestId = crypto.randomUUID();
+      showFirstMessage(optId, optTabId, {
+        requestId,
+        text: promptText,
+        images: images.map(({ mediaType, data, name }) => ({ url: `data:${mediaType};base64,${data}`, name })),
+        files: files.map(({ name }) => ({ name })),
+        startedAt: Date.now(),
+        error: null,
+      });
+      optimisticHost.begin({
+        id: optId,
+        kind: quick ? "quick" : "project",
+        projectPath: chosenQuickCwd ?? store.chatsPath ?? "",
+        cwd: chosenQuickCwd ?? store.chatsPath ?? "",
+        worktreeName: null,
+        branch: null,
+        baseRef: null,
+        worktreeRemoved: false,
+        title: title || "New chat",
+        created: nowIso,
+        modified: nowIso,
+        archived: false,
+        pinned: false,
+        activeTab: optTabId,
+        tabs: [
+          {
+            id: optTabId,
+            harness: harness.id,
+            model: modelId,
+            effort,
+            permissionMode: mode,
+            status: "in_progress",
+            created: nowIso,
+            modified: nowIso,
+          },
+        ],
+      });
+      setText("");
+      attach.clear();
+      setQuickCwd(null);
+      setError(null);
+      try {
+        const checked = await readiness.refreshAgent(harness.id);
+        const blocked = checked && readinessBlock(harness.name, checked);
+        if (blocked) {
+          dropOptimisticTabLog(optId, optTabId);
+          optimisticHost.rollback(optId, {
+            text: promptText,
+            error: blocked,
+            images,
+            files,
+            projectPath: null,
+            quick,
+            modal,
+          });
+          if (mounted.current) {
+            setText(promptText);
+            setError(blocked);
+          }
+          return;
+        }
+        const s = await (quick ? createQuickChat : createChat)({
+          title,
+          cwd: chosenQuickCwd,
+          ...(sectionId ? { sectionId } : {}),
+          tab: { harness: harness.id, model: modelId, effort, permissionMode: mode },
+          ...onAccount,
+        });
+        reconcileOptimisticTabLog(optId, optTabId, s.id, s.tabs[0].id);
+        optimisticHost.reconcile(optId, s);
+        if (files.length) onCreated?.(s.id, s.tabs[0].id, promptText, images, files);
+        else onCreated?.(s.id, s.tabs[0].id, promptText, images);
+      } catch (e) {
+        const message = errorMessage(e);
+        dropOptimisticTabLog(optId, optTabId);
+        optimisticHost.rollback(optId, {
+          text: promptText,
+          error: message,
+          images,
+          files,
+          projectPath: null,
+          quick,
+          modal,
+        });
+        if (mounted.current) {
+          setText(promptText);
+          setError(message);
+        }
+      }
+      return;
+    }
+
     setBusy(true);
     setError(null);
     try {
       const checked = await readiness.refreshAgent(harness.id);
       const blocked = checked && readinessBlock(harness.name, checked);
       if (blocked) { setError(blocked); return; }
-      const title = text.trim().split("\n")[0].slice(0, 60);
-      const images = attach.images;
-      const files = attach.files;
-      const s = await (quick ? createQuickChat : createChat)({ title, cwd: quickCwd, ...(store.newSessionSectionId ? { sectionId: store.newSessionSectionId } : {}), tab: { harness: harness.id, model: modelId, effort, permissionMode: mode }, ...onAccount });
+      const s = await (quick ? createQuickChat : createChat)({ title, cwd: chosenQuickCwd, ...(sectionId ? { sectionId } : {}), tab: { harness: harness.id, model: modelId, effort, permissionMode: mode }, ...onAccount });
       setText("");
       attach.clear();
       setQuickCwd(null);
       selectSession(s.id);
-      if (files.length) onCreated?.(s.id, s.tabs[0].id, text, images, files);
-      else onCreated?.(s.id, s.tabs[0].id, text, images);
+      if (files.length) onCreated?.(s.id, s.tabs[0].id, promptText, images, files);
+      else onCreated?.(s.id, s.tabs[0].id, promptText, images);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -671,46 +808,180 @@ export function NewSessionView({
     if (!project || !harness || !canSend) return;
     const orchestrate = orchestrateAsked && orchestrateShown;
     if (dictation.dictating) await stopDictation();
+    const promptText = text;
+    // The backend names an untitled session itself, so an image-only prompt
+    // sends an empty title rather than inventing one here.
+    const title = (promptText.trim().split("\n")[0] || issue?.title || pullRequest?.title || "").slice(0, 60);
+    const images = [...attach.images];
+    const files = [...attach.files];
+    // Named for the work: the issue's name when there is one, else the prompt's words; the drawn name when they say nothing.
+    // An existing branch's worktree is named after the branch. `create_session` applies sanitising and collision rules directly.
+    const named = pullRequest ? `pr-${pullRequest.number}-${pullRequest.title}` : checkoutBranch ? (checkoutBranch.split("/").pop() ?? "") : !preset?.cwd && useWorktree && !issue ? worktreeNameFromPrompt(promptText) : "";
+    const worktreeName = named || workspaceName || null;
+    const pickedIssue = issue;
+    const pickedPr = pullRequest;
+    const chosenCheckoutBranch = checkoutBranch;
+    const chosenPresetCwd = preset?.cwd ?? null;
+    const chosenBaseRef = preset?.fromBranch ?? null;
+    const sectionId = store.newSessionSectionId;
+    const pipelineChoice = pipelineLaunch.value;
+    const optimisticHost = getOptimisticSessionHost();
+
+    if (optimisticHost) {
+      const optId = createOptimisticSessionId();
+      const optTabId = createOptimisticTabId();
+      const nowIso = new Date().toISOString();
+      const requestId = crypto.randomUUID();
+      const previewPrompt = pickedPr
+        ? [promptText.trim(), `Continue work on pull request #${pickedPr.number}: ${pickedPr.title}\n${pickedPr.url}`].filter(Boolean).join("\n\n")
+        : promptText;
+      showFirstMessage(optId, optTabId, {
+        requestId,
+        text: previewPrompt,
+        images: images.map(({ mediaType, data, name }) => ({ url: `data:${mediaType};base64,${data}`, name })),
+        files: files.map(({ name }) => ({ name })),
+        startedAt: Date.now(),
+        error: null,
+      });
+      optimisticHost.begin({
+        id: optId,
+        kind: "project",
+        projectPath: project.path,
+        cwd: chosenPresetCwd ?? project.path,
+        worktreeName: !chosenPresetCwd && useWorktree ? worktreeName : null,
+        branch: chosenCheckoutBranch ?? chosenBaseRef ?? status?.branch ?? null,
+        baseRef: !chosenPresetCwd && useWorktree ? chosenBaseRef : null,
+        worktreeRemoved: false,
+        title: title || "New session",
+        created: nowIso,
+        modified: nowIso,
+        archived: false,
+        pinned: false,
+        activeTab: optTabId,
+        tabs: [
+          {
+            id: optTabId,
+            harness: harness.id,
+            model: modelId,
+            effort,
+            permissionMode: mode,
+            status: "in_progress",
+            created: nowIso,
+            modified: nowIso,
+          },
+        ],
+      });
+      setText("");
+      setIssue(null);
+      attach.clear();
+      setError(null);
+      try {
+        const checked = await readiness.refreshAgent(harness.id);
+        const blocked = checked && readinessBlock(harness.name, checked);
+        if (blocked) {
+          dropOptimisticTabLog(optId, optTabId);
+          optimisticHost.rollback(optId, {
+            text: promptText,
+            error: blocked,
+            images,
+            files,
+            projectPath: project.path,
+            quick: false,
+            modal,
+          });
+          if (mounted.current) {
+            setText(promptText);
+            setIssue(pickedIssue);
+            setError(blocked);
+          }
+          return;
+        }
+        const s = await api.createSession({
+          ...(sectionId ? { sectionId } : {}),
+          projectPath: project.path,
+          title,
+          useWorktree: chosenPresetCwd ? false : useWorktree,
+          onMain: !chosenPresetCwd && !useWorktree,
+          worktreeName: !chosenPresetCwd && useWorktree ? worktreeName : null,
+          checkoutBranch: !chosenPresetCwd && useWorktree ? chosenCheckoutBranch : null,
+          ...(pickedPr ? { checkoutPr: pickedPr.number } : {}),
+          baseRef: !chosenPresetCwd && useWorktree ? chosenBaseRef : null,
+          cwd: chosenPresetCwd,
+          tab: { harness: harness.id, model: modelId, effort, permissionMode: mode },
+          ...onAccount,
+          ...(orchestrate ? { orchestrate: true } : {}),
+        });
+        let first = previewPrompt;
+        if (pickedIssue) {
+          const ref = { provider: pickedIssue.provider, id: pickedIssue.id, identifier: pickedIssue.identifier, title: pickedIssue.title, url: pickedIssue.url };
+          const [, about] = await Promise.all([
+            linkSessionIssue(s.id, ref).catch((cause) => console.error("the new session was not linked to its issue", cause)),
+            issuePromptWithComments(project.path, pickedIssue),
+          ]);
+          first = [promptText.trim(), about].filter(Boolean).join("\n\n");
+        }
+        const launched = await preparePipelineLaunch(s.id, s.tabs[0].id, first, pipelineChoice);
+        const prompt = orchestrate ? orchestratePrompt(launched) : launched;
+        reconcileOptimisticTabLog(optId, optTabId, s.id, s.tabs[0].id);
+        optimisticHost.reconcile(optId, s);
+        if (orchestrate) showRunView(s.id, true);
+        if (files.length) onCreated?.(s.id, s.tabs[0].id, prompt, images, files);
+        else onCreated?.(s.id, s.tabs[0].id, prompt, images);
+      } catch (e) {
+        const message = errorMessage(e);
+        dropOptimisticTabLog(optId, optTabId);
+        optimisticHost.rollback(optId, {
+          text: promptText,
+          error: message,
+          images,
+          files,
+          projectPath: project.path,
+          quick: false,
+          modal,
+        });
+        if (mounted.current) {
+          setText(promptText);
+          setIssue(pickedIssue);
+          setError(message);
+        }
+      }
+      return;
+    }
+
     setBusy(true);
     setError(null);
     try {
       const checked = await readiness.refreshAgent(harness.id);
       const blocked = checked && readinessBlock(harness.name, checked);
       if (blocked) { setError(blocked); return; }
-      // The backend names an untitled session itself, so an image-only prompt
-      // sends an empty title rather than inventing one here.
-      const title = (text.trim().split("\n")[0] || issue?.title || pullRequest?.title || "").slice(0, 60);
-      const images = attach.images;
-      const files = attach.files;
-      // Named for the work: the issue's name when there is one, else the prompt's words; the drawn name when they say nothing.
-      // An existing branch's worktree is named after the branch.
-      const named = pullRequest ? `pr-${pullRequest.number}-${pullRequest.title}` : checkoutBranch ? (checkoutBranch.split("/").pop() ?? "") : !preset?.cwd && useWorktree && !issue ? worktreeNameFromPrompt(text) : "";
-      const worktreeName = named ? await api.previewWorkspaceName(project.path, named).catch(() => workspaceName) : workspaceName;
       const s = await api.createSession({
-        ...(store.newSessionSectionId ? { sectionId: store.newSessionSectionId } : {}),
+        ...(sectionId ? { sectionId } : {}),
         projectPath: project.path,
         title,
-        useWorktree: preset?.cwd ? false : useWorktree,
-        onMain: !preset?.cwd && !useWorktree,
-        worktreeName: !preset?.cwd && useWorktree ? worktreeName : null,
-        checkoutBranch: !preset?.cwd && useWorktree ? checkoutBranch : null,
-        ...(pullRequest ? { checkoutPr: pullRequest.number } : {}),
-        baseRef: !preset?.cwd && useWorktree ? preset?.fromBranch ?? null : null,
-        cwd: preset?.cwd ?? null,
+        useWorktree: chosenPresetCwd ? false : useWorktree,
+        onMain: !chosenPresetCwd && !useWorktree,
+        worktreeName: !chosenPresetCwd && useWorktree ? worktreeName : null,
+        checkoutBranch: !chosenPresetCwd && useWorktree ? chosenCheckoutBranch : null,
+        ...(pickedPr ? { checkoutPr: pickedPr.number } : {}),
+        baseRef: !chosenPresetCwd && useWorktree ? chosenBaseRef : null,
+        cwd: chosenPresetCwd,
         tab: { harness: harness.id, model: modelId, effort, permissionMode: mode },
         ...onAccount,
         // Any run it leads waits for the person's Approve, whatever the project's setting.
         ...(orchestrate ? { orchestrate: true } : {}),
       });
       upsertSession(s);
-      let first = pullRequest ? [text.trim(), `Continue work on pull request #${pullRequest.number}: ${pullRequest.title}\n${pullRequest.url}`].filter(Boolean).join("\n\n") : text;
-      if (issue) {
-        const ref = { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url };
+      let first = pickedPr ? [promptText.trim(), `Continue work on pull request #${pickedPr.number}: ${pickedPr.title}\n${pickedPr.url}`].filter(Boolean).join("\n\n") : promptText;
+      if (pickedIssue) {
+        const ref = { provider: pickedIssue.provider, id: pickedIssue.id, identifier: pickedIssue.identifier, title: pickedIssue.title, url: pickedIssue.url };
         // The link is a convenience; a session that could not be linked still starts.
-        await linkSessionIssue(s.id, ref).catch((cause) => console.error("the new session was not linked to its issue", cause));
-        first = [text.trim(), await issuePromptWithComments(project.path, issue)].filter(Boolean).join("\n\n");
+        const [, about] = await Promise.all([
+          linkSessionIssue(s.id, ref).catch((cause) => console.error("the new session was not linked to its issue", cause)),
+          issuePromptWithComments(project.path, pickedIssue),
+        ]);
+        first = [promptText.trim(), about].filter(Boolean).join("\n\n");
       }
-      const launched = await preparePipelineLaunch(s.id, s.tabs[0].id, first, pipelineLaunch.value);
+      const launched = await preparePipelineLaunch(s.id, s.tabs[0].id, first, pipelineChoice);
       // The plan-a-run request ends the first prompt, and the session opens on its Run tab.
       const prompt = orchestrate ? orchestratePrompt(launched) : launched;
       if (orchestrate) showRunView(s.id, true);
@@ -1028,6 +1299,7 @@ export function NewSessionView({
                   data-new-session-prompt
                   {...textProps}
                   value={text}
+                  onFocus={() => void preloadChatChunksNow()}
                   onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); }}
                   onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
                   onKeyDown={(e) => {

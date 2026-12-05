@@ -64,6 +64,8 @@ import { ArtifactsTab } from "@/components/teamArtifacts/ArtifactsTab";
 import { LocalArtifactsTab } from "@/components/artifacts/LocalArtifactsTab";
 import { useAccount } from "@/lib/account";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
+import { isOptimisticSessionId } from "@/lib/optimisticSession";
+import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { teamArtifactOrg } from "@/lib/teamArtifacts";
 
 export type { PanelTab };
@@ -244,7 +246,8 @@ export const RightPanel = memo(function RightPanel({
     [sessionId],
   );
   const [refreshTick, setRefreshTick] = useState(0);
-  const [status, setStatus] = useState<WorkStatus | null>(null);
+  const optimistic = isOptimisticSessionId(sessionId);
+  const [status, setStatus] = useState<WorkStatus | null>(() => (!optimistic && isGit && !gitSource ? peekWorkStatus(cwd) : null));
   const fallback: PanelTab = isGit ? "changes" : "files";
   const branchPicture = !gitSource?.cloud;
   const selectedTab: PanelTab = picked ?? (branchPicture ? "branch" : "changes");
@@ -421,7 +424,7 @@ export const RightPanel = memo(function RightPanel({
   const changesCount = useChangesCount(changesSource?.key);
 
   useEffect(() => {
-    if (!changesSource || changesSource.cloud) {
+    if (optimistic || !changesSource || changesSource.cloud) {
       setModifiedFiles([]);
       return;
     }
@@ -450,7 +453,7 @@ export const RightPanel = memo(function RightPanel({
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [changesSource, refreshTick, statusKey]);
+  }, [optimistic, changesSource, refreshTick, statusKey]);
 
   // Refresh live PR links and swarm workers lazily when the + launcher is open.
   useEffect(() => {
@@ -497,15 +500,19 @@ export const RightPanel = memo(function RightPanel({
   }, [activeAuxTab, activeSwarmId, refreshTick]);
 
   useEffect(() => {
-    if (!isGit || (branch !== undefined && !labelMode)) return;
+    if (optimistic || !isGit || (branch !== undefined && !labelMode)) return;
     let cancelled = false;
-    (gitSource ? gitSource.workStatus() : api.workStatus(cwd))
+    if (!gitSource) {
+      const cached = peekWorkStatus(cwd);
+      if (cached) setStatus(cached);
+    }
+    (gitSource ? gitSource.workStatus() : fetchWorkStatus(cwd, api.workStatus))
       .then((next) => !cancelled && setStatus(next))
       .catch(() => !cancelled && setStatus(null));
     return () => {
       cancelled = true;
     };
-  }, [cwd, gitSource, branch, labelMode, refreshTick, isGit]);
+  }, [optimistic, cwd, gitSource, branch, labelMode, refreshTick, isGit]);
 
   // Git paths are relative to the selected repository, which can differ from the Files root.
   const [gitWorkspace, gitRepository] = gitSource?.cloud ? gitSource.key.split("|") : [];
@@ -1010,7 +1017,7 @@ export const RightPanel = memo(function RightPanel({
                 <BranchTab
                   key={`${sessionId ?? ""}:${refreshTick}`}
                   focusPr={focusPr}
-                  branch={branchPicture ? { cwd, active: effectiveCoreTab === "branch", version, sessionId, from } : null}
+                  branch={branchPicture ? { cwd, active: !optimistic && effectiveCoreTab === "branch", version, sessionId, from } : null}
                   pr={{
                     sessionId,
                     onFixErrors,
@@ -1018,7 +1025,7 @@ export const RightPanel = memo(function RightPanel({
                     cwd,
                     source: gitSource,
                     branch: resolvedBranch,
-                    active: effectiveCoreTab === "branch",
+                    active: !optimistic && effectiveCoreTab === "branch",
                     busy: live,
                     machineWorkspace,
                     onSettle:
@@ -1061,7 +1068,7 @@ export const RightPanel = memo(function RightPanel({
                   events={events}
                   version={version}
                   baseRef={baseRef}
-                  active={effectiveCoreTab === "changes"}
+                  active={!optimistic && effectiveCoreTab === "changes"}
                   live={live}
                   workingTree={workingTree}
                 />
@@ -1107,7 +1114,7 @@ export const RightPanel = memo(function RightPanel({
               root={cwd}
               isGit={isGit}
               rootName={rootName}
-              active={effectiveCoreTab === "files"}
+              active={!optimistic && effectiveCoreTab === "files"}
               mentionTabId={mentionTabId}
               statusKey={statusKey}
               source={fileSource}

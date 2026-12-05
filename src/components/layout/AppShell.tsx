@@ -77,6 +77,8 @@ import { bootMergedCleanup } from "@/lib/mergedCleanup";
 import { CleanupIndicator } from "@/components/cleanup/CleanupIndicator";
 import { bootStatus, useStatusSelector } from "@/lib/status";
 import { scheduleIdle } from "@/lib/idle";
+import { stableSessionKey } from "@/lib/optimisticSession";
+import { preloadChatChunks } from "@/lib/preloadChunks";
 import { useRuntimeSwitch } from "@/lib/localRuntime";
 import { bootAutomations } from "@/lib/automations";
 import { bootBots, pauseAllBots, shutBots, useBotStore } from "@/lib/bots";
@@ -307,6 +309,8 @@ export function AppShell({ shellVisibility: shellVisibilityOverrides }: { shellV
     // from launch and whatever is on screen: hidden sidebar or Settings included (#498).
     bootCloudSessions();
     bootCloudMirrors();
+    // Warm SessionView / TurnBlock / RightPanel chunks right after first paint so the first new chat opens with 0ms chunk stall.
+    preloadChatChunks();
 
     const cancelIdle = scheduleIdle(() => {
       void bootDataPrivacy().then(() => {
@@ -693,7 +697,7 @@ export function AppShell({ shellVisibility: shellVisibilityOverrides }: { shellV
               </ErrorBoundary>
             ) : selected ? (
               <main className={MAIN}>
-                <ErrorBoundary key={branchSessionsAsTabs(prefs) ? `${workspaceKey(selected, store.chatsPath)}:${conversationBranch(selected, store.chatsPath, store.workspaces)}` : selected.id} label="the session">
+                <ErrorBoundary key={branchSessionsAsTabs(prefs) ? `${workspaceKey(selected, store.chatsPath)}:${conversationBranch(selected, store.chatsPath, store.workspaces)}` : stableSessionKey(selected.id)} label="the session">
                   <Suspense fallback={viewFallback}>
                     <SessionView session={selected} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} />
                   </Suspense>

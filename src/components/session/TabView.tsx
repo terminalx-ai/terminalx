@@ -91,6 +91,7 @@ import { AccountGoneNotice, AccountSwitchNote, tabAccountId, useAccountSwitch } 
 import { agentAccounts, supportsHeadlessSignIn, waitForSignIn, type AgentAccountLoginStarted } from "@/lib/agentAccounts";
 import type { InlineSignInPhase, InlineSignInState } from "./InlineSignInAction";
 import { MentionPeopleContext, useMentionPeople } from "@/components/chat/useMentionPeople";
+import { isOptimisticSessionId } from "@/lib/optimisticSession";
 import { cloudSessionKey, parseCloudWorkspaceKey } from "@/types/target";
 import { markMentionsRead, useMentionMarked } from "@/lib/mentionMarks";
 
@@ -207,15 +208,16 @@ export function TabView({
   workspace?: RemovableWorkspace;
 }) {
   const backend = given ?? localSessionBackend(session.id);
+  const optimistic = isOptimisticSessionId(session.id);
   // PRO-154: the session's organization's prompts, read before its steps and second opinions are offered.
-  useSharedPromptsFor(session.id);
+  useSharedPromptsFor(optimistic ? null : session.id);
   const local = backend.caps.local;
   const transcriptPeople = useMentionPeople(local ? null : parseCloudWorkspaceKey(backend.key)?.orgId, null);
   // Local VM task cards are behind Settings → Experimental → Local VM tasks (PRO-114).
-  const localVmTasks = useExperimentalSettings(local)?.localVmTasks === true;
-  const setup = useWorkspaceSetup(local ? session.id : null);
-  const isGit = useSessionIsGit(session, local);
-  const forge = useProjectForge(local && isGit ? session.projectPath || session.cwd : null);
+  const localVmTasks = useExperimentalSettings(local && !optimistic)?.localVmTasks === true;
+  const setup = useWorkspaceSetup(local && !optimistic ? session.id : null);
+  const isGit = useSessionIsGit(session, local && !optimistic);
+  const forge = useProjectForge(local && isGit && !optimistic ? session.projectPath || session.cwd : null);
   const log = useTabLog(backend.logSessionId, tab.id);
   const attachmentDraft = useAttachmentDraft();
   const safeError = (e: unknown) => RECOVERY_MESSAGES[classifyRecovery(String(e))];
@@ -399,8 +401,8 @@ export function TabView({
   // its next message instead (#696); a terminal view needs its CLI whatever it is.
   const front = tab.front ?? "agent";
   useEffect(() => {
-    if (active && ptyFirst) void startTabAgent(session, tab, { opened: tabViewIn(views.views, tab) !== "terminal" });
-  }, [active, ptyFirst, session.id, tab.id, front]);
+    if (active && ptyFirst && !optimistic) void startTabAgent(session, tab, { opened: tabViewIn(views.views, tab) !== "terminal" });
+  }, [active, ptyFirst, optimistic, session.id, tab.id, front]);
 
   // The face picked for what was in the terminal before does not stand for what is there now. Neither
   // does "Session closed": that was said of the agent Stop ended, not of the one there since.
@@ -469,7 +471,7 @@ export function TabView({
   // Whether the session's checkout differs from where the conversation
   // started, by tree diff, so a shell heredoc counts as much as an edit tool.
   const range = useMemo(() => changeRange(events, session.baseRef), [events, session.baseRef]);
-  const changes = useChanges(local ? (session.cwd ? localGitSource(session.cwd) : undefined) : gitSource, range, isGit && active && !live);
+  const changes = useChanges(local ? (session.cwd ? localGitSource(session.cwd) : undefined) : gitSource, range, isGit && active && !live && !optimistic);
 
   // What of this tab's warnings is on screen, and what is pressed about them (#815). A local tab's only: a
   // cloud tab's runtime recovers itself. Shown means in front, in a window that is not hidden.
@@ -497,7 +499,7 @@ export function TabView({
   // it. Read while the chat is shown and no turn runs in this session, so a
   // merge made elsewhere appears without a new turn.
   const sessionLive = session.tabs.some((t) => turnLive(t.status));
-  const disposition = useWorkspaceDisposition(workspace?.host, active && !terminalMode && !sessionLive);
+  const disposition = useWorkspaceDisposition(workspace?.host, active && !terminalMode && !sessionLive && !optimistic);
   const offerDelete = !!workspace && offersWorkspaceDelete(disposition, sessionLive || workspace.host.turnRunning(disposition?.sessionIds ?? []));
   // Only ever the standard removal dialog: it checks again, names the sessions that go, and asks.
   const deleteWorkspace = offerDelete ? () => openWorkspaceDelete(workspace.projectPath, workspace.path, workspace.name, workspace.host) : undefined;
@@ -1493,7 +1495,7 @@ export function TabView({
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
           composerProps={{
             attachmentDraft,
-            mcpStatus: local && session.cwd && (tab.harness === "claude" || tab.harness === "codex") ? (
+            mcpStatus: local && !optimistic && session.cwd && (tab.harness === "claude" || tab.harness === "codex") ? (
               <McpStatusControl
                 cwd={session.cwd}
                 harness={tab.harness}

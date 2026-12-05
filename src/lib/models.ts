@@ -6,7 +6,30 @@ import { prettyModelId } from "@terminalx/portable/agentSettings";
 // phone, which offers the same choices.
 export * from "@terminalx/portable/agentSettings";
 
-let models: ModelInfo[] = [];
+const MODELS_CACHE_KEY = "terminalx.models.cache.v1";
+
+function readCachedModels(): ModelInfo[] {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(MODELS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ModelInfo[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedModels(next: ModelInfo[]): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (next.length > 0) window.localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+let models: ModelInfo[] = readCachedModels();
 const listeners = new Set<() => void>();
 let loading: Promise<void> | null = null;
 /** True once an agent list has been read: an empty one is then an answer, not a wait. */
@@ -18,6 +41,7 @@ export function loadModels() {
       .then(() => agent.listModels())
       .then((m) => {
         models = Array.isArray(m) ? m : [];
+        writeCachedModels(models);
         loaded = true;
         for (const l of listeners) l();
       })
@@ -34,6 +58,7 @@ export function loadModels() {
 export async function refreshModels() {
   try {
     models = await agent.listModels(true);
+    writeCachedModels(models);
     loaded = true;
     for (const l of listeners) l();
   } catch {

@@ -6,7 +6,8 @@ import type { ContinuationContext } from "@terminalx/portable/continuation";
 import type { FileRef } from "@/types/events";
 import type { WorkspaceStatus } from "@/lib/cloudPendingMessages";
 import { showError } from "@/lib/errorToasts";
-import { applyEvent, getTabLog, loadTab, reloadTabHistory, setTabStatus, showFirstMessage } from "@/lib/agentEvents";
+import { applyEvent, getTabLog, loadTab, markOptimisticTabLoaded, reloadTabHistory, setTabStatus, showFirstMessage } from "@/lib/agentEvents";
+import { isOptimisticSessionId } from "@/lib/optimisticSession";
 import { forkTurn, patchTab, refreshSessions, selectCloudSession } from "@/lib/sessions";
 import {
   attachCloudAgentTab,
@@ -458,6 +459,10 @@ export function localSessionBackend(sessionId: string): SessionBackend {
     readOnlyReason: null,
     logSessionId: sessionId,
     openTab: (tabId, onError) => {
+      if (isOptimisticSessionId(sessionId)) {
+        markOptimisticTabLoaded(sessionId, tabId);
+        return;
+      }
       void loadTab(sessionId, tabId).catch(onError);
     },
     send: async (tabId, text, images, options) => {
@@ -482,7 +487,7 @@ export function localSessionBackend(sessionId: string): SessionBackend {
     cyclePermissionMode: (tabId) => agent.cyclePermissionMode(sessionId, tabId),
     setFastMode: (tabId, enabled) => agent.setFastMode(sessionId, tabId, enabled),
     dismissFastModeNotice: (tabId) => agent.dismissFastModeNotice(sessionId, tabId),
-    markRead: (tabId) => agent.markRead(sessionId, tabId),
+    markRead: (tabId) => (isOptimisticSessionId(sessionId) ? Promise.resolve() : agent.markRead(sessionId, tabId)),
     patchTab: (tabId, patch) => patchTab(sessionId, tabId, patch),
     setTabStatus: (tabId, status) => setTabStatus(sessionId, tabId, status),
     terminalView: () => OFFERED,

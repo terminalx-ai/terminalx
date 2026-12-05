@@ -94,6 +94,7 @@ import { NavigationButtons } from "@/components/layout/NavigationButtons";
 import { ZenModeBar } from "@/components/layout/ZenModeHint";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { registerProjectSearch } from "@/lib/projectSearch";
+import { isOptimisticSessionId } from "@/lib/optimisticSession";
 import type { FileSource } from "@/lib/workspaceFiles";
 
 const RunView = lazy(() => import("@/components/orchestration/RunView").then((m) => ({ default: m.RunView })));
@@ -617,11 +618,12 @@ export const SessionView = memo(function SessionView({
     return () => window.removeEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
   }, [desktopScope]);
   const local = backend.caps.local;
-  const isGit = useSessionIsGit(session, local);
+  const optimistic = isOptimisticSessionId(session.id);
+  const isGit = useSessionIsGit(session, local && !optimistic);
   const quick = isQuickChat(session);
   const pipelineRole = pipelineForSession(useIssuePipelines(), session.id);
   // Orchestration runs (PRO-274), behind Settings → Experimental: a session of a git project on this computer can lead one.
-  const canLead = local && !cloud && !compact && !quick;
+  const canLead = local && !cloud && !compact && !quick && !optimistic;
   const runOffered = useExperimentalSettings(canLead)?.orchestratorRuns === true && canLead && isGit;
   const run = useRun(session.id, runOffered);
   const runShown = useRunViewShown(session.id) && runOffered;
@@ -643,9 +645,10 @@ export const SessionView = memo(function SessionView({
   // What the chat's Delete workspace acts on; a cloud session's is its runtime's.
   const localWorkspace = cloud ? undefined : localRemovableWorkspace(session);
   const project = store.projects.find((p) => p.path === session.projectPath);
+  const calmLocalHeader = local && !cloud && !compact && !showLegacyHeaderActions;
   // A chat's linked repository has its own identity even when its working folder has no Git panels.
-  // A cloud session's account is not this computer's to say.
-  const identityPath = cloud ? null : (session.link?.path ?? (isGit ? session.cwd : null));
+  // A cloud session's account is not this computer's to say; calm local headers hide the badge so skip the IPC.
+  const identityPath = cloud || calmLocalHeader || optimistic ? null : (session.link?.path ?? (isGit ? session.cwd : null));
   const githubIdentity = useGithubIdentity(identityPath);
   const ed = useEditors();
   const terminals = useTerminals();
@@ -655,8 +658,8 @@ export const SessionView = memo(function SessionView({
   const browserState = useBrowser();
   const browserPages = local ? pagesFor(browserState.pages, session.cwd) : [];
   useEffect(() => {
-    if (local) void bootBrowser();
-  }, [local]);
+    if (local && !optimistic) void bootBrowser();
+  }, [local, optimistic]);
   const savedTabs = useTabState();
   const savedLayout = followedLayout(layoutOf(savedTabs, workspaceKey(session, store.chatsPath)), [session]);
   const candidates: SelectedSessionTab[] = [
@@ -739,7 +742,7 @@ export const SessionView = memo(function SessionView({
   const checkFix = useFixCheckErrors({
     sessionId: session.id, tabId: fixTab?.id, cwd: session.cwd, branch: session.branch,
     // A machine that cannot read check logs (an older TerminalX, or no manage access) offers none: its strip says to update it.
-    enabled: (machine ? canFixMachineChecks : local && !cloud && isGit) && !!fixTab && !isTerminalTab(fixTab),
+    enabled: !optimistic && (machine ? canFixMachineChecks : local && !cloud && isGit) && !!fixTab && !isTerminalTab(fixTab),
     machine: machineCheckFix,
   });
   const activeShell = selected?.kind === "terminal" ? shellPanes.find((pane) => pane.id === selected.id) : undefined;
@@ -849,7 +852,7 @@ export const SessionView = memo(function SessionView({
   });
   // What the session's agents have used, at API list prices (PRO-273), beside
   // where it is; Settings → Experimental → Session cost.
-  const costChip = local ? <SessionCost session={session} className={HEADER_TIGHT} />
+  const costChip = local && !optimistic ? <SessionCost session={session} className={HEADER_TIGHT} />
     // A machine session's are the machine's: its list carries the totals, and it reads them again (PRO-408).
     : machine && cloud ? <SessionCost session={session} className={HEADER_TIGHT} machine={{
       name: machine.name,
@@ -858,7 +861,6 @@ export const SessionView = memo(function SessionView({
       read: cloud.client?.hasCapability("machine/8") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
     }} />
     : null;
-  const calmLocalHeader = local && !cloud && !compact && !showLegacyHeaderActions;
   return (
     <TerminalChatProvider session={local && !cloud ? session : undefined}>
     <div className="relative flex h-full min-h-0 min-w-0 flex-1">

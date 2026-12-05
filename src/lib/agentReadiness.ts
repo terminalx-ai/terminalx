@@ -272,7 +272,13 @@ export function startingAgent<H extends Pick<HarnessInfo, "id" | "available">>(h
 export function useAgentReadinessList(harnesses: readonly Pick<HarnessInfo, "id" | "available" | "path">[], enabled = true) {
   // Discovery can return a fresh array on every render. Only a changed installation needs another check.
   const key = JSON.stringify(enabled ? harnesses.map(({ id, available, path }) => [id, available, path]) : []);
-  const [answer, setAnswer] = useState<{ key: string; values: AgentReadinessMap } | null>(null);
+  const [answer, setAnswer] = useState<{ key: string; values: AgentReadinessMap } | null>(() => {
+    if (!enabled) return { key, values: {} };
+    const candidates: [string, boolean, string | null][] = JSON.parse(key);
+    if (!candidates.length) return { key, values: {} };
+    const recent = recentAnswers(candidates.map(([id]) => id));
+    return candidates.every(([id]) => id in recent) ? { key, values: recent } : null;
+  });
   const [checking, setChecking] = useState(false);
   const generation = useRef(0);
   // Answers announced since the latest check began (the setup flow's, after
@@ -292,6 +298,18 @@ export function useAgentReadinessList(harnesses: readonly Pick<HarnessInfo, "id"
     }
     return values;
   }, [key]);
+  const refreshAgent = useCallback(async (id: string) => {
+    const run = ++generation.current;
+    const value = await checkAgentReadiness(id);
+    if (run === generation.current) {
+      setAnswer((before) => ({
+        key,
+        values: { ...(before?.key === key ? before.values : {}), [id]: value },
+      }));
+      setChecking(false);
+    }
+    return value;
+  }, [key]);
   useEffect(() => {
     void refresh();
     return () => { generation.current++; };
@@ -307,6 +325,6 @@ export function useAgentReadinessList(harnesses: readonly Pick<HarnessInfo, "id"
     values: answer?.key === key ? answer.values : null,
     checking: checking || answer?.key !== key,
     refresh,
-    refreshAgent: async (id: string) => (await refresh())[id] ?? null,
+    refreshAgent,
   };
 }

@@ -14,6 +14,14 @@ import { buildPaletteIndex, type PaletteIndex } from "@/lib/commandPalette";
 import { bootTabLayouts } from "@/lib/tabLayouts";
 import { isCompactWindow } from "@/lib/appWindow";
 import { listenForChatWindowDrafts } from "@/lib/chatWindowHandoff";
+import { scheduleIdle } from "@/lib/idle";
+import {
+  isOptimisticSessionId,
+  registerOptimisticSessionHost,
+  registerReconciledSessionKey,
+  saveOptimisticRollback,
+  type OptimisticRollback,
+} from "@/lib/optimisticSession";
 import type { NewQuickChat, OpenTarget } from "@/lib/api";
 import { isLocalKey } from "@/types/target";
 import type {
@@ -157,19 +165,37 @@ let state: State = {
 
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+interface OptimisticOrigin {
+  view: State["view"];
+  newSessionPreset: State["newSessionPreset"];
+  newSessionChat: boolean;
+  newSessionSectionId: string | null;
+}
+const optimisticOrigins = new Map<string, OptimisticOrigin>();
 function set(patch: Partial<State>) {
-  const next = { ...state, ...patch };
+  // Preserve pending optimistic sessions across background `listSessions` refreshes.
+  let sessionsPatch = patch.sessions;
+  if (sessionsPatch && optimisticOrigins.size > 0) {
+    const incomingIds = new Set(sessionsPatch.map((session) => session.id));
+    const missingOptimistic = state.sessions.filter(
+      (session) => optimisticOrigins.has(session.id) && !incomingIds.has(session.id),
+    );
+    if (missingOptimistic.length) {
+      sessionsPatch = [...sessionsPatch, ...missingOptimistic];
+    }
+  }
+  const next = { ...state, ...patch, ...(sessionsPatch ? { sessions: sessionsPatch } : {}) };
   // Background deletion/archival must not replace another destination or an explicit draft.
   const previous = state.sessions.find((session) => session.id === state.selectedSessionId);
-  if (patch.sessions && previous && !("selectedSessionId" in patch)) {
-    const selected = patch.sessions.find((session) => session.id === previous.id);
+  if (sessionsPatch && previous && !("selectedSessionId" in patch)) {
+    const selected = sessionsPatch.find((session) => session.id === previous.id);
     if (!selected || (!previous.archived && selected.archived)) {
       next.selectedSessionId = null;
       next.view = "welcome";
     }
   }
   if ((patch.view && patch.view !== "welcome") || patch.selectedSessionId || patch.selectedCloudWorkspace) next.closedWorkspaceSessionId = null;
-  if (patch.sessions && next.closedWorkspaceSessionId && !patch.sessions.some((session) => session.id === next.closedWorkspaceSessionId && !session.archived && !session.worktreeRemoved)) next.closedWorkspaceSessionId = null;
+  if (sessionsPatch && next.closedWorkspaceSessionId && !sessionsPatch.some((session) => session.id === next.closedWorkspaceSessionId && !session.archived && !session.worktreeRemoved)) next.closedWorkspaceSessionId = null;
   // Clear the draft destination when navigating away, not in React cleanup
   // (Strict Mode also runs cleanup when a workspace first mounts).
   if ((patch.view && patch.view !== "new") || patch.selectedSessionId) next.newSessionPreset = null;
@@ -239,15 +265,17 @@ export async function bootSessions() {
   if (booted) return;
   booted = true;
   try {
-    await listen<SessionEntry>("session_updated", (e) => {
-      if (state.loaded) upsertSession(e.payload);
-      else initialMessageTimes.set(e.payload.id, keepMessageTime(
-        { lastMessageAt: e.payload.lastMessageAt, hasMessages: e.payload.hasMessages }, initialMessageTimes.get(e.payload.id),
-      ));
-    });
-    // A new live connection (#643): what changed during the gap was never
-    // heard of here, and a window that opened during it has read nothing yet.
-    await listen("local_runtime_reattached", () => void resyncSessions().catch(() => {}));
+    await Promise.all([
+      listen<SessionEntry>("session_updated", (e) => {
+        if (state.loaded) upsertSession(e.payload);
+        else initialMessageTimes.set(e.payload.id, keepMessageTime(
+          { lastMessageAt: e.payload.lastMessageAt, hasMessages: e.payload.hasMessages }, initialMessageTimes.get(e.payload.id),
+        ));
+      }),
+      // A new live connection (#643): what changed during the gap was never
+      // heard of here, and a window that opened during it has read nothing yet.
+      listen("local_runtime_reattached", () => void resyncSessions().catch(() => {})),
+    ]);
   } catch {
     /* outside a webview */
   }
@@ -271,21 +299,26 @@ async function loadIndex() {
   if (indexListened) return;
   indexListened = true;
   try {
-    await listen<SessionEntry>("session_created", (e) => upsertSession(e.payload));
-    await listen<string>("session_deleted", (e) => removeSessions([e.payload]));
-    await listen<string>("workspaces_changed", (e) => void refreshWorkspaces(e.payload));
-    // Another window added, removed or edited a project.
-    await listen("projects_changed", () => void refreshProjects());
+    const registrations: Promise<unknown>[] = [
+      listen<SessionEntry>("session_created", (e) => upsertSession(e.payload)),
+      listen<string>("session_deleted", (e) => removeSessions([e.payload])),
+      listen<string>("workspaces_changed", (e) => void refreshWorkspaces(e.payload)),
+      // Another window added, removed or edited a project.
+      listen("projects_changed", () => void refreshProjects()),
+    ];
     // The floating window hands a session over ("Open in main window").
     if (!isCompactWindow()) {
-      await listen<string>("chat_window_closed", (e) => forgetSidebarWindow(e.payload));
+      registrations.push(
+        listen<string>("chat_window_closed", (e) => forgetSidebarWindow(e.payload)),
+        listen<OpenTarget>("open_session", (e) => openTarget(e.payload)),
+        listenForChatWindowDrafts(),
+      );
       // Include leftovers from a crash or quit, without deleting a window opened during this read.
       const candidates = sidebarChatWindowLabels();
       void import("@tauri-apps/api/window").then(({ getAllWindows }) => getAllWindows())
         .then((windows) => pruneSidebarWindows(windows.map((window) => window.label), candidates)).catch(() => {});
-      await listen<OpenTarget>("open_session", (e) => openTarget(e.payload));
-      await listenForChatWindowDrafts();
     }
+    await Promise.all(registrations);
   } catch {
     /* outside a webview */
   }
@@ -348,8 +381,93 @@ export function upsertSession(s: SessionEntry) {
   }
 }
 
+/**
+ * Synchronously insert and select an optimistic session so Home / New Session
+ * transitions to Chat in <16ms without waiting on backend `create_session`.
+ */
+export function beginOptimisticSession(session: SessionEntry) {
+  optimisticOrigins.set(session.id, {
+    view: state.view,
+    newSessionPreset: state.newSessionPreset,
+    newSessionChat: state.newSessionChat,
+    newSessionSectionId: state.newSessionSectionId,
+  });
+  const sessions = [...state.sessions.filter((x) => x.id !== session.id), session];
+  const patch: Partial<State> = {
+    sessions,
+    selectedSessionId: session.id,
+    view: "welcome",
+    newSessionPreset: null,
+    newSessionSectionId: null,
+    navigationVersion: state.navigationVersion + 1,
+    selectedAutomationId: null,
+    ...(session.kind !== "quick" && session.projectPath ? { selectedProject: session.projectPath } : {}),
+  };
+  set(patch);
+}
+
+/**
+ * Atomically replace an optimistic session with the reconciled backend session,
+ * preserving active selection and deferring non-critical workspace refresh.
+ */
+export function reconcileOptimisticSession(optimisticId: string, realSession: SessionEntry) {
+  optimisticOrigins.delete(optimisticId);
+  registerReconciledSessionKey(realSession.id, optimisticId);
+  const existingReal = state.sessions.find((x) => x.id === realSession.id);
+  const merged = keepMessageTime(realSession, existingReal);
+  const withoutDuplicate = state.sessions.filter((x) => x.id !== optimisticId && x.id !== realSession.id);
+  const optimisticIndex = state.sessions.findIndex((x) => x.id === optimisticId);
+  const sessions = optimisticIndex >= 0
+    ? [...withoutDuplicate.slice(0, Math.min(optimisticIndex, withoutDuplicate.length)), merged, ...withoutDuplicate.slice(Math.min(optimisticIndex, withoutDuplicate.length))]
+    : [...withoutDuplicate, merged];
+  const keepingSelection = state.selectedSessionId === optimisticId;
+  set({
+    sessions,
+    ...(keepingSelection ? { selectedSessionId: merged.id } : {}),
+  });
+  if (merged.kind !== "quick" && merged.projectPath) {
+    const known = state.workspaces[merged.projectPath] ?? [];
+    const stale = !merged.worktreeRemoved && !known.some((w) => w.path === merged.cwd);
+    if (stale && !state.workspacesLoading[merged.projectPath]) {
+      scheduleIdle(() => void refreshWorkspaces(merged.projectPath), 200);
+    }
+  }
+}
+
+/**
+ * Cleanly remove a failed optimistic session and return to the New Session view
+ * with the user's draft, attachments, and inline error restored.
+ */
+export function rollbackOptimisticSession(optimisticId: string, rollback?: OptimisticRollback) {
+  const origin = optimisticOrigins.get(optimisticId);
+  optimisticOrigins.delete(optimisticId);
+  if (rollback) saveOptimisticRollback(rollback);
+  const stillSelected = state.selectedSessionId === optimisticId;
+  const remaining = state.sessions.filter((x) => x.id !== optimisticId);
+  if (stillSelected) {
+    set({
+      sessions: remaining,
+      selectedSessionId: null,
+      view: origin?.view === "home" ? "home" : "new",
+      newSessionPreset: origin?.newSessionPreset ?? null,
+      newSessionChat: origin?.newSessionChat ?? false,
+      newSessionSectionId: origin?.newSessionSectionId ?? null,
+      navigationVersion: state.navigationVersion + 1,
+    });
+  } else {
+    set({ sessions: remaining });
+  }
+}
+
+registerOptimisticSessionHost({
+  begin: beginOptimisticSession,
+  reconcile: reconcileOptimisticSession,
+  rollback: rollbackOptimisticSession,
+});
+
 /** Forget sessions the backend has deleted, dropping the selection if it was one of them. */
 export function removeSessions(ids: string[]) {
+  for (const id of ids) optimisticOrigins.delete(id);
   dropEditors((e) => ids.includes(e.sessionId));
   dropSessionTerminals(ids);
   const gone = new Set(ids);
@@ -778,7 +896,7 @@ let reportedShown: string | null = null;
  * Best effort: a window that cannot say is still covered by `runIdleArchive`'s `keep`.
  */
 function reportShownSession(id: string | null) {
-  const local = id && isLocalKey(id) ? id : null;
+  const local = id && isLocalKey(id) && !isOptimisticSessionId(id) ? id : null;
   if (local === reportedShown) return;
   reportedShown = local;
   void Promise.resolve()

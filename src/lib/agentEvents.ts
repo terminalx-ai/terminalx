@@ -163,15 +163,58 @@ function getLog(k: string): StoredLog {
 
 export function showFirstMessage(sessionId: string, tabId: string, message: FirstMessagePreview) {
   const k = key(sessionId, tabId);
-  getLog(k).firstMessage = message;
+  const log = getLog(k);
+  const previous = log.firstMessage;
+  const effective = previous && previous.error === null
+    ? { ...message, startedAt: Math.min(previous.startedAt, message.startedAt) }
+    : message;
+  log.firstMessage = effective;
   touch(k, true);
   // The runtime may record the prompt before the send settles, even on error.
   return (error?: string) => {
-    const log = logs.get(k);
-    if (log?.firstMessage !== message) return;
-    log.firstMessage = error ? { ...message, error } : undefined;
+    const current = logs.get(k);
+    if (current?.firstMessage !== effective) return;
+    current.firstMessage = error ? { ...effective, error } : undefined;
     touch(k, true);
   };
+}
+
+/** Mark an optimistic tab log as loaded locally so Chat shows the optimistic first prompt without a loading flash. */
+export function markOptimisticTabLoaded(sessionId: string, tabId: string) {
+  const k = key(sessionId, tabId);
+  const log = getLog(k);
+  if (log.loaded) return;
+  log.loaded = true;
+  touch(k, true);
+}
+
+/**
+ * Seamlessly transfer an optimistic tab's first-message preview to the reconciled
+ * backend session/tab so the user's message bubble never flickers or disappears.
+ */
+export function reconcileOptimisticTabLog(oldSessionId: string, oldTabId: string, newSessionId: string, newTabId: string) {
+  const oldKey = key(oldSessionId, oldTabId);
+  const newKey = key(newSessionId, newTabId);
+  const oldLog = logs.get(oldKey);
+  if (oldLog?.firstMessage) {
+    const nextLog = getLog(newKey);
+    const hasRecorded = nextLog.events.some((ev) => ev.payload.type === "user_message");
+    if (!hasRecorded && !nextLog.firstMessage) {
+      nextLog.firstMessage = oldLog.firstMessage;
+      nextLog.loaded = true;
+      nextLog.status = oldLog.status;
+      touch(newKey, true);
+    }
+  }
+  logs.delete(oldKey);
+  dirty.delete(oldKey);
+}
+
+/** Remove an optimistic tab log when session creation rolls back. */
+export function dropOptimisticTabLog(sessionId: string, tabId: string) {
+  const k = key(sessionId, tabId);
+  logs.delete(k);
+  dirty.delete(k);
 }
 
 function recordsFirstMessage(message: FirstMessagePreview, event: AgentEvent) {
@@ -245,6 +288,7 @@ export function applyEvent(ev: AgentEvent) {
   noteProgress(log, ev.sessionId, ev.tabId, ev);
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
+    const hadVisibleStream = log.stream.some((s) => s.text.length > 0);
     const b = log.stream.find((s) => sameBlock(s.ref, p.block));
     const fresh = (kind: StreamBlock["kind"]): StreamBlock => b ?? { ref: p.block, kind, text: "", partialJson: "", done: false };
     switch (p.delta) {
@@ -272,7 +316,9 @@ export function applyEvent(ev: AgentEvent) {
         if (b) setStreamBlock(log, b, { ...b, done: true });
         break;
     }
-    touch(k);
+    // Flush the very first visible token immediately (0ms TTFT), then coalesce subsequent deltas at 60fps.
+    const leadingEdge = !hadVisibleStream && (p.delta === "text_delta" || p.delta === "thinking_delta") && p.text.length > 0;
+    touch(k, leadingEdge);
     return;
   }
   if (p.type === "status" && p.text.startsWith("tool_pending:")) {
@@ -339,7 +385,7 @@ export function applyEvent(ev: AgentEvent) {
   if (p.type === "model_request_started") {
     log.events.push(ev);
     log.eventsDirty = true;
-    touch(k);
+    touch(k, true);
     return;
   }
   retirePreviews(log, p);
@@ -636,35 +682,37 @@ export async function subscribeAgentEvents() {
   onAppResume(() => void reconcileAgentEvents());
   try {
     // Events published while the live connection was down never arrived.
-    await listen("local_runtime_reattached", () => void reconcileAgentEvents());
     const liveTab = (sessionId: string, tabId: string) => getSessions().sessions.some((session) => session.id === sessionId && session.tabs.some((tab) => tab.id === tabId));
-    await listen<AgentEvent>("agent_event", ({ payload }) => {
-      if (liveTab(payload.sessionId, payload.tabId)) applyEvent(payload);
-    });
-    await listen<{ sessionId: string; tabId: string; status: TabStatus }>("tab_status", ({ payload }) => {
-      if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status);
-    });
-    await listen<{ sessionId: string; tabId: string; generation: string }>("tab_history_reset", ({ payload }) => {
-      if (liveTab(payload.sessionId, payload.tabId)) void reloadTabHistory(payload.sessionId, payload.tabId, payload.generation).catch(() => undefined);
-    });
-    await listen<string>("session_deleted", ({ payload: id }) => {
-      for (const k of logs.keys()) if (k.startsWith(`${id}/`)) {
-        logs.delete(k);
-        touch(k, true);
-      }
-    });
-    await listen<SessionEntry>("session_updated", ({ payload: session }) => {
-      for (const tab of session.tabs) {
-        if (syncHistoryGeneration(session.id, tab.id, tab.resetLogId) && listeners.get(key(session.id, tab.id))?.size) {
-          void loadTab(session.id, tab.id, tab.resetLogId).catch(() => undefined);
+    await Promise.all([
+      listen("local_runtime_reattached", () => void reconcileAgentEvents()),
+      listen<AgentEvent>("agent_event", ({ payload }) => {
+        if (liveTab(payload.sessionId, payload.tabId)) applyEvent(payload);
+      }),
+      listen<{ sessionId: string; tabId: string; status: TabStatus }>("tab_status", ({ payload }) => {
+        if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status);
+      }),
+      listen<{ sessionId: string; tabId: string; generation: string }>("tab_history_reset", ({ payload }) => {
+        if (liveTab(payload.sessionId, payload.tabId)) void reloadTabHistory(payload.sessionId, payload.tabId, payload.generation).catch(() => undefined);
+      }),
+      listen<string>("session_deleted", ({ payload: id }) => {
+        for (const k of logs.keys()) if (k.startsWith(`${id}/`)) {
+          logs.delete(k);
+          touch(k, true);
         }
-      }
-      const kept = new Set(session.tabs.map((tab) => key(session.id, tab.id)));
-      for (const k of logs.keys()) if (k.startsWith(`${session.id}/`) && !kept.has(k)) {
-        logs.delete(k);
-        touch(k, true);
-      }
-    });
+      }),
+      listen<SessionEntry>("session_updated", ({ payload: session }) => {
+        for (const tab of session.tabs) {
+          if (syncHistoryGeneration(session.id, tab.id, tab.resetLogId) && listeners.get(key(session.id, tab.id))?.size) {
+            void loadTab(session.id, tab.id, tab.resetLogId).catch(() => undefined);
+          }
+        }
+        const kept = new Set(session.tabs.map((tab) => key(session.id, tab.id)));
+        for (const k of logs.keys()) if (k.startsWith(`${session.id}/`) && !kept.has(k)) {
+          logs.delete(k);
+          touch(k, true);
+        }
+      }),
+    ]);
   } catch {
     /* not in a webview */
   }

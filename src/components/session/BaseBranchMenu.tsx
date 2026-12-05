@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Popover } from "radix-ui";
 import { Check, ChevronDown, GitBranch, Search } from "@/icons";
-import { api, errorMessage } from "@/lib/api";
+import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useSessionStore } from "@/lib/sessions";
+import { fetchBranches, peekBranches } from "@/lib/startupCache";
 import type { BranchInfo } from "@/types/session";
 import { branchByline, updatedLine } from "./StartFromPicker";
 
@@ -41,10 +42,11 @@ export function BaseBranchMenu({
     let live = true;
     setQuery("");
     setError(null);
-    setBranches(null);
-    api.listBranches(projectPath).then(
+    const cached = peekBranches(projectPath);
+    setBranches(cached);
+    fetchBranches(projectPath, true).then(
       (items) => live && setBranches(items),
-      (e) => live && setError(errorMessage(e)),
+      (e) => live && !cached && setError(errorMessage(e)),
     );
     return () => {
       live = false;

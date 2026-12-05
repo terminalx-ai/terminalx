@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { sortSessions, useSessionStore } from "@/lib/sessions";
+import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import type { Project, SessionEntry } from "@/types/session";
 
 /**
@@ -67,14 +68,20 @@ export function useSessionIsGit(session: Pick<SessionEntry, "kind" | "projectPat
   const scratch = inScratch(session);
   const cwd = trimmed(session.cwd);
   const chat = chatsPath != null && trimmed(session.projectPath) === trimmed(chatsPath);
-  const probe = local && !scratch && (quick || chat || !project);
-  const [known, setKnown] = useState(() => ({ cwd, isRepo: repositories.get(cwd) }));
+  const probe = local && !scratch && !!cwd && (quick || chat || !project);
+  const cachedRepo = cwd ? (repositories.get(cwd) ?? peekWorkStatus(cwd)?.isRepo) : undefined;
+  const [known, setKnown] = useState(() => ({ cwd, isRepo: cachedRepo }));
   useEffect(() => {
     if (!probe) return;
     let cancelled = false;
-    setKnown({ cwd, isRepo: repositories.get(cwd) });
-    api
-      .workStatus(cwd)
+    const cached = repositories.get(cwd) ?? peekWorkStatus(cwd)?.isRepo;
+    if (cached !== undefined) {
+      repositories.set(cwd, cached);
+      setKnown({ cwd, isRepo: cached });
+      return;
+    }
+    setKnown({ cwd, isRepo: undefined });
+    fetchWorkStatus(cwd, api.workStatus)
       .then((status) => {
         repositories.set(cwd, status.isRepo);
         if (!cancelled) setKnown({ cwd, isRepo: status.isRepo });
