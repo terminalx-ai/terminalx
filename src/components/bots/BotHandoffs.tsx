@@ -83,7 +83,7 @@ export function HandoffStrip({ bot, chatId }: { bot: Bot; chatId: string }) {
   // full card header and the start of its body visible above the composer at 760×520, while 2.75rem keeps the strip
   // reachable and scrollable over every open hand-off and undelivered row).
   return (
-    <div className="@container/handoffs flex max-h-[max(2.75rem,calc(100%-21.5rem))] shrink-0 flex-col gap-1 overflow-y-auto border-b border-hairline px-4 py-1.5 scrollbar-thin [@media(max-height:600px)]:py-1" aria-label="Hand-offs" data-testid="bot-handoff-cards">
+    <div className="@container/handoffs flex max-h-[max(2.75rem,calc(100%-21.5rem))] shrink-0 flex-col gap-1 overflow-y-auto border-b border-hairline px-4 py-1.5 scrollbar-thin [@media(max-height:600px)]:max-h-[2.75rem] [@media(max-height:600px)]:py-0.5" aria-label="Hand-offs" data-testid="bot-handoff-cards">
       {open.length > 0 && (
         <ul className="flex max-h-[5.75rem] shrink-0 flex-col gap-1 overflow-y-auto scrollbar-thin" aria-label="Open hand-offs">
           {open.map((handoff) => <HandoffLine key={handoff.number} handoff={handoff} now={now} busy={stopping.includes(handoff.number)} onStop={() => stop(handoff.number)} />)}

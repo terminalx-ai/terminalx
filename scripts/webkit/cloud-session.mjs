@@ -396,7 +396,7 @@ const toolbarLayout = (page) =>
     const toolbar = document.querySelector("main [data-composer-toolbar]");
     if (!toolbar) return null;
     const round = (rect) => ({ left: Math.round(rect.left * 10) / 10, right: Math.round(rect.right * 10) / 10, top: Math.round(rect.top * 10) / 10, bottom: Math.round(rect.bottom * 10) / 10 });
-    const box = toolbar.closest(".rounded-2xl");
+    const box = toolbar.closest("[data-composer-box], .rounded-2xl");
     const controls = [...toolbar.querySelectorAll("button")]
       .filter((button) => button.getClientRects().length > 0)
       .map((button) => {

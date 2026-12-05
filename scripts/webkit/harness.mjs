@@ -252,7 +252,7 @@ export async function openRightPanelTab(page, id) {
     await action.click();
   } else {
     await page.getByTestId("hub-overflow-menu").click();
-    await page.getByTestId(`hub-open-${id}`).click();
+    await page.locator(`[data-testid="hub-menu-${id}"], [data-testid="hub-open-${id}"]`).first().click();
   }
   const opened = id === "terminal" ? hub : core;
   await opened.waitFor();

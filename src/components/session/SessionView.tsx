@@ -752,8 +752,8 @@ export const SessionView = memo(function SessionView({
   // remain available side-by-side untouched.
   const experimentalSwitches = useExperimentalSettings(!cloud);
   const chatTerminalHandoffEnabled = experimentalSwitches?.experimentalChatTerminalHandoff === true;
-  // The chat or terminal switch: offered only when Experimental Chat↔Terminal handoff is enabled.
-  const terminalOffer = activeTab && !cloud?.locked && !start && chatTerminalHandoffEnabled ? terminalViewOf(backend, activeTab) : null;
+  // The chat or terminal switch: local tabs follow Experimental Chat↔Terminal handoff; cloud tabs follow their runtime's agentTerminal capability.
+  const terminalOffer = activeTab && !cloud?.locked && !start && (cloud || chatTerminalHandoffEnabled) ? terminalViewOf(backend, activeTab) : null;
   const activeInTerminal = !!activeTab && !!terminalOffer?.available && tabViewIn(tabViews.views, activeTab) === "terminal";
   // A tab that is a terminal (#437) has no live chat to go back to: its other face is the conversation it last held, when it held one.
   const activeIsTerminal = !!activeTab && local && isTerminalTab(activeTab);
@@ -1138,8 +1138,12 @@ export const SessionView = memo(function SessionView({
                 </Button>
               </WithTooltip>
             )}
-            {/* The "+" that opens a tab, where no row of tabs ends with it (tucked in calm local header; kept for compact/cloud/legacy). */}
-            {!calmLocalHeader && !start && (!(tabsInPanes ? paneLayout.showStrip : stripRow) || compact) && !cloud?.locked && !(machine && !compact) && <TabActions key={session.id} session={session} selected={selected} cloud={cloud} onShowPorts={showPorts} newTabs={!chrome?.noNewTab} />}
+            {/* The "+" that opens a tab, where no row of tabs ends with it (tucked in calm local header; yields on narrow cloud headers so title keeps room). */}
+            {!calmLocalHeader && !start && (!(tabsInPanes ? paneLayout.showStrip : stripRow) || compact) && !cloud?.locked && !(machine && !compact) && (
+              <span className={cn("inline-flex", cloud && "@max-[460px]/session-header:hidden")}>
+                <TabActions key={session.id} session={session} selected={selected} cloud={cloud} onShowPorts={showPorts} newTabs={!chrome?.noNewTab} />
+              </span>
+            )}
             {/* With the row of tabs, the switch is at the right end of each pane's strip (PRO-381, 03.14). */}
             {activeTab && switchInHeader && (
               <WithTooltip label={activeInTerminal ? viewSwitch.toChat : viewSwitch.toTerminal} shortcut="session.toggleTerminalView">
@@ -1193,7 +1197,7 @@ export const SessionView = memo(function SessionView({
                         ? { pageId: selected.id }
                         : undefined
                 }
-                className="size-7 px-0"
+                className={cn("size-7 px-0", cloud && "@max-[560px]/session-header:hidden")}
               />
             )}
             {calmLocalHeader && !session.worktreeRemoved && (

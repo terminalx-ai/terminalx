@@ -528,7 +528,7 @@ export function TerminalViewSwitch({ session, tab, onToggle }: { session: Sessio
   const terminal = isTerminalTab(tab);
   if (terminal && !tab.providerSessionId && !tab.history?.length) return null;
   const on = tabViewIn(views.views, tab) === "terminal";
-  if (!chatTerminalHandoffEnabled && !on) return null;
+  if (!onToggle && !chatTerminalHandoffEnabled && !on) return null;
   const label = terminal ? (on ? "Show the last conversation" : "Back to the terminal") : on ? "Back to chat" : "Show terminal view";
   return (
     <button type="button" data-testid="strip-terminal-view" aria-label={label} title={label} aria-pressed={on} disabled={!!views.switching[tab.id]}

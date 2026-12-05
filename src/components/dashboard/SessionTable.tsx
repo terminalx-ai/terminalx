@@ -38,7 +38,7 @@ const OVERSCAN = 6;
  * table's 996px exactly. With a machine paired, Where's 84px scrolls.
  */
 const WIDTHS: Record<Exclude<TableColumnId, "name">, number> = { project: 120, where: 84, branch: 140, changes: 88, status: 196, agent: 116, pr: 80, owner: 60, updated: 60, created: 80 };
-const NAME_MIN = 184;
+const NAME_MIN = 164;
 const width = (id: TableColumnId) => id === "name" ? undefined : WIDTHS[id];
 
 export function SessionTable({ containerRef, navigationRef, rows, hiddenColumns, sort, onSort, selectedId, onFocus, onOpen, loading, compact = false, where = false }: {
