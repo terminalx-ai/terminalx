@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Payload } from "@/types/events";
 import type { SessionEntry, TabEntry } from "@/types/session";
@@ -51,6 +51,13 @@ const tabId = () => session.tabs[0].id;
 const event = (harness: string, payload: Payload): AgentEvent => ({ id: `e${++seq}`, seq, sessionId: session.id, tabId: tabId(), harness, ts: "2026-10-12T10:00:00.000Z", payload });
 const said = () => within(screen.getByRole("list", { name: "Conversation" })).queryAllByRole("listitem").map((item) => item.textContent);
 const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
+
+async function openPlusMenu() {
+  if (!screen.queryByTestId("composer-plus-popover")) {
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+  }
+  return screen.findByTestId("composer-plus-popover");
+}
 
 function Tab() {
   const current = useSessionStore().sessions.find((candidate) => candidate.id === session.id)!;
@@ -162,6 +169,7 @@ describe("a tab whose agent was started by hand", () => {
     if (source === "replay") log.push(event("claude", { type: "turn_completed", status: "ok", authFailed: false, usage: haiku }));
     mocks.views.views = { [tabId()]: "chat" };
     open({ front: "by_hand", contextMax: opus.contextMax }, log);
+    await openPlusMenu();
     if (source === "live") {
       await screen.findByRole("button", { name: "Context 4% used" });
       act(() => applyEvent(event("claude", { type: "usage_update", ...haiku })));
@@ -183,6 +191,7 @@ describe("a tab whose agent was started by hand", () => {
     mocks.views.views = { [`tab${seq}`]: "chat" };
     open({ front: "by_hand", permissionMode: "terminal" });
     await screen.findByTestId("model-picker");
+    await openPlusMenu();
     const mode = await permissionEntry();
     expect(mode.hasAttribute("data-disabled")).toBe(true);
     expect(mode.getAttribute("title")).toMatch(/Claude Code was started by hand in this tab's terminal.*permission mode/);
@@ -199,6 +208,7 @@ describe("a tab whose agent was started by hand", () => {
     const model = await screen.findByTestId("model-picker");
     expect((model as HTMLButtonElement).disabled).toBe(true);
     expect(model.getAttribute("title")).toMatch(/Codex was started by hand.*model or effort/);
+    await openPlusMenu();
     expect((await permissionEntry()).hasAttribute("data-disabled")).toBe(true);
     expect(screen.getByTestId("composer-settings-note").textContent).toContain("Its model, effort and permission mode are changed there");
   });
@@ -220,6 +230,7 @@ describe("a tab whose agent was started by hand", () => {
   it("locks nothing for an agent the app runs", async () => {
     open({});
     await screen.findByTestId("model-picker");
+    await openPlusMenu();
     expect((await permissionEntry()).hasAttribute("data-disabled")).toBe(false);
     expect((screen.getByTestId("model-picker") as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId("composer-settings-note")).toBeNull();

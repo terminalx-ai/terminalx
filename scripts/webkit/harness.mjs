@@ -176,13 +176,108 @@ export async function openSession(page, sessionId, name, { timeout = 30_000 } = 
  * Open a conversation from the sidebar by its name. In the project view a row
  * alone on its branch is named "<branch>, <title>" ("No branch, …" until the
  * branch is known); in the flat list it is named by its title alone. Resolves
- * once the title bar's row of tabs is there.
+ * once the session header or workspace tab strip is visible.
  */
 export async function openConversation(page, title) {
   await sidebar(page);
   const list = page.locator('[data-testid="conversation-list"]');
   await list.getByRole("button", { name: new RegExp(`(^|, )${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }).first().click();
-  await page.getByRole("tablist", { name: "Workspace tabs" }).waitFor();
+  await page.locator('main header [data-testid="session-title"], [role="tablist"][aria-label="Workspace tabs"]').first().waitFor();
+}
+
+/** Init script snippet enabling legacy sidebar destinations and row extras for feature checks. */
+export const LEGACY_SIDEBAR_SCRIPT = `localStorage.setItem("terminalx.sidebar.visibility", ${JSON.stringify(JSON.stringify({
+  showOverview: true,
+  showIssues: true,
+  showBots: true,
+  showCustomizations: false,
+  showWorkerSessions: true,
+  projectHeaderOpensOverview: true,
+  showStatusMarks: true,
+  showStatusPills: true,
+  showDraftPreview: true,
+  showRowExtras: true,
+  showNavKeycaps: true,
+  showPinnedHeader: true,
+  showAccountFooter: true,
+}))});`;
+
+/** Init script snippet enabling the optional bottom StatusBar for status-bar checks. */
+export const STATUS_BAR_SCRIPT = `localStorage.setItem("terminalx.shell.visibility", ${JSON.stringify(JSON.stringify({ showStatusBar: true }))});`;
+
+/**
+ * Open the Settings modal (if not already open), select a primary nav section
+ * (or a project row when `group` is `"Projects"`), and optionally click a
+ * secondary sub-tab inside that section.
+ */
+export async function openSettingsSection(page, primaryTab, { subTab, group } = {}) {
+  const settings = page.getByRole("main", { name: "Settings", exact: true });
+  const nav = settings.getByRole("navigation", { name: "Settings sections" });
+  if (!(await nav.isVisible().catch(() => false))) {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await nav.waitFor();
+  }
+  const scope = group ? nav.getByRole("group", { name: group, exact: true }) : nav;
+  const primary = typeof primaryTab === "string"
+    ? scope.getByRole("button", { name: primaryTab, exact: true })
+    : scope.getByRole("button", { name: primaryTab });
+  await primary.click();
+  if (subTab) {
+    const tabButton = typeof subTab === "string"
+      ? settings.getByRole("tab", { name: subTab, exact: true })
+      : settings.getByRole("tab", { name: subTab });
+    await tabButton.click();
+  }
+  return { settings, nav };
+}
+
+/**
+ * Open a core tab (`changes`, `branch`, `files`, `swarm`, `browser`, `ports`, `computer`)
+ * or hub tab (`terminal`) in the dynamic RightPanel.
+ */
+export async function openRightPanelTab(page, id) {
+  const core = page.getByTestId(`panel-core-tab-${id}`);
+  if (await core.isVisible().catch(() => false)) {
+    await core.click();
+    return core;
+  }
+  const hub = page.getByTestId(`panel-hub-tab-${id}`);
+  if (await hub.isVisible().catch(() => false)) {
+    await hub.click();
+    return hub;
+  }
+  await page.getByTestId("right-panel-new-tab").click();
+  const action = page.getByTestId(`hub-open-${id}`);
+  if (await action.isVisible().catch(() => false)) {
+    await action.click();
+  } else {
+    await page.getByTestId("hub-overflow-menu").click();
+    await page.getByTestId(`hub-open-${id}`).click();
+  }
+  const opened = id === "terminal" ? hub : core;
+  await opened.waitFor();
+  return opened;
+}
+
+/** Toggle the optional legacy bottom terminal dock visible inside the RightPanel. */
+export async function showLegacyBottomDock(page) {
+  if (await page.getByTestId("panel-terminal").isVisible().catch(() => false)) return;
+  await page.getByTestId("right-panel-new-tab").click();
+  await page.getByTestId("hub-overflow-menu").click();
+  await page.getByTestId("hub-toggle-legacy-dock").click();
+  if (await page.getByTestId("right-panel-new-tab-hub").isVisible().catch(() => false)) {
+    await page.getByTestId("right-panel-new-tab").click();
+  }
+}
+
+/** Open the session composer's `+` popover menu if not already open. */
+export async function openComposerPlus(page, scope = page) {
+  const popover = page.getByTestId("composer-plus-popover");
+  if (!(await popover.isVisible().catch(() => false))) {
+    await scope.getByTestId("composer-options-menu").click();
+    await popover.waitFor();
+  }
+  return popover;
 }
 
 /** A tab in the title bar's row of tabs, by its label. */
