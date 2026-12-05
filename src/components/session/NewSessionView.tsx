@@ -6,9 +6,9 @@ import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
-import { ArrowRight, AtSign, Check, ChevronDown, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, Loader2, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
+import { ArrowRight, AtSign, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, Loader2, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
@@ -61,7 +61,25 @@ import { AccountRadioItems } from "./SessionAgentControls";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
+import { CaretPopover } from "@/components/chat/CaretPopover";
+import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
+import { buildSlashPickerItems, SNIPPET_PREFIX } from "@/components/chat/slashCommands";
 import { useNewSessionPicker } from "./useNewSessionPicker";
+import type { ComposerCommandList } from "@/lib/cloudComposer";
+import { localCommands } from "@/lib/localCommands";
+import { tokenAtCaret } from "@/lib/pickers";
+import { loadSnippets, useSnippets } from "@/lib/snippets";
+import { showPanelTab } from "@/lib/panelTab";
+import { createSwarm } from "@/lib/swarmClient";
+import {
+  buildSwarmCoordinatorPrompt,
+  deriveSwarmTitle,
+  MAX_SWARM_WORKERS,
+  notifySwarmLaunched,
+  parseSwarmCommand,
+  swarmCommandProblem,
+  type ParsedSwarmCommand,
+} from "@/lib/swarmCommand";
 import { PipelineLaunchControls } from "./PipelineLaunchControls";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
@@ -148,6 +166,198 @@ function TerminalXEmblem({ className }: { className?: string }) {
 /** The dialog's unsent prompt (see `modal`). */
 let dialogDraft = "";
 
+const NO_SLASH_COMMANDS: ComposerCommandList = { commands: [], note: null };
+
+async function bootstrapNewSessionSwarm(
+  parsedSwarm: ParsedSwarmCommand,
+  sessionId: string,
+  tabId: string,
+  rootDir: string,
+  modelId: string,
+): Promise<string> {
+  const coordinatorModel = parsedSwarm.coordinatorModel ?? (modelId.trim() || undefined);
+  const snapshot = await createSwarm({
+    title: deriveSwarmTitle(parsedSwarm.goal, parsedSwarm.title),
+    goal: parsedSwarm.goal,
+    rootDir,
+    ...(coordinatorModel ? { coordinatorModel } : {}),
+    sessionId,
+    tabId,
+  });
+  notifySwarmLaunched(snapshot);
+  showPanelTab("swarm");
+  return buildSwarmCoordinatorPrompt(parsedSwarm, {
+    swarmId: snapshot.swarmId,
+    tabModel: coordinatorModel ?? null,
+    title: snapshot.title,
+    rootDir,
+  });
+}
+
+/**
+ * Slash command picker for `NewSessionView` that always surfaces TerminalX's
+ * built-in `/swarm` command alongside saved snippets and harness commands,
+ * even in projectless New Chat where no project `cwd` is selected yet.
+ */
+function useNewSessionSlashPicker({
+  enabled,
+  cwd,
+  harness,
+  draft,
+  caret,
+  onChange,
+  field,
+  onCaret,
+}: {
+  enabled: boolean;
+  cwd: string | null;
+  harness: string | null;
+  draft: string;
+  caret: number;
+  onChange: (text: string) => void;
+  field: RefObject<HTMLTextAreaElement | null>;
+  onCaret: (caret: number) => void;
+}) {
+  const token = useMemo(() => (enabled ? tokenAtCaret(draft, caret) : null), [enabled, draft, caret]);
+  const isSlash = token?.kind === "slash";
+  const key = isSlash && token ? JSON.stringify([cwd, harness, "slash", token.start, token.query]) : null;
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [selection, setSelection] = useState({ key: "", row: 0 });
+  const snippets = useSnippets();
+
+  useEffect(() => {
+    void loadSnippets();
+  }, []);
+
+  const commandSource = useMemo(
+    () => (cwd && harness ? localCommands(cwd, harness) : null),
+    [cwd, harness],
+  );
+  const [commandList, setCommandList] = useState<ComposerCommandList>(() => commandSource?.known() ?? NO_SLASH_COMMANDS);
+
+  useEffect(() => {
+    if (!commandSource) {
+      setCommandList(NO_SLASH_COMMANDS);
+      return;
+    }
+    const known = commandSource.known();
+    setCommandList(known ?? NO_SLASH_COMMANDS);
+    let live = true;
+    commandSource
+      .load()
+      .then((list) => {
+        if (live) setCommandList(list && Array.isArray(list.commands) ? list : NO_SLASH_COMMANDS);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [commandSource]);
+
+  const commands = commandList?.commands ?? [];
+  const open = enabled && isSlash && key !== null && key !== dismissed;
+
+  const items: PickerItem[] = useMemo(() => {
+    if (!open || !token || token.kind !== "slash") return [];
+    return buildSlashPickerItems({
+      harness: harness ?? "claude",
+      query: token.query,
+      commands,
+      snippets,
+      includeAppCommands: false,
+      includeSwarmCommand: true,
+    });
+  }, [open, token, harness, commands, snippets]);
+
+  const highlighted = selection.key === key ? Math.min(selection.row, Math.max(items.length - 1, 0)) : 0;
+  const highlight = (row: number) => setSelection({ key: key ?? "", row });
+
+  const pick = (item: PickerItem) => {
+    if (!token || token.kind !== "slash") return;
+    let replacement: string;
+    if (item.id.startsWith(SNIPPET_PREFIX)) {
+      const found = snippets.find((s) => `${SNIPPET_PREFIX}${s.id}` === item.id);
+      if (!found) return;
+      replacement = found.body;
+    } else {
+      replacement = `/${item.id} `;
+    }
+    const next = draft.slice(0, token.start) + replacement + draft.slice(caret);
+    onChange(next);
+    const pos = token.start + replacement.length;
+    onCaret(pos);
+    requestAnimationFrame(() => {
+      if (!field.current || field.current.value !== next) return;
+      field.current.focus({ preventScroll: true });
+      field.current.setSelectionRange(pos, pos);
+    });
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!open || event.nativeEvent.isComposing) return false;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setDismissed(key);
+      return true;
+    }
+    if (!items.length) return false;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      highlight((highlighted + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
+      return true;
+    }
+    if ((event.key === "Enter" || event.key === "Tab") && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      pick(items[highlighted]);
+      return true;
+    }
+    return false;
+  };
+
+  const startSlash = () => {
+    const next = draft.startsWith("/") ? draft : `/${draft}`;
+    const spaceAt = next.indexOf(" ");
+    const pos = draft.startsWith("/") ? (spaceAt === -1 ? next.length : spaceAt) : 1;
+    onChange(next);
+    setDismissed(null);
+    onCaret(pos);
+    requestAnimationFrame(() => {
+      field.current?.focus({ preventScroll: true });
+      field.current?.setSelectionRange(pos, pos);
+    });
+  };
+
+  return {
+    open,
+    isSlash,
+    startSlash,
+    onKeyDown,
+    menu:
+      open && token && key ? (
+        <CaretPopover
+          field={field}
+          index={token.start}
+          anchorKey={JSON.stringify([cwd, "slash", token.start])}
+          label="Commands"
+          onDismiss={() => setDismissed(key)}
+          testId="new-session-picker-popover"
+        >
+          <PickerMenu
+            embedded
+            items={items}
+            highlighted={highlighted}
+            onPick={pick}
+            onHover={highlight}
+            title="Commands"
+            empty="No matching command"
+            note={commandList.note}
+          />
+        </CaretPopover>
+      ) : null,
+  };
+}
+
 /**
  * Where a session is born. The box sits at the bottom, where the composer
  * will be once the session exists, so the first prompt and every follow-up
@@ -198,6 +408,7 @@ export function NewSessionView({
   }, [modal, text]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [swarmError, setSwarmError] = useState<"empty" | "invalid_workers" | null>(null);
   useEffect(() => {
     preloadChatChunks();
   }, []);
@@ -437,9 +648,35 @@ export function NewSessionView({
     setPullRequest(pr);
   };
   const prMention = usePrMention(!remote && !projectless && isGit && !busy ? project?.path ?? null : null, text, caret, setText, ref, setCaret, { floating: true });
-  // `/` commands, `@` files, and `;` snippets reuse PickerMenu against the selected project root, cached per repo (PRO-208).
+  // `/` commands (including built-in `/swarm`), `@` files, and `;` snippets reuse PickerMenu against the selected project root, cached per repo (PRO-208).
   const pickerCwd = !remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null;
-  const picker = useNewSessionPicker({ cwd: pickerCwd, harness: harness?.id ?? null, draft: text, caret, onChange: setText, field: ref, onCaret: setCaret });
+  const attach = useAttachments({ textareaRef: ref, draft: text, onDraftChange: setText });
+  // Refused chips are never sent, and alone make no prompt.
+  const hasImages = attach.images.length + attach.files.length > 0;
+  const currentSwarmProblem = swarmError ? swarmCommandProblem(text, hasImages) : null;
+  const updateText = (next: string) => {
+    setText(next);
+    if (swarmError && !swarmCommandProblem(next, hasImages)) setSwarmError(null);
+  };
+  const slashPicker = useNewSessionSlashPicker({
+    enabled: !remote && !busy,
+    cwd: pickerCwd,
+    harness: harness?.id ?? null,
+    draft: text,
+    caret,
+    onChange: updateText,
+    field: ref,
+    onCaret: setCaret,
+  });
+  const picker = useNewSessionPicker({
+    cwd: pickerCwd,
+    harness: harness?.id ?? null,
+    draft: text,
+    caret: slashPicker.isSlash ? 0 : caret,
+    onChange: updateText,
+    field: ref,
+    onCaret: setCaret,
+  });
   /** What Start from picked, shown as a chip in the header; `clear` goes back to a new branch. */
   const picked = pullRequest
     ? { testId: "picked-pr", icon: <GitPullRequest className="size-[13px] shrink-0" aria-hidden />, text: `#${pullRequest.number} ${pullRequest.title}`, remove: "Remove pull request", clear: () => setPullRequest(null) }
@@ -462,7 +699,6 @@ export function NewSessionView({
   useDictationShortcuts(dictation);
   const keymap = useKeymap();
   const sendKeys = keymap["composer.send"][0];
-  const attach = useAttachments({ textareaRef: ref, draft: text, onDraftChange: setText });
   // A start that failed after the form was left comes back to this form only when it is the
   // same project (or the same kind of chat), and never over another draft.
   const rollbackContext: RollbackContext | null = projectless ? { kind: "chat", quick }
@@ -511,8 +747,6 @@ export function NewSessionView({
   useEffect(() => {
     restoreRollback.current();
   }, [rollbackKey, draftEmpty]);
-  // Refused chips are never sent, and alone make no prompt.
-  const hasImages = attach.images.length + attach.files.length > 0;
 
   const pending = unsettledCreate.current;
   const retryingCloudCreate = !!pending && pending.project.key === cloud?.project?.key &&
@@ -714,6 +948,15 @@ export function NewSessionView({
   /** Share the composer without changing ordinary chats into disposable quick chats. */
   const createProjectless = async () => {
     if (!harness || !canSend) return;
+    const parsedSwarm = parseSwarmCommand(text);
+    if (parsedSwarm !== null) {
+      const problem = swarmCommandProblem(text, hasImages);
+      if (problem) {
+        setSwarmError(problem);
+        return;
+      }
+    }
+    setSwarmError(null);
     if (dictation.dictating) await stopDictation();
     const promptText = text;
     const title = promptText.trim().split("\n")[0].slice(0, 60);
@@ -793,10 +1036,33 @@ export function NewSessionView({
         return;
       }
       // The chat exists from here: it is never rolled back.
-      reconcileOptimisticTabLog(optId, optTabId, s.id, s.tabs[0].id);
+      const tabId = s.tabs[0].id;
+      let finalPrompt = promptText;
+      if (parsedSwarm) {
+        try {
+          const rootDir = s.cwd || chosenQuickCwd || store.chatsPath || ".";
+          finalPrompt = await bootstrapNewSessionSwarm(parsedSwarm, s.id, tabId, rootDir, modelId);
+        } catch (e) {
+          const reason = errorMessage(e).replace(/[.\s]+$/, "");
+          reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
+          optimisticHost.reconcile(optId, s);
+          showFirstMessage(s.id, tabId, {
+            requestId,
+            text: promptText,
+            images: images.map(({ mediaType, data, name }) => ({ url: `data:${mediaType};base64,${data}`, name })),
+            files: files.map(({ name }) => ({ name })),
+            startedAt: Date.now(),
+            error: `Swarm did not start: ${reason}. The message is back in the composer.`,
+          });
+          const typed = getDraft(tabId).trim();
+          setDraft(tabId, typed ? `${promptText}\n\n${typed}` : promptText);
+          return;
+        }
+      }
+      reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
       optimisticHost.reconcile(optId, s);
-      if (files.length) onCreated?.(s.id, s.tabs[0].id, promptText, images, files);
-      else onCreated?.(s.id, s.tabs[0].id, promptText, images);
+      if (files.length) onCreated?.(s.id, tabId, finalPrompt, images, files);
+      else onCreated?.(s.id, tabId, finalPrompt, images);
       return;
     }
 
@@ -807,12 +1073,16 @@ export function NewSessionView({
       const blocked = checked && readinessBlock(harness.name, checked);
       if (blocked) { setError(blocked); return; }
       const s = await (quick ? createQuickChat : createChat)({ title, cwd: chosenQuickCwd, ...(sectionId ? { sectionId } : {}), tab: { harness: harness.id, model: modelId, effort, permissionMode: mode }, ...onAccount });
+      const tabId = s.tabs[0].id;
+      const finalPrompt = parsedSwarm
+        ? await bootstrapNewSessionSwarm(parsedSwarm, s.id, tabId, s.cwd || chosenQuickCwd || store.chatsPath || ".", modelId)
+        : promptText;
       setText("");
       attach.clear();
       setQuickCwd(null);
       selectSession(s.id);
-      if (files.length) onCreated?.(s.id, s.tabs[0].id, promptText, images, files);
-      else onCreated?.(s.id, s.tabs[0].id, promptText, images);
+      if (files.length) onCreated?.(s.id, tabId, finalPrompt, images, files);
+      else onCreated?.(s.id, tabId, finalPrompt, images);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -825,6 +1095,15 @@ export function NewSessionView({
     if (machine) return createOnMachine();
     if (cloud) return createCloud();
     if (!project || !harness || !canSend) return;
+    const parsedSwarm = parseSwarmCommand(text);
+    if (parsedSwarm !== null) {
+      const problem = swarmCommandProblem(text, hasImages);
+      if (problem) {
+        setSwarmError(problem);
+        return;
+      }
+    }
+    setSwarmError(null);
     const orchestrate = (orchestrateAsked || orchestrateAgain) && orchestrateShown;
     if (dictation.dictating) await stopDictation();
     const promptText = text;
@@ -835,7 +1114,7 @@ export function NewSessionView({
     const files = [...attach.files];
     // Named for the work: the issue's name when there is one, else the prompt's words; the drawn name when they say nothing.
     // An existing branch's worktree is named after the branch. `create_session` applies sanitising and collision rules directly.
-    const named = pullRequest ? `pr-${pullRequest.number}-${pullRequest.title}` : checkoutBranch ? (checkoutBranch.split("/").pop() ?? "") : !preset?.cwd && useWorktree && !issue ? worktreeNameFromPrompt(promptText) : "";
+    const named = pullRequest ? `pr-${pullRequest.number}-${pullRequest.title}` : checkoutBranch ? (checkoutBranch.split("/").pop() ?? "") : !preset?.cwd && useWorktree && !issue ? worktreeNameFromPrompt(parsedSwarm?.goal || promptText) : "";
     const worktreeName = named || workspaceName || null;
     const pickedIssue = issue;
     const pickedPr = pullRequest;
@@ -950,7 +1229,7 @@ export function NewSessionView({
       // the first message marked unsent and the prompt back in its composer.
       const tabId = s.tabs[0].id;
       let first = previewPrompt;
-      let stage: "issue" | "pipeline" = "issue";
+      let stage: "issue" | "pipeline" | "swarm" = "issue";
       try {
         if (pickedIssue) {
           const ref = { provider: pickedIssue.provider, id: pickedIssue.id, identifier: pickedIssue.identifier, title: pickedIssue.title, url: pickedIssue.url };
@@ -962,7 +1241,16 @@ export function NewSessionView({
         }
         stage = "pipeline";
         const launched = await preparePipelineLaunch(s.id, tabId, first, pipelineChoice);
-        const prompt = orchestrate ? orchestratePrompt(launched) : launched;
+        let prompt = orchestrate ? orchestratePrompt(launched) : launched;
+        if (parsedSwarm) {
+          stage = "swarm";
+          const rootDir = s.cwd || chosenPresetCwd || projectPath;
+          const coordinatorPrompt = await bootstrapNewSessionSwarm(parsedSwarm, s.id, tabId, rootDir, modelId);
+          const extraContext = launched !== promptText && launched.startsWith(promptText.trim())
+            ? launched.slice(promptText.trim().length).trim()
+            : "";
+          prompt = extraContext ? `${coordinatorPrompt}\n\n${extraContext}` : coordinatorPrompt;
+        }
         reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
         optimisticHost.reconcile(optId, s);
         if (orchestrate) showRunView(s.id, true);
@@ -972,7 +1260,9 @@ export function NewSessionView({
         const reason = errorMessage(e).replace(/[.\s]+$/, "");
         const message = stage === "pipeline"
           ? `Automation did not start: ${reason}. The message is back in the composer: send it to go on without automation.`
-          : `${reason}. The message is back in the composer.`;
+          : stage === "swarm"
+            ? `Swarm did not start: ${reason}. The message is back in the composer.`
+            : `${reason}. The message is back in the composer.`;
         reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
         optimisticHost.reconcile(optId, s);
         showFirstMessage(s.id, tabId, { ...preview, text: first, error: message });
@@ -1017,7 +1307,15 @@ export function NewSessionView({
       }
       const launched = await preparePipelineLaunch(s.id, s.tabs[0].id, first, pipelineChoice);
       // The plan-a-run request ends the first prompt, and the session opens on its Run tab.
-      const prompt = orchestrate ? orchestratePrompt(launched) : launched;
+      let prompt = orchestrate ? orchestratePrompt(launched) : launched;
+      if (parsedSwarm) {
+        const rootDir = s.cwd || chosenPresetCwd || project.path;
+        const coordinatorPrompt = await bootstrapNewSessionSwarm(parsedSwarm, s.id, s.tabs[0].id, rootDir, modelId);
+        const extraContext = launched !== promptText && launched.startsWith(promptText.trim())
+          ? launched.slice(promptText.trim().length).trim()
+          : "";
+        prompt = extraContext ? `${coordinatorPrompt}\n\n${extraContext}` : coordinatorPrompt;
+      }
       if (orchestrate) showRunView(s.id, true);
       setText("");
       setIssue(null);
@@ -1344,26 +1642,30 @@ export function NewSessionView({
               className={cn(
                 "relative rounded-[16px] border-[0.5px] border-hairline bg-composer transition-[border-color,box-shadow] focus-within:border-foreground/20",
                 dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
+                currentSwarmProblem && "border-destructive/70 focus-within:border-destructive/70",
               )}
             >
               <div className="relative px-3.5 pb-1.5 pt-3">
                 {prMention.menu}
+                {slashPicker.menu}
                 {picker.menu}
                 <AttachmentChips attach={attach} />
                 <textarea
                   ref={ref}
                   autoFocus
                   aria-label="Prompt"
+                  aria-invalid={!!currentSwarmProblem || undefined}
+                  aria-describedby={currentSwarmProblem ? "new-session-swarm-problem" : undefined}
                   disabled={busy}
                   data-new-session-prompt
                   {...textProps}
                   value={text}
                   onFocus={() => void preloadChatChunksNow()}
-                  onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); }}
+                  onChange={(e) => { updateText(e.target.value); setCaret(e.target.selectionStart); }}
                   onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return;
-                    if (prMention.onKeyDown(e) || picker.onKeyDown(e)) return;
+                    if (prMention.onKeyDown(e) || slashPicker.onKeyDown(e) || picker.onKeyDown(e)) return;
                     // Escape takes back what Start from picked before it closes the form.
                     if (e.key === "Escape" && picked && !busy) {
                       e.preventDefault();
@@ -1452,7 +1754,7 @@ export function NewSessionView({
                             data-testid="new-session-slash-trigger"
                             onClick={() => {
                               setPlusMenuOpen(false);
-                              picker.startSlash();
+                              slashPicker.startSlash();
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
                           >
@@ -1835,6 +2137,19 @@ export function NewSessionView({
               {cloud && cloud.mayStart === false && (
                 <div className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" role="note" data-testid="cloud-start-locked">
                   {NEW_SESSION_ADMIN_REASON}
+                </div>
+              )}
+              {currentSwarmProblem && (
+                <div
+                  id="new-session-swarm-problem"
+                  role="alert"
+                  className="flex items-center gap-1.5 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  data-testid="swarm-problem"
+                >
+                  <CircleAlert aria-hidden className="size-3 shrink-0" />
+                  {currentSwarmProblem === "invalid_workers"
+                    ? `Worker count must be an integer between 1 and ${MAX_SWARM_WORKERS}.`
+                    : "Type a goal after /swarm, like “/swarm build feature X --workers 3”"}
                 </div>
               )}
               {displayError && (
