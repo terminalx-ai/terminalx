@@ -790,11 +790,111 @@ mod mac {
         }
     }
 
-    /// Whether the running binary declares a privacy usage string. Read from
-    /// the main bundle so the answer matches what TCC will check.
+    const MIC_USAGE_KEY: &str = "NSMicrophoneUsageDescription";
+    const SPEECH_USAGE_KEY: &str = "NSSpeechRecognitionUsageDescription";
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum TccPreflightError {
+        UnbundledBinary { model_is_apple: bool },
+        MissingUsageKey { key: &'static str },
+    }
+
+    impl TccPreflightError {
+        fn user_message(&self) -> String {
+            match self {
+                Self::UnbundledBinary { model_is_apple: true } => {
+                    "Apple Speech dictation requires running TerminalX from a .app bundle (macOS blocks speech and microphone permissions for bare debug binaries). Launch the bundled .app or switch Dictation model to Whisper in Settings → Transcription.".into()
+                }
+                Self::UnbundledBinary { model_is_apple: false } => {
+                    "Microphone dictation requires running TerminalX from a .app bundle (macOS blocks microphone permission requests for bare debug binaries). Launch the bundled .app and try again.".into()
+                }
+                Self::MissingUsageKey { key } => {
+                    format!("This build has no {key} in its Info.plist, so macOS would refuse the request. Rebuild the app bundle and try again.")
+                }
+            }
+        }
+    }
+
+    fn required_usage_keys(model_is_apple: bool) -> &'static [&'static str] {
+        if model_is_apple {
+            &[MIC_USAGE_KEY, SPEECH_USAGE_KEY]
+        } else {
+            &[MIC_USAGE_KEY]
+        }
+    }
+
+    fn non_empty_ns_string(value: &objc2::runtime::AnyObject) -> bool {
+        value
+            .downcast_ref::<NSString>()
+            .is_some_and(|text| !text.to_string().trim().is_empty())
+    }
+
+    /// Whether the main bundle declares a non-empty privacy usage string.
     fn usage_string_present(key: &str) -> bool {
         let bundle = objc2_foundation::NSBundle::mainBundle();
-        bundle.objectForInfoDictionaryKey(&objc2_foundation::NSString::from_str(key)).is_some()
+        bundle
+            .objectForInfoDictionaryKey(&NSString::from_str(key))
+            .is_some_and(|value| non_empty_ns_string(&value))
+    }
+
+    /// Reads an on-disk `Info.plist` (XML or binary) via Foundation and checks
+    /// that `key` maps to a non-empty string value.
+    fn plist_usage_string_present(plist_path: &Path, key: &str) -> bool {
+        let Some(path_str) = plist_path.to_str() else {
+            return false;
+        };
+        let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(path_str));
+        // SAFETY: Reading a plist dictionary with `NSString` keys and untyped
+        // `AnyObject` values is sound; values are checked via `downcast_ref::<NSString>()`
+        // before dereferencing.
+        let Ok(dict) = (unsafe {
+            objc2_foundation::NSDictionary::<NSString, objc2::runtime::AnyObject>::dictionaryWithContentsOfURL_error(&url)
+        }) else {
+            return false;
+        };
+        dict.objectForKey(&NSString::from_str(key))
+            .is_some_and(|value| non_empty_ns_string(&value))
+    }
+
+    /// Returns `Contents/Info.plist` when `bundle_path` is a real `.app` bundle
+    /// on disk. Bare Mach-O binaries such as `target/debug/raccoon` may embed
+    /// `Info.plist` in `__TEXT,__info_plist` so `NSBundle.mainBundle` reports
+    /// the keys, yet macOS `tccd` still aborts them with `SIGABRT` on privacy
+    /// requests because no `.app` bundle exists on disk.
+    fn app_bundle_info_plist(bundle_path: &Path) -> Option<std::path::PathBuf> {
+        let is_app = bundle_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
+        if !is_app {
+            return None;
+        }
+        let plist_path = bundle_path.join("Contents").join("Info.plist");
+        plist_path.is_file().then_some(plist_path)
+    }
+
+    fn verify_tcc_readiness(
+        bundle_path: &Path,
+        has_bundle_identifier: bool,
+        in_memory_has_key: impl Fn(&str) -> bool,
+        model_is_apple: bool,
+    ) -> Result<(), TccPreflightError> {
+        let Some(plist_path) = app_bundle_info_plist(bundle_path).filter(|_| has_bundle_identifier) else {
+            return Err(TccPreflightError::UnbundledBinary { model_is_apple });
+        };
+        for &key in required_usage_keys(model_is_apple) {
+            if !in_memory_has_key(key) || !plist_usage_string_present(&plist_path, key) {
+                return Err(TccPreflightError::MissingUsageKey { key });
+            }
+        }
+        Ok(())
+    }
+
+    fn check_macos_tcc_readiness(model_is_apple: bool) -> Result<(), TccPreflightError> {
+        let bundle = objc2_foundation::NSBundle::mainBundle();
+        let bundle_path = std::path::PathBuf::from(bundle.bundlePath().to_string());
+        let has_bundle_id = bundle.bundleIdentifier().is_some();
+        verify_tcc_readiness(&bundle_path, has_bundle_id, usage_string_present, model_is_apple)
     }
 
     impl Dictation {
@@ -815,14 +915,16 @@ mod mac {
                 return Ok(());
             }
             let model = transcription.effective_model();
-            // macOS terminates a process that asks for the microphone or speech
-            // without the matching usage string in its Info.plist. A binary can
-            // lack them (a dev build made before the plist was picked up), so
-            // refuse here with a message rather than let the OS kill the app.
-            let needed: &[&str] = if model == APPLE { &["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"] } else { &["NSMicrophoneUsageDescription"] };
-            if let Some(missing) = needed.iter().find(|k| !usage_string_present(k)) {
+            // macOS `tccd` terminates a process with SIGABRT if it requests
+            // microphone or speech access without a real `.app` bundle on disk
+            // whose `Contents/Info.plist` declares the matching usage strings.
+            // Bare debug binaries (`target/debug/raccoon`) embed Info.plist in
+            // `__TEXT,__info_plist` (fooling `NSBundle.mainBundle`), so verify
+            // both the on-disk `.app` bundle plist and `NSBundle.mainBundle`
+            // before touching `AVCaptureDevice` or `SFSpeechRecognizer`.
+            if let Err(err) = check_macos_tcc_readiness(model == APPLE) {
                 self.pending_start.store(false, Ordering::SeqCst);
-                let msg = format!("This build has no {missing} in its Info.plist, so macOS would refuse the request. Rebuild the app (the bundled release, or a fresh `tauri dev` after `Info.plist` changed) and try again.");
+                let msg = err.user_message();
                 emit(&app, "error", None, Some(msg.clone()));
                 return Err(msg);
             }
@@ -1796,6 +1898,112 @@ mod mac {
             dictation.stopping.store(false, Ordering::SeqCst);
             dictation.generation.fetch_add(1, Ordering::SeqCst);
             assert!(dictation.is_start_cancelled(start_gen));
+        }
+
+        fn write_test_bundle(dir: &std::path::Path, entries: &[(&str, &str)]) -> std::path::PathBuf {
+            let bundle = dir.join("TerminalX.app");
+            let contents = bundle.join("Contents");
+            std::fs::create_dir_all(&contents).unwrap();
+            let mut body = String::from(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+                 <plist version=\"1.0\"><dict>\n",
+            );
+            for (k, v) in entries {
+                body.push_str(&format!("  <key>{k}</key><string>{v}</string>\n"));
+            }
+            body.push_str("</dict></plist>\n");
+            std::fs::write(contents.join("Info.plist"), body).unwrap();
+            bundle
+        }
+
+        #[test]
+        fn tcc_guard_blocks_unbundled_bare_binary_even_with_embedded_plist_keys() {
+            use super::{check_macos_tcc_readiness, verify_tcc_readiness, TccPreflightError};
+
+            let dir = tempfile::tempdir().unwrap();
+            let bare_debug_dir = dir.path().join("target").join("debug");
+            std::fs::create_dir_all(&bare_debug_dir).unwrap();
+
+            // Even when NSBundle.mainBundle reports usage keys from Mach-O
+            // __TEXT,__info_plist, bare binaries must be refused for both
+            // Apple Speech and local (Whisper) dictation to prevent TCC SIGABRT.
+            let apple_err = verify_tcc_readiness(&bare_debug_dir, true, |_| true, true).unwrap_err();
+            assert_eq!(apple_err, TccPreflightError::UnbundledBinary { model_is_apple: true });
+            assert!(apple_err.user_message().contains(".app bundle"));
+            assert!(apple_err.user_message().contains("Whisper"));
+
+            let local_err = verify_tcc_readiness(&bare_debug_dir, true, |_| true, false).unwrap_err();
+            assert_eq!(local_err, TccPreflightError::UnbundledBinary { model_is_apple: false });
+            assert!(local_err.user_message().contains(".app bundle"));
+
+            // A `.app` folder without Contents/Info.plist or without a bundle identifier is also rejected.
+            let empty_app = dir.path().join("Broken.app");
+            std::fs::create_dir_all(&empty_app).unwrap();
+            assert_eq!(
+                verify_tcc_readiness(&empty_app, true, |_| true, true),
+                Err(TccPreflightError::UnbundledBinary { model_is_apple: true })
+            );
+
+            // The cargo test runner itself is an unbundled bare binary.
+            assert_eq!(
+                check_macos_tcc_readiness(true),
+                Err(TccPreflightError::UnbundledBinary { model_is_apple: true })
+            );
+            assert_eq!(
+                check_macos_tcc_readiness(false),
+                Err(TccPreflightError::UnbundledBinary { model_is_apple: false })
+            );
+        }
+
+        #[test]
+        fn tcc_guard_validates_on_disk_app_bundle_info_plist_keys() {
+            use super::{verify_tcc_readiness, TccPreflightError, MIC_USAGE_KEY, SPEECH_USAGE_KEY};
+
+            let dir = tempfile::tempdir().unwrap();
+            let full_bundle = write_test_bundle(
+                dir.path(),
+                &[
+                    (MIC_USAGE_KEY, "TerminalX listens while you dictate."),
+                    (SPEECH_USAGE_KEY, "TerminalX turns dictation into text."),
+                ],
+            );
+            assert_eq!(verify_tcc_readiness(&full_bundle, true, |_| true, true), Ok(()));
+            assert_eq!(verify_tcc_readiness(&full_bundle, true, |_| true, false), Ok(()));
+
+            // Missing bundle identifier on an otherwise complete `.app` is rejected.
+            assert_eq!(
+                verify_tcc_readiness(&full_bundle, false, |_| true, true),
+                Err(TccPreflightError::UnbundledBinary { model_is_apple: true })
+            );
+
+            // Missing in-memory key is caught even when on-disk plist has it.
+            assert_eq!(
+                verify_tcc_readiness(&full_bundle, true, |k| k != SPEECH_USAGE_KEY, true),
+                Err(TccPreflightError::MissingUsageKey { key: SPEECH_USAGE_KEY })
+            );
+
+            // On-disk plist with only NSMicrophoneUsageDescription allows local models but rejects Apple Speech.
+            let mic_only_dir = tempfile::tempdir().unwrap();
+            let mic_only_bundle = write_test_bundle(
+                mic_only_dir.path(),
+                &[(MIC_USAGE_KEY, "TerminalX listens while you dictate.")],
+            );
+            assert_eq!(verify_tcc_readiness(&mic_only_bundle, true, |_| true, false), Ok(()));
+            let missing_speech = verify_tcc_readiness(&mic_only_bundle, true, |_| true, true).unwrap_err();
+            assert_eq!(missing_speech, TccPreflightError::MissingUsageKey { key: SPEECH_USAGE_KEY });
+            assert!(missing_speech.user_message().contains(SPEECH_USAGE_KEY));
+
+            // Blank whitespace usage strings are rejected.
+            let blank_dir = tempfile::tempdir().unwrap();
+            let blank_bundle = write_test_bundle(
+                blank_dir.path(),
+                &[(MIC_USAGE_KEY, "   "), (SPEECH_USAGE_KEY, "Valid")],
+            );
+            assert_eq!(
+                verify_tcc_readiness(&blank_bundle, true, |_| true, false),
+                Err(TccPreflightError::MissingUsageKey { key: MIC_USAGE_KEY })
+            );
         }
     }
 }
