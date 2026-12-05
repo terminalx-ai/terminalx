@@ -232,10 +232,11 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
             side="top"
             align="end"
             sideOffset={5}
-            collisionPadding={8}
+            collisionPadding={12}
+            sticky="always"
             data-status-context-exempt
             onContextMenu={(event) => { suppressNativeContextMenu(event); event.stopPropagation(); }}
-            className="z-(--z-menu) flex max-h-[min(36rem,var(--radix-popover-content-available-height))] w-[26rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline outline-none data-[state=open]:animate-fade-in"
+            className="z-(--z-menu) flex max-h-[min(36rem,var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[26rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline outline-none data-[state=open]:animate-fade-in"
           >
             <div className="mb-2.5 flex items-center gap-2">
               <div>
@@ -732,11 +733,12 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
           side="top"
           align="start"
           sideOffset={5}
-          collisionPadding={8}
+          collisionPadding={12}
+          sticky="always"
           data-usage-popover
           data-status-context-exempt
           onContextMenu={(event) => { suppressNativeContextMenu(event); event.stopPropagation(); }}
-          className="relative z-(--z-menu) flex max-h-[var(--radix-popover-content-available-height)] w-[380px] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline outline-none scrollbar-thin data-[state=open]:animate-fade-in"
+          className="relative z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[380px] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto overscroll-contain rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline outline-none scrollbar-thin data-[state=open]:animate-fade-in"
         >
           <div className="flex items-center gap-2 px-1 pb-3">
             <div className="min-w-0 flex-1">

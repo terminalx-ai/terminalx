@@ -17,7 +17,7 @@ import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
 import type { Turn } from "@/lib/transcript";
 import type { TabEntry } from "@/types/session";
 
-const panelBase = "z-(--z-menu) max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-auto rounded-xl bg-popover text-popover-foreground shadow-surface hairline outline-none";
+const panelBase = "z-(--z-menu) max-w-[calc(100vw-24px)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover text-popover-foreground shadow-surface hairline outline-none";
 /** At least or above this share of a window, its percentage and bar turn amber and the popover warns. */
 const HIGH_USAGE = 80;
 const count = (value?: number) => value == null ? "Unavailable" : value.toLocaleString();
@@ -198,7 +198,7 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
         {percentText && <span aria-hidden="true">{percentText}</span>}
       </button>
     </Popover.Trigger>
-    <Popover.Portal><Popover.Content side="top" align="end" sideOffset={8} className={cn(panelBase, "w-[390px]")} aria-label="Context and session details">
+    <Popover.Portal><Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[390px]")} aria-label="Context and session details">
       <section className="px-4 py-3 text-xs" aria-label="Context">
         <div className="mb-2 flex items-baseline justify-between gap-3">
           <span className="font-medium">Context</span>
@@ -275,7 +275,7 @@ export function TurnDetailsPopover({ turn, fallback, label, children }: { turn: 
   const range = turnRange(turn.ts, turn.completed.ts);
   return <Popover.Root>
     <Popover.Trigger asChild><button type="button" aria-label={label ? `Turn details: ${label}` : "Turn details"} className="-ml-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-veil-raised hover:text-muted-foreground focus-visible:outline focus-visible:outline-ring data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">{children}</button></Popover.Trigger>
-    <Popover.Portal><Popover.Content side="top" align="start" sideOffset={6} className={cn(panelBase, "w-[320px] p-4")} aria-label="Turn details">
+    <Popover.Portal><Popover.Content side="top" align="start" sideOffset={6} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[320px] p-4")} aria-label="Turn details">
       <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
         {harness && <AgentMark id={harness} decorative className="size-4" />}
         <span className="truncate">{[harness ? cloudAgentLabel(harness) : "Agent", model ? modelLabel(harness, model) : null].filter(Boolean).join(" · ")}</span>

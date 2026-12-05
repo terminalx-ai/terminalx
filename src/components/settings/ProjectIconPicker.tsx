@@ -407,8 +407,10 @@ export function ProjectIconRow({ project }: { project: Project }) {
                 side="bottom"
                 align="end"
                 sideOffset={6}
+                collisionPadding={12}
+                sticky="always"
                 aria-label="Choose a project icon"
-                className="z-(--z-menu) max-w-[calc(100vw-2rem)] rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
+                className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
               >
                 <ProjectIconPicker project={project} onPicked={() => setOpen(false)} />
               </PopoverPrimitive.Content>

@@ -85,7 +85,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-[15rem]">
-        <ChoiceRow label="Agent" value={harness?.name ?? "Choose an agent"} testId="agent-menu-agent" className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
+        <ChoiceRow label="Agent" value={harness?.name ?? "Choose an agent"} testId="agent-menu-agent" className="min-w-[14rem]">
           {(() => {
             const renderItem = (h: (typeof harnesses)[number]) => {
               const state = readiness?.[h.id]?.state;
@@ -112,7 +112,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
                   <span className="text-muted-foreground">More agents</span>
                   <span className="ml-auto pl-3 text-2xs text-faint">{notInstalled.length} not installed</span>
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
+                <DropdownMenuSubContent className="min-w-[14rem]">
                   {notInstalled.map(renderItem)}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
@@ -144,7 +144,7 @@ export function AgentMenu({ selection, disabled = false, split = false, onSetup 
                 <span>Model</span>
                 <span className="ml-auto max-w-[10rem] truncate pl-3 text-2xs text-faint">{modelText}</span>
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[12rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto">
+              <DropdownMenuSubContent className="min-w-[12rem]">
                 <DropdownMenuRadioGroup value={modelId} onValueChange={selectModel}>
                   {modelGroups(models).map((group) => (
                     <Fragment key={group.title ?? "models"}>

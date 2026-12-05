@@ -293,6 +293,12 @@
   }
 }
 
+/* Override Tailwind CSS v4's built-in `.scrollbar-thin { scrollbar-width: thin }`
+   utility so WebKit/Chromium never drop the `::-webkit-scrollbar` rules below. */
+@utility scrollbar-thin {
+  scrollbar-width: auto;
+}
+
 @layer utilities {
   .drag-region {
     -webkit-app-region: drag;

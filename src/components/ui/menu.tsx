@@ -34,17 +34,48 @@ export const DropdownMenuRadioGroup = Prim.RadioGroup;
  * (Radix flips or shifts it): it never sits flush, so its opening slide
  * (`animate-fade-in`) never pokes past the window either.
  */
-const COLLISION_PADDING = 8;
+const COLLISION_PADDING = 12;
 
 const contentClass =
-  "z-(--z-menu) min-w-[10rem] overflow-hidden rounded-card bg-popover p-1.5 text-popover-foreground shadow-elevated hairline animate-menu-in";
+  "z-(--z-menu) min-w-[10rem] overflow-x-hidden overflow-y-auto overscroll-contain rounded-card bg-popover p-1.5 text-popover-foreground shadow-elevated hairline scrollbar-thin animate-menu-in";
+
+const dropdownHeightClass =
+  "max-h-[min(var(--radix-dropdown-menu-content-available-height),28rem,calc(100dvh-24px))]";
+const dropdownSubHeightClass =
+  "max-h-[min(var(--radix-dropdown-menu-content-available-height),24rem,calc(100dvh-24px))]";
+const contextHeightClass =
+  "max-h-[min(var(--radix-context-menu-content-available-height),28rem,calc(100dvh-24px))]";
+const contextSubHeightClass =
+  "max-h-[min(var(--radix-context-menu-content-available-height),24rem,calc(100dvh-24px))]";
+
+function scrollFocusedMenuItemIntoView(event: React.FocusEvent<HTMLElement>) {
+  const container = event.currentTarget;
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target === container) return;
+  if (!target.matches('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]')) return;
+  if (container.scrollHeight > container.clientHeight) {
+    target.scrollIntoView?.({ block: "nearest" });
+  }
+}
 
 export const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof Prim.Content>,
   React.ComponentPropsWithoutRef<typeof Prim.Content>
->(({ className, sideOffset = 4, collisionPadding = COLLISION_PADDING, ...props }, ref) => (
+>(({ className, sideOffset = 4, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, ...props }, ref) => (
   <Prim.Portal>
-    <Prim.Content ref={ref} sideOffset={sideOffset} collisionPadding={collisionPadding} className={cn(contentClass, className)} {...props} />
+    <Prim.Content
+      ref={ref}
+      sideOffset={sideOffset}
+      collisionPadding={collisionPadding}
+      sticky={sticky}
+      avoidCollisions={avoidCollisions}
+      onFocusCapture={(event) => {
+        onFocusCapture?.(event);
+        scrollFocusedMenuItemIntoView(event);
+      }}
+      className={cn(contentClass, dropdownHeightClass, className)}
+      {...props}
+    />
   </Prim.Portal>
 ));
 DropdownMenuContent.displayName = "DropdownMenuContent";
@@ -52,10 +83,21 @@ DropdownMenuContent.displayName = "DropdownMenuContent";
 export const DropdownMenuSubContent = React.forwardRef<
   React.ComponentRef<typeof Prim.SubContent>,
   React.ComponentPropsWithoutRef<typeof Prim.SubContent>
->(({ className, collisionPadding = COLLISION_PADDING, ...props }, ref) => (
+>(({ className, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, ...props }, ref) => (
   <Prim.Portal>
-    {/* Beside its row, flipped to the other side or shifted up when the window has no room there. */}
-    <Prim.SubContent ref={ref} collisionPadding={collisionPadding} avoidCollisions className={cn(contentClass, className)} {...props} />
+    {/* Beside its row, flipped to the other side or shifted inside the viewport when the window has no room there. */}
+    <Prim.SubContent
+      ref={ref}
+      collisionPadding={collisionPadding}
+      sticky={sticky}
+      avoidCollisions={avoidCollisions}
+      onFocusCapture={(event) => {
+        onFocusCapture?.(event);
+        scrollFocusedMenuItemIntoView(event);
+      }}
+      className={cn(contentClass, dropdownSubHeightClass, className)}
+      {...props}
+    />
   </Prim.Portal>
 ));
 DropdownMenuSubContent.displayName = "DropdownMenuSubContent";
@@ -195,9 +237,20 @@ ContextMenuTrigger.displayName = "ContextMenuTrigger";
 export const ContextMenuContent = React.forwardRef<
   React.ComponentRef<typeof Ctx.Content>,
   React.ComponentPropsWithoutRef<typeof Ctx.Content>
->(({ className, ...props }, ref) => (
+>(({ className, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, ...props }, ref) => (
   <Ctx.Portal>
-    <Ctx.Content ref={ref} className={cn(contentClass, className)} {...props} />
+    <Ctx.Content
+      ref={ref}
+      collisionPadding={collisionPadding}
+      sticky={sticky}
+      avoidCollisions={avoidCollisions}
+      onFocusCapture={(event) => {
+        onFocusCapture?.(event);
+        scrollFocusedMenuItemIntoView(event);
+      }}
+      className={cn(contentClass, contextHeightClass, className)}
+      {...props}
+    />
   </Ctx.Portal>
 ));
 ContextMenuContent.displayName = "ContextMenuContent";
@@ -244,9 +297,20 @@ ContextMenuSubTrigger.displayName = "ContextMenuSubTrigger";
 export const ContextMenuSubContent = React.forwardRef<
   React.ComponentRef<typeof Ctx.SubContent>,
   React.ComponentPropsWithoutRef<typeof Ctx.SubContent>
->(({ className, ...props }, ref) => (
+>(({ className, collisionPadding = COLLISION_PADDING, sticky = "always", avoidCollisions = true, onFocusCapture, ...props }, ref) => (
   <Ctx.Portal>
-    <Ctx.SubContent ref={ref} className={cn(contentClass, className)} {...props} />
+    <Ctx.SubContent
+      ref={ref}
+      collisionPadding={collisionPadding}
+      sticky={sticky}
+      avoidCollisions={avoidCollisions}
+      onFocusCapture={(event) => {
+        onFocusCapture?.(event);
+        scrollFocusedMenuItemIntoView(event);
+      }}
+      className={cn(contentClass, contextSubHeightClass, className)}
+      {...props}
+    />
   </Ctx.Portal>
 ));
 ContextMenuSubContent.displayName = "ContextMenuSubContent";

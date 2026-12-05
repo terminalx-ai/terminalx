@@ -93,8 +93,9 @@ export function PortForwardChip({ follow, ...inputs }: Omit<PortsInputs, "active
           align="end"
           sideOffset={6}
           collisionPadding={12}
+          sticky="always"
           aria-label={`Forward ports to ${thisComputer}`}
-          className="z-(--z-menu) w-[430px] max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-auto rounded-xl bg-popover text-popover-foreground shadow-surface hairline outline-none animate-fade-in"
+          className="z-(--z-menu) w-[430px] max-w-[calc(100vw-24px)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover text-popover-foreground shadow-surface hairline outline-none animate-fade-in"
         >
           <PortsPopover {...inputs} active={open} phase2={phase2} shortcut={canToggle} forwardingError={forwardingError}
             onSetForwarding={phase2 ? setForwarding : undefined} />

@@ -506,7 +506,7 @@ export function TabMenuItems({
         <ContextMenuSubTrigger>
           <Ellipsis /> More
         </ContextMenuSubTrigger>
-        <ContextMenuSubContent className="max-h-(--radix-context-menu-content-available-height) overflow-y-auto">
+        <ContextMenuSubContent>
           {tab.kind !== "review" && <ContextMenuItem disabled={off} onSelect={() => void duplicateTab(row, tab).catch(failed("duplicating the tab"))}>
             <CopyPlus /> Duplicate tab
           </ContextMenuItem>}

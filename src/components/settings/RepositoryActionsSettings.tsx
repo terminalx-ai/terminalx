@@ -201,8 +201,8 @@ function ActionDialog({ action, actions, isNew, busy, error, sourceFile, onClose
                     </button>
                   </PopoverPrimitive.Trigger>
                   <PopoverPrimitive.Portal>
-                    <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} aria-label="Choose an icon"
-                      className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in">
+                    <PopoverPrimitive.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Choose an icon"
+                      className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in">
                       <IconPicker value={draft.icon} onChange={(icon) => { setDraft({ ...draft, icon }); setPicking(false); }} />
                     </PopoverPrimitive.Content>
                   </PopoverPrimitive.Portal>

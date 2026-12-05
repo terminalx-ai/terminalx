@@ -162,8 +162,9 @@ export function AssigneePicker({
             aria-label="Assignees"
             sideOffset={4}
             align="start"
-            collisionPadding={8}
-            className="z-(--z-menu) w-64 max-w-[calc(100vw-16px)] overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in"
+            collisionPadding={12}
+            sticky="always"
+            className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),24rem,calc(100dvh-24px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline animate-fade-in"
           >
             {optionsError ? (
               <div role="alert" className="px-3 py-2 text-xs text-destructive">{optionsError}</div>

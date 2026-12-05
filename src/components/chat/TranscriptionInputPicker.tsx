@@ -85,7 +85,7 @@ export function TranscriptionInputSubmenu() {
         <Mic /> Microphone
         <span className="ml-auto max-w-36 truncate pl-3 text-faint">{label}</span>
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="max-h-72 w-72 max-w-[calc(100vw-2rem)] overflow-y-auto scrollbar-thin">
+      <DropdownMenuSubContent className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] w-72 max-w-[calc(100vw-2rem)]">
         <InputChoices choice={choice} onPicked={() => {}} />
       </DropdownMenuSubContent>
     </DropdownMenuSub>
@@ -112,7 +112,7 @@ export function TranscriptionInputPicker({ compact = false }: { compact?: boolea
           <ChevronDown className="size-3 shrink-0 text-faint" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-72 w-72 max-w-[calc(100vw-2rem)] overflow-y-auto scrollbar-thin">
+      <DropdownMenuContent align="end" className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] w-72 max-w-[calc(100vw-2rem)]">
         <InputChoices choice={choice} onPicked={() => setOpen(false)} />
       </DropdownMenuContent>
       {input.error && !open && <span role="alert" className="max-w-36 text-xs text-destructive" title={input.error}>Input error. Reopen to retry.</span>}

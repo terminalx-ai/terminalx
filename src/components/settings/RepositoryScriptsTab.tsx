@@ -323,8 +323,8 @@ function SetupEnvironmentInfo({ projectPath, environmentId }: { projectPath: str
   return <PopoverPrimitive.Root>
     <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>
     <PopoverPrimitive.Portal>
-      <PopoverPrimitive.Content side="bottom" align="end" sideOffset={6} aria-label="Environment info"
-        className="z-(--z-menu) w-[20.5rem] max-w-[calc(100vw-2rem)] rounded-lg bg-popover px-4 py-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in">
+      <PopoverPrimitive.Content side="bottom" align="end" sideOffset={6} collisionPadding={12} sticky="always" aria-label="Environment info"
+        className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[20.5rem] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-lg bg-popover px-4 py-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in">
         {help}
       </PopoverPrimitive.Content>
     </PopoverPrimitive.Portal>

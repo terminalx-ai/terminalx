@@ -268,7 +268,7 @@ export function ModelLoadoutsPicker({
           )}
 
           {models.length > 0 && (
-            <div className="max-h-48 space-y-0.5 overflow-y-auto scrollbar-thin" data-testid="loadout-unified-list">
+            <div className="max-h-48 space-y-0.5 overflow-y-auto overscroll-contain scrollbar-thin" data-testid="loadout-unified-list">
               {filteredModels.length === 0 ? (
                 <div className="px-2 py-2 text-xs text-muted-foreground" data-testid="loadout-no-match">
                   No models match “{query.trim()}”

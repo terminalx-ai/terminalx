@@ -395,16 +395,17 @@ export function StartFromPicker({
         <Popover.Content
           align="end"
           sideOffset={8}
-          collisionPadding={8}
+          collisionPadding={12}
+          sticky="always"
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             input.current?.focus();
           }}
           data-testid="start-from-popover"
-          className="z-(--z-menu) w-[540px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline"
+          className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[540px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline"
         >
-          <Tabs.Root value={tab} onValueChange={(value) => setTab(value as StartFromTab)}>
-            <div className="flex h-10 items-center gap-1 border-b border-hairline px-2">
+          <Tabs.Root value={tab} onValueChange={(value) => setTab(value as StartFromTab)} className="flex min-h-0 flex-1 flex-col">
+            <div className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline px-2">
               <Tabs.List aria-label="Start from source" className="flex min-w-0 gap-1">
                 {TABS.map(([value, title, Icon]) => (
                   <Tabs.Trigger
@@ -438,8 +439,8 @@ export function StartFromPicker({
                 ))}
               </div>
             </div>
-            <Tabs.Content value={tab} tabIndex={-1}>
-              <div className="flex h-9 items-center gap-2 border-b border-hairline px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
+            <Tabs.Content value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
+              <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
                 <Search className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <input
                   ref={input}
@@ -475,7 +476,7 @@ export function StartFromPicker({
                 <ConnectLinear onConnected={() => setLinearConnected(true)} />
               ) : (
                 <>
-                  <div ref={list} id={`${id}-list`} role="listbox" aria-label={LIST_NAME[tab]} className={cn("max-h-[min(22rem,50dvh)] overflow-y-auto scrollbar-thin", rows.length > 0 && "p-1")}>
+                  <div ref={list} id={`${id}-list`} role="listbox" aria-label={LIST_NAME[tab]} className={cn("min-h-0 flex-1 max-h-[min(22rem,50dvh)] overflow-y-auto overscroll-contain scrollbar-thin", rows.length > 0 && "p-1")}>
                     {rows.map((row, index) => (
                       <button
                         key={row.id}
@@ -502,7 +503,7 @@ export function StartFromPicker({
               )}
             </Tabs.Content>
           </Tabs.Root>
-          <div className="flex h-8 items-center gap-3 border-t border-hairline px-3 text-2xs text-faint" data-testid="start-from-keys">
+          <div className="flex h-8 shrink-0 items-center gap-3 border-t border-hairline px-3 text-2xs text-faint" data-testid="start-from-keys">
             <span>↑↓ move</span>
             <span>↵ select</span>
             <span>Tab next list</span>

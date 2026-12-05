@@ -45,7 +45,8 @@ export function CaretPopover({ field, index, anchorKey, label, onDismiss, testId
           side="bottom"
           align="start"
           sideOffset={8}
-          collisionPadding={8}
+          collisionPadding={12}
+          sticky="always"
           data-testid={testId}
           aria-label={label}
           // The prompt keeps the focus and the keys; a click in it is not a reason to close.
@@ -53,7 +54,7 @@ export function CaretPopover({ field, index, anchorKey, label, onDismiss, testId
           onCloseAutoFocus={(event) => event.preventDefault()}
           onInteractOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={onDismiss}
-          className={cn(CARET_POPOVER_SURFACE, "w-[400px] max-w-[calc(100vw-2rem)]", className)}
+          className={cn(CARET_POPOVER_SURFACE, "flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[400px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden", className)}
         >
           {children}
         </Popover.Content>
