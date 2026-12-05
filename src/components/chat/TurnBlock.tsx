@@ -20,8 +20,10 @@ import { Markdown } from "./Markdown";
 import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
-import { iconFor, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
+import { ChatLink } from "./ChatLink";
+import { humanizeStreamingTool, iconFor, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
 import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
+import { swarmMcpToolName } from "./tools/SwarmToolCards";
 import { AnsweredAskRow } from "./AskCards";
 import { ShellBlock } from "./ShellBlock";
 import { usePrefs } from "@/lib/prefs";
@@ -35,7 +37,7 @@ import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/
 import { useExposure, useInView, useRecoveryReporter } from "@/lib/recoveryReports";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
 import { BotMessageCard, botAuthored, HandoffNoteRow } from "@/components/bots/BotMessageCards";
-import { parseSwarmChatMessage, SwarmMessageCard } from "./SwarmMessageCard";
+import { parseSwarmChatMessage, parseSwarmUserPrompt, SwarmLaunchBubble, SwarmMessageCard } from "./SwarmMessageCard";
 
 /**
  * One exchange: the prompt, the work under it, the answer, and a footer.
@@ -140,26 +142,64 @@ function TurnBody({
 }: TurnProps) {
   const prefs = usePrefs();
   const [expanded, setExpanded] = useDisclosure("fold");
-  const { hasAnswer, toolItems, failure, work, outsideWork, foldedSteps, trailingSteps } = useMemo(() => {
+  const {
+    hasAnswer,
+    toolItems,
+    failure,
+    work,
+    outsideWork,
+    foldedSteps,
+    trailingSteps,
+    leadingOutside,
+    liveInnerSteps,
+    liveInnerOutside,
+    liveTrailing,
+    hasRunningTool,
+  } = useMemo(() => {
     const hasAnswer = turn.work.some((w) => w.kind === "text");
     const toolItems = turn.work.filter((w) => !outsideFold(w));
     const failure = failureOf(turn);
     const work = failure ? turn.work.filter((w) => !failure.merged.has(w.key)) : turn.work;
+    const firstStep = work.findIndex(inFoldSummary);
+    const lastFoldStep = work.reduce((last, w, i) => (inFoldSummary(w) ? i : last), -1);
     const lastStep = work.reduce((last, w, i) => (outsideFold(w) ? last : i), -1);
+    const leadingOutside = firstStep >= 0 ? work.slice(0, firstStep) : work;
+    const liveInnerSteps = firstStep >= 0 ? work.slice(firstStep, lastFoldStep + 1) : [];
+    const liveInnerOutside = liveInnerSteps.filter((w) => !inFoldSummary(w));
+    const liveTrailing = firstStep >= 0 ? work.slice(lastFoldStep + 1) : [];
+    const hasRunningTool = work.some(
+      (w) =>
+        (w.kind === "tool" && !w.call.result && !w.call.abandoned) ||
+        (w.kind === "tool_group" && w.calls.some((c) => !c.result && !c.abandoned)) ||
+        (w.kind === "subagent" && !w.done),
+    );
     return {
       hasAnswer,
       toolItems,
       failure,
       work,
-      lastStep,
       outsideWork: work.filter(outsideFold),
       foldedSteps: work.slice(0, lastStep + 1),
       trailingSteps: work.slice(lastStep + 1),
+      leadingOutside,
+      liveInnerSteps,
+      liveInnerOutside,
+      liveTrailing,
+      hasRunningTool,
     };
   }, [turn]);
-  const foldable = prefs.foldToolCalls && !turn.live && toolItems.some(inFoldSummary) && (hasAnswer || turn.completed);
   const streamText = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "text" && s.text) : []), [stream]);
   const streamThinking = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "thinking" && s.text && !s.done) : []), [stream]);
+  const hasFoldableWork = toolItems.some(inFoldSummary);
+  const liveFoldable = prefs.foldToolCalls && turn.live && (hasFoldableWork || !!streamingTool || streamThinking.length > 0);
+  const foldable = prefs.foldToolCalls && !turn.live && hasFoldableWork && (hasAnswer || turn.completed);
+  const turnSwarmHref = useMemo(() => swarmHrefOfTurn(turn), [turn]);
+  const assistantHasSwarmLink = useMemo(() => {
+    if (!turnSwarmHref) return false;
+    if (work.some((w) => w.kind === "text" && w.text.includes("terminalx://swarm/"))) return true;
+    if (streamText.some((s) => s.text.includes("terminalx://swarm/"))) return true;
+    return false;
+  }, [turnSwarmHref, work, streamText]);
   const linkContext = useMemo(() => cwd ? { sessionId, cwd } : undefined, [cwd, sessionId]);
   const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn) : []), [prefs.turnChanges, turn]);
   const outcome = useMemo(() => turnOutcome(turn), [turn]);
@@ -217,14 +257,92 @@ function TurnBody({
     );
   };
 
+  const streamingThinkingNodes = streamThinking.map((s) => (
+    <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3 space-y-1 text-xs text-muted-foreground" data-testid="streaming-thinking">
+      <div className="inline-flex items-center gap-1.5 text-muted-foreground">
+        <Brain className="size-3.5 shrink-0 text-thinking animate-pulse-soft" aria-hidden />
+        <span>Thinking<ThinkingElapsed since={workingSince} /></span>
+      </div>
+      <div className="line-clamp-3 border-l border-border-subtle pl-3 whitespace-pre-wrap leading-relaxed italic text-thinking/85"><LinkedText text={s.text.slice(-600)} context={linkContext} /></div>
+    </div>
+  ));
+
+  const streamingToolNode = streamingTool ? (() => {
+    const rawPreview = previewFromPartialJson(streamingTool.partialJson);
+    const { verb, preview } = humanizeStreamingTool(streamingTool.toolName, rawPreview, streamingTool.partialJson);
+    return (
+      <div className="mb-1.5 flex items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-xs" data-testid="streaming-tool">
+        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+        <span className="shrink-0 font-medium text-warning">{verb}</span>
+        {preview && (
+          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+            <LinkedText text={preview} context={linkContext} />
+          </span>
+        )}
+      </div>
+    );
+  })() : null;
+
+  const openSwarmLinkNode = turnSwarmHref && !assistantHasSwarmLink ? (
+    <div className="mb-2 text-sm" data-testid="turn-open-swarm">
+      <ChatLink href={turnSwarmHref} context={linkContext}>Open Swarm</ChatLink>
+    </div>
+  ) : null;
+
+  const isLiveActivelyWorking = working || hasRunningTool || !!streamingTool || streamThinking.length > 0;
+
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
     <div className="transcript-turn group/turn flow-root pb-9" data-turn={turn.key}>
       {/* What TerminalX put in a bot's chat is a card on the left, never the reader's bubble (PRO-539, PRO-518). */}
       {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-5" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-5" onSendAgain={onSendAgain} speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])} onSaveSnippet={onSaveSnippet} onUndo={promptUndo} />)}
 
-      {foldable ? (
+      {liveFoldable ? (
         <div className="mb-3.5">
+          {leadingOutside.map(row)}
+          {openSwarmLinkNode}
+          <button
+            type="button"
+            onClick={() => setExpanded((e) => !e)}
+            aria-expanded={expanded}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full -mx-2 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            data-testid="turn-fold"
+          >
+            {isLiveActivelyWorking ? (
+              <>
+                <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />
+                <span className="min-w-0 truncate tabular-nums">
+                  Working<Elapsed since={workingSince} />
+                </span>
+                <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
+              </>
+            ) : (
+              <>
+                <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
+                <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
+                <ToolKinds items={toolItems} />
+              </>
+            )}
+          </button>
+          {expanded ? (
+            <>
+              <div className="ml-2 mt-1.5 space-y-0.5 border-l border-border-subtle/70 pl-3.5" data-testid="turn-fold-body">
+                {liveInnerSteps.map(row)}
+                {streamingThinkingNodes}
+                {streamingToolNode}
+              </div>
+              {liveTrailing.map(row)}
+            </>
+          ) : (
+            <>
+              {liveInnerOutside.map(row)}
+              {liveTrailing.map(row)}
+            </>
+          )}
+        </div>
+      ) : foldable ? (
+        <div className="mb-3.5">
+          {openSwarmLinkNode}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -248,27 +366,16 @@ function TurnBody({
           )}
         </div>
       ) : (
-        <div className="mb-3.5 space-y-1">
-          {work.map(row)}
-        </div>
+        <>
+          {openSwarmLinkNode}
+          <div className="mb-3.5 space-y-1">
+            {work.map(row)}
+          </div>
+          {streamingThinkingNodes}
+          {streamingToolNode}
+        </>
       )}
 
-      {streamThinking.map((s) => (
-        <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3 space-y-1 text-xs text-muted-foreground" data-testid="streaming-thinking">
-          <div className="inline-flex items-center gap-1.5 text-muted-foreground">
-            <Brain className="size-3.5 shrink-0 text-thinking animate-pulse-soft" aria-hidden />
-            <span>Thinking<ThinkingElapsed since={workingSince} /></span>
-          </div>
-          <div className="line-clamp-3 border-l border-border-subtle pl-3 whitespace-pre-wrap leading-relaxed italic text-thinking/85"><LinkedText text={s.text.slice(-600)} context={linkContext} /></div>
-        </div>
-      ))}
-      {streamingTool && (
-        <div className="mb-1.5 flex items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-xs">
-          <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-          <span className="shrink-0 font-medium text-warning">{streamingTool.toolName ?? "Calling a tool"}</span>
-          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground"><LinkedText text={previewFromPartialJson(streamingTool.partialJson)} context={linkContext} /></span>
-        </div>
-      )}
       {streamText.map((s, index) => {
         const text = prefs.hideSycophanticOpener && index === 0 && firstTextKey === null
           ? stripSycophanticOpener(s.text)
@@ -284,7 +391,7 @@ function TurnBody({
         );
       })}
 
-      {working && !streamText.length && !streamThinking.length && !streamingTool && (
+      {working && !liveFoldable && !streamText.length && !streamThinking.length && !streamingTool && (
         <div role="status" className="mb-3.5 inline-flex items-center gap-2 text-xs text-warning" data-testid="working-line">
           <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
           <span>Working<Elapsed since={workingSince} /></span>
@@ -448,6 +555,41 @@ function AgentSaid({ text, searchPart }: { text: string; searchPart: string }) {
       <span {...section}>{text}</span>
     </p>
   );
+}
+
+/** Resolve a `terminalx://swarm/<id>` link for a swarm turn from its prompt or swarm tool calls. */
+function swarmHrefOfTurn(turn: Turn): string | null {
+  const fromPrompt = turn.prompt ? parseSwarmUserPrompt(turn.prompt.text)?.swarmHref : undefined;
+  if (fromPrompt) return fromPrompt;
+
+  for (const w of turn.work) {
+    if (w.kind !== "tool") continue;
+    if (!swarmMcpToolName(w.call.name)) continue;
+    const input = w.call.input && typeof w.call.input === "object" ? (w.call.input as Record<string, unknown>) : null;
+    const inputId =
+      typeof input?.swarm_id === "string"
+        ? input.swarm_id.trim()
+        : typeof input?.swarmId === "string"
+          ? input.swarmId.trim()
+          : "";
+    if (inputId) return `terminalx://swarm/${inputId}`;
+    const rawResult = w.call.result?.text?.trim();
+    if (rawResult && rawResult.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(rawResult) as Record<string, unknown>;
+        const resultId =
+          typeof parsed.swarmId === "string"
+            ? parsed.swarmId.trim()
+            : typeof parsed.swarm_id === "string"
+              ? parsed.swarm_id.trim()
+              : "";
+        if (resultId) return `terminalx://swarm/${resultId}`;
+      } catch {
+        // Ignore non-JSON tool output.
+      }
+    }
+  }
+  return null;
 }
 
 /** The steps a fold is for: a turn with none of these has nothing to fold. */
@@ -805,6 +947,16 @@ export function QueuedCard({
       </div>
       {files ? <div className="mt-1.5">{files}</div> : null}
       {(() => {
+        const swarmUserPrompt = parseSwarmUserPrompt(text);
+        if (swarmUserPrompt) {
+          return (
+            <div className="mt-1 min-w-0 whitespace-pre-wrap wrap-anywhere select-text">
+              <span className="mr-1.5 font-medium text-foreground">swarm</span>
+              <span {...section}><LinkedText text={swarmUserPrompt.goal} context={linkContext} /></span>
+              {time}
+            </div>
+          );
+        }
         const swarmParsed = parseSwarmChatMessage(text);
         if (swarmParsed) {
           return (
@@ -949,7 +1101,11 @@ function ReaderMessage({
 }) {
   const layout = usePrefs().transcriptLayout;
   const section = useSearchSection(`message:${message.seq}`);
-  const swarmMessage = useMemo(() => parseSwarmChatMessage(message.text), [message.text]);
+  const swarmUserPrompt = useMemo(() => parseSwarmUserPrompt(message.text), [message.text]);
+  const swarmMessage = useMemo(
+    () => (swarmUserPrompt ? null : parseSwarmChatMessage(message.text)),
+    [message.text, swarmUserPrompt],
+  );
 
   const mediaNode = message.images?.length ? (
     <div className="mb-2 flex flex-wrap gap-2">
@@ -1021,7 +1177,20 @@ function ReaderMessage({
           {steered}
         </p>
       )}
-      {swarmMessage ? (
+      {swarmUserPrompt ? (
+        <SwarmLaunchBubble
+          goal={swarmUserPrompt.goal}
+          linkContext={linkContext}
+          layout={layout}
+          media={mediaNode}
+          files={filesNode}
+          author={authorNode}
+          footerNotes={deliveryNotes}
+          section={message.seq == null ? undefined : section}
+          dimmed={Boolean(message.replaced || message.withdrawn)}
+          steered={Boolean(steered)}
+        />
+      ) : swarmMessage ? (
         <div className={cn("min-w-0", layout === "chat" ? "w-full max-w-[min(92%,640px)]" : "w-full")}>
           <SwarmMessageCard
             parsed={swarmMessage}
@@ -1060,7 +1229,7 @@ function ReaderMessage({
           <BubbleTime ts={message.messageTs} />
         </div>
       )}
-      {(speechKey || onSaveSnippet || onUndo) && <PromptHoverActions text={message.text} ts={message.messageTs} speechKey={speechKey} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
+      {(speechKey || onSaveSnippet || onUndo) && <PromptHoverActions text={swarmUserPrompt ? `/swarm ${swarmUserPrompt.goal}` : message.text} ts={message.messageTs} speechKey={speechKey} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
     </div>
   );
 }

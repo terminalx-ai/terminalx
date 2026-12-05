@@ -26,7 +26,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { copyText } from "@/lib/clipboard";
 import { fileManager, isMac, revealInFileManager } from "@/lib/platform";
 import { citedFileKind, type CitedFileKind } from "@/lib/codexCitations";
-import { File, FileImage, FilePdf, FileSpreadsheet, FileText, Presentation } from "@/icons";
+import { AgentsSwarm, File, FileImage, FilePdf, FileSpreadsheet, FileText, Presentation } from "@/icons";
 
 /** `file`: drawn as the chip of a file the agent handed over (#776), not as an inline link. */
 type Props = AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps & { context?: ChatLinkContext; file?: boolean };
@@ -167,6 +167,8 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
     run(() => openChatLinkInBrowser(destination, context, browser));
   };
 
+  const isSwarmLink = !file && destination.kind === "swarm";
+
   const anchor = (
     <a
       {...props}
@@ -176,7 +178,9 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
       rel={undefined}
       className={file
         ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-xs font-medium text-foreground ring-1 ring-hairline-strong transition-colors hover:bg-veil-raised ${className ?? ""}`
-        : `wrap-anywhere font-medium text-primary underline ${className ?? ""}`}
+        : isSwarmLink
+          ? `inline-flex items-center gap-1 align-baseline font-medium text-info no-underline transition-colors hover:underline ${className ?? ""}`
+          : `wrap-anywhere font-medium text-primary underline ${className ?? ""}`}
       data-streamdown="link"
       data-file-chip={file || undefined}
       // A link's own title (a cited file's full path) comes first; a website link adds how to choose a browser.
@@ -200,6 +204,9 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
       {file ? <>
         <FileIcon kind={citedFileKind(originalHref)} />
         <span className="min-w-0 truncate">{children}</span>
+      </> : isSwarmLink ? <>
+        <AgentsSwarm aria-hidden className="size-3.5 shrink-0 translate-y-[2px]" />
+        <span>{children}</span>
       </> : children}
     </a>
   );

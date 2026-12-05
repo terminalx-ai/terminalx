@@ -380,6 +380,8 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(within(toolbar).queryByTestId("turn-track-pill")).toBeNull();
     expect(within(toolbar).getByTestId("model-picker")).toBeTruthy();
     expect(within(toolbar).getByTestId("composer-options-menu")).toBeTruthy();
+    // No noisy follow-up shortcut caption line underneath the rounded composer card.
+    expect(screen.queryByTestId("follow-up-hint")).toBeNull();
 
     mouseClick(screen.getByTestId("composer-options-menu"));
     const bar = await screen.findByTestId("turn-track-bar");

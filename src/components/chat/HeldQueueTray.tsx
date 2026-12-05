@@ -175,7 +175,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50";
   return <>
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
-    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="mb-2 grid min-w-0 gap-1.5 rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs shadow-sm" data-held-tray="">
+    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs shadow-sm" data-held-tray="">
     <div className="flex min-h-6 min-w-0 items-center gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="shrink-0 text-xs font-medium text-foreground/90">Queued Messages</span>
@@ -216,7 +216,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
         </button>
       </span>
     </div>
-    {expanded && count > 0 && <ol className="grid max-h-[40vh] min-w-0 gap-0.5 overflow-y-auto scrollbar-thin">
+    {expanded && count > 0 && <ol className="flex max-h-[40vh] min-w-0 flex-col gap-0.5 overflow-x-hidden overflow-y-auto scrollbar-thin">
       {queue.items.map((item, index) => {
         const attachments = [...item.images.map(image => ({ name: image.name ?? "Image", image: true })), ...(item.files ?? []).map(file => ({ name: file.name, image: false }))];
         const about = row?.(item.id);

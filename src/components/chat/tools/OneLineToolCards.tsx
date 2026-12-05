@@ -1,8 +1,9 @@
-import { AlarmClock, ChevronRight, CircleAlert, Loader2, Send, Sparkles, Terminal } from "@/icons";
+import { AlarmClock, ChevronRight, CircleAlert, Loader2, Puzzle, Send, Sparkles, Terminal } from "@/icons";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
 import { useDisclosure } from "../disclosures";
 import { LinkedText } from "../LinkedText";
+import { mcpServerBadgeInfo } from "../mcp/mcpIcons";
 import type { ToolCardProps } from "./types";
 
 /** Specialized card for `BashOutput` tool calls (PRO-227). */
@@ -107,6 +108,131 @@ export function ScheduleWakeupCard({ call }: ToolCardProps) {
         {stop ? "Cancelled wakeup" : delaySeconds != null ? `Scheduled wakeup in ${formatDuration(delaySeconds * 1000)}` : "Scheduled wakeup"}
       </span>
       {reason && <span className="min-w-0 truncate text-muted-foreground" title={reason}>{reason}</span>}
+    </div>
+  );
+}
+
+const SWARM_TOOL_HINT_RE = /(?:^|[^a-z0-9]|__)(?:manage_swarm|post_message|read_board|swarm_wait|swarm)(?:$|[^a-z0-9])/i;
+
+/**
+ * Convert noisy deferred-tool loader queries (like
+ * `select:mcp__terminalx__manage_swarm,mcp__terminalx__post_message,...`) into
+ * calm human labels while keeping the raw query expandable on click.
+ */
+export function humanizeToolSearchQuery(query: string, done: boolean): { verb: string; target: string } {
+  const trimmed = query.trim();
+  const baseVerb = done ? "Loaded" : "Loading";
+
+  if (!trimmed) {
+    return { verb: `${baseVerb} tools`, target: "" };
+  }
+
+  if (SWARM_TOOL_HINT_RE.test(trimmed)) {
+    return { verb: `${baseVerb} swarm tools`, target: "" };
+  }
+
+  const mcpServers = new Set<string>();
+  for (const match of trimmed.matchAll(/mcp__([a-zA-Z0-9_-]+)__/g)) {
+    const server = match[1]?.trim();
+    if (server) mcpServers.add(server);
+  }
+  if (mcpServers.size === 1) {
+    const [server] = mcpServers;
+    const label = mcpServerBadgeInfo(server)?.label ?? server.replace(/[-_]+/g, " ");
+    return { verb: `${baseVerb} ${label} tools`, target: "" };
+  }
+  if (mcpServers.size > 1) {
+    return { verb: `${baseVerb} MCP tools`, target: "" };
+  }
+
+  if (/^select:/i.test(trimmed)) {
+    const names = trimmed
+      .slice("select:".length)
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const cleaned = names.slice(0, 3).join(", ") + (names.length > 3 ? ` +${names.length - 3}` : "");
+    return { verb: `${baseVerb} tools`, target: cleaned };
+  }
+
+  const cleaned = trimmed.replace(/^\+/, "").trim();
+  return { verb: `${baseVerb} tools`, target: cleaned };
+}
+
+/** Calm single-line card for `ToolSearch` deferred tool discovery calls. */
+export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps) {
+  const [open, setOpen] = useDisclosure(`tool-search:${call.callId}`, defaultOpen ?? false);
+  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
+  const query = typeof input.query === "string" ? input.query.trim() : "";
+  const done = !!call.result || !!call.abandoned;
+  const failed = !!call.result?.isError;
+  const { verb, target } = humanizeToolSearchQuery(query, done);
+  const hasBody = !!query || !!call.result?.text?.trim();
+
+  return (
+    <div className="group/tool" data-testid="tool-search-card">
+      <div
+        onClick={() => {
+          if (hasBody) setOpen((o) => !o);
+        }}
+        className={cn(
+          "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          hasBody && "cursor-pointer hover:bg-surface-hover",
+        )}
+      >
+        <button
+          type="button"
+          disabled={!hasBody}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (hasBody) setOpen((o) => !o);
+          }}
+          aria-expanded={hasBody ? open : undefined}
+          aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
+          className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          {!done ? (
+            <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+          ) : failed ? (
+            <CircleAlert className="size-4 shrink-0 text-destructive" />
+          ) : (
+            <Puzzle className="size-4 shrink-0 text-muted-foreground" />
+          )}
+          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+            {verb}
+          </span>
+        </button>
+        {target && (
+          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={target}>
+            {target}
+          </span>
+        )}
+        {hasBody && (
+          <ChevronRight
+            aria-hidden
+            className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")}
+          />
+        )}
+      </div>
+      {open && hasBody && (
+        <div className="mb-1.5 ml-6 mr-1 space-y-1.5">
+          {query && (
+            <pre className="max-h-32 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+              {query}
+            </pre>
+          )}
+          {call.result?.text?.trim() && (
+            <pre
+              className={cn(
+                "max-h-56 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                failed ? "border-pill-error-border text-destructive" : "text-muted-foreground",
+              )}
+            >
+              <LinkedText text={call.result.text.slice(0, 8000)} context={linkContext} />
+            </pre>
+          )}
+        </div>
+      )}
     </div>
   );
 }

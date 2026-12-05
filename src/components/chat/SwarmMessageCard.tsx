@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronRight, Cpu, FolderGit2, MessageSquare, RefreshCw, Server, Users } from "@/icons";
+import { Check, ChevronRight, CodeSimple, Cpu, FolderGit2, MessageSquare, RefreshCw, Server, Users } from "@/icons";
 import { cn } from "@/lib/cn";
 import type { ChatLinkContext } from "@/lib/chatLinks";
+import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { ChatLink } from "./ChatLink";
 import { LinkedText } from "./LinkedText";
 
@@ -220,6 +221,90 @@ export function parseSwarmChatMessage(rawText: string): ParsedSwarmChatMessage |
   }
 
   return null;
+}
+
+export interface ParsedSwarmUserPrompt {
+  goal: string;
+  swarmHref?: string;
+  swarmId?: string;
+}
+
+/**
+ * Extract the user's own `/swarm <goal>` prompt from either a dispatched
+ * coordinator launch payload or a raw `/swarm <goal>` message so it renders as
+ * a clean right-aligned user pill bubble instead of a heavy dashboard card.
+ */
+export function parseSwarmUserPrompt(rawText: string): ParsedSwarmUserPrompt | null {
+  const parsed = parseSwarmChatMessage(rawText);
+  if (parsed?.kind === "launch") {
+    return {
+      goal: parsed.goal,
+      swarmHref: parsed.swarmHref,
+      swarmId: parsed.swarmId,
+    };
+  }
+  const command = parseSwarmCommand(rawText);
+  if (command?.goal) {
+    return { goal: command.goal };
+  }
+  return null;
+}
+
+/**
+ * Clean right-aligned Onyx user pill bubble for `/swarm <goal>` prompts:
+ * inline `<> swarm` tag followed by the goal text, with no heavy card chrome,
+ * no details disclosure, and no timestamp clutter inside the bubble.
+ */
+export function SwarmLaunchBubble({
+  goal,
+  linkContext,
+  layout,
+  media,
+  files,
+  author,
+  footerNotes,
+  section,
+  dimmed = false,
+  steered = false,
+}: {
+  goal: string;
+  linkContext?: ChatLinkContext;
+  layout: "chat" | "wide";
+  media?: ReactNode;
+  files?: ReactNode;
+  author?: ReactNode;
+  footerNotes?: ReactNode;
+  section?: Record<string, unknown>;
+  dimmed?: boolean;
+  steered?: boolean;
+}) {
+  return (
+    <div
+      data-testid="swarm-user-bubble"
+      className={cn(
+        "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-[16px] border-[0.5px] bg-raised/90 px-4 py-3 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
+        layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
+        steered ? "border-info/40" : "border-hairline",
+      )}
+    >
+      {media}
+      {files}
+      {author}
+      <div {...section} className={cn(dimmed && "text-muted-foreground")}>
+        <span
+          data-testid="swarm-command-tag"
+          className="mr-1.5 inline-flex items-center gap-1 align-baseline font-medium text-foreground"
+        >
+          <CodeSimple className="size-3.5 shrink-0 translate-y-[2px] text-muted-foreground" aria-hidden />
+          <span>swarm</span>
+        </span>
+        <span data-testid="swarm-goal-title">
+          <LinkedText text={goal} context={linkContext} mentions />
+        </span>
+      </div>
+      {footerNotes}
+    </div>
+  );
 }
 
 export function SwarmMessageCard({
