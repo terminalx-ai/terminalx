@@ -29,10 +29,12 @@ pub enum Listen {
     Lan,
     /// Every interface, as every install did before the setting existed.
     All,
+    /// Local loopback only (127.0.0.1): reached through an SSH tunnel.
+    Loopback,
 }
 
 impl Listen {
-    pub const EVERY: [Listen; 4] = [Listen::Relay, Listen::Tailscale, Listen::Lan, Listen::All];
+    pub const EVERY: [Listen; 5] = [Listen::Relay, Listen::Tailscale, Listen::Lan, Listen::All, Listen::Loopback];
 
     /// The word the command line and `settings.json` use.
     pub fn word(self) -> &'static str {
@@ -41,6 +43,7 @@ impl Listen {
             Listen::Tailscale => "tailscale",
             Listen::Lan => "lan",
             Listen::All => "all",
+            Listen::Loopback => "loopback",
         }
     }
 
@@ -55,6 +58,7 @@ impl Listen {
             Listen::Tailscale => "Tailscale",
             Listen::Lan => "Local network",
             Listen::All => "All interfaces",
+            Listen::Loopback => "Loopback (SSH tunnel)",
         }
     }
 
@@ -65,6 +69,7 @@ impl Listen {
             Listen::Tailscale => "TCP 6768 on this computer's Tailscale address only.",
             Listen::Lan => "TCP 6768 on its private network and Tailscale addresses.",
             Listen::All => "TCP 6768 on every address this computer has, public ones included.",
+            Listen::Loopback => "TCP 6768 on 127.0.0.1 only (reached through an SSH tunnel; no LAN or public port).",
         }
     }
 }
@@ -187,6 +192,7 @@ pub fn is_public(address: IpAddr) -> bool {
 pub fn bind_addresses(choice: Listen, interfaces: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
     let mut addresses: Vec<Ipv4Addr> = match choice {
         Listen::Relay => Vec::new(),
+        Listen::Loopback => return vec![Ipv4Addr::LOCALHOST],
         Listen::All => return vec![Ipv4Addr::UNSPECIFIED],
         Listen::Tailscale => interfaces.iter().copied().filter(|address| is_tailscale(IpAddr::V4(*address))).collect(),
         Listen::Lan => interfaces.iter().copied().filter(|address| is_private_network(*address) || is_tailscale(IpAddr::V4(*address))).collect(),
@@ -397,6 +403,8 @@ mod tests {
         assert_eq!(bind_addresses(Listen::Tailscale, &interfaces), vec![v4("100.93.49.78")]);
         assert_eq!(bind_addresses(Listen::Lan, &interfaces), vec![v4("10.0.0.4"), v4("100.93.49.78"), v4("192.168.1.20")], "private and Tailscale, never the public one");
         assert_eq!(bind_addresses(Listen::All, &interfaces), vec![Ipv4Addr::UNSPECIFIED]);
+        assert_eq!(bind_addresses(Listen::Loopback, &interfaces), vec![Ipv4Addr::LOCALHOST]);
+        assert_eq!(bind_addresses(Listen::Loopback, &[]), vec![Ipv4Addr::LOCALHOST], "loopback always binds 127.0.0.1");
         assert_eq!(bind_addresses(Listen::Tailscale, &[v4("192.168.1.20")]), Vec::<Ipv4Addr>::new(), "no Tailscale address, nothing to bind");
     }
 
@@ -454,6 +462,7 @@ mod tests {
         assert_eq!(read(r#"{}"#), None);
         assert_eq!(read(r#"{"listen":null}"#), None);
         assert_eq!(read(r#"{"listen":"lan"}"#), Some(Listen::Lan));
+        assert_eq!(read(r#"{"listen":"loopback"}"#), Some(Listen::Loopback));
         assert_eq!(read(r#"{"listen":"everything"}"#), Some(Listen::Relay));
         assert_eq!(read(r#"{"listen":7}"#), Some(Listen::Relay));
         for listen in Listen::EVERY {
@@ -485,6 +494,9 @@ mod tests {
         choose(Listen::Lan, false).unwrap();
         let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(crate::store::root().unwrap().join("settings.json")).unwrap()).unwrap();
         assert_eq!((on_disk["machines"]["listen"].as_str(), on_disk["machines"]["allowPublic"].as_bool()), (Some("lan"), Some(false)), "{on_disk}");
+        choose(Listen::Loopback, false).unwrap();
+        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(crate::store::root().unwrap().join("settings.json")).unwrap()).unwrap();
+        assert_eq!((on_disk["machines"]["listen"].as_str(), on_disk["machines"]["allowPublic"].as_bool()), (Some("loopback"), Some(false)), "{on_disk}");
     }
 
 }
