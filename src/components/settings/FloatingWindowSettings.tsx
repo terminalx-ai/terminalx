@@ -84,10 +84,10 @@ export function SystemShortcutSection() {
     <RegisteredSetting setting="shortcuts.systemWide"><section aria-label="System-wide shortcuts" data-testid="system-shortcuts">
       <div className={SHORTCUT_GROUP_TITLE}>System-wide</div>
       <div className={SHORTCUT_CARD}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2" data-system-shortcut="floating.toggle">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5" data-system-shortcut="floating.toggle">
         <div className="min-w-0 flex-1 basis-56">
-          <div className="text-xs">Show or hide the floating chat window</div>
-          <div className="text-xs leading-relaxed text-muted-foreground">Works from any app, whether or not TerminalX has the focus.</div>
+          <div className="text-xs font-medium text-foreground">Show or hide the floating chat window</div>
+          <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Works from any app, whether or not TerminalX has the focus.</div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {recording ? (
@@ -163,16 +163,22 @@ export function QuickChatSettings() {
   // A number of days set some other way (the settings file) is shown as it is, beside the usual choices.
   const options = RETENTION.some((option) => option.days === days) ? RETENTION : [...RETENTION, { id: String(days), label: `${days} days`, days }];
   return (
-    <div data-testid="quick-chat-settings">
-      <div className="mb-1 mt-3 text-xs font-medium uppercase tracking-wide text-faint">Quick chats</div>
-      <RegisteredSetting setting="general.floatingOnTop"
-        control={<Switch checked={status?.alwaysOnTop ?? true} disabled={!status} onCheckedChange={(value) => save({ alwaysOnTop: value })} />}
-      />
-      <RegisteredSetting setting="general.quickChatRetention"
-        stacked
-        control={<Segmented value={String(days)} options={options.map((option) => ({ value: option.id, label: option.label }))} onChange={(value) => save({ retentionDays: Number(value) })} />}
-      />
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    </div>
+    <section aria-label="Quick chats" className="mt-4" data-testid="quick-chat-settings">
+      <h3 className="mb-2 text-xs font-medium text-foreground">Quick chats</h3>
+      <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+        <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
+          <RegisteredSetting setting="general.floatingOnTop"
+            control={<Switch checked={status?.alwaysOnTop ?? true} disabled={!status} onCheckedChange={(value) => save({ alwaysOnTop: value })} />}
+          />
+        </div>
+        <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
+          <RegisteredSetting setting="general.quickChatRetention"
+            stacked
+            control={<Segmented value={String(days)} options={options.map((option) => ({ value: option.id, label: option.label }))} onChange={(value) => save({ retentionDays: Number(value) })} />}
+          />
+        </div>
+      </div>
+      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+    </section>
   );
 }

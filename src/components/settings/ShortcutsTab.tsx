@@ -165,41 +165,11 @@ export function ShortcutsTab() {
   };
 
   return (
-    <div className="flex flex-col gap-4" data-testid="shortcuts-tab">
-      <RegisteredSetting setting="shortcuts.reset"><div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <p className="min-w-0 flex-1 basis-64 text-xs leading-relaxed text-muted-foreground">
-          Click a shortcut and press the new keys. Shortcuts are kept on this computer and change at once.
-        </p>
-        {confirmAll ? (
-          <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-            Reset every shortcut?
-            <Button
-              size="sm"
-              variant="destructive"
-              onClick={() => {
-                resetAllShortcuts();
-                clearUnsavedShortcuts();
-                setEditing(null);
-                setConfirmAll(false);
-                setSaid("All shortcuts are back to their defaults.");
-              }}
-            >
-              Reset all
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setConfirmAll(false)}>
-              Cancel
-            </Button>
-          </span>
-        ) : (
-          <Button size="sm" variant="outline" className="shrink-0" disabled={!customized} onClick={() => setConfirmAll(true)}>
-            Reset all to defaults
-          </Button>
-        )}
-      </div></RegisteredSetting>
-      {/* PRO-138: filter by action/key name or press keys to find */}
+    <div className="flex flex-col gap-5" data-testid="shortcuts-tab">
+      {/* PRO-138: filter by action/key name or press keys to find, with inline reset */}
       <div className="flex flex-col gap-2" data-testid="shortcuts-search-bar">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex h-8 min-w-48 flex-1 items-center gap-2 rounded-md bg-well px-2.5 hairline focus-within:ring-1 focus-within:ring-ring/40">
+          <div className="flex h-9 min-w-44 flex-1 items-center gap-2 rounded-xl border border-hairline bg-veil-card/40 px-3 transition-colors focus-within:border-hairline-strong focus-within:ring-2 focus-within:ring-ring/30">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               ref={searchInputRef}
@@ -211,11 +181,11 @@ export function ShortcutsTab() {
                 setEditing(null);
               }}
               onKeyDown={onSearchKeyDown}
-              placeholder="Filter shortcuts…"
+              placeholder="Search shortcuts…"
               aria-label="Filter shortcuts"
               autoComplete="off"
               spellCheck={false}
-              className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint disabled:opacity-50"
+              className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint disabled:opacity-50"
             />
             {query && !keySearchOpen && (
               <Button
@@ -244,16 +214,45 @@ export function ShortcutsTab() {
                 setKeySearchOpen(true);
               }
             }}
-            className="shrink-0 gap-1.5"
+            className="h-9 shrink-0 gap-1.5 rounded-xl"
           >
             <Keyboard aria-hidden className="size-3.5" />
             Press keys to find
           </Button>
+          <RegisteredSetting setting="shortcuts.reset">
+            <span className="flex shrink-0 items-center gap-1.5">
+              {confirmAll ? (
+                <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  Reset every shortcut?
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => {
+                      resetAllShortcuts();
+                      clearUnsavedShortcuts();
+                      setEditing(null);
+                      setConfirmAll(false);
+                      setSaid("All shortcuts are back to their defaults.");
+                    }}
+                  >
+                    Reset all
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmAll(false)}>
+                    Cancel
+                  </Button>
+                </span>
+              ) : (
+                <Button size="sm" variant="outline" className="h-9 shrink-0 rounded-xl" disabled={!customized} onClick={() => setConfirmAll(true)}>
+                  Reset all to defaults
+                </Button>
+              )}
+            </span>
+          </RegisteredSetting>
         </div>
 
         {keySearchOpen && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-well px-3 py-2 text-xs hairline"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-veil-card/40 px-4 py-2.5 text-xs"
             data-testid="press-keys-to-find-bar"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -332,7 +331,7 @@ export function ShortcutsTab() {
           );
         })
       ) : (
-        <div className="flex flex-col items-center gap-2 rounded-lg py-8 text-center hairline" data-testid="shortcuts-no-match">
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-hairline bg-veil-card/40 py-8 text-center" data-testid="shortcuts-no-match">
           <p className="text-sm text-muted-foreground">
             {filteringByKeys && keySearchChord
               ? `No shortcut uses ${bindingText(keySearchChord.chord || keySearchChord.physical)}.`
@@ -353,7 +352,7 @@ export function ShortcutsTab() {
   );
 }
 
-const ROW_BUTTON = "grid size-6 shrink-0 place-items-center rounded-md text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&_svg]:size-3.5";
+const ROW_BUTTON = "grid size-6 shrink-0 place-items-center rounded-md text-faint outline-none transition-all hover:bg-veil-raised hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40 [&_svg]:size-3.5";
 
 const spoken = (binding: string) => (holdCode(binding) != null ? `hold ${bindingText(binding)}` : bindingText(binding));
 
@@ -419,25 +418,21 @@ function ShortcutRow({
   const item = (
     <li
       ref={row}
-      className={cn("flex flex-col px-3 text-xs", highlighted && "bg-selected")}
+      className={cn("group flex flex-col px-4 text-xs transition-colors hover:bg-veil-raised/40", highlighted && "bg-selected")}
       data-shortcut={action.id}
       data-unsaved-shortcut={unsaved ? "true" : undefined}
     >
       <div className="flex min-h-[35px] min-w-0 items-center gap-3 py-1">
-        <span className="min-w-0 flex-1">
+        <span className="min-w-0 flex-1 text-foreground">
           {action.label}
           {action.id === "composer.send" && <span className="ml-2 text-xs text-muted-foreground">Follows Send key in General</span>}
           {action.id === "composer.dictate" && <DictationOffNote />}
         </span>
-        <span className="flex shrink-0 items-center gap-1">
+        <span className="flex shrink-0 items-center gap-1.5">
           {action.fixed ? (
-            <>
-              <span className="px-1" title="Typed in the composer">
-                <ChordCap binding={bindings[0]} />
-              </span>
-              {/* The width of the edit button, so these keys line up with the rows around them. */}
-              <span aria-hidden className="size-6" />
-            </>
+            <span className="px-0.5" title="Typed in the composer">
+              <ChordCap binding={bindings[0]} />
+            </span>
           ) : unsaved ? (
             <>
               {unsaved.desiredBindings.length ? (
@@ -458,6 +453,23 @@ function ShortcutRow({
                   Reset
                 </Button>
               )}
+              {bindings.length > 0 && (
+                <button
+                  type="button"
+                  aria-label={`Change the shortcut for ${action.label}`}
+                  title="Change"
+                  aria-expanded={slot === 0}
+                  onClick={() => onEdit(slot === 0 ? null : 0)}
+                  className={cn(
+                    ROW_BUTTON,
+                    slot === 0
+                      ? "opacity-100"
+                      : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
+                  )}
+                >
+                  <Pencil aria-hidden />
+                </button>
+              )}
               {bindings.map((binding, i) => (
                 <button
                   key={binding}
@@ -474,11 +486,7 @@ function ShortcutRow({
                   <ChordCap binding={binding} />
                 </button>
               ))}
-              {bindings.length ? (
-                <button type="button" aria-label={`Change the shortcut for ${action.label}`} title="Change" aria-expanded={slot === 0} onClick={() => onEdit(slot === 0 ? null : 0)} className={ROW_BUTTON}>
-                  <Pencil aria-hidden />
-                </button>
-              ) : (
+              {!bindings.length && (
                 // "Not set" and its + are one button: the whole of it sets the keys.
                 <button
                   type="button"
@@ -488,12 +496,12 @@ function ShortcutRow({
                   aria-expanded={slot === 0}
                   onClick={() => onEdit(slot === 0 ? null : 0)}
                   className={cn(
-                    "group/unset flex h-6 items-center gap-1 rounded-md pl-1.5 text-xs text-faint outline-none transition-colors hover:bg-veil-raised hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "group/unset flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-faint outline-none transition-colors hover:bg-veil-raised hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
                     slot === 0 && "bg-selected",
                   )}
                 >
+                  <span className="grid size-4 place-items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 group-hover/unset:text-foreground [&_svg]:size-3.5"><Plus aria-hidden /></span>
                   Not set
-                  <span className="grid size-6 place-items-center group-hover/unset:text-foreground [&_svg]:size-3.5"><Plus aria-hidden /></span>
                 </button>
               )}
             </>

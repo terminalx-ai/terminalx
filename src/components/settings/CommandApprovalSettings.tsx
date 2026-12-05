@@ -31,11 +31,11 @@ export function CommandApprovalSettings() {
   };
 
   return (
-    <div className="rounded-lg border border-hairline px-3 py-2">
+    <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_[data-setting-id]>div]:border-b-0 [&_[data-setting-id]>div]:py-3.5">
       <RegisteredSetting setting="agents.readOnlyCommands"
         control={<Switch aria-label="Allow read-only commands in Ask mode" checked={enabled ?? false} disabled={enabled === null || saving} onCheckedChange={(next) => void change(next)} />}
       />
-      {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="pb-3 text-xs text-destructive">{error}</p>}
     </div>
   );
 }

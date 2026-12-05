@@ -33,7 +33,7 @@ import { SshFleetSection } from "./SshFleetSection";
 import { takeMachinePageRequest, useMachinePageRequest } from "@/lib/machinePage";
 
 const heading = "text-sm font-semibold";
-const card = "flex min-h-14 items-center gap-3 rounded-lg border border-hairline px-3 py-2.5";
+const card = "flex min-h-14 items-center gap-3 px-4 py-3";
 const iconBox = "grid size-8 shrink-0 place-items-center rounded-md bg-muted";
 
 /**
@@ -50,8 +50,8 @@ export function MachinesSettings({ showIntroduction = true }: { showIntroduction
 /** What data privacy mode turns off here: the runtime opens no listener, and no machine connection is made. */
 function MachinesPrivacyState() {
   return (
-    <div role="status" className="grid gap-1 px-2 py-4 text-xs text-muted-foreground" data-testid="machines-privacy">
-      <p className="text-foreground">{PRIVACY_MESSAGE}</p>
+    <div role="status" className="grid gap-1 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5 text-xs text-muted-foreground" data-testid="machines-privacy">
+      <p className="font-medium text-foreground">{PRIVACY_MESSAGE}</p>
       <p>{ThisComputer} neither operates other computers nor lets them operate it. Nothing listens for them, and no connection to a machine is made. Paired machines and computers stay paired for when it is off.</p>
     </div>
   );
@@ -96,44 +96,49 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
 
   return (
     <div className="flex flex-col" data-testid="machines-settings">
-      {showIntroduction && <SettingsDescription section="machines" className="mb-2" />}
-      <div className="border-b border-hairline py-1.5">
-        <RegisteredSetting
-          setting="machines.allowOperating"
-          control={
-            <Switch
-              aria-label={`Let other computers operate ${thisComputer}`}
-              checked={allow}
-              disabled={!host.ready || host.busy || !view}
-              onCheckedChange={(on) => void setAllowOperating(on)}
+      {showIntroduction && <SettingsDescription section="machines" className="mb-4" />}
+      <section aria-label={ThisComputer}>
+        <h3 className="mb-2 text-xs font-medium text-foreground">{ThisComputer}</h3>
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
+            <RegisteredSetting
+              setting="machines.allowOperating"
+              control={
+                <Switch
+                  aria-label={`Let other computers operate ${thisComputer}`}
+                  checked={allow}
+                  disabled={!host.ready || host.busy || !view}
+                  onCheckedChange={(on) => void setAllowOperating(on)}
+                />
+              }
             />
-          }
-        />
-        {hostError && (
-          <MachineHostError
-            className="pb-2"
-            error={hostError}
-            onRestarted={() => {
-              clearMachineHostError();
-              void refreshMachineHost();
-            }}
-            onFailed={setMachineHostError}
-          />
-        )}
-        {host.ready && view && !view.status && <p className="pb-2 text-xs text-muted-foreground">The TerminalX runtime cannot be reached, so {thisComputer} cannot be operated right now.</p>}
-        {view?.status?.error && <p role="alert" className="pb-2 text-xs text-destructive">{view.status.error}</p>}
-      </div>
-      {/* Where this Mac listens for computers and phones (PRO-487). Shown with the switch off too: the phone listener follows it. */}
-      {listenStatus && (
-        <RegisteredSetting setting="machines.listen">
-          <div className="border-b border-hairline py-3">
-            <MachineHosting name={ThisComputer} status={listenStatus} runsAs={view?.status?.runsAs ?? null} busy={host.busy} onChange={(listen, allowPublic) => void setMachineListen(listen, allowPublic)} />
+            {hostError && (
+              <MachineHostError
+                className="pb-3"
+                error={hostError}
+                onRestarted={() => {
+                  clearMachineHostError();
+                  void refreshMachineHost();
+                }}
+                onFailed={setMachineHostError}
+              />
+            )}
+            {host.ready && view && !view.status && <p className="pb-3 text-xs text-muted-foreground">The TerminalX runtime cannot be reached, so {thisComputer} cannot be operated right now.</p>}
+            {view?.status?.error && <p role="alert" className="pb-3 text-xs text-destructive">{view.status.error}</p>}
           </div>
-        </RegisteredSetting>
-      )}
-      <div className="border-b border-hairline py-1.5">
-        <ThisMac machineId={view?.status?.machineId ?? null} />
-      </div>
+          {/* Where this Mac listens for computers and phones (PRO-487). Shown with the switch off too: the phone listener follows it. */}
+          {listenStatus && (
+            <RegisteredSetting setting="machines.listen">
+              <div className="px-4 py-3.5">
+                <MachineHosting name={ThisComputer} status={listenStatus} runsAs={view?.status?.runsAs ?? null} busy={host.busy} onChange={(listen, allowPublic) => void setMachineListen(listen, allowPublic)} />
+              </div>
+            </RegisteredSetting>
+          )}
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
+            <ThisMac machineId={view?.status?.machineId ?? null} />
+          </div>
+        </div>
+      </section>
       <RegisteredSetting setting="machines.yours">
         <section className="mt-6">
           <YourMachines onOpen={onOpen} />
@@ -147,7 +152,7 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
           {/* A code is how a computer joins this list, so it is made here: nothing sits between This Mac and Your machines (21.02, PRO-398). */}
           {allow && (
             <RegisteredSetting setting="machines.pairingCode">
-              <div className="mt-2.5">
+              <div className="mt-2.5 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
                 <PairingCode />
               </div>
             </RegisteredSetting>
@@ -343,7 +348,7 @@ function YourMachines({ onOpen }: { onOpen: (machineId: string) => void }) {
       </div>
       {store.error && <p role="alert" className="mt-2 text-xs text-destructive">{store.error}</p>}
       {store.machines.length > 0 && (
-        <ul className="mt-2.5 grid grid-cols-1 gap-2" aria-label="Your machines">
+        <ul className="mt-2.5 divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40" aria-label="Your machines">
           {store.machines.map((machine) => (
             <MachineCard key={machine.machineId} machine={machine} onOpen={() => onOpen(machine.machineId)} onRemove={() => setRemoving(machine)} />
           ))}
@@ -364,7 +369,7 @@ function YourMachines({ onOpen }: { onOpen: (machineId: string) => void }) {
 function MachinesFirstRun() {
   const step = "text-xs leading-[18px] text-muted-foreground";
   return (
-    <div className="mt-2.5 rounded-lg border border-hairline px-4 py-3.5" data-testid="machines-first-run">
+    <div className="mt-2.5 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5" data-testid="machines-first-run">
       <p className="text-xs font-medium">No machines yet</p>
       <p className={cn(soft, "mt-0.5")}>Add a Mac, a Windows PC or a Linux server that runs TerminalX. Its sessions run there, and {thisComputer} shows them in the sidebar.</p>
       <ol className="mt-3 grid gap-3" aria-label="How to add a machine">
@@ -501,7 +506,7 @@ export function MachineCard({ machine, onOpen, onRemove }: { machine: PairedMach
 function ComputerList({ computers, busy }: { computers: PairedComputer[]; busy: boolean }) {
   if (computers.length === 0) return <p className="mt-3 text-xs text-faint">No computer can operate {thisComputer}.</p>;
   return (
-    <ul className="mt-2.5 grid grid-cols-1 gap-2" aria-label={`Computers that can operate ${thisComputer}`}>
+    <ul className="mt-2.5 divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40" aria-label={`Computers that can operate ${thisComputer}`}>
       {computers.map((computer) => (
         <ComputerRow key={computer.id} computer={computer} busy={busy} />
       ))}
@@ -658,9 +663,9 @@ function ActivityLog() {
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
       {entries && entries.length === 0 && !error && <p className="mt-2 text-xs text-faint">Nothing yet.</p>}
       {entries && entries.length > 0 && (
-        <ul className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-hairline" aria-label={`Activity on ${thisComputer}`}>
+        <ul className="mt-2 max-h-72 divide-y divide-hairline overflow-y-auto rounded-xl border border-hairline bg-veil-card/40" aria-label={`Activity on ${thisComputer}`}>
           {entries.map((entry, index) => (
-            <li key={`${entry.at}-${index}`} className="flex items-baseline gap-3 border-b border-hairline px-3 py-1.5 text-xs last:border-b-0" data-kind={entry.kind}>
+            <li key={`${entry.at}-${index}`} className="flex items-baseline gap-3 px-4 py-2 text-xs" data-kind={entry.kind}>
               <span className="min-w-0 flex-1 truncate">{activityText(entry)}</span>
               <time className="shrink-0 text-xs text-faint" dateTime={new Date(entry.at).toISOString()}>{seenText(entry.at)}</time>
             </li>
