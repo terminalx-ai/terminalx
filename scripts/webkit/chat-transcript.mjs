@@ -131,7 +131,9 @@ try {
     const label = await compaction.locator('> span').nth(1).boundingBox();
     assert.ok(Math.abs(label.x + label.width / 2 - (cbox.x + cbox.width / 2)) < 2, 'compaction label centred');
 
-    // The running turn: git steps by name, the running row in amber, Ran with its exit status.
+    // The running turn: folds behind a calm Working row by default; expanded, shows git steps by name, the running row in amber, Ran with its exit status.
+    const liveFold = chat.getByTestId('turn-fold').last();
+    if (await liveFold.getAttribute('aria-expanded') === 'false') await liveFold.click();
     assert.match(await chat.innerText(), /Committed\s+ede0b4d Make slugify collapse punctuation and trim dashes/);
     const pushing = chat.getByTestId('tool-row').filter({ hasText: 'Pushing' });
     const amber = await pushing.getByText('Pushing').evaluate((el) => getComputedStyle(el).color);
@@ -141,7 +143,7 @@ try {
 
     // Opened: the intro sentence first, then the steps in order; targets plain, chevrons beside the text.
     await fold.click();
-    const body = chat.getByTestId('turn-fold-body');
+    const body = chat.getByTestId('turn-fold-body').first();
     const order = await body.innerText();
     const at = (s) => { const i = order.indexOf(s); assert.ok(i >= 0, `${s} in the fold`); return i; };
     assert.ok(at("I'll read the card list") < at('Read') && at('Read') < at('Searched') && at('Searched') < at('Thought for 9s') && at('Thought for 9s') < at('Edited') && at('Edited') < at('Ran'), order);
@@ -159,8 +161,13 @@ try {
     assert.deepEqual(await counts.allInnerTexts(), ['+3 −1', '+36']);
     assert.equal(await counts.first().evaluate((el) => getComputedStyle(el).fontSize), '12px');
 
-    // The edit's diff: numbered, removed line first, no path header and no "ok".
+    // The edit's diff stays hidden behind a quiet "Show diff" toggle until clicked; once expanded, numbered, removed line first, no path header and no "ok".
     await body.getByTestId('tool-row').filter({ hasText: 'Edited' }).click();
+    assert.equal(await body.getByTestId('diff-block').count(), 0, 'edit diff stays collapsed behind Show diff');
+    const diffToggle = body.getByTestId('tool-diff-toggle').first();
+    assert.equal(await diffToggle.innerText(), 'Show diff');
+    await diffToggle.click();
+    assert.equal(await diffToggle.innerText(), 'Hide diff');
     const diff = body.getByTestId('diff-block');
     const lines = await diff.locator('[data-diff-line]').evaluateAll((rows) => rows.map((r) => `${r.dataset.diffLine}:${r.firstElementChild.textContent}`));
     assert.deepEqual(lines, ['ctx:41', 'del:42', 'add:42', 'add:43', 'add:44']);

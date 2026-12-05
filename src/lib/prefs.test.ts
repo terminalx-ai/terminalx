@@ -489,3 +489,16 @@ describe("reset chat file choice (PRO-261)", () => {
     expect((await import("./prefs")).getPrefs().resetFiles).toBe(false);
   });
 });
+
+describe("turn changes preference", () => {
+  it("defaults to false so per-turn inline file-diff drawers stay hidden unless opted in", async () => {
+    const prefs = await import("./prefs");
+    expect(prefs.getPrefs().turnChanges).toBe(false);
+    prefs.setPrefs({ turnChanges: true });
+    vi.resetModules();
+    expect((await import("./prefs")).getPrefs().turnChanges).toBe(true);
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ turnChanges: "yes" }));
+    vi.resetModules();
+    expect((await import("./prefs")).getPrefs().turnChanges).toBe(false);
+  });
+});

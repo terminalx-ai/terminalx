@@ -57,7 +57,7 @@ import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { AgentEvent } from "@/types/events";
 import type { WorkStatus } from "@/types/session";
-import { onPanelTab, rememberPanelTab, rememberedPanelTab, takePanelTab, type PanelTab } from "@/lib/panelTab";
+import { onPanelTab, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelTab, type PanelTab } from "@/lib/panelTab";
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { WindowControls } from "./WindowControls";
 import { ArtifactsTab } from "@/components/teamArtifacts/ArtifactsTab";
@@ -230,11 +230,16 @@ export const RightPanel = memo(function RightPanel({
 
   // A session's panel reopens on the tab it last showed (PRO-130), after a switch to another session or a relaunch.
   // Null until a tab is picked: the first one depends on the Git source, which a cloud session learns after drawing.
+  // Review ("changes") is never auto-restored on session load so diffs stay hidden unless explicitly opened.
+  const rememberedNonDiffTab = (id: string | undefined): PanelTab | null => {
+    const saved = id ? rememberedPanelTab(id) : null;
+    return saved && saved !== "changes" ? saved : null;
+  };
   const [choice, setChoice] = useState<{ sessionId: string | undefined; tab: PanelTab | null }>(() => ({
     sessionId,
-    tab: takePanelTab() ?? (sessionId ? rememberedPanelTab(sessionId) : null),
+    tab: takePanelTab() ?? rememberedNonDiffTab(sessionId),
   }));
-  const picked = choice.sessionId === sessionId ? choice.tab : sessionId ? rememberedPanelTab(sessionId) : null;
+  const picked = choice.sessionId === sessionId ? choice.tab : rememberedNonDiffTab(sessionId);
   const current = useRef(sessionId);
   current.current = sessionId;
 
@@ -251,9 +256,9 @@ export const RightPanel = memo(function RightPanel({
   const [refreshTick, setRefreshTick] = useState(0);
   const optimistic = isOptimisticSessionId(sessionId);
   const [status, setStatus] = useState<WorkStatus | null>(() => (!optimistic && isGit && !gitSource ? peekWorkStatus(cwd) : null));
-  const fallback: PanelTab = isGit ? "changes" : "files";
   const branchPicture = !gitSource?.cloud;
-  const selectedTab: PanelTab = picked ?? (branchPicture ? "branch" : "changes");
+  const fallback: PanelTab = isGit && branchPicture ? "branch" : "files";
+  const selectedTab: PanelTab = picked ?? (branchPicture ? "branch" : "files");
   const { status: account } = useAccount();
   const privacy = useDataPrivacy();
   const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
@@ -285,7 +290,7 @@ export const RightPanel = memo(function RightPanel({
     if (!prevId || !sessionId || prevId === sessionId) return;
     openCoreTabsBySessionRef.current.set(prevId, openCoreTabs);
     const restored = openCoreTabsBySessionRef.current.get(sessionId);
-    const nextTab = rememberedPanelTab(sessionId) ?? (branchPicture ? "branch" : "changes");
+    const nextTab = rememberedNonDiffTab(sessionId) ?? (branchPicture ? "branch" : "files");
     const safeTab = isCoreTabAvailable(nextTab) ? nextTab : fallback;
     setOpenCoreTabs(restored && restored.length > 0 ? restored : [safeTab]);
     setOpenHubTabs([]);
@@ -424,13 +429,18 @@ export const RightPanel = memo(function RightPanel({
   );
 
   useEffect(() => {
-    if (sessionId && picked) rememberPanelTab(sessionId, picked);
+    if (sessionId && picked && picked !== "changes") rememberPanelTab(sessionId, picked);
   }, [sessionId, picked]);
 
   // A menu elsewhere asked for a tab (the session's "Ports and previews", "Changes", "Swarm", etc.).
+  const skipNextPanelTab = useRef(false);
   useEffect(
     () =>
       onPanelTab((asked) => {
+        if (skipNextPanelTab.current) {
+          skipNextPanelTab.current = false;
+          return;
+        }
         takePanelTab();
         setTab(asked);
       }),
@@ -442,9 +452,11 @@ export const RightPanel = memo(function RightPanel({
   const changesSource = isGit ? (gitSource ?? localGitSource(cwd)) : null;
   const changesCount = useChangesCount(changesSource?.key);
 
+  const wantsChangesSummary = activeAuxTab === "hub" || visibleOpenCoreTabs.includes("changes");
+
   useEffect(() => {
-    if (optimistic || !changesSource || changesSource.cloud) {
-      setModifiedFiles([]);
+    if (optimistic || !changesSource || changesSource.cloud || !wantsChangesSummary) {
+      if (optimistic || !changesSource || changesSource.cloud) setModifiedFiles([]);
       return;
     }
     let cancelled = false;
@@ -472,7 +484,7 @@ export const RightPanel = memo(function RightPanel({
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [optimistic, changesSource, refreshTick, statusKey]);
+  }, [optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
 
   // Refresh live PR links and swarm workers lazily when the + launcher is open.
   useEffect(() => {
@@ -1053,7 +1065,13 @@ export const RightPanel = memo(function RightPanel({
             <select
               aria-label="Repository"
               value={repositories.selected ?? ""}
-              onChange={(event) => repositories.onSelect(event.target.value || null)}
+              onChange={(event) => {
+                if (effectiveCoreTab === "changes") {
+                  skipNextPanelTab.current = true;
+                  showPanelTab("changes");
+                }
+                repositories.onSelect(event.target.value || null);
+              }}
               className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-2xs outline-none focus:border-ring"
             >
               {!repositories.selected && <option value="">Choose a repository…</option>}
@@ -1176,32 +1194,34 @@ export const RightPanel = memo(function RightPanel({
                   }}
                 />
               </div>
-              <div className={cn("h-full", effectiveCoreTab !== "changes" && "hidden")}>
-                <ChangesPanel
-                  reviewTabId={readOnlyReason ? null : mentionTabId}
-                  sessionId={sessionId}
-                  key={refreshTick}
-                  cwd={cwd}
-                  source={gitSource}
-                  selectedFileRequest={selectedDiffRequest}
-                  openFileAction={
-                    fileSource && fileBase !== null && repository !== undefined
-                      ? (path) => {
-                          const relative = pathInFileRoot(fileBase, repository ? `${repository}/${path}` : path);
-                          return relative
-                            ? () => openFile(sessionId ?? `checkout:${cwd}`, cwd, relative, undefined, cwd, fileSource.key)
-                            : undefined;
-                        }
-                      : undefined
-                  }
-                  events={events}
-                  version={version}
-                  baseRef={baseRef}
-                  active={!optimistic && effectiveCoreTab === "changes"}
-                  live={live}
-                  workingTree={workingTree}
-                />
-              </div>
+              {visibleOpenCoreTabs.includes("changes") && (
+                <div className={cn("h-full", effectiveCoreTab !== "changes" && "hidden")}>
+                  <ChangesPanel
+                    reviewTabId={readOnlyReason ? null : mentionTabId}
+                    sessionId={sessionId}
+                    key={refreshTick}
+                    cwd={cwd}
+                    source={gitSource}
+                    selectedFileRequest={selectedDiffRequest}
+                    openFileAction={
+                      fileSource && fileBase !== null && repository !== undefined
+                        ? (path) => {
+                            const relative = pathInFileRoot(fileBase, repository ? `${repository}/${path}` : path);
+                            return relative
+                              ? () => openFile(sessionId ?? `checkout:${cwd}`, cwd, relative, undefined, cwd, fileSource.key)
+                              : undefined;
+                          }
+                        : undefined
+                    }
+                    events={events}
+                    version={version}
+                    baseRef={baseRef}
+                    active={!optimistic && effectiveCoreTab === "changes"}
+                    live={live}
+                    workingTree={workingTree}
+                  />
+                </div>
+              )}
             </>
           )}
           {/* Local session artifacts (PRO-245) or organization templates when no local session. */}
