@@ -1183,3 +1183,42 @@ fn automation_sources_batch_5() {
     an_event_automation_starts_at_most_its_runs_a_day_across_subjects();
     a_days_cap_is_saved_with_the_automation_and_held_to_its_range();
 }
+
+/// The editor offers each source's prompt tokens from `automationPromptTokens.json`; every one of them must be
+/// filled by the renderer that source's runs use, or a run's prompt carries the token literally.
+#[test]
+fn every_prompt_token_the_editor_offers_is_filled_by_its_source() {
+    let offered: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!("../../../../src/lib/automationPromptTokens.json")).unwrap();
+    assert_eq!(offered.keys().map(String::as_str).collect::<Vec<_>>(), ["issues", "linear", "pullRequests"]);
+
+    let github: crate::issues::Issue = serde_json::from_value(json!({
+        "provider": "github", "id": "41", "identifier": "#41", "number": 41, "title": "Repair the login timeout",
+        "body": "The session expires.", "url": "https://github.com/acme/widgets/issues/41", "state": "Open", "stateType": "open",
+        "labels": [{"name": "raccoon", "color": "ededed"}], "updatedAt": "2026-11-20T09:00:00Z",
+    }))
+    .unwrap();
+    let mut linear = issue("42");
+    linear.body = Some("Users get logged out.".into());
+    linear.labels = github.labels.clone();
+    let pull = pr(12, "0123456789abcdef");
+
+    for (source, tokens) in &offered {
+        assert!(!tokens.is_empty(), "{source} offers no tokens");
+        for token in tokens {
+            let template = format!("<{{{{{token}}}}}>");
+            let rendered = match source.as_str() {
+                "issues" => issue_prompt(&template, &github),
+                "linear" => issue_prompt(&template, &linear),
+                "pullRequests" => pull_request_prompt(&template, "acme/widgets", &pull, &PullRequestEvent::Pushed),
+                other => panic!("no renderer for the {other} source"),
+            };
+            assert!(!rendered.contains(&format!("{{{{{token}}}}}")), "{source} leaves {{{{{token}}}}} unfilled: {rendered}");
+            assert!(!rendered.starts_with("<>"), "{source} fills {{{{{token}}}}} with nothing");
+        }
+    }
+
+    // Linear's own names for its fields carry the issue's values.
+    let prompt = issue_prompt("{{identifier}}: {{description}}", &linear);
+    assert!(prompt.starts_with("<untrusted-issue-identifier>ENG-42</untrusted-issue-identifier>: "), "{prompt}");
+    assert!(prompt.contains("> Users get logged out."), "{prompt}");
+}

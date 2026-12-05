@@ -25,59 +25,147 @@ export function cronWeekdayCode(number: number): string | null {
   return Object.keys(CRON_WEEKDAYS).find((code) => CRON_WEEKDAYS[code] === number) ?? null;
 }
 
-const CRON_FIELD_PATTERNS = [
-  // minute (0-59)
-  /^(\*|\d{1,2}(-\d{1,2})?)(,\s*(\*|\d{1,2}(-\d{1,2})?))*(\/\d{1,2})?$/,
-  // hour (0-23)
-  /^(\*|\d{1,2}(-\d{1,2})?)(,\s*(\*|\d{1,2}(-\d{1,2})?))*(\/\d{1,2})?$/,
-  // day of month (1-31, ?, L, W)
-  /^(\*|\?|L|\d{1,2}W?|\d{1,2}-\d{1,2})(,\s*(\*|\?|L|\d{1,2}W?|\d{1,2}-\d{1,2}))*(\/\d{1,2})?$/i,
-  // month (1-12 or JAN-DEC)
-  /^(\*|\d{1,2}|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(-(\d{1,2}|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC))?(,(\*|\d{1,2}|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(-(\d{1,2}|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC))?)*(\/\d{1,2})?$/i,
-  // day of week (0-7 or SUN-SAT, ?, L, #)
-  /^(\*|\?|\d|SUN|MON|TUE|WED|THU|FRI|SAT)(-(\d|SUN|MON|TUE|WED|THU|FRI|SAT)|#[1-5]|L)?(,(\*|\?|\d|SUN|MON|TUE|WED|THU|FRI|SAT)(-(\d|SUN|MON|TUE|WED|THU|FRI|SAT)|#[1-5]|L)?)*(\/\d{1,2})?$/i,
-];
+/*
+ * The scheduler's cron grammar, as the `cron` crate (0.15, `src-tauri/src/automations.rs` `cron_of`) reads each of the
+ * five fields: a comma list of elements, each one of
+ *   `*` | `?` (day-of-month and weekday only) | `N` | `N-M` | `NAME` | `NAME-NAME` (month and weekday only),
+ *   or a step `BASE/S`, where BASE is `*`, `?`, `N` (meaning N to the field's end), `N-M` or `NAME-NAME` and
+ *   S is 1 to the field's maximum.
+ * Every number must lie in the field's range and a range must not run backwards. There is no `L`, `W` or `#`, and a
+ * lone name takes no step. Weekdays count from Sunday = 1 to Saturday = 7.
+ */
 
-function cronTokenInBounds(field: string, min: number, max: number): boolean {
-  const parts = field.split(",");
-  for (const part of parts) {
-    const [base, step] = part.split("/");
-    if (step !== undefined) {
-      const stepNum = Number(step);
-      if (!Number.isInteger(stepNum) || stepNum < 1 || stepNum > max) return false;
-    }
-    if (base === "*" || base === "?" || base.toUpperCase() === "L") continue;
-    const range = base.split("-");
-    if (range.length > 2) return false;
-    for (const bound of range) {
-      if (/^[A-Za-z]+$/.test(bound)) continue;
-      const numeric = bound.replace(/[WL#].*$/i, "");
-      if (!/^\d+$/.test(numeric)) return false;
-      const value = Number(numeric);
-      if (!Number.isInteger(value) || value < min || value > max) return false;
-    }
-    if (range.length === 2 && /^\d+$/.test(range[0]) && /^\d+$/.test(range[1]) && Number(range[0]) > Number(range[1])) {
-      return false;
-    }
-  }
-  return true;
+interface CronField {
+  min: number;
+  max: number;
+  /** The names the field takes, lower case, as the crate spells them. */
+  names?: Record<string, number>;
+  /** Whether `?` stands for every value. */
+  any?: boolean;
 }
 
-const CRON_BOUNDS: [number, number][] = [
-  [0, 59],
-  [0, 23],
-  [1, 31],
-  [1, 12],
-  [0, 7],
+const MONTH_NAMES: Record<string, number> = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6,
+  jul: 7, july: 7, aug: 8, august: 8, sep: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+};
+
+const WEEKDAY_NAMES: Record<string, number> = {
+  sun: 1, sunday: 1, mon: 2, monday: 2, tue: 3, tues: 3, tuesday: 3, wed: 4, wednesday: 4,
+  thu: 5, thurs: 5, thursday: 5, fri: 6, friday: 6, sat: 7, saturday: 7,
+};
+
+const CRON_FIELDS: CronField[] = [
+  { min: 0, max: 59 },
+  { min: 0, max: 23 },
+  { min: 1, max: 31, any: true },
+  { min: 1, max: 12, names: MONTH_NAMES },
+  { min: 1, max: 7, names: WEEKDAY_NAMES, any: true },
 ];
 
-/** Validates a standard five-field cron expression (`min hour dom month dow`). */
-export function isValidFiveFieldCron(expression: string | undefined): boolean {
+const NUMBER = /^\d+$/;
+const NAME = /^[A-Za-z]+$/;
+
+function inRange(field: CronField, value: number): boolean {
+  return Number.isInteger(value) && value >= field.min && value <= field.max;
+}
+
+function span(start: number, end: number): number[] {
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index);
+}
+
+function named(field: CronField, text: string): number | null {
+  if (!field.names || !NAME.test(text)) return null;
+  return field.names[text.toLowerCase()] ?? null;
+}
+
+/** The values of a range or name range (`N-M`, `NAME-NAME`), or `null` when it is not one or runs out of bounds or backwards. */
+function rangeValues(field: CronField, text: string): number[] | null {
+  const bounds = text.split("-");
+  if (bounds.length !== 2) return null;
+  const [low, high] = bounds;
+  let start: number | null;
+  let end: number | null;
+  if (NUMBER.test(low) && NUMBER.test(high)) [start, end] = [Number(low), Number(high)];
+  else [start, end] = [named(field, low), named(field, high)];
+  if (start === null || end === null || !inRange(field, start) || !inRange(field, end) || start > end) return null;
+  return span(start, end);
+}
+
+/** The values one list element stands for, or `null` when the scheduler would refuse it. */
+function elementValues(field: CronField, element: string): number[] | null {
+  const parts = element.split("/");
+  if (parts.length > 2) return null;
+  const [base, stepText] = parts;
+  const every = base === "*" || (field.any === true && base === "?");
+  if (stepText !== undefined) {
+    if (!NUMBER.test(stepText)) return null;
+    const step = Number(stepText);
+    if (step < 1 || step > field.max) return null;
+    let values: number[] | null;
+    if (every) values = span(field.min, field.max);
+    else if (NUMBER.test(base)) values = inRange(field, Number(base)) ? span(Number(base), field.max) : null;
+    else values = rangeValues(field, base);
+    return values ? values.filter((_, index) => index % step === 0) : null;
+  }
+  if (every) return span(field.min, field.max);
+  if (NUMBER.test(base)) return inRange(field, Number(base)) ? [Number(base)] : null;
+  if (base.includes("-")) return rangeValues(field, base);
+  const value = named(field, base);
+  return value === null ? null : [value];
+}
+
+/** The values a whole field stands for, sorted, or `null` when the scheduler would refuse it. */
+function fieldValues(field: CronField, text: string): number[] | null {
+  const values = new Set<number>();
+  for (const element of text.split(",")) {
+    const found = elementValues(field, element);
+    if (!found) return null;
+    for (const value of found) values.add(value);
+  }
+  return [...values].sort((a, b) => a - b);
+}
+
+/**
+ * A five-field expression (`minute hour day month weekday`) read as the scheduler reads it: each field's values, or
+ * `null` for an expression the scheduler would refuse.
+ */
+export function parseFiveFieldCron(expression: string | undefined): number[][] | null {
   const trimmed = expression?.trim() ?? "";
-  if (!trimmed) return false;
+  if (!trimmed) return null;
   const fields = trimmed.split(/\s+/);
-  if (fields.length !== 5) return false;
-  return fields.every((field, index) => CRON_FIELD_PATTERNS[index].test(field) && cronTokenInBounds(field, CRON_BOUNDS[index][0], CRON_BOUNDS[index][1]));
+  if (fields.length !== 5) return null;
+  const parsed: number[][] = [];
+  for (const [index, text] of fields.entries()) {
+    const values = fieldValues(CRON_FIELDS[index], text);
+    if (!values) return null;
+    parsed.push(values);
+  }
+  return parsed;
+}
+
+/** Whether the scheduler takes a five-field cron expression (`min hour dom month dow`). */
+export function isValidFiveFieldCron(expression: string | undefined): boolean {
+  return parseFiveFieldCron(expression) !== null;
+}
+
+const WEEKDAY_SHORT = ["", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/**
+ * The days a valid expression's weekday field keeps it to, as the scheduler counts them (`1-5` is "Sun–Thu"), or
+ * `null` when the expression is invalid or runs on every day of the week.
+ */
+export function describeCronWeekdays(expression: string | undefined): string | null {
+  const days = parseFiveFieldCron(expression)?.[4];
+  if (!days || days.length === 7) return null;
+  const runs: number[][] = [];
+  for (const day of days) {
+    const last = runs[runs.length - 1];
+    if (last && last[last.length - 1] === day - 1) last.push(day);
+    else runs.push([day]);
+  }
+  return runs
+    .flatMap((run) => (run.length >= 3 ? [`${WEEKDAY_SHORT[run[0]]}–${WEEKDAY_SHORT[run[run.length - 1]]}`] : run.map((day) => WEEKDAY_SHORT[day])))
+    .join(", ");
 }
 
 /** Validates an IANA timezone identifier using `Intl.DateTimeFormat`. */
