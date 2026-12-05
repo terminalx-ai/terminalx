@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
+use std::sync::{Arc, RwLock};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -93,10 +95,31 @@ fn is_executable(p: &Path) -> bool {
 }
 
 static PRIORITY_DIR: OnceLock<String> = OnceLock::new();
-#[cfg_attr(windows, allow(dead_code))]
-static LOGIN_PATH: OnceLock<String> = OnceLock::new();
+
+/// One reading of the login-shell `PATH`: the joined string handed to child
+/// processes and its pre-split directories, so [`scan`] never re-splits it.
 #[cfg(unix)]
-static LOGIN_PATH_DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+struct LoginPath {
+    joined: String,
+    dirs: Vec<PathBuf>,
+    /// When the shell read began: a Re-check requested later needs a newer read.
+    read_at: Instant,
+}
+
+/// The current [`LoginPath`]. Read on first use and kept, so normal lookups
+/// never spawn a shell; [`refresh_login_path`] replaces it when the person
+/// asks for a Re-check, so a directory added to their shell `PATH` after
+/// launch is searched without a restart.
+#[cfg(unix)]
+static LOGIN_PATH: RwLock<Option<Arc<LoginPath>>> = RwLock::new(None);
+/// Serializes login-shell reads so a burst of first uses or Re-checks runs
+/// one `$SHELL -lc`, not one per caller.
+#[cfg(unix)]
+static LOGIN_PATH_READ: Mutex<()> = Mutex::new(());
+/// Test-only stand-in for `$SHELL`, so a test can change what the login shell
+/// reports without touching the process environment other tests share.
+#[cfg(all(unix, test))]
+static TEST_LOGIN_SHELL: Mutex<Option<PathBuf>> = Mutex::new(None);
 static WARM_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Pre-warm [`login_path`] and pre-resolve frequently used CLI binaries on a
@@ -121,35 +144,97 @@ pub fn warm_async() {
 /// binary. Only takes effect before `login_path` is first read; returns
 /// whether it did.
 pub fn set_priority_dir(dir: &std::path::Path) -> bool {
-    LOGIN_PATH.get().is_none() && PRIORITY_DIR.set(dir.to_string_lossy().into_owned()).is_ok()
+    !login_path_was_read() && PRIORITY_DIR.set(dir.to_string_lossy().into_owned()).is_ok()
 }
 
-/// The user's login-shell `PATH`, read once. Everything the app spawns gets
-/// this so agents can find `git`, `gh`, `node` and each other.
+#[cfg(unix)]
+fn login_path_was_read() -> bool {
+    LOGIN_PATH.read().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+#[cfg(windows)]
+fn login_path_was_read() -> bool {
+    false
+}
+
+/// The user's login-shell `PATH`, read once and kept until a Re-check
+/// ([`refresh_login_path`]). Everything the app spawns gets this so agents can
+/// find `git`, `gh`, `node` and each other.
 #[cfg(unix)]
 pub fn login_path() -> String {
-    LOGIN_PATH.get_or_init(|| {
-        let inherited = std::env::var("PATH").unwrap_or_default();
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let from_shell = Command::new(&shell)
-            .args(["-lc", "printf %s \"$PATH\""])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        let mut seen = std::collections::HashSet::new();
-        let mut parts: Vec<String> = Vec::new();
-        let priority = PRIORITY_DIR.get().cloned();
-        for dir in priority.into_iter().chain(known_dirs().iter().map(|p| p.to_string_lossy().into_owned())).chain(from_shell.split(':').map(String::from)).chain(inherited.split(':').map(String::from)) {
-            if dir.is_empty() || !seen.insert(dir.clone()) {
-                continue;
-            }
-            parts.push(dir);
+    current_login_path().joined.clone()
+}
+
+#[cfg(unix)]
+fn current_login_path() -> Arc<LoginPath> {
+    if let Some(current) = LOGIN_PATH.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return Arc::clone(current);
+    }
+    let _reading = LOGIN_PATH_READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(current) = LOGIN_PATH.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return Arc::clone(current);
+    }
+    let fresh = Arc::new(read_login_path());
+    *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&fresh));
+    fresh
+}
+
+/// Read the login shell's `PATH` again and replace the kept one, so a CLI in
+/// a directory the person added to their shell startup files after launch is
+/// found. Concurrent callers share one read: a caller that waited while
+/// another read finished uses that result instead of starting a second shell.
+#[cfg(unix)]
+pub fn refresh_login_path() {
+    let requested = Instant::now();
+    let _reading = LOGIN_PATH_READ.lock().unwrap_or_else(|e| e.into_inner());
+    if LOGIN_PATH
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|current| current.read_at >= requested)
+    {
+        return;
+    }
+    let fresh = Arc::new(read_login_path());
+    *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = Some(fresh);
+}
+
+/// Windows builds its `PATH` fresh on every [`login_path`] call, so there is
+/// nothing kept to refresh.
+#[cfg(windows)]
+pub fn refresh_login_path() {}
+
+#[cfg(unix)]
+fn login_shell() -> String {
+    #[cfg(test)]
+    if let Some(shell) = TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return shell.to_string_lossy().into_owned();
+    }
+    std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
+}
+
+#[cfg(unix)]
+fn read_login_path() -> LoginPath {
+    let started = Instant::now();
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    let from_shell = Command::new(login_shell())
+        .args(["-lc", "printf %s \"$PATH\""])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    let mut parts: Vec<String> = Vec::new();
+    let priority = PRIORITY_DIR.get().cloned();
+    for dir in priority.into_iter().chain(known_dirs().iter().map(|p| p.to_string_lossy().into_owned())).chain(from_shell.split(':').map(String::from)).chain(inherited.split(':').map(String::from)) {
+        if dir.is_empty() || !seen.insert(dir.clone()) {
+            continue;
         }
-        parts.join(":")
-    })
-    .clone()
+        parts.push(dir);
+    }
+    let dirs = parts.iter().map(PathBuf::from).collect();
+    LoginPath { joined: parts.join(":"), dirs, read_at: started }
 }
 
 /// Absolute path of `name`, if it can be found. An agent CLI the person
@@ -247,18 +332,6 @@ fn resolve_at(name: &str, now: Instant) -> Option<PathBuf> {
     found
 }
 
-/// Pre-split directories from [`login_path`], cached once so [`scan`] never
-/// clones or re-splits the PATH string on every lookup.
-#[cfg(unix)]
-fn login_path_dirs() -> &'static [PathBuf] {
-    LOGIN_PATH_DIRS.get_or_init(|| {
-        login_path()
-            .split(':')
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .collect()
-    })
-}
 
 /// Availability is user-controlled and can change while the app is open.
 /// Settings' Re-check clears prior hits and misses before probing again.
@@ -272,10 +345,13 @@ pub fn invalidate_binary(name: &str) {
     cache().lock().unwrap().remove(name);
 }
 
-/// Refresh availability without wiping healthy cached hits: clears cached
-/// misses so newly installed CLIs are picked up on the next scan, and drops
-/// any previously found entry whose file disappeared on disk.
+/// Refresh availability without wiping healthy cached hits: reads the login
+/// shell's `PATH` again (so directories added after launch are searched),
+/// clears cached misses so newly installed CLIs are picked up on the next
+/// scan, and drops any previously found entry whose file disappeared on disk.
+/// Runs a login shell: call it off the async runtime.
 pub fn recheck_missing() {
+    refresh_login_path();
     let mut guard = cache().lock().unwrap();
     guard.retain(|_, lookup| match lookup {
         Lookup::Found(path) => {
@@ -303,7 +379,8 @@ fn scan(name: &str) -> Option<PathBuf> {
     if !is_safe_command_name(name) {
         return None;
     }
-    if let Some(found) = login_path_dirs()
+    if let Some(found) = current_login_path()
+        .dirs
         .iter()
         .map(|dir| dir.join(name))
         .find(|p| is_executable(p))
@@ -330,10 +407,10 @@ fn is_safe_command_name(name: &str) -> bool {
         && !name.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// Resolve `name` by scanning the cached login-shell `PATH` and known install
-/// directories. Since [`login_path`] already queried `$SHELL -lc` once and
-/// cached every directory on the user's login `PATH`, a miss never spawns an
-/// additional login shell per absent CLI.
+/// Resolve `name` by scanning the kept login-shell `PATH` and known install
+/// directories. Since [`login_path`] already queried `$SHELL -lc` and kept
+/// every directory on the user's login `PATH`, a miss never spawns an
+/// additional login shell per absent CLI ([`recheck_missing`] reads it again).
 #[cfg(unix)]
 fn resolve_uncached(name: &str) -> Option<PathBuf> {
     scan(name)
@@ -675,5 +752,61 @@ mod tests {
         std::fs::remove_file(&cli).unwrap();
         recheck_missing();
         assert_eq!(resolve(name), None);
+    }
+
+    /// Restores the real login shell and PATH reading when a test that swapped
+    /// in a fake shell ends, even by panicking.
+    #[cfg(unix)]
+    struct RealLoginShell;
+
+    #[cfg(unix)]
+    impl Drop for RealLoginShell {
+        fn drop(&mut self) {
+            *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            refresh_login_path();
+            recheck_missing();
+        }
+    }
+
+    /// Settings' Re-check finds a CLI that lives in a directory the person
+    /// added to their login shell's PATH after the app read it.
+    #[cfg(unix)]
+    #[test]
+    fn recheck_missing_reads_login_path_again_and_finds_cli_in_new_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let reported = dir.path().join("login-path.txt");
+        let shell = dir.path().join("fake-login-shell");
+        std::fs::write(&shell, format!("#!/bin/sh\ncat '{}'\n", reported.display())).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old_dir = dir.path().join("old-bin");
+        let new_dir = dir.path().join("added-later-bin");
+        std::fs::create_dir(&old_dir).unwrap();
+        std::fs::create_dir(&new_dir).unwrap();
+        let cli_name = "tx-recheck-path-refresh-cli";
+        let cli = new_dir.join(cli_name);
+        std::fs::write(&cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        std::fs::write(&reported, old_dir.to_string_lossy().as_bytes()).unwrap();
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell.clone());
+        let _restore = RealLoginShell;
+        recheck_missing();
+        assert!(login_path().split(':').any(|d| Path::new(d) == old_dir));
+        assert!(!login_path().split(':').any(|d| Path::new(d) == new_dir));
+        assert_eq!(resolve_system(cli_name), None);
+
+        // The person adds a directory to their shell PATH while the app runs.
+        let both = format!("{}:{}", old_dir.display(), new_dir.display());
+        std::fs::write(&reported, both.as_bytes()).unwrap();
+        // Normal lookups keep the fast path: no shell, still the old PATH.
+        assert_eq!(resolve_system(cli_name), None);
+        assert!(!login_path().split(':').any(|d| Path::new(d) == new_dir));
+
+        // Re-check reads the login shell again and finds the CLI.
+        recheck_missing();
+        assert!(login_path().split(':').any(|d| Path::new(d) == new_dir));
+        assert_eq!(resolve_system(cli_name), Some(cli));
     }
 }

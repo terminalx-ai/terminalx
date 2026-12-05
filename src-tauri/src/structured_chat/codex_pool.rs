@@ -1,9 +1,11 @@
 //! Pooled `codex app-server` stdio JSON-RPC manager.
 //!
-//! Shares warm `codex app-server` processes across tabs that share the same
+//! Keeps warm `codex app-server` processes keyed by
 //! `(account_key, env_hash, provider_config_hash)`, eliminating Codex cold
-//! starts (~6.5 s PTY startup -> near-instant pooled warm turn), while
-//! enforcing bounded pool size and warm idle TTL eviction.
+//! starts (~6.5 s PTY startup -> near-instant pooled warm turn) for launches
+//! with an identical spawn environment, while enforcing bounded pool size and
+//! warm idle TTL eviction. The env hash covers the tab's TerminalX identity,
+//! control token and ports, so a server is never shared across tab identities.
 //!
 //! Portions adapted from Orca `CodexSharedServerPool` (MIT License) and
 //! MonoCode `provider/parked.rs` (MIT License).
@@ -46,11 +48,17 @@ pub struct CodexPoolKey {
     pub provider_config_hash: String,
 }
 
-/// Per-tab / ephemeral environment variables that must NOT partition the shared
-/// `codex app-server` pool. A pooled `codex app-server` multiplexes many tabs
-/// belonging to the same `(account_key, CODEX_HOME / provider env, config)` and
-/// receives each tab's `cwd` per `thread/start` RPC.
-const EPHEMERAL_POOL_ENV_KEYS: &[&str] = &[
+/// Environment variables that carry a tab's TerminalX identity, credentials,
+/// permission scope or port allocation. A pooled `codex app-server` is spawned
+/// once with the full environment of the tab that opened it, and every shell
+/// command, MCP server and `terminalx` call it makes inherits that process
+/// environment: the app-server protocol only takes `cwd`, model and
+/// approval/sandbox policy per thread. These variables therefore must
+/// partition the pool, so a tab never runs with another tab's session/tab id,
+/// control token (minted per tab with its permission mode), hook socket, ports,
+/// TerminalX home or PATH. [`hash_pool_env_map`] hashes the whole environment;
+/// this list documents the identity-bearing subset and is checked by tests.
+pub const TAB_IDENTITY_ENV_KEYS: &[&str] = &[
     "RACCOON_SESSION_ID",
     "RACCOON_TAB_ID",
     crate::hooks::SOCKET_ENV,
@@ -64,9 +72,10 @@ const EPHEMERAL_POOL_ENV_KEYS: &[&str] = &[
 ];
 
 impl CodexPoolKey {
-    /// Derive a deterministic pool key from a structured session configuration,
-    /// stripping per-tab identity/port variables so tabs sharing the same
-    /// account and provider configuration share one warm `codex app-server`.
+    /// Derive a deterministic pool key from a structured session configuration.
+    /// The whole spawn environment is part of the key (see
+    /// [`TAB_IDENTITY_ENV_KEYS`]), so a warm server is only reused by a launch
+    /// with exactly the same identity, token, ports and provider settings.
     pub fn from_config(config: &StructuredSessionConfig) -> Self {
         let env_hash = hash_pool_env_map(&config.env);
         let resolved_bin = resolve_command_binary(config.binary.as_ref(), "codex");
@@ -95,20 +104,12 @@ pub fn hash_env_map(env: &BTreeMap<String, String>) -> String {
     hex_encode(&hasher.finalize())
 }
 
-/// Stable SHA-256 hex hash of pool-relevant environment variables (excluding
-/// ephemeral per-tab identity tokens and port allocations).
+/// Stable SHA-256 hex hash of the environment a pooled `codex app-server` is
+/// spawned with. Every variable counts, including the per-tab identity ones in
+/// [`TAB_IDENTITY_ENV_KEYS`], because the server process keeps that environment
+/// for every thread it hosts.
 pub fn hash_pool_env_map(env: &BTreeMap<String, String>) -> String {
-    let mut hasher = Sha256::new();
-    for (k, v) in env {
-        if EPHEMERAL_POOL_ENV_KEYS.contains(&k.as_str()) {
-            continue;
-        }
-        hasher.update(k.as_bytes());
-        hasher.update([0]);
-        hasher.update(v.as_bytes());
-        hasher.update([0xff]);
-    }
-    hex_encode(&hasher.finalize())
+    hash_env_map(env)
 }
 
 /// Stable SHA-256 hex hash of the provider launch configuration (binary, args,
@@ -1700,47 +1701,138 @@ mod tests {
         assert_eq!(interrupt["params"]["turnId"], "turn-7");
     }
 
+    fn identity_cfg(
+        session: &str,
+        tab: &str,
+        control_token: &str,
+        port: &str,
+        codex_home: &str,
+    ) -> StructuredSessionConfig {
+        let mut env = BTreeMap::new();
+        env.insert("RACCOON_SESSION_ID".into(), session.into());
+        env.insert("RACCOON_TAB_ID".into(), tab.into());
+        env.insert(crate::hooks::SOCKET_ENV.into(), "/tmp/tx.sock".into());
+        env.insert(crate::hooks::TOKEN_ENV.into(), format!("launch-{tab}"));
+        env.insert(crate::hooks::CONTROL_SOCKET_ENV.into(), "/tmp/tx.sock".into());
+        env.insert(crate::hooks::CONTROL_TOKEN_ENV.into(), control_token.into());
+        env.insert("TERMINALX_PORT".into(), port.into());
+        env.insert("TERMINALX_PORTS".into(), format!("web={port}"));
+        env.insert("TERMINALX_HOME".into(), "/tmp/tx-home".into());
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        env.insert("CODEX_HOME".into(), codex_home.into());
+        StructuredSessionConfig {
+            session_id: session.into(),
+            tab_id: tab.into(),
+            provider: ProviderKind::Codex,
+            cwd: "/tmp/repo".into(),
+            binary: Some("/usr/local/bin/codex".into()),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            provider_session_id: None,
+            account_key: "local".into(),
+            env,
+            extra_args: Vec::new(),
+            ollama: None,
+            custom_route: None,
+            auth_method: None,
+            api_key: None,
+            gcp_project: None,
+            gcp_location: None,
+            system_prompt_append: None,
+        }
+    }
+
     #[test]
-    fn codex_pool_key_ignores_per_tab_ephemeral_env_vars() {
-        let base_cfg = |tab_id: &str, token: &str, codex_home: &str| {
-            let mut env = BTreeMap::new();
-            env.insert("RACCOON_SESSION_ID".into(), format!("sess-{tab_id}"));
-            env.insert("RACCOON_TAB_ID".into(), tab_id.into());
-            env.insert(crate::hooks::TOKEN_ENV.into(), token.into());
-            env.insert(crate::hooks::CONTROL_TOKEN_ENV.into(), format!("ctrl-{token}"));
-            env.insert("TERMINALX_PORT".into(), "20010".into());
-            env.insert("PATH".into(), "/usr/bin:/bin".into());
-            env.insert("CODEX_HOME".into(), codex_home.into());
-            StructuredSessionConfig {
-                session_id: format!("sess-{tab_id}"),
-                tab_id: tab_id.into(),
-                provider: ProviderKind::Codex,
-                cwd: "/tmp/repo".into(),
-                binary: Some("/usr/local/bin/codex".into()),
-                model: None,
-                effort: None,
-                permission_mode: None,
-                provider_session_id: None,
-                account_key: "local".into(),
-                env,
-                extra_args: Vec::new(),
-                ollama: None,
-                custom_route: None,
-                auth_method: None,
-                api_key: None,
-                gcp_project: None,
-                gcp_location: None,
-                system_prompt_append: None,
-            }
-        };
+    fn codex_pool_key_is_equal_for_identical_tab_identity() {
+        let a = identity_cfg("sess-1", "tab-1", "ctrl-aaa", "20010", "/h/.codex");
+        let b = identity_cfg("sess-1", "tab-1", "ctrl-aaa", "20010", "/h/.codex");
+        assert_eq!(CodexPoolKey::from_config(&a), CodexPoolKey::from_config(&b));
+    }
 
-        let k1 = CodexPoolKey::from_config(&base_cfg("tab-1", "tok-aaa", "/home/u/.codex"));
-        let k2 = CodexPoolKey::from_config(&base_cfg("tab-2", "tok-bbb", "/home/u/.codex"));
-        let k_other_home =
-            CodexPoolKey::from_config(&base_cfg("tab-3", "tok-ccc", "/home/u/.codex-work"));
+    #[test]
+    fn codex_pool_key_differs_for_any_tab_identity_token_or_port_change() {
+        let base = identity_cfg("sess-1", "tab-1", "ctrl-aaa", "20010", "/h/.codex");
+        let base_key = CodexPoolKey::from_config(&base);
 
-        assert_eq!(k1, k2, "different tabs on the same account/home must share one pooled server");
-        assert_ne!(k1, k_other_home, "distinct CODEX_HOME must remain isolated");
+        let other_session = identity_cfg("sess-2", "tab-1", "ctrl-aaa", "20010", "/h/.codex");
+        let other_tab = identity_cfg("sess-1", "tab-2", "ctrl-aaa", "20010", "/h/.codex");
+        let other_token = identity_cfg("sess-1", "tab-1", "ctrl-bbb", "20010", "/h/.codex");
+        let other_port = identity_cfg("sess-1", "tab-1", "ctrl-aaa", "20020", "/h/.codex");
+        let other_home = identity_cfg("sess-1", "tab-1", "ctrl-aaa", "20010", "/h/.codex-work");
+        for (label, cfg) in [
+            ("session id", &other_session),
+            ("tab id", &other_tab),
+            ("control token", &other_token),
+            ("port", &other_port),
+            ("CODEX_HOME", &other_home),
+        ] {
+            assert_ne!(
+                base_key,
+                CodexPoolKey::from_config(cfg),
+                "a different {label} must not share a pooled codex app-server"
+            );
+        }
+
+        // Every identity-bearing variable partitions the pool on its own.
+        for var in TAB_IDENTITY_ENV_KEYS {
+            let mut changed = base.clone();
+            changed
+                .env
+                .insert((*var).to_string(), format!("changed-{var}"));
+            assert_ne!(
+                base_key,
+                CodexPoolKey::from_config(&changed),
+                "{var} must be part of the codex pool key"
+            );
+            let mut removed = base.clone();
+            removed.env.remove(*var);
+            assert_ne!(
+                base_key,
+                CodexPoolKey::from_config(&removed),
+                "a launch without {var} must not claim a server that has it"
+            );
+        }
+    }
+
+    #[test]
+    fn identity_less_prewarm_is_never_claimed_by_a_tab() {
+        let pool: CodexServerPool<FakeServer> =
+            CodexServerPool::new(3, Duration::from_secs(60));
+        let t0 = Instant::now();
+        let mut bare = identity_cfg("prewarm", "codex", "", "", "/h/.codex");
+        bare.env.clear();
+        let (spawned, _) = pool
+            .prewarm_at(
+                CodexPoolKey::from_config(&bare),
+                t0,
+                |s| s.alive.load(Ordering::Relaxed),
+                || {
+                    Ok(FakeServer {
+                        name: "bare".into(),
+                        alive: AtomicBool::new(true),
+                    })
+                },
+            )
+            .unwrap();
+        assert!(spawned);
+
+        let tab = identity_cfg("sess-1", "tab-1", "ctrl-aaa", "20010", "/h/.codex");
+        let (lease, _) = pool
+            .acquire_at(
+                CodexPoolKey::from_config(&tab),
+                t0 + Duration::from_millis(1),
+                |s| s.alive.load(Ordering::Relaxed),
+                || {
+                    Ok(FakeServer {
+                        name: "tab-1".into(),
+                        alive: AtomicBool::new(true),
+                    })
+                },
+            )
+            .unwrap();
+        assert!(!lease.reused);
+        assert_eq!(lease.server.name, "tab-1");
     }
 
     #[test]

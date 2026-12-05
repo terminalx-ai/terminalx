@@ -370,7 +370,7 @@ fn run(options: Options) -> Result<()> {
     let mut runtime = start(&options, guest_mode, adopted, _owner.as_ref())?;
     if !options.self_test {
         // Warm login-shell PATH, CLI binary cache, and (when authenticated) a
-        // single pooled `codex app-server` in the background after cloud shims
+        // primed Codex CLI executable in the background after cloud shims
         // and priority directories are installed.
         crate::binpath::warm_async();
         runtime.manager.structured_chat().prewarm_defaults_async();
