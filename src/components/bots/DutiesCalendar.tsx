@@ -440,7 +440,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
             <p className="flex items-center gap-2 py-6 text-xs text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading the week…</p>
           ) : data && (
             <>
-              <div className="grid shrink-0 grid-cols-[44px_repeat(7,minmax(0,1fr))]" data-testid="calendar-head">
+              <div className="grid shrink-0 grid-cols-[44px_repeat(7,minmax(0,1fr))] pr-[var(--scrollbar-thin-size,8px)]" data-testid="calendar-head">
                 <div />
                 {data.days.map((ymd, day) => (
                   <div key={ymd} className={cn("flex h-9 min-w-0 items-center gap-1.5 border-l border-hairline px-2 text-xs", day === today ? "font-medium text-foreground" : "text-muted-foreground")} data-testid="calendar-day-head">
@@ -451,7 +451,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
               </div>
               <CountedRow label="Often" cells={oftenCells} testId="calendar-often" />
               <CountedRow label="Events" cells={eventCells} testId="calendar-events" />
-              <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto border-t border-hairline scrollbar-thin" data-testid="calendar-scroll">
+              <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-scroll border-t border-hairline scrollbar-thin" data-testid="calendar-scroll">
                 <div className="relative grid grid-cols-[44px_minmax(0,1fr)]" style={{ height: 24 * HOUR_PX }}>
                   <div aria-hidden>
                     {Array.from({ length: 24 }, (_, hour) => (
@@ -789,7 +789,7 @@ function WeekError({ error, onRestarted }: { error: string; onRestarted: () => v
 
 function CountedRow({ label, cells, testId }: { label: string; cells: { day: number; words: string; warn: boolean }[]; testId: string }) {
   return (
-    <div className="grid shrink-0 grid-cols-[44px_repeat(7,minmax(0,1fr))] border-t border-hairline" data-testid={testId}>
+    <div className="grid shrink-0 grid-cols-[44px_repeat(7,minmax(0,1fr))] border-t border-hairline pr-[var(--scrollbar-thin-size,8px)]" data-testid={testId}>
       <div className="flex h-7 items-center text-2xs text-faint">{label}</div>
       {cells.map(({ day, words, warn }) => (
         <div key={day} className={cn("flex h-7 min-w-0 items-center border-l border-hairline px-2 text-2xs", warn ? "text-warning" : "text-faint")} data-testid="calendar-count">
