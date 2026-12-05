@@ -83,6 +83,7 @@ import { PipelineStatus } from "@/components/issues/IssuePipelinePanel";
 import { pipelineForSession, useIssuePipelines } from "@/lib/issuePipeline";
 import { useFixCheckErrors } from "@/lib/fixCheckErrors";
 import { SessionMenu, type SessionMenuTerminalView } from "./SessionMenu";
+import { SessionOverviewMenu } from "./SessionOverviewMenu";
 import { BranchGitButton } from "./BranchGitButton";
 import { OpenInSplitButton } from "@/components/external/OpenInButton";
 import { MachineBranchButton, MachineDiffSize, useMachineBranch } from "./MachineBranchButton";
@@ -1208,6 +1209,22 @@ export const SessionView = memo(function SessionView({
                 branch={here ? here.branch : (session.branch ?? null)}
                 terminalView={menuTerminalView}
                 onContinue={continueTab}
+              />
+            )}
+            {!compact && (
+              <SessionOverviewMenu
+                session={session}
+                activeTabId={panelTab?.id ?? activeTab?.id ?? session.activeTab ?? session.tabs[0]?.id ?? null}
+                logSessionId={cloud ? cloud.backend.logSessionId : session.id}
+                isGit={cloud ? !!cloud.gitSource : isGit}
+                local={local}
+                cloud={!!cloud}
+                calmHeader={calmLocalHeader}
+                hasBrowser={local && !cloud}
+                hasArtifacts={local && !cloud}
+                hasComputer={local && !cloud}
+                hasPorts={!!cloud?.ports.offered}
+                cloudTerminals={cloudTerminals}
               />
             )}
             {!compact && (

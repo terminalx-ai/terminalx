@@ -124,4 +124,19 @@ describe("the calm local header", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent).join(" ")).toMatch(/Terminal/);
   });
+
+  it("places the Session Overview button beside the Right Panel toggle and opens the Overview popover", async () => {
+    await show();
+    const overviewBtn = screen.getByTestId("session-overview-menu-button");
+    expect(overviewBtn.getAttribute("aria-label")).toBe("Session overview");
+    expect(overviewBtn.nextElementSibling?.getAttribute("aria-label")).toBe("Toggle panel");
+
+    fireEvent.click(overviewBtn);
+    const popover = await screen.findByTestId("session-overview-menu");
+    expect(within(popover).getByText("Overview")).toBeTruthy();
+    expect(within(popover).getByTestId("overview-action-review")).toBeTruthy();
+    expect(within(popover).getByTestId("overview-action-files")).toBeTruthy();
+    expect(within(popover).getByTestId("overview-action-terminal")).toBeTruthy();
+    expect(within(popover).getByTestId("overview-action-plugins")).toBeTruthy();
+  });
 });
