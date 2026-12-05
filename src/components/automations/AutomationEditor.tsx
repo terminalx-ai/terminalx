@@ -208,6 +208,7 @@ export function AutomationEditor({
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const baselineRef = useRef<string>(JSON.stringify(input));
   const userEditedRef = useRef(false);
+  const nameEditedRef = useRef(false);
   const confirmingCloseRef = useRef(false);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const textProps = usePromptTextProps();
@@ -219,6 +220,7 @@ export function AutomationEditor({
       setInput(fresh);
       baselineRef.current = JSON.stringify(fresh);
       userEditedRef.current = false;
+      nameEditedRef.current = false;
       setTouched({});
       setError(null);
     }
@@ -515,8 +517,9 @@ export function AutomationEditor({
             void requestClose();
           }
         }}
-        className="automation-workspace max-h-[min(48rem,calc(100dvh-2.5rem))] gap-0 overflow-hidden rounded-[24px] border border-hairline-strong bg-popover p-0 text-popover-foreground shadow-elevated"
+        className="h-[min(48rem,calc(100dvh-2.5rem))] max-h-[calc(100dvh-2.5rem)] gap-0 overflow-hidden rounded-[24px] border border-hairline-strong bg-popover p-0 text-popover-foreground shadow-elevated"
       >
+        <div className="automation-workspace flex min-h-0 flex-1 flex-col">
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-6 py-4">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
@@ -556,8 +559,13 @@ export function AutomationEditor({
                       autoFocus
                       value={input.name}
                       aria-invalid={(touched.name && !input.name.trim()) || undefined}
-                      onBlur={() => markTouched("name")}
-                      onChange={(event) => patch({ name: event.target.value })}
+                      onBlur={() => {
+                        if (nameEditedRef.current) markTouched("name");
+                      }}
+                      onChange={(event) => {
+                        nameEditedRef.current = true;
+                        patch({ name: event.target.value });
+                      }}
                       className={AUTOMATION_INPUT}
                       placeholder="Weekday build check"
                     />
@@ -979,6 +987,7 @@ export function AutomationEditor({
             </div>
           </footer>
         </form>
+        </div>
       </DialogContent>
     </Dialog>
   );

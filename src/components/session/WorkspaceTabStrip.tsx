@@ -17,7 +17,7 @@ import { useSessionSelector } from "@/lib/sessions";
 import { useErrorToasts } from "@/lib/errorToasts";
 import { closeRowTabTelling, RemoteTabMenuItems } from "@/components/session/TabMenu";
 import { cloudAgentLabel } from "@/lib/cloudAgentLabel";
-import { generatedPeerLabel, hasOwnTitle, isShellPeer, openRowTab, peerAgent, peerKind, peerLabel, peerShell, peerStateWords, peerStatus, tabNodeId, tabPanelId, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
+import { generatedPeerLabel, hasOwnTitle, isShellPeer, openRowTab, peerAgent, peerKind, peerLabel, peerShell, peerStateWords, peerStatus, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { tabViewIn } from "@/lib/tabFront";
 import { landingIndex, moveTab, renamePeer } from "@/lib/tabActions";
 import { tabKey } from "@/lib/tabLayouts";
@@ -150,8 +150,9 @@ export function WorkspaceTabStrip({
 
   // A remote session's agents are its runtime's, named as the runtime names them when this computer has none by that id.
   const harnessName = (id: string) => harnesses.find((harness) => harness.id === id)?.name ?? (row.remote ? cloudAgentLabel(id) : undefined);
+  const swarmTabFilter = useSessionSwarmTabFilter(session.id, session.tabs);
   const selectedTabKey = selected ? tabKey(selected.kind, selected.id) : null;
-  const tabs = visibleSessionStripTabs(row.tabs, selectedTabKey);
+  const tabs = visibleSessionStripTabs(row.tabs, selectedTabKey, swarmTabFilter);
   const active = tabs.find((tab) => tab.kind === selected?.kind && tab.id === selected.id) ?? null;
   const activeKey = active?.key ?? null;
   const keys = tabs.map((tab) => tab.key).join("\n");
@@ -454,7 +455,7 @@ export function WorkspaceTabStrip({
       {trailing || overflowing ? (
         <div className="flex shrink-0 items-center gap-0.5">
           {trailing}
-          {overflowing ? <AllTabsMenu row={row} active={activeKey} describe={describe} /> : null}
+          {overflowing ? <AllTabsMenu row={tabs.length === row.tabs.length ? row : { ...row, tabs }} active={activeKey} describe={describe} /> : null}
         </div>
       ) : null}
       {end ? <div className="ml-auto flex shrink-0 items-center pl-2">{end}</div> : null}

@@ -16,9 +16,12 @@ import { cn } from "@/lib/cn";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { useLiveSwarmBoard } from "@/lib/swarmClient";
+import { useResolvedSwarmId } from "@/lib/swarmCommand";
 
 export interface LiveSwarmBoardProps {
   swarmId: string | null;
+  /** Optional session ID used to resolve the session's active/most-recent persisted swarm when `swarmId` is null. */
+  sessionId?: string;
   currentHandle?: string;
   initialTab?: SwarmBoardTab;
   onSelectWorker?: (worker: SwarmWorker) => void;
@@ -33,6 +36,7 @@ export interface LiveSwarmBoardProps {
 
 export function LiveSwarmBoard({
   swarmId,
+  sessionId,
   currentHandle = "coordinator",
   initialTab,
   onSelectWorker,
@@ -42,6 +46,7 @@ export function LiveSwarmBoard({
   className,
 }: LiveSwarmBoardProps) {
   const reduced = useReducedMotion();
+  const { swarmId: effectiveSwarmId, resolving } = useResolvedSwarmId(swarmId, sessionId);
   const {
     state,
     snapshot,
@@ -55,9 +60,9 @@ export function LiveSwarmBoard({
     killWorker,
     markRead,
     refresh,
-  } = useLiveSwarmBoard(swarmId, currentHandle);
+  } = useLiveSwarmBoard(effectiveSwarmId, currentHandle);
 
-  if (!swarmId) {
+  if (!effectiveSwarmId && !resolving) {
     return (
       <div
         data-testid="live-swarm-empty"
@@ -83,7 +88,7 @@ export function LiveSwarmBoard({
     );
   }
 
-  if (loading && !state) {
+  if ((resolving || loading) && !state) {
     return (
       <div
         data-testid="live-swarm-loading"

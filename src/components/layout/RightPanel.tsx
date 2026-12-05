@@ -30,8 +30,14 @@ import { TerminalDock } from "@/components/terminal/TerminalDock";
 import { ComputerPanel } from "@/components/computer/ComputerPanel";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
-import { useActiveSwarmId } from "@/lib/swarmCommand";
+import {
+  refreshSessionSwarms,
+  resolveEffectiveSwarmId,
+  useActiveSwarmId,
+  useSessionSwarmInfo,
+} from "@/lib/swarmCommand";
 import { getSwarmSnapshot } from "@/lib/swarmClient";
+import { setupActive, useWorkspaceSetup } from "@/lib/workspaceSetup";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { openTarget, setActiveTab } from "@/lib/sessions";
 import { openSwarmWorkerTab } from "@/lib/tabActions";
@@ -77,6 +83,19 @@ const PANEL_MIN_NARROW = 200;
 const MIN_MAIN_WIDTH = 320;
 const KEY_STEP = 16;
 const KEY_STEP_LARGE = 40;
+
+/**
+ * Tracks whether this app launch has already normalized any stale persisted
+ * `panelTerminalOpen: true` preference on initial mount. Once normalized, any
+ * subsequent `panelTerminalOpen: true` (including remounting RightPanel via
+ * "Move to dock") is treated as an intentional in-session user action.
+ */
+let normalizedInitialDockPref = false;
+
+/** Reset one-shot cold-boot dock normalization (for unit tests). */
+export function resetRightPanelDockInit(): void {
+  normalizedInitialDockPref = false;
+}
 
 function readSidebarWidth(): number {
   if (typeof document === "undefined") return 0;
@@ -211,6 +230,8 @@ export const RightPanel = memo(function RightPanel({
 }) {
   const prefs = usePrefs();
   const activeSwarmId = useActiveSwarmId();
+  const sessionSwarm = useSessionSwarmInfo(sessionId);
+  const effectiveSwarmId = resolveEffectiveSwarmId(activeSwarmId, sessionId, sessionSwarm.swarmId);
   const editorsState = useEditors();
   const terminalsState = useTerminals();
 
@@ -219,13 +240,49 @@ export const RightPanel = memo(function RightPanel({
   const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(null);
   const [maximized, setMaximized] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
-  // The bottom terminal dock is hidden until someone asks for it: the + menu's switch, or anything that
-  // unfolds it (`panelTerminalOpen`: "Move to dock", "Show setup log", a run, a machine terminal).
-  // Unfolding it pins it, so folding it again keeps its tab row (Setup, Run, Device) on screen.
-  const showBottomDock = prefs.panelTerminalDock === true || prefs.panelTerminalOpen === true;
+  // The bottom terminal dock stays hidden on cold session load unless `panelTerminalDock` is
+  // explicitly enabled, a workspace setup script is actively running, or an in-session action
+  // unfolds `panelTerminalOpen`. Stale persisted `panelTerminalOpen: true` on cold boot is
+  // collapsed once so the legacy dock never auto-expands on load.
+  const activeSetup = useWorkspaceSetup(terminals && sessionId ? sessionId : null);
+  const hasRunningSetup = !!activeSetup && setupActive(activeSetup);
+  const staleOpenOnMountRef = useRef<boolean>(
+    !normalizedInitialDockPref && prefs.panelTerminalOpen === true && !hasRunningSetup,
+  );
+  const prevPanelTerminalOpenRef = useRef<boolean>(prefs.panelTerminalOpen === true);
+  const [dockUnfoldedInSession, setDockUnfoldedInSession] = useState(
+    () => normalizedInitialDockPref && prefs.panelTerminalOpen === true,
+  );
+  const justUnfolded =
+    !staleOpenOnMountRef.current &&
+    ((normalizedInitialDockPref && prefs.panelTerminalOpen === true) ||
+      (!prevPanelTerminalOpenRef.current && prefs.panelTerminalOpen === true));
+  const showBottomDock =
+    prefs.panelTerminalDock === true || dockUnfoldedInSession || justUnfolded || hasRunningSetup;
+
   useEffect(() => {
-    if (prefs.panelTerminalOpen === true && prefs.panelTerminalDock !== true) setPrefs({ panelTerminalDock: true });
-  }, [prefs.panelTerminalOpen, prefs.panelTerminalDock]);
+    if (staleOpenOnMountRef.current) {
+      if (prefs.panelTerminalOpen === true && !hasRunningSetup) {
+        setPrefs({ panelTerminalOpen: false });
+        return;
+      }
+      staleOpenOnMountRef.current = false;
+      normalizedInitialDockPref = true;
+      prevPanelTerminalOpenRef.current = prefs.panelTerminalOpen === true;
+      return;
+    }
+    normalizedInitialDockPref = true;
+    const wasOpen = prevPanelTerminalOpenRef.current;
+    const isOpen = prefs.panelTerminalOpen === true;
+    prevPanelTerminalOpenRef.current = isOpen;
+    if (!wasOpen && isOpen) {
+      setDockUnfoldedInSession(true);
+      if (prefs.panelTerminalDock !== true) setPrefs({ panelTerminalDock: true });
+    } else if (isOpen && prefs.panelTerminalDock !== true) {
+      setDockUnfoldedInSession(true);
+      setPrefs({ panelTerminalDock: true });
+    }
+  }, [prefs.panelTerminalOpen, prefs.panelTerminalDock, hasRunningSetup]);
   const [modifiedFiles, setModifiedFiles] = useState<RightPanelModifiedFile[]>([]);
   const [linkedPrs, setLinkedPrs] = useState<RightPanelPullRequestSummary[]>([]);
   const [swarmWorkers, setSwarmWorkers] = useState<SwarmWorker[]>([]);
@@ -332,6 +389,9 @@ export const RightPanel = memo(function RightPanel({
     setOpenCoreTabs((prev) => (prev.includes(nextTab) ? prev : [...prev, nextTab]));
     setActiveAuxTab(null);
     setChoice({ sessionId: current.current, tab: nextTab });
+    if (nextTab === "swarm" && current.current) {
+      void refreshSessionSwarms(current.current);
+    }
   }, []);
 
   /** Back from an auxiliary tab to the core tabs, on the picked one if still open, else the last one open. */
@@ -545,12 +605,12 @@ export const RightPanel = memo(function RightPanel({
   }, [activeAuxTab, isGit, sessionId, gitSource?.cloud, focusPr, refreshTick]);
 
   useEffect(() => {
-    if (activeAuxTab !== "hub" || !activeSwarmId) {
-      if (!activeSwarmId) setSwarmWorkers([]);
+    if (activeAuxTab !== "hub" || !effectiveSwarmId) {
+      if (!effectiveSwarmId) setSwarmWorkers([]);
       return;
     }
     let cancelled = false;
-    void getSwarmSnapshot(activeSwarmId)
+    void getSwarmSnapshot(effectiveSwarmId)
       .then((snapshot) => {
         if (!cancelled) setSwarmWorkers(snapshot.workers ?? []);
       })
@@ -560,7 +620,7 @@ export const RightPanel = memo(function RightPanel({
     return () => {
       cancelled = true;
     };
-  }, [activeAuxTab, activeSwarmId, refreshTick]);
+  }, [activeAuxTab, effectiveSwarmId, refreshTick]);
 
   useEffect(() => {
     if (optimistic || !isGit || (branch !== undefined && !labelMode)) return;
@@ -866,7 +926,7 @@ export const RightPanel = memo(function RightPanel({
                   >
                     <Icon aria-hidden className="size-3.5 shrink-0" />
                     <span>{meta.label}</span>
-                    {id === "swarm" && activeSwarmId && (
+                    {id === "swarm" && effectiveSwarmId && (
                       <span
                         className="inline-block size-1.5 rounded-full bg-accent"
                         role="img"
@@ -1131,7 +1191,7 @@ export const RightPanel = memo(function RightPanel({
               isGit={isGit}
               changesCount={changesCount}
               checksFailing={checksMark === "failed"}
-              activeSwarmId={activeSwarmId}
+              activeSwarmId={effectiveSwarmId}
               hasArtifacts={hasArtifactsTab}
               hasBrowser={browser && !!sessionId}
               hasPorts={!!ports}
@@ -1139,9 +1199,16 @@ export const RightPanel = memo(function RightPanel({
               hasComputer={computer}
               hasTerminals={Boolean(terminals || dock)}
               showLegacyBottomDock={showBottomDock}
-              onToggleLegacyBottomDock={() =>
-                setPrefs(showBottomDock ? { panelTerminalDock: false, panelTerminalOpen: false } : { panelTerminalDock: true, panelTerminalOpen: true })
-              }
+              onToggleLegacyBottomDock={() => {
+                staleOpenOnMountRef.current = false;
+                if (showBottomDock) {
+                  setDockUnfoldedInSession(false);
+                  setPrefs({ panelTerminalDock: false, panelTerminalOpen: false });
+                } else {
+                  setDockUnfoldedInSession(true);
+                  setPrefs({ panelTerminalDock: true, panelTerminalOpen: true });
+                }
+              }}
               onRefresh={() => setRefreshTick((t) => t + 1)}
               openFiles={openCodeFiles}
               modifiedFiles={modifiedFiles}
@@ -1166,7 +1233,11 @@ export const RightPanel = memo(function RightPanel({
                 sessionId={sessionId}
                 canOpenLocalShell={Boolean(terminals && sessionId)}
                 active={activeAuxTab === "terminal"}
-                onExpandDock={() => setPrefs({ panelTerminalDock: true, panelTerminalOpen: true })}
+                onExpandDock={() => {
+                  staleOpenOnMountRef.current = false;
+                  setDockUnfoldedInSession(true);
+                  setPrefs({ panelTerminalDock: true, panelTerminalOpen: true });
+                }}
                 onOpenFiles={() => openCoreTab("files")}
               />
             </div>
@@ -1282,8 +1353,9 @@ export const RightPanel = memo(function RightPanel({
           {effectiveCoreTab === "swarm" && (
             <div className="h-full" data-testid="panel-swarm">
               <LiveSwarmBoard
-                key={`${activeSwarmId ?? "none"}:${refreshTick}`}
-                swarmId={activeSwarmId}
+                key={`${effectiveSwarmId ?? "none"}:${refreshTick}`}
+                swarmId={effectiveSwarmId}
+                sessionId={sessionId}
                 onSelectWorker={handleSelectSwarmWorker}
                 onOpenWorkerTab={handleOpenSwarmWorkerTab}
                 hideExpandToggle

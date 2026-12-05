@@ -254,12 +254,20 @@ try {
       await page.keyboard.press("Escape");
       await page.getByRole("heading", { name: "Automations" }).waitFor();
 
-      // Open New Automation editor modal, verify 2-col (wide) / 1-col (narrow) grid, 0 spacers, 0 overlaps, cron validation, dirty Escape guard
+      // Open New Automation editor modal, verify 2-col (wide) / 1-col (narrow) grid, full height (>= 360px), 0 spacers, 0 overlaps, cron validation, dirty Escape guard
       await page.getByRole("button", { name: "New automation" }).click();
       await page.getByRole("heading", { name: "New automation" }).waitFor();
+      await page.waitForTimeout(400);
       const editorLayout = await page.evaluate(() => {
+        const modal = document.querySelector('[data-testid="automation-editor-modal"]');
+        const header = modal?.querySelector("header");
+        const footer = modal?.querySelector("footer");
         const grid = document.querySelector(".automation-editor-grid");
         const scroller = document.querySelector(".automation-workspace .overflow-y-auto");
+        const modalRect = modal?.getBoundingClientRect();
+        const headerRect = header?.getBoundingClientRect();
+        const scrollerRect = scroller?.getBoundingClientRect();
+        const footerRect = footer?.getBoundingClientRect();
         const cols = grid ? getComputedStyle(grid).gridTemplateColumns.split(/\s+/).filter(Boolean).length : 0;
         const emptySpacers = grid ? [...grid.children].filter((el) => el.tagName === "DIV" && el.children.length === 0 && (el.textContent?.trim() ?? "") === "").length : -1;
         const fields = grid ? [...grid.children].filter((el) => el.getBoundingClientRect().height > 0) : [];
@@ -272,12 +280,21 @@ try {
           }
         }
         return {
+          modalHeight: modalRect ? Math.round(modalRect.height) : 0,
+          headerHeight: headerRect ? Math.round(headerRect.height) : 0,
+          scrollerHeight: scrollerRect ? Math.round(scrollerRect.height) : 0,
+          footerHeight: footerRect ? Math.round(footerRect.height) : 0,
+          footerInsideModal: !!(modalRect && footerRect && footerRect.bottom <= modalRect.bottom + 1),
           cols,
           emptySpacers,
           overlaps,
           sidewaysOverflow: scroller ? scroller.scrollWidth > scroller.clientWidth + 1 : true,
         };
       });
+      assert.ok(editorLayout.modalHeight >= 360, `${mode}/${width}px editor modal height (${editorLayout.modalHeight}px) must be >= 360px`);
+      assert.ok(editorLayout.headerHeight >= 40, `${mode}/${width}px editor header visible (${editorLayout.headerHeight}px)`);
+      assert.ok(editorLayout.scrollerHeight >= 200, `${mode}/${width}px editor scroll area spacious (${editorLayout.scrollerHeight}px)`);
+      assert.ok(editorLayout.footerHeight >= 40 && editorLayout.footerInsideModal, `${mode}/${width}px editor footer visible inside modal (${editorLayout.footerHeight}px)`);
       assert.equal(editorLayout.cols, width >= 1000 ? 2 : 1, `${mode}/${width}px editor grid columns`);
       assert.equal(editorLayout.emptySpacers, 0, `${mode}/${width}px zero empty spacer divs`);
       assert.equal(editorLayout.overlaps, 0, `${mode}/${width}px zero overlapping fields`);

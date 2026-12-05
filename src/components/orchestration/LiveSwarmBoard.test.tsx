@@ -34,6 +34,7 @@ vi.mock("@/icons", () =>
 
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import type { SwarmBoardEvent, SwarmSnapshot } from "@/lib/swarmClient";
+import { resetSwarmSessionCache } from "@/lib/swarmCommand";
 
 const initialSnapshot: SwarmSnapshot = {
   swarmId: "swarm-live-42",
@@ -92,12 +93,56 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetSwarmSessionCache();
 });
 
 describe("LiveSwarmBoard", () => {
   it("renders an empty hint when no swarmId is selected", () => {
     render(<LiveSwarmBoard swarmId={null} />);
     expect(screen.getByTestId("live-swarm-empty").textContent).toContain("/swarm");
+  });
+
+  it("auto-resolves the session's persisted swarm when mounted with swarmId=null and a sessionId", async () => {
+    const persistedSnapshot: SwarmSnapshot = {
+      ...initialSnapshot,
+      swarmId: "swarm-session-55",
+      workers: [
+        {
+          ...initialSnapshot.workers[0],
+          sessionId: "sess-55",
+          tabId: "tab-coord-55",
+        },
+      ],
+    };
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "swarm_list") {
+        return [
+          {
+            swarmId: "swarm-session-55",
+            title: "Live Swarm Mode",
+            goal: "Coordinate parallel workers",
+            rootDir: "/repo",
+            workerCount: 1,
+            activeWorkerCount: 1,
+            messageCount: 1,
+            latestSeq: 1,
+            createdAt: "2026-12-04T05:00:00Z",
+            updatedAt: "2026-12-04T05:00:00Z",
+          },
+        ];
+      }
+      if (cmd === "swarm_get_snapshot" && args?.swarmId === "swarm-session-55") {
+        return persistedSnapshot;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    render(<LiveSwarmBoard swarmId={null} sessionId="sess-55" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("swarm-board-view")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("live-swarm-empty")).toBeNull();
   });
 
   it("loads the live snapshot, streams swarm_board_event updates, and posts messages", async () => {

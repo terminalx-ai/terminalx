@@ -504,4 +504,84 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("swarm-member-actions-p3-rpc")).toBeTruthy();
     expect(screen.queryByTestId("swarm-open-tab-btn-p3-rpc")).toBeNull();
   });
+
+  it("never shows active overview tasks under Running or with a spinner when their owner is killed, stopped, or done", () => {
+    const exitedSwarmState: SwarmBoardState = {
+      ...mockBoardState,
+      workers: [
+        {
+          id: "w-coord",
+          name: "coordinator",
+          model: "claude-opus-4-6",
+          state: "killed",
+          ownedSlice: "Integration, checks and single PR",
+          machineTarget: { kind: "local", hostId: "local" },
+        },
+        {
+          id: "w-stopped",
+          name: "agents",
+          model: "claude-sonnet-4-6",
+          state: "stopped",
+          ownedSlice: "Agent fixes",
+          machineTarget: { kind: "local", hostId: "local" },
+        },
+        {
+          id: "w-done",
+          name: "signin",
+          model: "claude-sonnet-4-6",
+          state: "done",
+          ownedSlice: "Signin fixes",
+          machineTarget: { kind: "local", hostId: "local" },
+        },
+      ],
+      overview: {
+        revision: 2,
+        source: "coordinator",
+        updatedAt: "2026-12-05T15:58:00Z",
+        overview: {
+          version: 1,
+          goal: { title: "One PR for the six open issues" },
+          tasks: [
+            {
+              id: "task-pr",
+              title: "Integration, checks and single PR",
+              owners: ["coordinator"],
+              state: "active",
+            },
+            {
+              id: "task-stopped",
+              title: "Verify stopped worker slice",
+              owners: ["agents"],
+              state: "active",
+            },
+            {
+              id: "task-done",
+              title: "Fix sign-in button layout",
+              owners: ["signin"],
+              state: "active",
+            },
+          ],
+          threads: [
+            {
+              id: "th-triage",
+              title: "Triage and pull request",
+              tasks: ["task-pr", "task-stopped", "task-done"],
+            },
+          ],
+        },
+      },
+    };
+
+    const { container } = render(<SwarmBoardView state={exitedSwarmState} />);
+
+    // No phantom Running card when every owner has exited/stopped/finished.
+    expect(screen.queryByTestId("swarm-overview-running")).toBeNull();
+    // Zero spinning loaders anywhere in the Overview tab.
+    expect(container.querySelector(".animate-spin")).toBeNull();
+
+    // Thread tasks reflect reconciled non-spinning states instead of "active".
+    expect(screen.getByTestId("swarm-overview-task-task-pr").getAttribute("data-task-state")).toBe("failed");
+    expect(screen.getByTestId("swarm-overview-task-task-stopped").getAttribute("data-task-state")).toBe("failed");
+    expect(screen.getByTestId("swarm-overview-task-task-done").getAttribute("data-task-state")).toBe("done");
+  });
 });

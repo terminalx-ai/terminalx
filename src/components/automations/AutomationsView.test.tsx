@@ -1029,4 +1029,23 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(await screen.findByRole("heading", { name: "Paused future sweep" })).toBeTruthy();
     expect(document.body.textContent).not.toContain(", next");
   });
+
+  it("gives the New automation modal an explicit height (never h-fit + container-type collapse)", async () => {
+    automationStore.automations = [];
+    automationStore.runs = {};
+    render(<AutomationsView />);
+
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    const modal = await screen.findByTestId("automation-editor-modal");
+
+    expect(modal.className).toContain("h-[min(48rem,calc(100dvh-2.5rem))]");
+    expect(modal.className).not.toMatch(/\bh-fit\b/);
+    // Keep container-type: inline-size (.automation-workspace) on an inner wrapper, never on the fixed inset-0 dialog.
+    expect(modal.classList.contains("automation-workspace")).toBe(false);
+    const workspace = modal.querySelector(".automation-workspace");
+    expect(workspace).toBeTruthy();
+    expect(workspace?.querySelector("header")).toBeTruthy();
+    expect(workspace?.querySelector("footer")).toBeTruthy();
+    expect(workspace?.querySelector("[data-dialog-scroll-area]")).toBeTruthy();
+  });
 });

@@ -1,12 +1,17 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry, TabEntry } from "@/types/session";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+const tauriMocks = vi.hoisted(() => ({
+  invoke: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => null),
+  listen: vi.fn(async () => () => {}),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriMocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: tauriMocks.listen }));
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getSessions, setActiveTab, upsertSession } from "@/lib/sessions";
+import { resetSwarmSessionCache } from "@/lib/swarmCommand";
 import { openSwarmWorkerTab } from "@/lib/tabActions";
 import { getTabState, resetTabLayouts } from "@/lib/tabLayouts";
 import { useWorkspacePaneLayout } from "./WorkspacePanes";
@@ -15,6 +20,9 @@ import { WorkspaceTabStrip } from "./WorkspaceTabStrip";
 afterEach(() => {
   cleanup();
   resetTabLayouts();
+  resetSwarmSessionCache();
+  tauriMocks.invoke.mockReset();
+  tauriMocks.invoke.mockImplementation(async () => null);
 });
 
 function makeTab(id: string, title?: string, swarmWorker?: string): TabEntry {
@@ -140,6 +148,202 @@ describe("swarm worker tabs stay out of the main session tab strip", () => {
     const after = stored("swarm-sess-3");
     expect(after?.tabs).toHaveLength(11);
     expect(after?.activeTab).toBe("coord");
+  });
+
+  it("filters out legacy pre-0.2.52 worker tabIds listed in swarm members even without tab.swarmWorker metadata", async () => {
+    // Legacy persisted tabs have NO `swarmWorker` field; only the swarm's members roster links their tabIds.
+    const legacyWorkers = Array.from({ length: 3 }, (_, index) => makeTab(`legacy-w-${index + 1}`, `Worker ${index + 1}`));
+    const session: SessionEntry = {
+      id: "swarm-sess-legacy",
+      projectPath: "/repos/swarm-sess-legacy",
+      cwd: "/repos/swarm-sess-legacy",
+      title: "/swarm fix issues",
+      created: "2026-12-05T10:00:00Z",
+      modified: "2026-12-05T10:00:00Z",
+      archived: false,
+      pinned: false,
+      worktreeRemoved: false,
+      activeTab: "legacy-coord",
+      tabs: [makeTab("legacy-coord", "Coordinator"), makeTab("user-notes", "Release notes"), ...legacyWorkers],
+    };
+    upsertSession(session);
+
+    tauriMocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "swarm_list") {
+        return [
+          {
+            swarmId: "swarm-legacy-1",
+            title: "Legacy swarm",
+            goal: "Fix issues",
+            rootDir: "/repos/swarm-sess-legacy",
+            workerCount: 4,
+            activeWorkerCount: 0,
+            messageCount: 4,
+            latestSeq: 4,
+            createdAt: "2026-12-05T09:00:00Z",
+            updatedAt: "2026-12-05T10:00:00Z",
+          },
+        ];
+      }
+      if (cmd === "swarm_get_snapshot" && args?.swarmId === "swarm-legacy-1") {
+        return {
+          swarmId: "swarm-legacy-1",
+          title: "Legacy swarm",
+          goal: "Fix issues",
+          rootDir: "/repos/swarm-sess-legacy",
+          lastReadSeq: 0,
+          createdAt: "2026-12-05T09:00:00Z",
+          updatedAt: "2026-12-05T10:00:00Z",
+          workers: [
+            {
+              id: "m-coord",
+              name: "coordinator",
+              role: "Coordinator",
+              model: "claude-opus-4-6",
+              state: "done",
+              ownedSlice: "Coordinate",
+              workspaceMode: "inherit",
+              machineTarget: { kind: "local", hostId: "local" },
+              sessionId: "swarm-sess-legacy",
+              tabId: "legacy-coord",
+              lastPostSeq: 1,
+            },
+            ...legacyWorkers.map((tab, idx) => ({
+              id: `m-w-${idx + 1}`,
+              name: `worker-${idx + 1}`,
+              role: "Worker",
+              model: "claude-sonnet-4-6",
+              state: "done",
+              ownedSlice: `Slice ${idx + 1}`,
+              workspaceMode: "share",
+              machineTarget: { kind: "local", hostId: "local" },
+              sessionId: "swarm-sess-legacy",
+              tabId: tab.id,
+              lastPostSeq: idx + 2,
+            })),
+          ],
+          threads: [],
+          tasks: [],
+          messages: [],
+        };
+      }
+      return null;
+    });
+
+    render(<LayoutProbe session={session} selectedTabId="legacy-coord" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("visible-keys").textContent).toBe("agent:legacy-coord,agent:user-notes");
+    });
+    expect(screen.getByRole("tab", { name: "Coordinator" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Release notes" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: /Worker / })).toBeNull();
+  });
+
+  it("filters out orphaned legacy @worker-* tabs not listed in current swarm members when a session has a persisted swarm", async () => {
+    // Mirrors pre-0.2.52 persisted swarm sessions where @worker-1..3 remain in members.json
+    // and historical/pruned @worker-4..10 stay in session.tabs with titlePinned=true and no swarmWorker field.
+    const listedWorkers = Array.from({ length: 3 }, (_, i) => ({
+      ...makeTab(`listed-w-${i + 1}`, `@worker-${i + 1}`),
+      titlePinned: true,
+    }));
+    const orphanedWorkers = Array.from({ length: 7 }, (_, i) => ({
+      ...makeTab(`orphan-w-${i + 4}`, `@worker-${i + 4}`),
+      titlePinned: true,
+    }));
+    const session: SessionEntry = {
+      id: "swarm-sess-orphans",
+      projectPath: "/repos/swarm-sess-orphans",
+      cwd: "/repos/swarm-sess-orphans",
+      title: "/swarm fix all issues",
+      created: "2026-12-05T10:00:00Z",
+      modified: "2026-12-05T10:00:00Z",
+      archived: false,
+      pinned: false,
+      worktreeRemoved: false,
+      activeTab: "orphan-coord",
+      tabs: [makeTab("orphan-coord", "Coordinator"), ...listedWorkers, ...orphanedWorkers],
+    };
+    upsertSession(session);
+
+    tauriMocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "swarm_list") {
+        return [
+          {
+            swarmId: "swarm-orphans-1",
+            title: "Orphaned legacy swarm",
+            goal: "Fix all issues",
+            rootDir: "/repos/swarm-sess-orphans",
+            workerCount: 4,
+            activeWorkerCount: 0,
+            messageCount: 2,
+            latestSeq: 2,
+            createdAt: "2026-12-05T09:00:00Z",
+            updatedAt: "2026-12-05T10:00:00Z",
+          },
+        ];
+      }
+      if (cmd === "swarm_get_snapshot" && args?.swarmId === "swarm-orphans-1") {
+        return {
+          swarmId: "swarm-orphans-1",
+          title: "Orphaned legacy swarm",
+          goal: "Fix all issues",
+          rootDir: "/repos/swarm-sess-orphans",
+          lastReadSeq: 0,
+          createdAt: "2026-12-05T09:00:00Z",
+          updatedAt: "2026-12-05T10:00:00Z",
+          workers: [
+            {
+              id: "m-coord",
+              name: "coordinator",
+              role: "Coordinator",
+              model: "claude-opus-4-6",
+              state: "done",
+              ownedSlice: "Coordinate",
+              workspaceMode: "inherit",
+              machineTarget: { kind: "local", hostId: "local" },
+              sessionId: "swarm-sess-orphans",
+              tabId: "orphan-coord",
+              lastPostSeq: 1,
+            },
+            ...listedWorkers.map((tab, idx) => ({
+              id: `m-w-${idx + 1}`,
+              name: `worker-${idx + 1}`,
+              role: "Worker",
+              model: "claude-sonnet-4-6",
+              state: "done",
+              ownedSlice: `Slice ${idx + 1}`,
+              workspaceMode: "share",
+              machineTarget: { kind: "local", hostId: "local" },
+              sessionId: "swarm-sess-orphans",
+              tabId: tab.id,
+              lastPostSeq: idx + 2,
+            })),
+          ],
+          threads: [],
+          tasks: [],
+          messages: [],
+        };
+      }
+      return null;
+    });
+
+    const view = render(<LayoutProbe session={session} selectedTabId="orphan-coord" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("visible-keys").textContent).toBe("agent:orphan-coord");
+    });
+    expect(screen.getByTestId("show-strip").textContent).toBe("false");
+    expect(screen.queryByRole("tablist", { name: "Workspace tabs" })).toBeNull();
+    expect(screen.queryByText(/@worker-/)).toBeNull();
+
+    // Selecting an orphaned worker tab explicitly still shows it alongside the coordinator.
+    view.rerender(<LayoutProbe session={session} selectedTabId="orphan-w-7" />);
+    expect(screen.getByTestId("show-strip").textContent).toBe("true");
+    expect(screen.getByTestId("visible-keys").textContent).toBe("agent:orphan-coord,agent:orphan-w-7");
+    expect(screen.getByRole("tab", { name: "@worker-7" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "@worker-4" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "@worker-10" })).toBeNull();
   });
 
   it("follows the reader's own move to a worker tab, and the backend's echo of it", async () => {
