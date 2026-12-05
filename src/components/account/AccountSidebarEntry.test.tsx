@@ -127,3 +127,17 @@ it("logs out from the account menu after confirmation", async () => {
   expect(signOut).toHaveBeenCalledOnce();
   expect(mocks.open).not.toHaveBeenCalled();
 });
+
+it("opens the same account menu, with Log out, from the quiet footer's compact icon", async () => {
+  const { signOut } = await import("@/lib/account");
+  publish(connected);
+  render(<AccountSidebarEntry onOpenAccount={mocks.open} compact />);
+  const trigger = screen.getByRole("button", { name: "Account" });
+  // The icon alone: the name is not drawn beside it.
+  expect(screen.queryByText("Ada")).toBeNull();
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  expect(await screen.findByText("ada@example.invalid")).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Log out" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+  expect(signOut).toHaveBeenCalledOnce();
+});

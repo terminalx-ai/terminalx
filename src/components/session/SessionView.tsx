@@ -1118,14 +1118,16 @@ export const SessionView = memo(function SessionView({
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
             {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
             {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal (tucked behind showLegacyHeaderActions). */}
-            {!calmLocalHeader && local && !cloud && !compact && !session.worktreeRemoved && (
-              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant="header" enableMenuShortcut={!runOffered} className="@max-[600px]/session-header:hidden" />
+            {/* The calm header keeps Open In as one quiet icon, so ⇧⌘O still has its menu to open. */}
+            {local && !cloud && !compact && !session.worktreeRemoved && (
+              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmLocalHeader ? "icon" : "header"} enableMenuShortcut={!runOffered} className={calmLocalHeader ? undefined : "@max-[600px]/session-header:hidden"} />
             )}
             {/* The project's saved actions and preview URLs (PRO-363); a cloud session's are its runtime's, so it has none here. */}
             {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} />}
             {/* A machine session's are the machine's, run there (PRO-403). */}
             {machine && cloud && !compact && <MachineRunMenu key={`run-menu:${session.id}`} cloud={cloud} />}
-            {!calmLocalHeader && local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} />}
+            {/* The Git keys and palette rows live here; the calm header mounts them without the pill. */}
+            {local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} keysOnly={calmLocalHeader} />}
             {machine && !compact && <MachineBranchButton key={`machine-branch:${session.id}`} branch={machineBranch} workspace={cloud?.removableWorkspace} />}
             {/* Local Share button tucked behind showLegacyHeaderActions (still accessible inside SessionMenu). */}
             {!calmLocalHeader && local && !compact && <LocalShareButton sessionId={session.id} />}
@@ -1138,9 +1140,9 @@ export const SessionView = memo(function SessionView({
                 </Button>
               </WithTooltip>
             )}
-            {/* The "+" that opens a tab, where no row of tabs ends with it (tucked in calm local header; yields on narrow cloud headers so title keeps room). */}
-            {!calmLocalHeader && !start && (!(tabsInPanes ? paneLayout.showStrip : stripRow) || compact) && !cloud?.locked && !(machine && !compact) && (
-              <span className={cn("inline-flex", cloud && "@max-[460px]/session-header:hidden")}>
+            {/* The "+" that opens a tab, and the tab keys, where no row of tabs ends with them (quiet in the calm local header; yields on narrow cloud headers so title keeps room). */}
+            {!start && (!(tabsInPanes ? paneLayout.showStrip : stripRow) || compact) && !cloud?.locked && !(machine && !compact) && (
+              <span className={cn("inline-flex", cloud && "@max-[460px]/session-header:hidden", calmLocalHeader && "[&_button]:h-6")} data-testid="header-tab-actions">
                 <TabActions key={session.id} session={session} selected={selected} cloud={cloud} onShowPorts={showPorts} newTabs={!chrome?.noNewTab} />
               </span>
             )}

@@ -11,7 +11,11 @@ import { RelayStatus } from "./RelayStatus";
 import { usePairing } from "@/lib/pairing";
 import { cn } from "@/lib/cn";
 
-export function AccountSidebarEntry({ onOpenAccount }: { onOpenAccount: () => void }) {
+/**
+ * The account in the sidebar: signed in, its picture and name opening the account menu (Settings, Log out);
+ * signed out, Sign in. `compact`: the quiet sidebar footer's form, the picture (or a person) alone, same menu.
+ */
+export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpenAccount: () => void; compact?: boolean }) {
   const privacy = useDataPrivacy();
   const account = useAccount();
   const [confirmSignOut, setConfirmSignOut] = useState(false);
@@ -27,21 +31,34 @@ export function AccountSidebarEntry({ onOpenAccount }: { onOpenAccount: () => vo
       // One line, the picture and the name, opening a menu: the email it is signed in as, Settings, and Log out. Relay's state
       // shows under it only when the relay has dropped, with its retry; connected, connecting or not configured is the
       // normal case and lives in Settings → Devices.
-      <div className="relative w-full min-w-0">
+      <div className={cn("relative min-w-0", compact ? "shrink-0" : "w-full")}>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden px-2", (privacy.enabled || relayDropped) && "h-auto py-1.5")}
-              title={[identity.email, identity.organization].filter(Boolean).join(" · ")}
-            >
-              <AccountAvatar identity={identity} />
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block truncate">{identity.name ?? identity.email}</span>
-                {(privacy.enabled || relayDropped) && <span aria-hidden className="mt-0.5 block h-[15px]" />}
-              </span>
-              {plan && <span aria-hidden className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
-            </Button>
+            {compact ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Account"
+                data-testid="sidebar-account-compact"
+                className={cn("text-muted-foreground hover:text-foreground", relayDropped && "ring-1 ring-warning/60")}
+                title={[identity.email, identity.organization, relayDropped ? "Relay disconnected" : null].filter(Boolean).join(" · ")}
+              >
+                <AccountAvatar identity={identity} />
+              </Button>
+            ) : (
+              <Button
+                variant="ghost"
+                className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden px-2", (privacy.enabled || relayDropped) && "h-auto py-1.5")}
+                title={[identity.email, identity.organization].filter(Boolean).join(" · ")}
+              >
+                <AccountAvatar identity={identity} />
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block truncate">{identity.name ?? identity.email}</span>
+                  {(privacy.enabled || relayDropped) && <span aria-hidden className="mt-0.5 block h-[15px]" />}
+                </span>
+                {plan && <span aria-hidden className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
+              </Button>
+            )}
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" className="w-60">
             <div className="truncate px-2 py-1.5 text-xs text-muted-foreground" title={identity.email}>{identity.email}</div>
@@ -71,12 +88,30 @@ export function AccountSidebarEntry({ onOpenAccount }: { onOpenAccount: () => vo
         >
           You will be signed out of {identity.email}. Cloud workspaces and synced settings will pause until you sign back in.
         </ConfirmDialog>
-        {privacy.enabled ? <span className="absolute right-2 bottom-1.5 left-10 truncate text-2xs text-faint">{PRIVACY_MESSAGE}</span> : relayDropped && <RelayStatus />}
+        {compact ? null : privacy.enabled ? <span className="absolute right-2 bottom-1.5 left-10 truncate text-2xs text-faint">{PRIVACY_MESSAGE}</span> : relayDropped && <RelayStatus />}
       </div>
     );
   }
 
   const signingIn = account.status.state === "signing-in";
+  const signInClick = () => (signingIn && import.meta.env.DEV ? openPasteLink() : void signIn());
+  if (compact) {
+    const label = signingIn ? "Finish signing in" : "Sign in";
+    return (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={label}
+        data-testid="sidebar-account-compact"
+        className="shrink-0 text-muted-foreground hover:text-foreground"
+        disabled={privacy.enabled || !account.ready || account.busy}
+        onClick={signInClick}
+        title={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? label}
+      >
+        {signingIn || !account.ready ? <Loader2 className="animate-spin" /> : <UserRound />}
+      </Button>
+    );
+  }
   return (
     <Button
       variant="ghost"
@@ -84,7 +119,7 @@ export function AccountSidebarEntry({ onOpenAccount }: { onOpenAccount: () => vo
       disabled={privacy.enabled || !account.ready || account.busy}
       // In the dev app, a sign-in under way is finished by pasting its link: bring that dialog back rather than start
       // another sign-in, which would make the link already copied useless.
-      onClick={() => (signingIn && import.meta.env.DEV ? openPasteLink() : void signIn())}
+      onClick={signInClick}
       title={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? undefined}
     >
       {signingIn || !account.ready ? <Loader2 className="animate-spin" /> : <UserRound />}

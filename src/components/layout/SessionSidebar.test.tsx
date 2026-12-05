@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn(), chooseInApp: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
-vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: () => null }));
+vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: ({ compact }: { compact?: boolean }) => (compact ? <span data-testid="sidebar-account-compact" /> : null) }));
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
 
 const { ProjectRail } = await import("./ProjectRail");
@@ -587,6 +587,8 @@ describe("the conversation list", () => {
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
     expect(screen.getByTestId("sidebar-footer").textContent).toContain("Settings");
     expect(screen.queryByTestId("sidebar-account-row")).toBeNull();
+    // The account (sign in, or the signed-in menu with Log out) stays reachable as one icon in the quiet footer.
+    expect(within(screen.getByTestId("sidebar-footer")).getByTestId("sidebar-account-compact")).toBeTruthy();
     expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
     expect(destinations.compareDocumentPosition(screen.getByTestId("conversation-list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -1477,6 +1479,13 @@ describe("calm sidebar status pills", () => {
     const defaultList = screen.getByTestId("conversation-list");
     expect(defaultList.querySelectorAll('[data-testid="row-status-pill"]')).toHaveLength(0);
     expect(defaultList.querySelectorAll("[data-session-status]")).toHaveLength(0);
+    // …yet a row that needs you still says so with one quiet dot, a working row a faint one, an idle row none.
+    const dotOf = (id: string) => defaultList.querySelector(`[data-row-sessions="${id}"] [data-testid="row-status-dot"]`);
+    expect(dotOf("waiting-clean")?.getAttribute("data-status-tone")).toBe("waiting");
+    expect(dotOf("waiting-clean")?.className).toContain("bg-warning");
+    expect(dotOf("waiting-diff")?.getAttribute("data-status-tone")).toBe("waiting");
+    expect(dotOf("working-1")?.getAttribute("data-status-tone")).toBe("working");
+    expect(dotOf("idle-1")).toBeNull();
     unmount();
 
     // Opting in restores legacy status pills, leading marks, and diff-stat pill suppression.

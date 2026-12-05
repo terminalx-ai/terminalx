@@ -667,7 +667,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   );
 });
 
-/** Quiet bottom-left Settings footer by default; legacy account + sign-in bar stays intact behind `showAccountFooter`. */
+/** Quiet bottom-left Settings footer with the account as one icon by default; the full account bar stays behind `showAccountFooter`. */
 export function SidebarFooter({
   showAccountFooter,
   onOpenAccount,
@@ -711,6 +711,8 @@ export function SidebarFooter({
       </WithTooltip>
       <div className="flex-1" />
       <UpdateButton />
+      {/* The account menu (who is signed in, Log out), or Sign in, kept to one quiet icon beside Settings. */}
+      <AccountSidebarEntry onOpenAccount={onOpenAccount} compact />
     </div>
   );
 }
@@ -1778,6 +1780,8 @@ export function ConversationRow({
   const rowStatus = useSessionRowStatus(peers);
   const showingDiffStats = visibility.showRowExtras && hasRowDiffStats(peers, workspaces, rowStatus);
   const statusPill = visibility.showStatusPills && !worker && !runLead && !removed && !session.archived ? rowStatusPill(rowStatus, { hasDiffStats: showingDiffStats }) : null;
+  // Without marks or pills a row still says when it needs you or has failed, with one quiet dot (working stays faint).
+  const calmMark = !visibility.showStatusPills && !visibility.showStatusMarks && !worker && !runLead && !removed && !session.archived ? rowStatusPill(rowStatus) : null;
   // A row is its name and its age: which agent runs it is in the chat, and where it works is in its tooltip.
   // A quick chat under Chats says where it runs: its scratch folder, or the folder it was pointed at (#1464).
   const branchName = locationLabel ?? label ?? branch ?? (isQuickChat(session) ? quickChatPlace(session) : null);
@@ -1860,6 +1864,20 @@ export function ConversationRow({
                 >
                   {statusPill.label}
                 </span>
+              )}
+              {calmMark && (
+                <span
+                  aria-hidden
+                  title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
+                  data-testid="row-status-dot"
+                  data-status-tone={calmMark.tone}
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    calmMark.tone === "waiting" && "bg-warning",
+                    calmMark.tone === "error" && "bg-destructive",
+                    calmMark.tone === "working" && "bg-muted-foreground/50 motion-safe:animate-pulse",
+                  )}
+                />
               )}
               {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>removed</span>}
               {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>archived</span>}

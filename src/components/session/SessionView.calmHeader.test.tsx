@@ -1,0 +1,127 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BranchSnapshot } from "@/lib/branchStep";
+
+// The calm local header (#1764/#1765) draws no Git pill, Open In split button or tab strip for one tab. What
+// those carried must still work: the Git keys and the palette rows that run them, ⇧⌘O's menu, and a "+" for a
+// new tab. The real session stores run against the in-memory backend of `@/test/tabsBackend`.
+const git = vi.hoisted(() => ({ snapshot: null as BranchSnapshot | null }));
+vi.mock("@tauri-apps/api/core", async () => {
+  const { backend } = await import("@/test/tabsBackend");
+  return {
+    Channel: class {},
+    convertFileSrc: (path: string) => path,
+    invoke: async (command: string, args: Record<string, unknown> = {}) => {
+      if (command === "repo_mirror_status") return { source: null, root: "/repo", active: false, error: null };
+      if (command === "work_status") return { isRepo: true, dirty: true, branch: "raccoon/Quiet-Fox", upstream: null, ahead: 0, behind: 0, defaultBranch: "origin/main", aheadOfBase: 0, head: "abc" };
+      if (command === "branch_step_refresh") return git.snapshot;
+      if (command === "pr_check_authority") return { owner: "fixture", epoch: 1 };
+      if (command === "branch_step_account") return { login: "alice", destination: "git@github.com:example/repo.git", approved: true };
+      if (command === "branch_step_action") { backend.calls.push({ command, args }); return "Committed and pushed"; }
+      if (command === "external_apps_list") return [{ id: "cursor", name: "Cursor", category: "editor", bundleId: "com.cursor", icon: null, supportsLine: true }];
+      return backend.invoke(command, args);
+    },
+  };
+});
+vi.mock("@tauri-apps/api/event", async () => {
+  const { backend } = await import("@/test/tabsBackend");
+  return { listen: backend.listen };
+});
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(async () => true), message: vi.fn(async () => undefined), open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn(async () => undefined), openUrl: vi.fn() }));
+vi.mock("@tauri-apps/plugin-notification", () => ({ isPermissionGranted: async () => true, requestPermission: async () => "granted", sendNotification: vi.fn() }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setBadgeCount: async () => undefined, label: "main" }) }));
+vi.mock("@/lib/account", () => {
+  const account = { status: { state: "signed-out", identity: null, expiresAt: null, lastError: null, organizations: [] } };
+  return { useAccount: () => account, getAccount: () => account, subscribeAccount: () => () => undefined, refreshAccount: vi.fn() };
+});
+vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "dark" }) }));
+vi.mock("@/lib/mobileDriver", () => ({ useMobileDrivenTabs: () => new Set<string>() }));
+vi.mock("@/lib/models", async (original) => ({ ...(await original<typeof import("@/lib/models")>()), useModels: () => [], loadModels: vi.fn() }));
+vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: ({ id }: { id: string }) => <div data-testid="xterm">{id}</div>, createTerminal: () => undefined }));
+vi.mock("@/components/browser/BrowserView", () => ({ BrowserView: () => <div data-testid="browser-view" /> }));
+vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonRunner: () => null, RaccoonScene: () => null }));
+vi.mock("@/components/chat/Composer", () => ({ Composer: () => <div data-testid="composer" /> }));
+
+const { backend, FEATURE, session: sessionEntry, tab } = await import("@/test/tabsBackend");
+const { bootSessions, refreshEverything, getSessionStore } = await import("@/lib/sessions");
+const { setPrefs } = await import("@/lib/prefs");
+const { runShortcut } = await import("@/lib/hotkeys");
+const { SessionView } = await import("./SessionView");
+const { TooltipProvider } = await import("@/components/ui/tooltip");
+const { noteExperimentalSettings, resetExperimentalSettingsForTests } = await import("@/lib/experimentalSettings");
+
+const flush = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
+
+function snapshot(): BranchSnapshot {
+  return { revision: 1, sessionId: "calm", cwd: FEATURE, branch: "raccoon/Quiet-Fox", head: "abc", base: "main", mergeMethod: "squash", state: "uncommitted",
+    actions: ["commitPush"], pr: null, behindUpstream: false } as BranchSnapshot;
+}
+
+async function show() {
+  backend.sessions = [sessionEntry("calm", FEATURE, [tab("t1", 1)], { title: "Fix login", branch: "raccoon/Quiet-Fox", worktreeName: "Quiet-Fox" })];
+  await bootSessions();
+  await act(async () => { await refreshEverything(); });
+  const session = getSessionStore().sessions.find((entry) => entry.id === "calm")!;
+  render(<TooltipProvider><SessionView session={session} sidebarOpen onToggleSidebar={() => undefined} /></TooltipProvider>);
+  await flush();
+  await flush();
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  backend.reset();
+  // One agent tab and nothing else: the strip hides itself.
+  backend.pages = [];
+  git.snapshot = snapshot();
+  noteExperimentalSettings({ nativeCodex: false });
+  setPrefs({ tabStrip: true, panelOpen: false, shortcuts: {} });
+});
+
+afterEach(() => { cleanup(); resetExperimentalSettingsForTests(); });
+
+describe("the calm local header", () => {
+  it("draws no Git pill, yet the commit and push key and the palette row open the commit dialog and run the step", async () => {
+    await show();
+    expect(screen.getByTestId("session-menu-trigger")).toBeTruthy();
+    expect(screen.queryByTestId("branch-git-button")).toBeNull();
+
+    // The palette's "Commit and push" row runs the shortcut action.
+    act(() => runShortcut("git.commitPush"));
+    let dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Commit and push", { selector: "h2" })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // The key itself (mod is Ctrl off a Mac, as under jsdom).
+    fireEvent.keyDown(window, { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true });
+    dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Commit message" }), { target: { value: "Fix login" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Commit and push" }));
+    await waitFor(() => expect(backend.callsOf("branch_step_action")).toHaveLength(1));
+    expect(backend.callsOf("branch_step_action")[0]).toMatchObject({ sessionId: "calm", request: { action: "commitPush", message: "Fix login" } });
+    // The result says itself quietly in the header, as the pill's line did.
+    expect(await screen.findByText("Committed and pushed")).toBeTruthy();
+  });
+
+  it("keeps Open In as one quiet icon whose menu ⇧⌘O opens", async () => {
+    await show();
+    expect(screen.queryByTestId("open-in-split-button")).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Open in external app menu" });
+    expect(trigger.textContent).toBe("");
+    fireEvent.keyDown(window, { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true });
+    expect(await screen.findByTestId("open-in-menu")).toBeTruthy();
+    expect(await screen.findByTestId("open-in-app-cursor")).toBeTruthy();
+  });
+
+  it("offers a new tab with one tab open, where no strip ends with a \"+\"", async () => {
+    await show();
+    const actions = screen.getByTestId("header-tab-actions");
+    const plus = within(actions).getByRole("button", { name: "New tab" });
+    fireEvent.pointerDown(plus, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(plus);
+    // With no default new tab chosen, the "+" opens the new-tab menu: agents, a terminal, a browser.
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent).join(" ")).toMatch(/Terminal/);
+  });
+});
