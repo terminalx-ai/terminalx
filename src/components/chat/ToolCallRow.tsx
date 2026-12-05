@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { ArrowUpFromLine, ChevronRight, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, Loader2, Puzzle, Terminal, Users, ListChecks, CircleAlert, ShieldCheck, ShieldX } from "@/icons";
+import { useEffect, useState } from "react";
+import { ArrowUpFromLine, Check, ChevronRight, CircleAlert, Copy, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, ListChecks, Loader2, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
 import { callTarget, groupTargets, type ToolCall } from "@/lib/transcript";
@@ -15,6 +16,25 @@ import { extractSecretRequestFromToolCall, SecretRequestCard } from "@/component
 import { resolveToolRenderer, ToolErrorBoundary, type ToolCardProps } from "./tools/registry";
 import { humanizeToolSearchQuery } from "./tools/OneLineToolCards";
 import { McpServerBadge, mcpServerBadgeInfo, parseMcpToolName } from "./mcp/mcpIcons";
+import {
+  cleanShellCommandLabel,
+  extractShellDescription,
+  formatPromptPath,
+  formatShellDescription,
+  humanizeShellCommand,
+  shellCommandParts,
+  shellSummaryOf,
+} from "./tools/shellSummary";
+
+export {
+  cleanShellCommandLabel,
+  extractShellDescription,
+  formatPromptPath,
+  formatShellDescription,
+  humanizeShellCommand,
+  shellCommandParts,
+  shellSummaryOf,
+};
 
 export function iconFor(toolType: string) {
   switch (toolType) {
@@ -45,6 +65,8 @@ export function iconFor(toolType: string) {
  * object. Shared with a group's file names.
  */
 export const STEP_TARGET = "min-w-0 truncate font-mono text-xs text-muted-foreground";
+/** Calm human-readable step target (plain sans-serif, used for humanized command summaries). */
+const STEP_SUMMARY = "min-w-0 truncate text-xs text-muted-foreground transition-colors group-hover/tool:text-foreground";
 /** The facts after a target ("301 lines", "6 matches in 3 files"): quieter still. */
 const STEP_FACT = "shrink-0 text-xs text-faint";
 /** A row's open/closed mark: right after what the row says, never pinned to the column's far edge. */
@@ -74,39 +96,12 @@ function toneFor(toolType: string): string {
   }
 }
 
-const LEADING_CD = /^cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*/;
-
-/**
- * A shell command's summary: its first logical line (a `\` + newline continuation joins the next line, as the shell
- * reads it) without the leading `cd <dir> && ` / `cd <dir>; ` wrappers, and the folder those wrappers ran it in, so the
- * row can say it quietly ("in /repo") instead of dropping it.
- */
-export function shellCommandParts(command: string): { label: string; dir: string | null } {
-  const joined = command.replace(/[ \t]*\\\r?\n[ \t]*/g, " ");
-  const firstLine = joined.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
-  if (!firstLine) return { label: "", dir: null };
-  let rest = firstLine;
-  let dir: string | null = null;
-  for (let m = LEADING_CD.exec(rest); m; m = LEADING_CD.exec(rest)) {
-    const raw = m[1];
-    dir = /^["']/.test(raw) ? raw.slice(1, -1) : raw;
-    rest = rest.slice(m[0].length);
-  }
-  const label = rest.trim();
-  // A command that is only a `cd` keeps its whole text, and so already says where.
-  if (!label) return { label: firstLine, dir: null };
-  return { label, dir };
-}
-
-/** Strip leading `cd <dir> && ` / `cd <dir>; ` wrapper boilerplate from shell summary labels. */
-export function cleanShellCommandLabel(command: string): string {
-  return shellCommandParts(command).label;
-}
-
 /** The verb the row leads with, in running and done forms. */
 export function toolVerb(name: string, done: boolean): string {
   const table: Record<string, [string, string]> = {
     Read: ["Reading", "Read"],
+    read_file: ["Reading", "Read"],
+    view_file: ["Reading", "Read"],
     Write: ["Writing", "Wrote"],
     Edit: ["Editing", "Edited"],
     MultiEdit: ["Editing", "Edited"],
@@ -156,6 +151,24 @@ export function toolVerb(name: string, done: boolean): string {
   return name;
 }
 
+const STREAMING_SHELL_TOOLS = new Set(["Bash", "shell", "commandExecution", "exec_command", "execute"]);
+
+function extractPartialStringField(partialJson: string, keys: readonly string[]): string {
+  for (const key of keys) {
+    const idx = partialJson.indexOf(`"${key}"`);
+    if (idx < 0) continue;
+    const colon = partialJson.indexOf(":", idx);
+    if (colon < 0) continue;
+    const q = partialJson.indexOf('"', colon + 1);
+    if (q < 0) continue;
+    let end = q + 1;
+    while (end < partialJson.length && !(partialJson[end] === '"' && partialJson[end - 1] !== "\\")) end++;
+    const value = partialJson.slice(q + 1, end).replace(/\\n/g, " ").trim();
+    if (value) return value;
+  }
+  return "";
+}
+
 /** Humanize an in-flight streaming tool call (before its arguments finish streaming). */
 export function humanizeStreamingTool(
   toolName: string | undefined,
@@ -169,8 +182,12 @@ export function humanizeStreamingTool(
     const { verb, target } = humanizeToolSearchQuery(preview, false);
     return { verb, preview: target };
   }
-  if (toolName === "Bash" || toolName === "shell") {
-    return { verb: "Running", preview: cleanShellCommandLabel(preview) };
+  if (STREAMING_SHELL_TOOLS.has(toolName)) {
+    const described = extractPartialStringField(partialJson, ["description", "toolSummary", "summary", "title"]);
+    if (described) {
+      return { verb: "Running", preview: formatShellDescription(described) };
+    }
+    return { verb: "Running", preview: preview ? humanizeShellCommand(preview) : "" };
   }
   const normalized = parseMcpToolName(toolName)?.tool ?? toolName;
   if (normalized === "manage_swarm" || normalized === "swarm") {
@@ -191,6 +208,7 @@ export function humanizeStreamingTool(
 
 function isShell(call: ToolCall): boolean {
   return (
+    call.toolType === "shell" ||
     call.name === "Bash" ||
     call.name === "shell" ||
     call.name === "commandExecution" ||
@@ -205,9 +223,43 @@ function targetOf(call: ToolCall, cwd?: string): string {
   if (call.toolType === "search" && typeof input.pattern === "string" && input.pattern) return `"${input.pattern}"`;
   const t = callTarget(call);
   if (!t) return "";
-  if (isShell(call)) return cleanShellCommandLabel(t);
+  if (isShell(call)) return shellSummaryOf(call);
   if (call.toolType === "file_read" || call.toolType === "file_edit" || call.toolType === "file_write") return shortPath(t, cwd);
   return t;
+}
+
+/** Line range badge for partial file reads (`#L1-103`, `#L335-396`), or null for whole-file reads. */
+export function readLineRange(call: ToolCall, readLines: number | null): string | null {
+  if (call.toolType !== "file_read") return null;
+  const input = (call.input ?? {}) as Record<string, unknown>;
+  const toPositiveInt = (v: unknown): number | null => {
+    const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : NaN;
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+  };
+
+  const startLine = toPositiveInt(input.start_line ?? input.StartLine ?? input.startLine);
+  const endLine = toPositiveInt(input.end_line ?? input.EndLine ?? input.endLine);
+  if (startLine != null && endLine != null && endLine >= startLine) {
+    return `#L${startLine}-${endLine}`;
+  }
+  if (startLine != null) {
+    return readLines ? `#L${startLine}-${startLine + readLines - 1}` : `#L${startLine}+`;
+  }
+
+  const offset = toPositiveInt(input.offset);
+  const limit = toPositiveInt(input.limit);
+  if (offset != null && limit != null) {
+    const span = readLines ? Math.min(limit, readLines) : limit;
+    return `#L${offset}-${offset + Math.max(1, span) - 1}`;
+  }
+  if (offset != null) {
+    return readLines ? `#L${offset}-${offset + readLines - 1}` : `#L${offset}+`;
+  }
+  if (limit != null) {
+    const end = readLines ? Math.min(limit, readLines) : limit;
+    return `#L1-${end}`;
+  }
+  return null;
 }
 
 /** A git step a command is, named as what it does ("Committed", "Pushing"), or null for any other command. */
@@ -324,6 +376,103 @@ export function ToolCallRow({
   return <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} />;
 }
 
+/**
+ * Expanded leaf command card: subtle monospace `~/.../repo $ <full raw command>`
+ * header bar with quiet exit status + copy action, hairline divider, and a
+ * bounded scrollable output body (`max-h-[280px] overflow-y-auto scrollbar-thin`).
+ */
+function ShellLeafCard({
+  command,
+  output,
+  promptDir,
+  exit,
+  durationMs,
+  failed,
+  commandSection,
+  outputSection,
+  linkContext,
+}: {
+  command: string;
+  output?: string;
+  promptDir?: string | null;
+  exit: number | null;
+  durationMs: number | null;
+  failed?: boolean;
+  commandSection: ReturnType<typeof useSearchSection>;
+  outputSection: ReturnType<typeof useSearchSection>;
+  linkContext?: ChatLinkContext;
+}) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const id = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(id);
+  }, [copied]);
+
+  const promptPath = formatPromptPath(promptDir);
+  const copyPayload = [`$ ${command}`, output?.trim() ? output : ""].filter(Boolean).join("\n");
+
+  return (
+    <div
+      className="mt-1.5 overflow-hidden rounded-xl border border-hairline bg-surface-subtle/75"
+      data-testid="shell-leaf-card"
+    >
+      <div
+        className="flex items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed select-text"
+        data-testid="shell-leaf-command"
+      >
+        <span className="shrink-0 text-faint select-none">
+          {promptPath ? `${promptPath} $` : "$"}
+        </span>
+        <code
+          {...commandSection}
+          data-chat-search-tool
+          className="min-w-0 flex-1 whitespace-pre-wrap break-all sm:break-words text-foreground/90"
+        >
+          <LinkedText text={command} context={linkContext} />
+        </code>
+        <div className="flex shrink-0 items-center gap-1.5 pl-1">
+          {exit != null && (
+            <span
+              className={cn(
+                "font-mono text-xs tabular-nums",
+                exit === 0 ? "text-faint" : "text-destructive",
+              )}
+              data-testid="shell-leaf-exit"
+            >
+              exit {exit}{durationMs != null ? ` · ${stepDuration(durationMs)}` : ""}
+            </span>
+          )}
+          <button
+            type="button"
+            aria-label={copied ? "Copied" : "Copy command and output"}
+            title={copied ? "Copied" : "Copy command and output"}
+            onClick={() => void copyText(copyPayload).then(() => setCopied(true))}
+            className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+          </button>
+        </div>
+      </div>
+      {output ? (
+        <div className="border-t border-hairline">
+          <pre
+            className={cn(
+              "max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+              failed ? "text-destructive" : "text-muted-foreground",
+            )}
+            data-testid="shell-leaf-output"
+          >
+            <span {...outputSection} data-chat-search-tool>
+              <LinkedText text={output} context={linkContext} />
+            </span>
+          </pre>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: ToolCall; cwd?: string; defaultOpen?: boolean; linkContext?: ChatLinkContext }) {
   const [open, setOpen] = useDisclosure(`call:${call.callId}`, defaultOpen ?? false);
   const outputSection = useSearchSection(`output:${call.callId}`);
@@ -334,7 +483,9 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
   const failed = call.result?.isError;
   const shell = isShell(call);
   const command = shell ? callTarget(call) ?? "" : "";
-  const git = shell ? gitStep(cleanShellCommandLabel(command)) : null;
+  const cleanedCommand = shell ? cleanShellCommandLabel(command) : "";
+  const describedShell = shell ? extractShellDescription(call, command) : null;
+  const git = shell && !describedShell ? gitStep(cleanedCommand) : null;
   const mcpCall = parseMcpToolName(call.name);
   const Icon = git?.kind === "commit" ? GitCommitHorizontal : git?.kind === "push" ? ArrowUpFromLine : iconFor(call.toolType);
   const rawInputJson =
@@ -344,8 +495,12 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
   const hasBody = !!call.result?.text || !!call.edits?.length || (shell && !!command) || !!rawInputJson;
   // A finished commit names itself: "Committed ede0b4d Make slugify…", not the command that made it.
   const committed = git?.kind === "commit" && done && !failed && call.result ? commitLine(call.result.text) : null;
-  const target = committed ?? targetOf(call, cwd);
-  const isWholeRead = call.name === "Read" && !(call.input as { offset?: number })?.offset && !failed;
+  const pushTarget =
+    git?.kind === "push" && !describedShell
+      ? cleanedCommand.replace(/^git\s+(?:-\S+\s+)*push\b(?:\s+-[a-zA-Z]+)*\s*/, "").trim() || "branch"
+      : null;
+  const target = committed ?? pushTarget ?? targetOf(call, cwd);
+  const isWholeRead = call.name === "Read" && !(call.input as { offset?: number; limit?: number })?.offset && !(call.input as { limit?: number })?.limit && !failed;
   const expandable = hasBody && !isWholeRead;
   const input = (call.input ?? {}) as Record<string, unknown>;
   const searchedIn = call.toolType === "search" && typeof input.pattern === "string" && input.pattern && typeof input.path === "string" && input.path ? shortPath(input.path, cwd) : null;
@@ -354,20 +509,34 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
   const ranIn = shellDir && shellDir !== cwd && shellDir !== "." ? shortPath(shellDir, cwd) : null;
   const searchFound = call.toolType === "search" && call.result && !failed ? searchCounts(call.result.text) : null;
   const readLines = call.toolType === "file_read" && call.result?.text && !failed ? readLineCount(call.result.text) : null;
+  const readRange = call.toolType === "file_read" && !failed ? readLineRange(call, readLines) : null;
   // A commit that names itself has said how it went; any other command says its exit status and run time.
   const exit = shell && done && !call.abandoned && !committed ? exitCodeOf(call) : null;
   const ran = shell ? callDuration(call) : null;
   const verb = call.abandoned && !call.result ? "Interrupted" : git ? (done ? git.done : git.running) : toolVerb(call.name, done);
+  // Calm settled shell rows omit the noisy green terminal icon to match the clean timeline hierarchy.
+  const showLeadingIcon = pending || failed || !shell || !!git;
+  const isHumanizedShellTarget = shell && !committed && !pushTarget;
   // The agent's own safety check held this call for a person (#775): which one, and whether it was let past.
   const safetyCheck = call.result?.safetyCheck;
   const SafetyIcon = failed ? ShieldX : ShieldCheck;
+
+  const leadingVisual = pending ? (
+    <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" data-testid="tool-running" />
+  ) : failed ? (
+    <CircleAlert className="size-3.5 shrink-0 text-destructive" />
+  ) : mcpCall ? (
+    <McpServerBadge name={mcpCall.server} className="size-3.5" />
+  ) : showLeadingIcon ? (
+    <Icon className={cn("size-3.5 shrink-0", toneFor(call.toolType))} />
+  ) : null;
 
   return (
     <div className="group/tool">
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          "flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
           expandable && "cursor-pointer hover:bg-surface-hover",
         )}
         data-testid="tool-row"
@@ -378,48 +547,49 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
             onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }}
             aria-expanded={open}
             aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
-            className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
-            {pending ? (
-              <Loader2 className="size-4 shrink-0 animate-spin text-warning" data-testid="tool-running" />
-            ) : failed ? (
-              <CircleAlert className="size-4 shrink-0 text-destructive" />
-            ) : mcpCall ? (
-              <McpServerBadge name={mcpCall.server} className="size-4" />
-            ) : (
-              <Icon className={cn("size-4 shrink-0", toneFor(call.toolType))} />
-            )}
-            <span className={cn("shrink-0", pending ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+            {leadingVisual}
+            <span
+              className={cn(
+                "shrink-0",
+                pending ? "text-warning" : failed ? "text-destructive" : isHumanizedShellTarget ? "text-muted-foreground transition-colors group-hover/tool:text-foreground" : "text-foreground/85",
+              )}
+            >
               {verb}
             </span>
           </button>
         ) : (
-          <span className="flex shrink-0 items-center gap-2">
-            {pending ? (
-              <Loader2 className="size-4 shrink-0 animate-spin text-warning" data-testid="tool-running" />
-            ) : failed ? (
-              <CircleAlert className="size-4 shrink-0 text-destructive" />
-            ) : mcpCall ? (
-              <McpServerBadge name={mcpCall.server} className="size-4" />
-            ) : (
-              <Icon className={cn("size-4 shrink-0", toneFor(call.toolType))} />
-            )}
-            <span className={cn("shrink-0", pending ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {leadingVisual}
+            <span
+              className={cn(
+                "shrink-0",
+                pending ? "text-warning" : failed ? "text-destructive" : isHumanizedShellTarget ? "text-muted-foreground" : "text-foreground/85",
+              )}
+            >
               {verb}
             </span>
           </span>
         )}
-        {/* Three kinds of text, each its own look: the step (plain), what it acted on (muted code right after it),
+        {/* Three kinds of text, each its own look: the step (plain), what it acted on,
             and the facts about how it went (quieter still). */}
         {target && (
-          <span className={STEP_TARGET} title={target}>
-            <LinkedText text={target} context={linkContext} />
+          <span
+            className={isHumanizedShellTarget ? STEP_SUMMARY : STEP_TARGET}
+            title={isHumanizedShellTarget ? cleanedCommand || target : target}
+          >
+            {isHumanizedShellTarget ? target : <LinkedText text={target} context={linkContext} />}
           </span>
         )}
         {searchedIn && <span className={cn(STEP_TARGET, "shrink")} title={searchedIn}><span className="font-sans text-faint">in </span><LinkedText text={searchedIn} context={linkContext} /></span>}
         {ranIn && <span className={cn(STEP_TARGET, "shrink")} title={shellDir ?? undefined} data-testid="tool-shell-dir"><span className="font-sans text-faint">in </span><LinkedText text={ranIn} context={linkContext} /></span>}
         {searchFound && <span className={STEP_FACT}>· {searchFound}</span>}
-        {readLines ? <span className={STEP_FACT}>· {readLines} {readLines === 1 ? "line" : "lines"}</span> : null}
+        {readRange ? (
+          <span className={STEP_FACT} data-testid="tool-read-range">{readRange}</span>
+        ) : readLines ? (
+          <span className={STEP_FACT}>· {readLines} {readLines === 1 ? "line" : "lines"}</span>
+        ) : null}
         {safetyCheck && (
           <span className="flex min-w-0 max-w-[45%] items-center gap-1 text-xs text-warning" title={safetyCheck} data-testid="tool-safety-check">
             <SafetyIcon className="size-3 shrink-0" />
@@ -427,24 +597,40 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
           </span>
         )}
         {call.edits?.length ? <EditCounts edits={call.edits} /> : null}
-        {exit != null && (
-          <span className={cn("shrink-0 font-mono text-xs tabular-nums", exit === 0 ? "text-add" : "text-destructive")} data-testid="tool-exit">
+        {/* Non-zero exit failures stay visibly surfaced even while collapsed so errors are never hidden. */}
+        {exit != null && exit !== 0 && (
+          <span className="shrink-0 font-mono text-xs tabular-nums text-destructive" data-testid="tool-exit">
             exit {exit}{ran != null ? ` · ${stepDuration(ran)}` : ""}
           </span>
         )}
         {expandable && <RowChevron open={open} />}
+        {/* Quiet exit 0 timing stays hidden at rest to avoid green clutter on collapsed rows, revealing gently on hover. */}
+        {exit === 0 && (
+          <span
+            className="shrink-0 font-mono text-xs tabular-nums text-faint opacity-0 transition-opacity duration-150 group-hover/tool:opacity-100"
+            data-testid="tool-exit"
+          >
+            exit {exit}{ran != null ? ` · ${stepDuration(ran)}` : ""}
+          </span>
+        )}
       </div>
       {open && hasBody && (
-        <div className="mb-1.5 ml-6 mr-1">
+        <div className={cn("mb-1.5 mr-1", shell ? "ml-2" : "ml-5")}>
           {call.edits?.length ? (
             <InlineEditDiffs key={call.callId} edits={call.edits} cwd={cwd} resultText={call.result?.text} />
           ) : null}
           {shell && (
-            <pre className="mt-1 max-h-72 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text">
-              <span className="text-faint">$ </span>
-              <span {...commandSection} data-chat-search-tool><LinkedText text={command} context={linkContext} /></span>
-              {call.result?.text ? <><br /><span {...outputSection} data-chat-search-tool><LinkedText text={call.result.text} context={linkContext} /></span></> : null}
-            </pre>
+            <ShellLeafCard
+              command={command}
+              output={call.result?.text}
+              promptDir={shellDir ?? cwd}
+              exit={exit}
+              durationMs={ran}
+              failed={failed}
+              commandSection={commandSection}
+              outputSection={outputSection}
+              linkContext={linkContext}
+            />
           )}
           {rawInputJson && (
             <div className="mt-1 space-y-1">
@@ -461,7 +647,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
           {!shell && call.result?.text && (!call.edits?.length || failed) && (
             <pre
               className={cn(
-                "mt-1 max-h-72 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                "mt-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl border border-hairline bg-well/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
                 failed && "border-pill-error-border text-destructive",
               )}
             >
@@ -547,12 +733,13 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
   const targets = isToolSearch ? [] : groupTargets(calls);
   const noun = isShellGroup ? "command" : isToolSearch ? "tool lookup" : "file";
   const verb = toolVerb(name, done);
-  const single = targets.length === 1 ? (isShellGroup ? cleanShellCommandLabel(targets[0]) : shortPath(targets[0], cwd)) : null;
+  const single = targets.length === 1 ? (isShellGroup ? shellSummaryOf(calls[0]) : shortPath(targets[0], cwd)) : null;
   const count = targets.length || calls.length;
   const label = single ? `${verb} ${single}` : `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`;
   const Icon = iconFor(calls[0].toolType);
   // Red only while the group ended on a failure: one the agent got past is marked on its own row inside, not on the whole group.
   const endedFailed = !!calls[calls.length - 1]?.result?.isError;
+  const showGroupIcon = !done || endedFailed || !isShellGroup;
   // Never pass shell command strings through fileName(): `/dev/null` or regex slashes produce
   // raw fragments like `null, src -name ...` on the group header.
   const names = isShellGroup
@@ -563,23 +750,29 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
   const visibleNames = names.slice(0, 4);
   const hiddenNamesCount = Math.max(0, names.length - visibleNames.length);
   return (
-    <div className="min-w-0">
+    <div className="group/tool min-w-0">
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
+        className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors hover:bg-surface-hover"
         data-testid="tool-group-row"
       >
-        <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-        {!done ? (
-          <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-        ) : endedFailed ? (
-          <CircleAlert className="size-4 shrink-0 text-destructive" />
-        ) : (
-          <Icon className={cn("size-4 shrink-0", toneFor(calls[0].toolType))} />
-        )}
-        <span className={cn("shrink-0", !done ? "text-warning" : "text-foreground/90")}>{single ? verb : `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`}</span>
+        <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+          {!done ? (
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+          ) : endedFailed ? (
+            <CircleAlert className="size-3.5 shrink-0 text-destructive" />
+          ) : showGroupIcon ? (
+            <Icon className={cn("size-3.5 shrink-0", toneFor(calls[0].toolType))} />
+          ) : null}
+          <span className={cn("shrink-0", !done ? "text-warning" : isShellGroup ? "text-muted-foreground transition-colors group-hover/tool:text-foreground" : "text-foreground/85")}>
+            {single ? verb : `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`}
+          </span>
         </button>
-        {single && <span className={STEP_TARGET} title={single}><LinkedText text={single} context={linkContext} /></span>}
+        {single && (
+          <span className={isShellGroup ? STEP_SUMMARY : STEP_TARGET} title={single}>
+            {isShellGroup ? single : <LinkedText text={single} context={linkContext} />}
+          </span>
+        )}
         {targets.length > 1 && names.length > 0 && (
           <span className={STEP_TARGET} title={names.join(", ")}>
             {visibleNames.join(", ")}
@@ -589,7 +782,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
         <RowChevron open={open} />
       </div>
       {open && (
-        <div className="ml-3 border-l border-border-subtle pl-2">
+        <div className="ml-2.5 border-l border-border-subtle/50 pl-2">
           {calls.map((c) => (
             <ToolCallRow key={c.callId} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />
           ))}

@@ -162,7 +162,7 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
@@ -175,21 +175,21 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
           }}
           aria-expanded={hasBody ? open : undefined}
           aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
-          className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {!done ? (
-            <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
           ) : failed ? (
-            <CircleAlert className="size-4 shrink-0 text-destructive" />
+            <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
-            <Users className="size-4 shrink-0 text-thinking" />
+            <Users className="size-3.5 shrink-0 text-thinking/80" />
           )}
-          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
             {verb}
           </span>
         </button>
         {target && (
-          <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-xs text-foreground/90">
+          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
             {target}
           </span>
         )}
@@ -247,7 +247,7 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
@@ -260,16 +260,16 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
           }}
           aria-expanded={hasBody ? open : undefined}
           aria-label={`${open ? "Collapse" : "Expand"} swarm board message`}
-          className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {!done ? (
-            <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
           ) : failed ? (
-            <CircleAlert className="size-4 shrink-0 text-destructive" />
+            <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
-            <MessageSquare className="size-4 shrink-0 text-info" />
+            <MessageSquare className="size-3.5 shrink-0 text-info/80" />
           )}
-          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
             {done ? "Posted to board" : "Posting to board"}
           </span>
         </button>
@@ -362,7 +362,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          "flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
@@ -375,16 +375,16 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
           }}
           aria-expanded={hasBody ? open : undefined}
           aria-label={`${open ? "Collapse" : "Expand"} swarm board read`}
-          className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {!done ? (
-            <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
           ) : failed ? (
-            <CircleAlert className="size-4 shrink-0 text-destructive" />
+            <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
-            <MessageSquare className="size-4 shrink-0 text-thinking" />
+            <MessageSquare className="size-3.5 shrink-0 text-thinking/80" />
           )}
-          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
             {done ? "Read swarm board" : "Reading swarm board"}
           </span>
         </button>
@@ -450,15 +450,15 @@ export function SwarmWaitCard({ call }: ToolCardProps) {
   ].filter(Boolean).join(" · ");
 
   return (
-    <div className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm" data-testid="swarm-wait-tool-card">
+    <div className="flex w-full items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs" data-testid="swarm-wait-tool-card">
       {!done ? (
-        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
       ) : failed ? (
-        <CircleAlert className="size-4 shrink-0 text-destructive" />
+        <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
-        <Clock className="size-4 shrink-0 text-faint" />
+        <Clock className="size-3.5 shrink-0 text-faint" />
       )}
-      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground")}>
         {done ? "Waited on swarm board" : "Waiting on swarm board"}
       </span>
       {details && <span className="min-w-0 truncate text-xs text-faint">· {details}</span>}

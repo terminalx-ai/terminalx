@@ -82,5 +82,5 @@ it("redraws a streaming thought, its end, and a tool call's input as they change
   send({ type: "status", text: "tool_pending:call-1:Bash" });
   nextFrame();
   expect(view.container.textContent).toContain("Running");
-  expect(view.container.textContent).toContain("ls -la");
+  expect(view.container.textContent).toContain("list directory");
 });

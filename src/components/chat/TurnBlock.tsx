@@ -309,13 +309,14 @@ function TurnBody({
   const streamingToolNode = effectiveStreamingTool ? (() => {
     const rawPreview = previewFromPartialJson(effectiveStreamingTool.partialJson);
     const { verb, preview } = humanizeStreamingTool(effectiveStreamingTool.toolName, rawPreview, effectiveStreamingTool.partialJson);
+    const isShellStream = effectiveStreamingTool.toolName ? SHELL_TOOL_NAMES.has(effectiveStreamingTool.toolName) : false;
     return (
-      <div className="mb-1 flex items-center gap-2 rounded-control -mx-2 px-2 py-1 text-xs" data-testid="streaming-tool">
+      <div className="mb-1 flex items-center gap-1.5 rounded-control px-2 py-1 text-xs" data-testid="streaming-tool">
         <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
         <span className="shrink-0 font-medium text-warning">{verb}</span>
         {preview && (
-          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-            <LinkedText text={preview} context={linkContext} />
+          <span className={cn("min-w-0 truncate text-xs text-muted-foreground", !isShellStream && "font-mono")}>
+            {isShellStream ? preview : <LinkedText text={preview} context={linkContext} />}
           </span>
         )}
       </div>
@@ -1470,6 +1471,8 @@ const SHELL_TOOL_NAMES = new Set(["Bash", "shell", "BashOutput", "commandExecuti
 const EXPLORE_TOOL_NAMES = new Set([
   "Read",
   "read",
+  "read_file",
+  "view_file",
   "Glob",
   "Grep",
   "search",
