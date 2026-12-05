@@ -605,6 +605,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const showSubTabs = !searching && (
     (activePrimarySpec.dedicated ? offeredSubSections.length > 0 : offeredSubSections.length > 1)
   );
+  const showingProjectPages = !dedicated && section === "repositories" && !!project;
+  const showStickySubTabs = showSubTabs && !showingProjectPages;
   const mountedSectionForSearch = dedicated ? null : section;
   const mainSettingsTabs = MAIN_SETTINGS_TAB_IDS.map((id) => PRIMARY_SETTINGS_TABS.find((tab) => tab.id === id)!);
   const projectTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "project")!;
@@ -612,7 +614,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const accountTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "account")!;
   const accountInitial = account.state === "signed-in"
     ? (account.identity?.name?.trim() || account.identity?.email?.trim() || "A")[0]?.toUpperCase()
-    : "?";
+    : null;
 
   return (
     <SettingsLeaveGuardContext.Provider value={leaveGuards}>
@@ -625,12 +627,13 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           ref={modalRef}
           tabIndex={-1}
           data-testid="settings-modal"
-          className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 overflow-hidden rounded-[24px] bg-background text-foreground outline-none shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]"
+          className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 overflow-hidden rounded-[24px] border border-border-control bg-background text-foreground outline-none shadow-elevated"
         >
           <aside className="flex h-full min-h-0 w-[224px] shrink-0 flex-col border-r border-hairline bg-chrome/95">
             <nav aria-label="Settings sections" className="flex min-h-0 flex-1 flex-col">
-              {/* Search is always in view, on every tab: the shortcut is a quicker way in, never the only one. */}
-              <div className="shrink-0 px-3 pt-4">
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 scrollbar-thin">
+              {/* Search stays pinned at the top of the scrollable rail on every tab. */}
+              <div className="sticky top-0 z-10 -mx-3 shrink-0 bg-chrome/95 px-3 pb-3 pt-4">
                 <button
                   type="button"
                   onClick={openSearch}
@@ -649,7 +652,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-2xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
                 </button>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 pt-3 scrollbar-thin">
               <div role="group" aria-labelledby="settings-group-settings" className="flex flex-col gap-0.5">
                 <div id="settings-group-settings" className={navSectionHeadingClass}>Settings</div>
                 {mainSettingsTabs.map((tab) => {
@@ -772,8 +774,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                         : "text-foreground/90 hover:bg-surface-hover hover:text-foreground",
                     )}
                   >
-                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-veil-raised text-xs font-medium text-muted-foreground">
-                      {accountInitial}
+                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-surface-subtle text-xs font-medium text-muted-foreground">
+                      {accountInitial ?? <UserRound className="size-3.5" />}
                     </span>
                     <span className="truncate">Account</span>
                     {pendingInvites > 0 && <InviteBadge count={pendingInvites} className="ml-auto" />}
@@ -789,13 +791,13 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               aria-label="Close Settings"
               aria-keyshortcuts="Escape"
               onClick={close}
-              className="absolute right-5 top-5 z-10 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="absolute right-4 top-3 z-20 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
             >
               <X aria-hidden className="size-4" />
             </button>
 
             {(searchOpen || searching) && (
-              <div className="mx-auto w-full max-w-[44rem] shrink-0 px-10 pr-16 pt-6">
+              <div className="mx-auto w-full max-w-[44rem] shrink-0 px-10 pb-2 pr-14 pt-2.5">
                 <div className="flex h-9 items-center gap-2 rounded-full border border-border-subtle bg-surface-subtle px-3.5 transition-colors hover:border-border-control focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/20">
                   <Search className="size-3.5 shrink-0 text-faint" />
                   <input
@@ -854,6 +856,52 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 )}
                 aria-labelledby={searching ? "settings-results-title" : "settings-section-title"}
               >
+                {showStickySubTabs && (
+                  <div className="sticky top-0 z-10 border-b border-hairline bg-background/95 backdrop-blur-xs">
+                    <div
+                      role="tablist"
+                      aria-label={`${activePrimarySpec.label} sections`}
+                      className={cn(
+                        "mx-auto flex w-full flex-wrap items-center gap-1.5 px-10 py-3 pr-14",
+                        !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
+                      )}
+                    >
+                      {activePrimarySpec.dedicated && (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={dedicated === activePrimarySpec.dedicated}
+                          onClick={() => choosePrimaryTab(activePrimarySpec)}
+                          className={subTabClass(dedicated === activePrimarySpec.dedicated)}
+                        >
+                          <span>Defaults</span>
+                        </button>
+                      )}
+                      {offeredSubSections.map((key) => {
+                        const active = !dedicated && section === key;
+                        const label = SUBTAB_LABELS[key] ?? SETTINGS_SECTIONS[key].title;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => {
+                              if (key === "organizations") chooseOrganization(null);
+                              else if (key === "repositories") choose("repositories", { path: project?.path ?? repositories[0]?.path, page: "general" });
+                              else choose(key);
+                            }}
+                            className={subTabClass(active)}
+                          >
+                            <span>{label}</span>
+                            {key === "organizations" && pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="mx-auto w-full max-w-[44rem] px-10 pt-3 empty:hidden"><SettingsFileError /></div>
 
                 {searching && (
@@ -935,7 +983,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
                 <div
                   hidden={searching}
-                  className={cn("mx-auto w-full px-10 pb-12 pt-9", !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]")}
+                  className={cn(
+                    "mx-auto w-full px-10 pb-12",
+                    showStickySubTabs ? "pt-6" : "pt-9",
+                    !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
+                  )}
                 >
                   <div className={cn(
                     "flex flex-wrap items-start justify-between gap-3 pr-8",
@@ -977,7 +1029,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     <div ref={setHeaderSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
                   </div>
 
-                  {!dedicated && section === "repositories" && project ? (
+                  {showingProjectPages && project && (
                     <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-3">
                       <div role="group" aria-label={`${project.name} settings`} className="flex flex-wrap items-center gap-1">
                         {projectPages(project).map((entry) => {
@@ -1020,45 +1072,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           })}
                         </div>
                       )}
-                    </div>
-                  ) : showSubTabs && (
-                    <div
-                      role="tablist"
-                      aria-label={`${activePrimarySpec.label} sections`}
-                      className="mb-5 flex flex-wrap items-center gap-1.5 border-b border-hairline pb-3"
-                    >
-                      {activePrimarySpec.dedicated && (
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={dedicated === activePrimarySpec.dedicated}
-                          onClick={() => choosePrimaryTab(activePrimarySpec)}
-                          className={subTabClass(dedicated === activePrimarySpec.dedicated)}
-                        >
-                          <span>Defaults</span>
-                        </button>
-                      )}
-                      {offeredSubSections.map((key) => {
-                        const active = !dedicated && section === key;
-                        const label = SUBTAB_LABELS[key] ?? SETTINGS_SECTIONS[key].title;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            onClick={() => {
-                              if (key === "organizations") chooseOrganization(null);
-                              else if (key === "repositories") choose("repositories", { path: project?.path ?? repositories[0]?.path, page: "general" });
-                              else choose(key);
-                            }}
-                            className={subTabClass(active)}
-                          >
-                            <span>{label}</span>
-                            {key === "organizations" && pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
-                          </button>
-                        );
-                      })}
                     </div>
                   )}
 
