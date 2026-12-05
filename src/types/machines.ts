@@ -89,7 +89,7 @@ export interface PendingComputer {
 
 /** The runtime's machine host (`machine_wire::Status`). */
 /** `machines.listen` (PRO-487): where a machine listens for computers and phones on TCP 6768. */
-export type MachineListen = "relay" | "tailscale" | "lan" | "all";
+export type MachineListen = "relay" | "loopback" | "tailscale" | "lan" | "all";
 
 /** Where a machine listens now and who it answers: `listen` of its host status and of `machine.describe`. */
 export interface MachineListenStatus {
@@ -199,6 +199,15 @@ export interface InspectedMachineCode {
   alreadyPaired: boolean;
 }
 
+/** SSH transport metadata for a machine paired over an SSH loopback tunnel. */
+export interface SshMachineTransport {
+  target: string;
+  sshPort?: number | null;
+  identityFile?: string | null;
+  remotePort: number;
+  configPath?: string | null;
+}
+
 /** A machine this computer paired with (`machines.json`); `machines_set_route` answers the updated one. */
 export interface PairedMachine {
   machineId: string;
@@ -220,6 +229,8 @@ export interface PairedMachine {
   relay?: MachineRelayInfo | null;
   /** From `machine.describe`: a desktop app (true) or headless (false); absent until it was connected (PRO-349). */
   hasWindow?: boolean;
+  /** SSH transport config when paired via 1-click SSH tunnel auto-pairing; null/absent otherwise. */
+  ssh?: SshMachineTransport | null;
 }
 
 /**

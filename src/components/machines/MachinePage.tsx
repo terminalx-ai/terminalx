@@ -1,17 +1,46 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import QRCode from "qrcode";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { ChevronRight, Loader2 } from "@/icons";
+import {
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Globe,
+  Loader2,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  X,
+} from "@/icons";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { refreshPairedMachines } from "@/lib/machineConnections";
 import { machineHasFeature } from "@/lib/machineFeatures";
 import { useMachineProjects } from "@/lib/machineCatalog";
 import { renameMachine } from "@/lib/machinePage";
+import {
+  SSH_PHONE_PAIR_EVENT,
+  SSH_REMOTE_LOGIN_STATUS_EVENT,
+  sshApprovePhonePair,
+  sshRemoteAccountLogin,
+  sshStartPhonePair,
+  type SshPhonePairEvent,
+  type SshRemoteAccountLoginResult,
+  type SshRemoteLoginStatusEvent,
+  type SshStartPhonePairResult,
+} from "@/lib/sshFleet";
 import { useMachineUpdateEntry, useMachineVersion, type MachineVersionView } from "@/lib/machineUpdate";
-import type { MachineUpdateMethod, PairedMachine } from "@/types/machines";
+import type { MachineUpdateMethod, PairedMachine, SshMachineTransport } from "@/types/machines";
 import { MachineIcon, MachineStateMark, machineTone, routeText, toneText } from "./connectionStatus";
-import { MachinePageAgents } from "./MachinePageAgents";
+import { MachinePageAgents, pageCard, pageHeading } from "./MachinePageAgents";
 import { MachinePageProjects } from "./MachinePageProjects";
 import { MachinePageResources } from "./MachinePageResources";
 import { MachinePageHosting } from "./MachinePageHosting";
@@ -56,7 +85,12 @@ export function machineMetaParts(view: MachineVersionView, method: MachineUpdate
   const machine = view.machine;
   if (!machine) return null;
   const state = view.state;
-  const route = state.state === "direct" || state.state === "relay" ? routeText(state.route).replace(/^Through TerminalX Relay$/, "through Relay").replace(/^Direct/, "direct") : null;
+  const route =
+    state.state === "direct" && machine.ssh != null
+      ? "SSH tunnel"
+      : state.state === "direct" || state.state === "relay"
+        ? routeText(state.route).replace(/^Through TerminalX Relay$/, "through Relay").replace(/^Direct/, "direct")
+        : null;
   return {
     lead: [osLabel(machine.os), method ? METHOD_TEXT[method] : null, route].filter(Boolean).join(" · "),
     fingerprint: keyLabel(machine.machineId),
@@ -76,7 +110,8 @@ export function machineMetaLine(view: MachineVersionView, method: MachineUpdateM
  * how it is reached, its key label and Rename; the version section saying
  * what is hidden and which side updates (PRO-354); its agents with their
  * sign-ins, Install and Sign in on the machine, and its resources (PRO-350);
- * its projects, with Add a project and Remove project (PRO-351); and Remove.
+ * its projects, with Add a project and Remove project (PRO-351); hosting and
+ * SSH Mobile & Anywhere Access; and Remove.
  */
 export function MachinePage({ machineId, onBack }: { machineId: string; onBack: () => void }) {
   const view = useMachineVersion(machineId);
@@ -152,6 +187,7 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
       <MachinePageProjects machine={machine} client={view.client} connected={connected} manage={projectsGranted} projects={catalog.projects} ready={catalog.entry?.source === "live"} />
       <MachinePageResources name={machine.name} client={view.client} connected={connected} />
       <MachinePageHosting name={machine.name} client={view.client} connected={connected} manage={listenGranted} />
+      {machine.ssh && <MachineAnywhereAccessSection machine={machine} ssh={machine.ssh} />}
       <section className="flex items-center gap-6 border-t border-hairline pt-4" data-testid="machine-remove" aria-label="Remove this machine">
         <div className="min-w-0 flex-1">
           <div className="text-xs font-medium">Remove this machine</div>
@@ -163,6 +199,515 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
       </section>
       <RemoveMachineDialog machine={removing ? machine : null} onClose={() => setRemoving(false)} onRemoved={onBack} />
     </div>
+  );
+}
+
+type RemoteLoginUiState =
+  | { phase: "idle" }
+  | { phase: "starting" }
+  | { phase: "waiting"; result: SshRemoteAccountLoginResult }
+  | { phase: "authenticated"; account: string | null }
+  | { phase: "error"; message: string };
+
+/**
+ * Mobile & Anywhere Access card for SSH-backed VMs:
+ * - 1-click "Enable Relay & Anywhere Access" (remote device-code login while staying loopback-only).
+ * - 1-click "Pair Phone (QR)" modal (remote QR offer + incoming device fingerprint + Allow/Decline).
+ */
+function MachineAnywhereAccessSection({ machine, ssh }: { machine: PairedMachine; ssh: SshMachineTransport }) {
+  const [loginState, setLoginState] = useState<RemoteLoginUiState>(() =>
+    machine.relay ? { phase: "authenticated", account: null } : { phase: "idle" },
+  );
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [phoneModalOpen, setPhoneModalOpen] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
+
+  const activeLoginId = loginState.phase === "waiting" ? loginState.result.loginId : null;
+
+  useEffect(() => {
+    if (!activeLoginId) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen<SshRemoteLoginStatusEvent>(SSH_REMOTE_LOGIN_STATUS_EVENT, (event) => {
+      if (!active || event.payload?.loginId !== activeLoginId) return;
+      if (event.payload.status === "authenticated") {
+        setLoginState({ phase: "authenticated", account: event.payload.account ?? null });
+        void refreshPairedMachines();
+      } else if (event.payload.status === "error") {
+        setLoginState({ phase: "error", message: event.payload.message?.trim() || "Remote sign-in failed." });
+      }
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [activeLoginId]);
+
+  const startRemoteLogin = async () => {
+    setLoginState({ phase: "starting" });
+    try {
+      const result = await sshRemoteAccountLogin({
+        target: ssh.target,
+        sshPort: ssh.sshPort ?? null,
+        identityFile: ssh.identityFile ?? null,
+        configPath: ssh.configPath ?? null,
+        remotePort: ssh.remotePort,
+        machineId: machine.machineId,
+      });
+      if (result.alreadyAuthenticated) {
+        setLoginState({ phase: "authenticated", account: result.account ?? null });
+        void refreshPairedMachines();
+        return;
+      }
+      setLoginState({ phase: "waiting", result });
+      const uri = result.verificationUriComplete ?? result.verificationUri;
+      if (uri) {
+        void openExternalWebUrl(uri).catch(() => undefined);
+      }
+    } catch (err) {
+      setLoginState({ phase: "error", message: errorMessage(err) });
+    }
+  };
+
+  const copyUserCode = async (code: string) => {
+    try {
+      await copyText(code);
+    } catch {
+      return;
+    }
+    setCopiedCode(true);
+    if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopiedCode(false), 1500);
+  };
+
+  return (
+    <section
+      className="grid gap-2.5"
+      data-testid="machine-anywhere-access"
+      aria-label="Mobile & Anywhere Access"
+    >
+      <h3 className={pageHeading}>Mobile &amp; Anywhere Access</h3>
+      <div className={cn(pageCard, "divide-y divide-hairline")}>
+        <div className="grid gap-2.5 px-3.5 py-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="grid size-8 shrink-0 place-items-center rounded-md bg-well">
+              <Globe className="size-4 text-muted-foreground" aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-foreground">Relay &amp; Anywhere Access</div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Sign {machine.name} into your TerminalX account so it joins end-to-end encrypted Relay and Account Directory while staying loopback-only with zero public ports.
+              </p>
+            </div>
+            {loginState.phase === "authenticated" ? (
+              <span
+                data-testid="ssh-relay-enabled-badge"
+                className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-add"
+              >
+                <CheckCircle2 className="size-3.5" aria-hidden />
+                {loginState.account ? `Signed in (${loginState.account})` : "Relay enabled"}
+              </span>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={loginState.phase === "starting"}
+                onClick={() => void startRemoteLogin()}
+                data-testid="ssh-enable-relay-button"
+                className="shrink-0"
+              >
+                {loginState.phase === "starting" ? <Loader2 className="animate-spin" /> : <Globe />}
+                Enable Relay &amp; Anywhere Access
+              </Button>
+            )}
+          </div>
+
+          {loginState.phase === "waiting" && (
+            <div
+              role="status"
+              data-testid="ssh-remote-login-code"
+              className="ml-11 grid gap-2 rounded-lg border border-hairline bg-well px-3 py-2.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-muted-foreground">
+                  Approve sign-in in your browser using this code:
+                </span>
+                {(loginState.result.verificationUriComplete ?? loginState.result.verificationUri) && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      const uri = loginState.result.verificationUriComplete ?? loginState.result.verificationUri;
+                      if (uri) void openExternalWebUrl(uri).catch(() => undefined);
+                    }}
+                    className="h-6 shrink-0 gap-1 px-2 text-xs"
+                  >
+                    <ExternalLink className="size-3" /> Open browser
+                  </Button>
+                )}
+              </div>
+              {loginState.result.userCode && (
+                <div className="flex items-center gap-2">
+                  <code
+                    data-testid="ssh-remote-login-user-code"
+                    className="rounded-md border border-hairline bg-background px-2.5 py-1 font-mono text-sm font-semibold tracking-wider text-foreground"
+                  >
+                    {loginState.result.userCode}
+                  </code>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => void copyUserCode(loginState.result.userCode!)}
+                    aria-label={copiedCode ? "Code copied" : "Copy verification code"}
+                    className="h-6 gap-1 px-2 text-xs"
+                  >
+                    {copiedCode ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
+                    {copiedCode ? "Copied" : "Copy"}
+                  </Button>
+                  <span className="ml-auto inline-flex items-center gap-1.5 text-muted-foreground">
+                    <Loader2 className="size-3 animate-spin" aria-hidden /> Waiting for approval…
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {loginState.phase === "error" && (
+            <p role="alert" className="ml-11 text-xs text-destructive">
+              {loginState.message}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 px-3.5 py-3">
+          <span className="grid size-8 shrink-0 place-items-center rounded-md bg-well">
+            <Smartphone className="size-4 text-muted-foreground" aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium text-foreground">Pair a phone</div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Scan a QR code from TerminalX on iOS to monitor and steer coding sessions on {machine.name} from anywhere.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setPhoneModalOpen(true)}
+            data-testid="ssh-pair-phone-button"
+            className="shrink-0"
+          >
+            <QrCode /> Pair Phone (QR)
+          </Button>
+        </div>
+      </div>
+
+      {phoneModalOpen && (
+        <SshPairPhoneModal
+          machine={machine}
+          ssh={ssh}
+          onClose={() => setPhoneModalOpen(false)}
+        />
+      )}
+    </section>
+  );
+}
+
+type PhonePairModalState =
+  | { phase: "loading" }
+  | { phase: "offer"; session: SshStartPhonePairResult }
+  | {
+      phase: "pending";
+      session: SshStartPhonePairResult;
+      fingerprint: string;
+      deviceName: string;
+      approving: boolean;
+    }
+  | { phase: "approved"; message?: string | null }
+  | { phase: "error"; message: string };
+
+function SshPairPhoneModal({
+  machine,
+  ssh,
+  onClose,
+}: {
+  machine: PairedMachine;
+  ssh: SshMachineTransport;
+  onClose: () => void;
+}) {
+  const [state, setState] = useState<PhonePairModalState>({ phase: "loading" });
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
+
+  const startSession = useCallback(async () => {
+    setState({ phase: "loading" });
+    setQrDataUrl(null);
+    try {
+      const session = await sshStartPhonePair({
+        target: ssh.target,
+        sshPort: ssh.sshPort ?? null,
+        identityFile: ssh.identityFile ?? null,
+        configPath: ssh.configPath ?? null,
+        remotePort: ssh.remotePort,
+        machineId: machine.machineId,
+      });
+      setState({ phase: "offer", session });
+    } catch (err) {
+      setState({ phase: "error", message: errorMessage(err) });
+    }
+  }, [machine.machineId, ssh.configPath, ssh.identityFile, ssh.remotePort, ssh.sshPort, ssh.target]);
+
+  useEffect(() => {
+    void startSession();
+  }, [startSession]);
+
+  const activeSession =
+    state.phase === "offer" || state.phase === "pending" ? state.session : null;
+
+  useEffect(() => {
+    if (!activeSession?.link) return;
+    let live = true;
+    void QRCode.toDataURL(activeSession.link, { errorCorrectionLevel: "M", margin: 4, scale: 8 })
+      .then((url) => {
+        if (live) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (live) setQrDataUrl(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [activeSession?.link]);
+
+  useEffect(() => {
+    if (!activeSession) return;
+    const sessionId = activeSession.sessionId;
+    let live = true;
+    let unlisten: (() => void) | null = null;
+    void listen<SshPhonePairEvent>(SSH_PHONE_PAIR_EVENT, (event) => {
+      if (!live || event.payload?.sessionId !== sessionId) return;
+      const payload = event.payload;
+      if (payload.event === "pending") {
+        setState((prev) =>
+          prev.phase === "offer" || prev.phase === "pending"
+            ? {
+                phase: "pending",
+                session: prev.session,
+                fingerprint: payload.fingerprint ?? "",
+                deviceName: payload.deviceName?.trim() || "TerminalX Mobile",
+                approving: false,
+              }
+            : prev,
+        );
+      } else if (payload.event === "approved") {
+        setState({ phase: "approved", message: payload.message ?? null });
+      } else if (payload.event === "rejected") {
+        setState({ phase: "error", message: payload.message ?? "Phone pairing request was declined." });
+      } else if (payload.event === "expired") {
+        setState({ phase: "error", message: payload.message ?? "Pairing code expired. Generate a new code to try again." });
+      } else if (payload.event === "error") {
+        setState({ phase: "error", message: payload.message ?? "Phone pairing failed." });
+      }
+    })
+      .then((fn) => {
+        if (live) unlisten = fn;
+        else fn();
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      unlisten?.();
+    };
+  }, [activeSession]);
+
+  const decide = async (approve: boolean) => {
+    if (state.phase !== "pending") return;
+    const sessionId = state.session.sessionId;
+    setState({ ...state, approving: true });
+    try {
+      const res = await sshApprovePhonePair({ sessionId, approve });
+      if (approve && res.approved) {
+        setState({ phase: "approved", message: res.message });
+      } else if (!approve) {
+        setState({ phase: "error", message: res.message ?? "Pairing request declined." });
+      } else {
+        setState({ phase: "error", message: res.message ?? "Could not approve phone pairing." });
+      }
+    } catch (err) {
+      setState({ phase: "error", message: errorMessage(err) });
+    }
+  };
+
+  const copyPairingLink = async (link: string) => {
+    try {
+      await copyText(link);
+    } catch {
+      return;
+    }
+    setCopiedLink(true);
+    if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopiedLink(false), 1500);
+  };
+
+  return (
+    <Dialog open onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        width="max-w-[440px]"
+        showClose={false}
+        className="gap-0 rounded-2xl p-6"
+        data-testid="ssh-pair-phone-modal"
+      >
+        <header className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <Smartphone className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <DialogTitle className="truncate text-base font-semibold text-foreground">
+              Pair phone with {machine.name}
+            </DialogTitle>
+          </div>
+          <DialogClose asChild>
+            <Button variant="ghost" size="icon-xs" aria-label="Close" className="text-muted-foreground hover:text-foreground">
+              <X />
+            </Button>
+          </DialogClose>
+        </header>
+        <DialogDescription className="mt-1.5 text-xs text-muted-foreground">
+          Scan with TerminalX on your phone. Verify the fingerprint below before allowing access.
+        </DialogDescription>
+
+        <div className="mt-4 grid gap-3">
+          {state.phase === "loading" && (
+            <div className="flex h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-hairline bg-well text-xs text-muted-foreground">
+              <Loader2 className="size-5 animate-spin" aria-hidden />
+              <span>Starting phone pairing on {machine.name}…</span>
+            </div>
+          )}
+
+          {state.phase === "offer" && (
+            <div className="grid justify-items-center gap-3">
+              <div
+                data-testid="ssh-phone-qr-box"
+                className="flex size-[216px] items-center justify-center overflow-hidden rounded-xl bg-white p-1.5"
+              >
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={`Phone pairing QR code for ${machine.name}`}
+                    className="size-full"
+                  />
+                ) : (
+                  <Loader2 className="size-5 animate-spin text-black/50" aria-hidden />
+                )}
+              </div>
+              <div className="flex w-full items-center gap-1.5 rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
+                <code className="min-w-0 flex-1 truncate" title={state.session.link}>
+                  {state.session.link}
+                </code>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => void copyPairingLink(state.session.link)}
+                  aria-label={copiedLink ? "Pairing link copied" : "Copy pairing link"}
+                  className="h-6 shrink-0 gap-1 px-2 text-xs"
+                >
+                  {copiedLink ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
+                  {copiedLink ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Waiting for your phone to scan this QR code…
+              </p>
+            </div>
+          )}
+
+          {state.phase === "pending" && (
+            <div
+              data-testid="ssh-phone-pair-pending"
+              className="grid gap-3 rounded-xl border border-hairline-strong bg-raised/70 p-4 text-xs"
+            >
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="mt-0.5 size-4 shrink-0 text-info" aria-hidden />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-foreground">{state.deviceName} wants to pair</div>
+                  <p className="mt-0.5 text-muted-foreground">
+                    Confirm this fingerprint matches the one shown on your phone:
+                  </p>
+                </div>
+              </div>
+              <div
+                data-testid="ssh-phone-pair-fingerprint"
+                className="rounded-lg border border-hairline bg-well px-3 py-2 text-center font-mono text-sm font-semibold tracking-wider text-foreground"
+              >
+                {state.fingerprint}
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={state.approving}
+                  onClick={() => void decide(false)}
+                >
+                  Decline
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="accent"
+                  disabled={state.approving}
+                  onClick={() => void decide(true)}
+                  data-testid="ssh-phone-pair-allow"
+                >
+                  {state.approving ? <Loader2 className="animate-spin" /> : null} Allow
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {state.phase === "approved" && (
+            <div
+              role="status"
+              data-testid="ssh-phone-pair-approved"
+              className="grid justify-items-center gap-2.5 rounded-xl border border-hairline bg-well px-4 py-6 text-center text-xs"
+            >
+              <CheckCircle2 className="size-7 text-add" aria-hidden />
+              <div className="text-sm font-semibold text-foreground">Phone paired</div>
+              <p className="text-muted-foreground">
+                {state.message || `Your phone can now operate ${machine.name} over end-to-end encrypted Relay.`}
+              </p>
+              <Button type="button" size="sm" variant="outline" onClick={onClose} className="mt-1">
+                Done
+              </Button>
+            </div>
+          )}
+
+          {state.phase === "error" && (
+            <div role="alert" className="grid gap-3 rounded-xl border border-pill-error-border bg-pill-error-bg p-3.5 text-xs text-destructive">
+              <p className="break-words">{state.message}</p>
+              <div className="flex justify-end gap-2">
+                <Button type="button" size="xs" variant="outline" onClick={onClose}>
+                  Close
+                </Button>
+                <Button type="button" size="xs" variant="outline" onClick={() => void startSession()}>
+                  <RefreshCw className="size-3" /> Try again
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

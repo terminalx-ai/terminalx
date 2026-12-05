@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { thisComputer } from "@/lib/platform";
 import { ChevronDown, Folder, FolderGit2, Plus, RotateCw, ShieldX, WifiOff } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { machineSectionKey } from "@/types/target";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
 import { MachineIcon, MachineStateMark, lastSeenSentence, machineStateHint, machineStateLabel, useTick } from "./connectionStatus";
 import { AddMachineDialog } from "./AddMachineDialog";
+import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { MachineProjectGroup, shownMachineSessions } from "./MachineSidebarRows";
 import { startMachineSession } from "./machineNewSession";
 
@@ -34,12 +36,13 @@ export function MachinesSection() {
   return (
     <div role="group" aria-label="Machines" className="min-w-0" data-testid="machines-section">
       {store.machines.map((machine) => {
-        const { state, attachError } = machineConnection(store, machine.machineId);
+        const { state, connection, attachError } = machineConnection(store, machine.machineId);
         return (
           <MachineSection
             key={machine.machineId}
             machine={machine}
             state={state}
+            client={connection?.client ?? null}
             attachError={attachError}
             selected={sessions.selectedCloudWorkspace === machineSectionKey(machine.machineId)}
           />
@@ -49,10 +52,14 @@ export function MachinesSection() {
   );
 }
 
-function MachineSection({ machine, state, attachError, selected }: { machine: PairedMachine; state: MachineConnectionState; attachError: string | null; selected: boolean }) {
+function MachineSection({ machine, state, client, attachError, selected }: { machine: PairedMachine; state: MachineConnectionState; client: WorkspaceRpcClient | null; attachError: string | null; selected: boolean }) {
   const now = useTick(state.state === "reconnecting");
   const label = machineStateLabel(state, machine, { seen: true });
-  const hint = attachError ? `Could not connect: ${attachError}` : machineStateHint(state, machine.name, now);
+  const hint = attachError
+    ? `Could not connect: ${attachError}`
+    : state.state === "direct" && machine.ssh != null
+      ? `Connected over SSH tunnel (${machine.ssh.target})`
+      : machineStateHint(state, machine.name, now);
   const sectionKey = machineSectionKey(machine.machineId);
   const [open, toggle] = useFold(sectionKey, true);
   const store = useSessionStore();
@@ -60,6 +67,7 @@ function MachineSection({ machine, state, attachError, selected }: { machine: Pa
   const { entry, projects } = useMachineProjects(machine.machineId);
   // What it shows comes from the machine's live answers, or from what it last said.
   const reachable = entry?.source === "live";
+  const connected = (state.state === "direct" || state.state === "relay") && client != null;
   const showArchived = store.showArchived && filter.filter === "all";
   const groups = projects
     .map((node) => ({ node, sessions: shownMachineSessions(node.sessions, { showArchived, shows: filter.shows, selectedId: store.selectedSessionId }) }))
@@ -114,7 +122,7 @@ function MachineSection({ machine, state, attachError, selected }: { machine: Pa
         {open && <MachineAwayCard machine={machine} state={state} />}
       </section>
       <div className="absolute right-1 top-0 flex h-7 items-center gap-0.5" data-testid="machine-header-actions" data-machine={machine.machineId}>
-        <NewMachineSession machine={machine} projects={startable} />
+        <NewMachineSession machine={machine} projects={startable} client={client} connected={connected} />
         <Button
           variant="ghost"
           size="icon-xs"
@@ -131,22 +139,65 @@ function MachineSection({ machine, state, attachError, selected }: { machine: Pa
   );
 }
 
-/** The header's +: straight into the new-agent form when the machine has one project, else a menu of them. */
-function NewMachineSession({ machine, projects }: { machine: PairedMachine; projects: MachineProjectNode[] }) {
+/** The header's +: opens AddMachineProjectDialog when connected with 0 projects, goes straight into the new-agent form with 1 project, else shows a menu of projects. */
+function NewMachineSession({
+  machine,
+  projects,
+  client,
+  connected,
+}: {
+  machine: PairedMachine;
+  projects: MachineProjectNode[];
+  client: WorkspaceRpcClient | null;
+  connected: boolean;
+}) {
+  const [addingProject, setAddingProject] = useState(false);
   const label = `New session on ${machine.name}`;
   const menu = useRowMenu();
-  if (projects.length <= 1) {
+  if (projects.length === 0) {
+    const canAdd = connected && client != null;
+    return (
+      <>
+        <WithTooltip label={canAdd ? `Add a project on ${machine.name}` : `${machine.name} lists no projects yet`}>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={label}
+            disabled={!canAdd}
+            className="text-faint"
+            data-testid="machine-new-session"
+            onClick={() => {
+              if (canAdd) setAddingProject(true);
+            }}
+          >
+            <Plus />
+          </Button>
+        </WithTooltip>
+        {addingProject && client && (
+          <AddMachineProjectDialog
+            machine={machine}
+            client={client}
+            onClose={() => setAddingProject(false)}
+            onAdded={(project) => {
+              setAddingProject(false);
+              startMachineSession(machine.machineId, project.projectId);
+            }}
+          />
+        )}
+      </>
+    );
+  }
+  if (projects.length === 1) {
     const only = projects[0];
     return (
-      <WithTooltip label={only ? `New session in ${only.project.name}` : `${machine.name} lists no projects yet`}>
+      <WithTooltip label={`New session in ${only.project.name}`}>
         <Button
           variant="ghost"
           size="icon-xs"
           aria-label={label}
-          disabled={!only}
           className="text-faint"
           data-testid="machine-new-session"
-          onClick={() => only && startMachineSession(machine.machineId, only.project.projectId)}
+          onClick={() => startMachineSession(machine.machineId, only.project.projectId)}
         >
           <Plus />
         </Button>

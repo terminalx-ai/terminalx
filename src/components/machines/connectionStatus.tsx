@@ -64,7 +64,7 @@ export function machineStateLabel(state: MachineConnectionState, machine: Paired
     case "connecting":
       return "Connecting";
     case "direct":
-      return "Direct";
+      return machine?.ssh != null ? "SSH tunnel" : "Direct";
     case "relay":
       return "Relay";
     case "reconnecting":
@@ -170,9 +170,9 @@ export function routeText(route: MachineRouteUsed): string {
 }
 
 /** The path strip's right end (21.08): the route and the last round trip. */
-export function machinePathText(state: MachineConnectionState): string | null {
+export function machinePathText(state: MachineConnectionState, machine?: PairedMachine | null): string | null {
   if (state.state !== "direct" && state.state !== "relay") return null;
-  const route = routeText(state.route);
+  const route = state.state === "direct" && machine?.ssh != null ? "SSH tunnel" : routeText(state.route);
   return state.rttMs === null ? route : `${route} · ${Math.round(state.rttMs)} ms`;
 }
 
@@ -304,7 +304,7 @@ export function machineDetailRows(
 ): { label: string; value: string }[] {
   const rows: { label: string; value: string }[] = [];
   const linked = state.state === "direct" || state.state === "relay";
-  rows.push({ label: "Path", value: machinePathText(state) ?? machineStateHint(state, machine.name, now) });
+  rows.push({ label: "Path", value: machinePathText(state, machine) ?? machineStateHint(state, machine.name, now) });
   const key = keyLabel(machine.machineId);
   rows.push({ label: "Encryption", value: key ? `End to end · ${key}` : "End to end" });
   rows.push({ label: "TerminalX", value: `${machine.version} · ${osLabel(machine.os)}` });
@@ -390,7 +390,7 @@ function MachineConnectionDetails({ machine, state, onDone }: { machine: PairedM
  * machine's view says it runs there, as a cloud one says it runs in the cloud.
  */
 export function MachineLocation({ machine, name, state }: { machine: PairedMachine | null; name: string; state: MachineConnectionState }) {
-  const path = machinePathText(state);
+  const path = machinePathText(state, machine);
   return (
     <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs" data-testid="machine-location" title={`Commands run on ${name}, not on ${thisComputer}.`}>
       <MachineIcon machine={machine} className="size-3.5 shrink-0 text-muted-foreground" />

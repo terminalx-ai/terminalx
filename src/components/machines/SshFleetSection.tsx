@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   CloudUpload,
   Copy,
+  FolderPlus,
   Link2,
   LoaderCircle,
   RefreshCw,
@@ -18,17 +20,31 @@ import { Button } from "@/components/ui/button";
 import { errorMessage, sshTunnels, type SshTunnelStatus } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import { refreshPairedMachines } from "@/lib/machineConnections";
 import {
-  deployRemoteServe,
+  inspectSshHostKey,
+  sshConnectAndPair,
   useSshHostDiscovery,
   type DeployRemoteServeRequest,
   type DeployRemoteServeResult,
   type DeployStatus,
   type DiscoveredSshHost,
+  type SshConnectAndPairRequest,
+  type SshHostKeyInspection,
+  type TrustSshHostKeyRequest,
 } from "@/lib/sshFleet";
+import type { PairedMachine } from "@/types/machines";
+import { AddMachineDialog } from "./AddMachineDialog";
+import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
+import { startMachineSession } from "./machineNewSession";
 import { soft } from "./machineText";
-import { OpenSshHostDialog } from "./OpenSshHostDialog";
+import {
+  OpenSshHostDialog,
+  SshHostKeyCard,
+  buildTrustHostKeyRequest,
+  resolveMachineClient,
+} from "./OpenSshHostDialog";
 
 const AUTO_RESOLVE_VERSION = "latest";
 
@@ -65,9 +81,47 @@ export function buildDeployRequest(
   };
 }
 
+/** Build the 1-click `sshConnectAndPair` payload for a discovered SSH host (always ephemeral `localPort: null`). */
+export function buildFleetConnectAndPairRequest(
+  host: DiscoveredSshHost,
+  options: {
+    version: string;
+    launcherId: string;
+    downloadUrlTemplate?: string;
+    trustHostKey?: TrustSshHostKeyRequest | null;
+  },
+): SshConnectAndPairRequest {
+  return {
+    target: host.alias,
+    sshPort: host.port,
+    identityFile: host.identityFiles[0] ?? null,
+    configPath: null,
+    version: options.version,
+    launcherId: options.launcherId,
+    localPort: null,
+    ownershipMode: "auto",
+    delivery: {
+      strategy: "downloadWithUploadFallback",
+      downloadUrlTemplate: options.downloadUrlTemplate?.trim() ?? "",
+    },
+    trustHostKey: options.trustHostKey ?? null,
+  };
+}
+
 type HostDeployState =
+  | { phase: "inspecting" }
+  | { phase: "hostKeyConfirm"; inspection: SshHostKeyInspection }
+  | { phase: "hostKeyChanged"; inspection: SshHostKeyInspection }
   | { phase: "deploying"; detail?: string }
-  | { phase: "done"; result: DeployRemoteServeResult; tunnel: SshTunnelStatus | null; tunnelError?: string | null }
+  | {
+      phase: "done";
+      result: DeployRemoteServeResult;
+      tunnel: SshTunnelStatus | null;
+      machine: PairedMachine | null;
+      fallbackToManualPair?: boolean;
+      fallbackReason?: string | null;
+      tunnelError?: string | null;
+    }
   | { phase: "failed"; message: string };
 
 const STATUS_LABELS: Record<DeployStatus, string> = {
@@ -96,13 +150,17 @@ function resultSummaryParts(result: DeployRemoteServeResult): string[] {
 
 /**
  * Settings → Machines: SSH Config Hosts (`~/.ssh/config`) auto-discovery and
- * 1-click `terminalx-serve` deployment panel (PRO-608).
+ * 1-click `terminalx-serve` deployment, host-key verification, auto-pairing,
+ * and remote project launch panel (PRO-608).
  */
 export function SshFleetSection({ machineId }: { machineId?: string | null }) {
   const { hosts, loading, error, refresh } = useSshHostDiscovery();
   const [deployStates, setDeployStates] = useState<Record<string, HostDeployState>>({});
   const [tunnels, setTunnels] = useState<SshTunnelStatus[]>([]);
   const [sshDialogOpen, setSshDialogOpen] = useState(false);
+  const [manualPairOpen, setManualPairOpen] = useState(false);
+  const [projectPicker, setProjectPicker] = useState<{ machine: PairedMachine; client: WorkspaceRpcClient } | null>(null);
+  const [openingProjectFor, setOpeningProjectFor] = useState<string | null>(null);
 
   const refreshTunnels = useCallback(async () => {
     try {
@@ -138,6 +196,25 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
     });
   }, []);
 
+  const clearHostState = (alias: string) => {
+    setDeployStates((prev) => {
+      const { [alias]: _removed, ...rest } = prev;
+      return rest;
+    });
+  };
+
+  const openProjectBrowserFor = async (machine: PairedMachine) => {
+    setOpeningProjectFor(machine.machineId);
+    try {
+      const client = await resolveMachineClient(machine.machineId);
+      if (client) {
+        setProjectPicker({ machine, client });
+      }
+    } finally {
+      setOpeningProjectFor(null);
+    }
+  };
+
   const stopTunnel = async (tunnelId: string) => {
     try {
       await sshTunnels.stop(tunnelId);
@@ -167,43 +244,105 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
         sshPort: host.port,
         identityFile: host.identityFiles[0] ?? null,
         remotePort: result.remotePort,
-        localPort: result.localTunnelPort ?? null,
+        localPort: null,
       });
       upsertTunnel(tunnel);
       const connectedResult: DeployRemoteServeResult = {
         ...result,
-        localTunnelPort: result.localTunnelPort ?? tunnel.localPort,
+        localTunnelPort: tunnel.localPort,
         healthOk: result.healthOk || tunnel.health.ok,
       };
       setDeployStates((prev) => ({
         ...prev,
-        [host.alias]: { phase: "done", result: connectedResult, tunnel, tunnelError: null },
+        [host.alias]: { phase: "done", result: connectedResult, tunnel, machine: null, tunnelError: null },
       }));
     } catch (err) {
       setDeployStates((prev) => ({
         ...prev,
-        [host.alias]: { phase: "done", result, tunnel: null, tunnelError: errorMessage(err) },
+        [host.alias]: { phase: "done", result, tunnel: null, machine: null, tunnelError: errorMessage(err) },
+      }));
+    }
+  };
+
+  const executeHostConnectAndPair = async (
+    host: DiscoveredSshHost,
+    trustHostKey: TrustSshHostKeyRequest | null,
+  ) => {
+    setDeployStates((prev) => ({
+      ...prev,
+      [host.alias]: { phase: "deploying", detail: `Connecting & pairing with ${host.alias}…` },
+    }));
+    try {
+      const version = await readAppVersion();
+      const request = buildFleetConnectAndPairRequest(host, {
+        version,
+        launcherId: sanitizeLauncherId(machineId),
+        trustHostKey,
+      });
+      const response = await sshConnectAndPair(request);
+      const { deploy, tunnel, machine, fallbackToManualPair, fallbackReason } = response;
+      if (tunnel) upsertTunnel(tunnel);
+
+      const connectedResult: DeployRemoteServeResult = tunnel
+        ? {
+            ...deploy,
+            localTunnelPort: tunnel.localPort,
+            healthOk: deploy.healthOk || tunnel.health.ok,
+          }
+        : deploy;
+
+      if (machine) {
+        await refreshPairedMachines();
+      }
+
+      setDeployStates((prev) => ({
+        ...prev,
+        [host.alias]: {
+          phase: "done",
+          result: connectedResult,
+          tunnel,
+          machine,
+          fallbackToManualPair: Boolean(fallbackToManualPair),
+          fallbackReason: fallbackReason ?? null,
+          tunnelError: null,
+        },
+      }));
+
+      if (machine) {
+        void openProjectBrowserFor(machine);
+      }
+    } catch (err) {
+      setDeployStates((prev) => ({
+        ...prev,
+        [host.alias]: { phase: "failed", message: errorMessage(err) },
       }));
     }
   };
 
   const deployHost = async (host: DiscoveredSshHost) => {
-    setDeployStates((prev) => ({ ...prev, [host.alias]: { phase: "deploying" } }));
+    setDeployStates((prev) => ({ ...prev, [host.alias]: { phase: "inspecting" } }));
     try {
-      const version = await readAppVersion();
-      const request = buildDeployRequest(host, {
-        version,
-        launcherId: sanitizeLauncherId(machineId),
+      const inspection = await inspectSshHostKey({
+        target: host.alias,
+        sshPort: host.port,
+        identityFile: host.identityFiles[0] ?? null,
+        configPath: null,
       });
-      const result = await deployRemoteServe(request);
-      if (result.status === "ready" || result.status === "adopted") {
-        await openTunnelForHost(host, result);
+      if (inspection.changed) {
+        setDeployStates((prev) => ({
+          ...prev,
+          [host.alias]: { phase: "hostKeyChanged", inspection },
+        }));
         return;
       }
-      setDeployStates((prev) => ({
-        ...prev,
-        [host.alias]: { phase: "done", result, tunnel: null, tunnelError: null },
-      }));
+      if (!inspection.known) {
+        setDeployStates((prev) => ({
+          ...prev,
+          [host.alias]: { phase: "hostKeyConfirm", inspection },
+        }));
+        return;
+      }
+      await executeHostConnectAndPair(host, null);
     } catch (err) {
       setDeployStates((prev) => ({
         ...prev,
@@ -224,7 +363,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
             <span className="font-mono text-xs font-normal text-muted-foreground">(~/.ssh/config)</span>
           </h3>
           <p className={cn(soft, "mt-0.5")}>
-            Auto-discovered from your local SSH config. Deploy <span className="font-mono text-xs">terminalx-serve</span> in one click over SSH.
+            Auto-discovered from your local SSH config. Connect and pair <span className="font-mono text-xs">terminalx-serve</span> in one click over SSH.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -276,7 +415,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
               (state?.phase === "done" ? state.tunnel : null) ??
               tunnels.find((tunnel) => tunnel.target === host.alias) ??
               null;
-            const deploying = state?.phase === "deploying";
+            const busy = state?.phase === "deploying" || state?.phase === "inspecting";
             return (
               <li
                 key={host.alias}
@@ -297,19 +436,40 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                     variant="outline"
                     className="shrink-0 whitespace-nowrap"
                     aria-label={`Deploy terminalx-serve to ${host.alias}`}
-                    disabled={deploying}
+                    disabled={busy}
                     onClick={() => void deployHost(host)}
                   >
-                    {deploying ? <LoaderCircle className="animate-spin" /> : <Rocket />}
-                    {deploying ? "Deploying…" : "Deploy terminalx-serve"}
+                    {busy ? <LoaderCircle className="animate-spin" /> : <Rocket />}
+                    {busy ? "Connecting…" : "Deploy & Connect"}
                   </Button>
                 </div>
 
-                {state ? (
+                {state?.phase === "hostKeyConfirm" || state?.phase === "hostKeyChanged" ? (
+                  <SshHostKeyCard
+                    mode={state.phase === "hostKeyChanged" ? "changed" : "confirm"}
+                    inspection={state.inspection}
+                    className="ml-11"
+                    onTrust={
+                      state.phase === "hostKeyConfirm"
+                        ? () =>
+                            void executeHostConnectAndPair(
+                              host,
+                              buildTrustHostKeyRequest(state.inspection),
+                            )
+                        : undefined
+                    }
+                    onCancel={() => clearHostState(host.alias)}
+                  />
+                ) : state ? (
                   <DeployStatusLine
                     host={host.alias}
                     state={state}
                     tunnel={activeTunnel}
+                    openingProject={
+                      state.phase === "done" &&
+                      state.machine != null &&
+                      openingProjectFor === state.machine.machineId
+                    }
                     onRetry={() => void deployHost(host)}
                     onRetryTunnel={
                       state.phase === "done"
@@ -317,6 +477,12 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                         : undefined
                     }
                     onDisconnectTunnel={(tunnelId) => void stopTunnel(tunnelId)}
+                    onOpenProject={
+                      state.phase === "done" && state.machine
+                        ? () => void openProjectBrowserFor(state.machine!)
+                        : undefined
+                    }
+                    onManualPair={() => setManualPairOpen(true)}
                   />
                 ) : (
                   activeTunnel && (
@@ -378,8 +544,33 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
         onConnected={(_result, _payload, tunnel) => {
           if (tunnel) upsertTunnel(tunnel);
         }}
+        onManualPair={() => {
+          setSshDialogOpen(false);
+          setManualPairOpen(true);
+        }}
         onTunnelStopped={removeTunnel}
       />
+
+      {manualPairOpen && (
+        <AddMachineDialog
+          open={manualPairOpen}
+          onOpenChange={setManualPairOpen}
+          onPaired={() => void refreshPairedMachines()}
+        />
+      )}
+
+      {projectPicker && (
+        <AddMachineProjectDialog
+          machine={projectPicker.machine}
+          client={projectPicker.client}
+          onClose={() => setProjectPicker(null)}
+          onAdded={(project) => {
+            const targetMachineId = projectPicker.machine.machineId;
+            setProjectPicker(null);
+            startMachineSession(targetMachineId, project.projectId);
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -431,16 +622,22 @@ function DeployStatusLine({
   host,
   state,
   tunnel,
+  openingProject,
   onRetry,
   onRetryTunnel,
   onDisconnectTunnel,
+  onOpenProject,
+  onManualPair,
 }: {
   host: string;
-  state: HostDeployState;
+  state: Extract<HostDeployState, { phase: "inspecting" | "deploying" | "done" | "failed" }>;
   tunnel: SshTunnelStatus | null;
+  openingProject?: boolean;
   onRetry: () => void;
   onRetryTunnel?: () => void;
   onDisconnectTunnel?: (tunnelId: string) => void;
+  onOpenProject?: () => void;
+  onManualPair?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -456,6 +653,20 @@ function DeployStatusLine({
     if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
     copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
   };
+
+  if (state.phase === "inspecting") {
+    return (
+      <div
+        role="status"
+        data-testid="ssh-deploy-status"
+        data-deploy-status="inspecting"
+        className="mt-2 flex items-center gap-1.5 pl-11 text-xs text-muted-foreground"
+      >
+        <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
+        <span>Checking host key for {host}…</span>
+      </div>
+    );
+  }
 
   if (state.phase === "deploying") {
     return (
@@ -487,7 +698,7 @@ function DeployStatusLine({
     );
   }
 
-  const { result, tunnelError } = state;
+  const { result, tunnelError, machine, fallbackToManualPair, fallbackReason } = state;
   const status = result.status;
   const isOk = status === "ready" || status === "adopted";
   const isWarning = status === "needUpload";
@@ -541,7 +752,7 @@ function DeployStatusLine({
       role={isError || tunnelError ? "alert" : "status"}
       data-testid="ssh-deploy-status"
       data-deploy-status={status}
-      className="mt-2 grid gap-1 pl-11 text-xs"
+      className="mt-2 grid gap-1.5 pl-11 text-xs"
     >
       <div
         className={cn(
@@ -551,8 +762,12 @@ function DeployStatusLine({
       >
         {isOk && !tunnelError && <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />}
         {(isError || Boolean(tunnelError)) && <AlertTriangle className="size-3.5 shrink-0" aria-hidden />}
-        <span className="font-medium">{STATUS_LABELS[status]}</span>
-        {result.message && <span className="min-w-0 truncate text-foreground">· {result.message}</span>}
+        <span className="font-medium">{machine ? "Paired" : STATUS_LABELS[status]}</span>
+        {machine ? (
+          <span className="min-w-0 truncate text-foreground">· {machine.name} added to Your machines</span>
+        ) : result.message ? (
+          <span className="min-w-0 truncate text-foreground">· {result.message}</span>
+        ) : null}
       </div>
       {details.length > 0 && (
         <div className="truncate font-mono text-xs text-muted-foreground">{details.join(" · ")}</div>
@@ -562,6 +777,44 @@ function DeployStatusLine({
           tunnel={tunnel}
           onDisconnect={() => onDisconnectTunnel(tunnel.tunnelId)}
         />
+      )}
+      {machine && onOpenProject && (
+        <div className="flex items-center gap-2 pt-0.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={openingProject}
+            onClick={onOpenProject}
+            data-testid="ssh-fleet-open-project"
+            className="h-6 shrink-0 gap-1 px-2 text-xs"
+          >
+            {openingProject ? <LoaderCircle className="size-3 animate-spin" /> : <FolderPlus className="size-3" />}
+            Open project
+          </Button>
+        </div>
+      )}
+      {fallbackToManualPair && (
+        <div
+          data-testid="ssh-fleet-manual-pair-fallback"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs text-foreground"
+        >
+          <span className="min-w-0 flex-1 text-muted-foreground">
+            {fallbackReason?.trim() || "Legacy terminalx-serve detected — paste a pairing code to finish pairing."}
+          </span>
+          {onManualPair && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={onManualPair}
+              data-testid="ssh-fleet-manual-pair-button"
+              className="h-6 shrink-0 gap-1 px-2 text-xs"
+            >
+              Paste pairing code
+            </Button>
+          )}
+        </div>
       )}
       {tunnelError && (
         <div className="flex items-center gap-2 text-xs text-destructive">

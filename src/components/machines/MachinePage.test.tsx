@@ -13,13 +13,28 @@ const mocks = vi.hoisted(() => ({
   store: { ready: true, machines: [] as unknown[], states: {} as Record<string, unknown>, connections: {} as Record<string, unknown>, attachErrors: {}, error: null },
   invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => null),
   refreshPairedMachines: vi.fn(async () => undefined),
+  openUrl: vi.fn(async (_url: string) => undefined),
+  qr: vi.fn(async () => "data:image/png;base64,mockqr"),
+  handlers: new Map<string, ((event: { payload: unknown }) => void)[]>(),
   instances: new Map<string, unknown>(),
   // The machine's catalog entry as `useMachineProjects` gives it: its projects and their sessions.
   catalog: { entry: undefined as unknown, projects: [] as unknown[], sessions: [] as unknown[] },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "0.2.33" }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    mocks.handlers.set(name, [...(mocks.handlers.get(name) ?? []), handler]);
+    return () => {
+      mocks.handlers.set(
+        name,
+        (mocks.handlers.get(name) ?? []).filter((item) => item !== handler),
+      );
+    };
+  }),
+}));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
+vi.mock("qrcode", () => ({ default: { toDataURL: mocks.qr } }));
 vi.mock("@/lib/machineConnections", () => ({
   getMachineConnections: () => mocks.store,
   useMachineConnections: () => mocks.store,
@@ -115,7 +130,7 @@ function fakeClient({ capabilities = ALL, reports = [CURRENT], resources = RESOU
     runtimeAgentsReport: vi.fn(async (_options?: { refresh?: boolean }) => reports[Math.min(read++, reports.length - 1)]),
     // The new-session form's reading, refreshed after a sign-in check.
     listRuntimeAgents: vi.fn(async () => reports[Math.min(read, reports.length) - 1]?.agents ?? []),
-    call: vi.fn(async (method: string) => {
+    call: vi.fn(async (method: string, _params?: Record<string, unknown>): Promise<unknown> => {
       if (method === "lifecycle.resources" && resources) return resources;
       throw new WorkspaceRpcError("method_not_found", "no such method", method);
     }),
@@ -143,6 +158,8 @@ const agentRow = (id: string) => screen.getAllByTestId("machine-agent").find((ro
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.instances.clear();
+  mocks.handlers.clear();
+  mocks.openUrl.mockClear();
   mocks.catalog = { entry: undefined, projects: [], sessions: [] };
   mocks.invoke.mockImplementation(async () => null);
   resetMachineUpdateForTests();
@@ -416,5 +433,178 @@ describe("Remove this machine (21.10)", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("machines_remove", { machineId: DEV.machineId }));
     await waitFor(() => expect(onBack).toHaveBeenCalled());
+  });
+});
+
+describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
+  const SSH_VM = pairedMachine({
+    machineId: "sshVmMachineId16",
+    name: "gpu-cloud-vm",
+    os: { family: "linux", version: "24.04" },
+    version: "0.2.52",
+    hasWindow: false,
+    pairedAt: Date.parse("2026-11-12T10:00:00Z"),
+    ssh: {
+      target: "ubuntu@37.27.224.90",
+      sshPort: 22,
+      identityFile: "~/.ssh/id_ed25519",
+      remotePort: 6768,
+      configPath: null,
+    },
+  });
+
+  function emitEvent(name: string, payload: unknown) {
+    for (const handler of mocks.handlers.get(name) ?? []) handler({ payload });
+  }
+
+  it("offers Loopback (SSH tunnel) in MachinePageHosting with zero-public-ports explanation and omits Anywhere Access on non-SSH machines", async () => {
+    const client = fakeClient();
+    client.call.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "lifecycle.resources") return RESOURCES;
+      if (method === "machine.describe") {
+        return {
+          listen: {
+            choice: "loopback",
+            chosen: true,
+            addresses: ["127.0.0.1:6768"],
+            allowPublic: false,
+            askPublic: false,
+            refusedPublicAt: null,
+          },
+          runsAs: { user: "ubuntu", root: false, passwordlessSudo: false },
+        };
+      }
+      if (method === "machine.setListen") {
+        return {
+          listen: {
+            choice: params?.listen ?? "loopback",
+            chosen: true,
+            addresses: ["127.0.0.1:6768"],
+            allowPublic: false,
+            askPublic: false,
+            refusedPublicAt: null,
+          },
+        };
+      }
+      throw new WorkspaceRpcError("method_not_found", "no such method", method);
+    });
+    attach(DEV, client);
+    render(<MachinePage machineId={DEV.machineId} onBack={() => undefined} />);
+
+    // Non-SSH machine does not show SSH Mobile & Anywhere Access card
+    expect(screen.queryByTestId("machine-anywhere-access")).toBeNull();
+
+    // Hosting shows Loopback (SSH tunnel) with zero public ports explanation
+    const hosting = await screen.findByTestId("machine-hosting");
+    expect(hosting.dataset.listen).toBe("loopback");
+    expect(screen.getByTestId("machine-hosting-listening").textContent).toContain("Zero public ports");
+    const radioGroup = within(hosting).getByRole("radiogroup", { name: "Where dev-server listens" });
+    const loopbackRadio = within(radioGroup).getByRole("radio", { name: "Loopback (SSH tunnel)" });
+    expect(loopbackRadio).toBeTruthy();
+    fireEvent.click(within(radioGroup).getByRole("radio", { name: "Relay only" }));
+    await waitFor(() => expect(client.call).toHaveBeenCalledWith("machine.setListen", { listen: "relay", allowPublic: false }));
+  });
+
+  it("runs 1-click Enable Relay & Anywhere Access and Pair Phone (QR) modal on SSH-backed machines", async () => {
+    const directSsh: MachineConnectionState = {
+      state: "direct",
+      route: { kind: "lan", endpoint: "ws://127.0.0.1:52000/machine/1" },
+      since: 1,
+      rttMs: 15,
+    };
+    attach(SSH_VM, fakeClient(), directSsh);
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "ssh_remote_account_login") {
+        return {
+          loginId: "login-42",
+          alreadyAuthenticated: false,
+          verificationUri: "https://terminalx.ai/activate",
+          verificationUriComplete: "https://terminalx.ai/activate?code=ABCD-EFGH",
+          userCode: "ABCD-EFGH",
+          expiresIn: 600,
+          account: null,
+        };
+      }
+      if (command === "ssh_start_phone_pair") {
+        return {
+          sessionId: "phone-sess-7",
+          code: "PAIRCODE7",
+          link: "terminalx://pair?code=PAIRCODE7",
+          expiresAt: Date.now() + 300_000,
+        };
+      }
+      if (command === "ssh_approve_phone_pair") {
+        return { sessionId: "phone-sess-7", approved: true, status: "approved", message: null };
+      }
+      return null;
+    });
+
+    render(<MachinePage machineId={SSH_VM.machineId} onBack={() => undefined} />);
+
+    // Meta line reflects SSH tunnel route
+    expect(screen.getByTestId("machine-page-meta").textContent).toContain("SSH tunnel");
+
+    const section = screen.getByTestId("machine-anywhere-access");
+    // 1. Enable Relay & Anywhere Access
+    fireEvent.click(within(section).getByTestId("ssh-enable-relay-button"));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("ssh_remote_account_login", {
+        request: expect.objectContaining({
+          target: "ubuntu@37.27.224.90",
+          remotePort: 6768,
+          machineId: SSH_VM.machineId,
+        }),
+      }),
+    );
+    expect(await within(section).findByTestId("ssh-remote-login-user-code")).toBeTruthy();
+    expect(within(section).getByTestId("ssh-remote-login-user-code").textContent).toBe("ABCD-EFGH");
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://terminalx.ai/activate?code=ABCD-EFGH");
+
+    // Emitting authenticated status transitions badge and refreshes paired machines
+    act(() =>
+      emitEvent("ssh_remote_login_status", {
+        loginId: "login-42",
+        status: "authenticated",
+        account: "dev@terminalx.ai",
+      }),
+    );
+    await waitFor(() =>
+      expect(within(section).getByTestId("ssh-relay-enabled-badge").textContent).toContain("dev@terminalx.ai"),
+    );
+    expect(mocks.refreshPairedMachines).toHaveBeenCalled();
+
+    // 2. Pair Phone (QR) modal
+    fireEvent.click(within(section).getByTestId("ssh-pair-phone-button"));
+    const modal = await screen.findByTestId("ssh-pair-phone-modal");
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("ssh_start_phone_pair", {
+        request: expect.objectContaining({
+          target: "ubuntu@37.27.224.90",
+          machineId: SSH_VM.machineId,
+        }),
+      }),
+    );
+    expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
+    expect(modal.textContent).toContain("terminalx://pair?code=PAIRCODE7");
+
+    // Incoming phone scan emits pending fingerprint -> user clicks Allow
+    act(() =>
+      emitEvent("ssh_phone_pair_event", {
+        sessionId: "phone-sess-7",
+        event: "pending",
+        fingerprint: "CEF4·2468·FE26·9E4B",
+        deviceName: "iPhone 16 Pro",
+      }),
+    );
+    expect((await within(modal).findByTestId("ssh-phone-pair-fingerprint")).textContent).toBe("CEF4·2468·FE26·9E4B");
+    expect(modal.textContent).toContain("iPhone 16 Pro");
+
+    fireEvent.click(within(modal).getByTestId("ssh-phone-pair-allow"));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("ssh_approve_phone_pair", {
+        request: { sessionId: "phone-sess-7", approve: true },
+      }),
+    );
+    expect(await within(modal).findByTestId("ssh-phone-pair-approved")).toBeTruthy();
   });
 });

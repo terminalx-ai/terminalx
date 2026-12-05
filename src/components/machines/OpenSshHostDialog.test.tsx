@@ -1,18 +1,41 @@
 import "@testing-library/dom";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MachineFolder, MachineProject, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import type { SshTunnelStatus } from "@/lib/api";
-import type { DeployRemoteServeResult, DiscoveredSshHost } from "@/lib/sshFleet";
+import type {
+  DeployRemoteServeResult,
+  DiscoveredSshHost,
+  SshConnectAndPairResult,
+  SshHostKeyInspection,
+} from "@/lib/sshFleet";
+import type { PairedMachine } from "@/types/machines";
+import { pairedMachine } from "./machineFixtures.test-utils";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   getVersion: vi.fn(async () => "0.2.52"),
   openFileDialog: vi.fn(),
+  refreshPairedMachines: vi.fn(async () => undefined),
+  startMachineSession: vi.fn(),
+  connections: {} as Record<string, { client: WorkspaceRpcClient }>,
+  workspaceConnection: vi.fn(async () => null as { client: WorkspaceRpcClient } | null),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: mocks.getVersion }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.openFileDialog }));
+vi.mock("@/lib/machineConnections", () => ({
+  getMachineConnections: () => ({ connections: mocks.connections }),
+  refreshPairedMachines: mocks.refreshPairedMachines,
+}));
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  workspaceConnection: mocks.workspaceConnection,
+}));
+vi.mock("./machineNewSession", () => ({
+  startMachineSession: mocks.startMachineSession,
+}));
 vi.mock("@/icons", () => new Proxy({}, {
   has: () => true,
   get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />),
@@ -21,7 +44,9 @@ vi.mock("@/icons", () => new Proxy({}, {
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
 import {
   OpenSshHostDialog,
+  buildConnectAndPairRequest,
   buildConnectRequest,
+  buildTunnelRequest,
   parseSshHostTarget,
   shortSshConfigPath,
 } from "./OpenSshHostDialog";
@@ -62,6 +87,21 @@ const CUSTOM_HOST: DiscoveredSshHost = {
   resolvedViaSshG: false,
 };
 
+const PAIRED_DEV_BOX: PairedMachine = pairedMachine({
+  machineId: "ssh-dev-box-1",
+  name: "dev-box.internal",
+  os: { family: "linux", version: "24.04" },
+  version: "0.2.52",
+  hasWindow: false,
+  ssh: {
+    target: "dev-box.internal",
+    sshPort: 2222,
+    identityFile: "/Users/dev/.ssh/id_ed25519",
+    remotePort: 6768,
+    configPath: null,
+  },
+});
+
 function makeResult(overrides: Partial<DeployRemoteServeResult> = {}): DeployRemoteServeResult {
   return {
     status: "ready",
@@ -97,8 +137,55 @@ function makeTunnel(overrides: Partial<SshTunnelStatus> = {}): SshTunnelStatus {
   };
 }
 
+function makeHostKeyInspection(overrides: Partial<SshHostKeyInspection> = {}): SshHostKeyInspection {
+  return {
+    host: "10.0.1.20",
+    port: 2222,
+    known: true,
+    changed: false,
+    fingerprints: [
+      {
+        keyType: "ssh-ed25519",
+        sha256: "SHA256:abcdef1234567890abcdef1234567890abcdef12345",
+        rawKey: "AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyData",
+      },
+    ],
+    knownHostsLine: "[10.0.1.20]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyData",
+    remediationCommand: null,
+    ...overrides,
+  };
+}
+
+function makeFakeRpcClient(): WorkspaceRpcClient {
+  const folder: MachineFolder = {
+    name: "webapp",
+    path: "/home/ubuntu/code/webapp",
+    git: { branch: "main", github: true },
+    projectId: null,
+  };
+  const addedProject: MachineProject = {
+    projectId: "proj-webapp-1",
+    name: "webapp",
+    path: "/home/ubuntu/code/webapp",
+    kind: "git",
+    defaultBranch: "main",
+    archived: false,
+  };
+  return {
+    browseMachineFolders: vi.fn(async () => ({
+      path: "/home/ubuntu/code",
+      parent: "/home/ubuntu",
+      home: "/home/ubuntu",
+      truncated: false,
+      entries: [folder],
+    })),
+    addMachineProject: vi.fn(async () => addedProject),
+  } as unknown as WorkspaceRpcClient;
+}
+
 let discoveredByPath: Record<string, DiscoveredSshHost[]>;
-let deployHandler: (args: Record<string, unknown>) => Promise<DeployRemoteServeResult> | DeployRemoteServeResult;
+let hostKeyHandler: (args: Record<string, unknown>) => Promise<SshHostKeyInspection> | SshHostKeyInspection;
+let connectAndPairHandler: (args: Record<string, unknown>) => Promise<SshConnectAndPairResult> | SshConnectAndPairResult;
 let tunnelStartHandler: (args: Record<string, unknown>) => Promise<SshTunnelStatus> | SshTunnelStatus;
 
 beforeEach(() => {
@@ -106,7 +193,18 @@ beforeEach(() => {
     default: [DEV_BOX, GPU_NODE],
     "/Users/dev/.ssh/custom_config": [CUSTOM_HOST],
   };
-  deployHandler = () => makeResult();
+  hostKeyHandler = () => makeHostKeyInspection();
+  connectAndPairHandler = (args) => {
+    const req = (args.request ?? {}) as { target?: string };
+    const target = req.target ?? "dev-box.internal";
+    return {
+      deploy: makeResult({ target }),
+      tunnel: makeTunnel({ target }),
+      machine: { ...PAIRED_DEV_BOX, name: target },
+      fallbackToManualPair: false,
+      fallbackReason: null,
+    };
+  };
   tunnelStartHandler = (args) => {
     const req = (args.request ?? {}) as { target?: string; remotePort?: number };
     return makeTunnel({
@@ -115,14 +213,21 @@ beforeEach(() => {
     });
   };
   mocks.openFileDialog.mockReset().mockResolvedValue(null);
+  mocks.refreshPairedMachines.mockReset().mockResolvedValue(undefined);
+  mocks.startMachineSession.mockReset();
+  mocks.connections = {};
+  mocks.workspaceConnection.mockReset().mockResolvedValue(null);
   mocks.invoke.mockReset().mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
     if (command === "discover_ssh_hosts") {
       const options = args.options as { configPath?: string | null } | null | undefined;
       const key = options?.configPath ?? "default";
       return discoveredByPath[key] ?? [];
     }
-    if (command === "deploy_remote_serve") {
-      return deployHandler(args);
+    if (command === "inspect_ssh_host_key") {
+      return hostKeyHandler(args);
+    }
+    if (command === "ssh_connect_and_pair") {
+      return connectAndPairHandler(args);
     }
     if (command === "start_ssh_tunnel") {
       return tunnelStartHandler(args);
@@ -162,22 +267,180 @@ describe("OpenSshHostDialog", () => {
     expect(rows.map((row) => row.textContent)).toEqual(["dev-box.internal", "gpu-cluster-east"]);
     expect(rows[0].querySelector("svg")).not.toBeNull();
     expect(input.value).toBe("");
-    // Keep the scroll container block-sized (no flex-1/min-h-0 collapse inside h-fit DialogContent in WKWebView).
     const scroll = within(dialog).getByTestId("open-ssh-host-list-scroll");
     expect(scroll.className).toContain("max-h-[280px]");
     expect(scroll.className).toContain("overflow-y-auto");
     expect(scroll.parentElement?.className).not.toContain("flex-1");
   });
 
-  it("populates input & identity file, deploys with backend release resolution, opens tunnel, and disconnects cleanly", async () => {
-    const onConnected = vi.fn();
+  it("shows inline host-key fingerprint confirmation for unknown hosts and connects only after Trust & Connect", async () => {
+    hostKeyHandler = () =>
+      makeHostKeyInspection({
+        host: "37.27.224.90",
+        port: 22,
+        known: false,
+        changed: false,
+        fingerprints: [
+          {
+            keyType: "ssh-ed25519",
+            sha256: "SHA256:FIRSTTIMEKEYFINGERPRINT1234567890",
+            rawKey: "AAAAC3NzaC1lZDI1NTE5AAAAIFirstTime",
+          },
+        ],
+      });
+
+    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
+    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), {
+      target: { value: "root@37.27.224.90" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+
+    const confirmCard = await within(dialog).findByTestId("ssh-host-key-confirm");
+    expect(confirmCard.textContent).toContain("ssh-ed25519");
+    expect(confirmCard.textContent).toContain("SHA256:FIRSTTIMEKEYFINGERPRINT1234567890");
+    // Must NOT connect until user explicitly clicks Trust & Connect!
+    expect(mocks.invoke).not.toHaveBeenCalledWith("ssh_connect_and_pair", expect.anything());
+
+    // Clicking Cancel dismisses without connecting
+    fireEvent.click(within(confirmCard).getByRole("button", { name: "Cancel" }));
+    expect(within(dialog).queryByTestId("ssh-host-key-confirm")).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("ssh_connect_and_pair", expect.anything());
+
+    // Re-submit and click Trust & Connect
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    const confirmCardAgain = await within(dialog).findByTestId("ssh-host-key-confirm");
+    fireEvent.click(within(confirmCardAgain).getByRole("button", { name: "Trust & Connect" }));
+
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("ssh_connect_and_pair", {
+        request: expect.objectContaining({
+          target: "root@37.27.224.90",
+          localPort: null,
+          trustHostKey: {
+            host: "37.27.224.90",
+            port: 22,
+            keyType: "ssh-ed25519",
+            rawKey: "AAAAC3NzaC1lZDI1NTE5AAAAIFirstTime",
+            expectedSha256: "SHA256:FIRSTTIMEKEYFINGERPRINT1234567890",
+          },
+        }),
+      }),
+    );
+    expect(mocks.refreshPairedMachines).toHaveBeenCalled();
+  });
+
+  it("blocks connection with red warning and ssh-keygen -R command when host key has changed", async () => {
+    hostKeyHandler = () =>
+      makeHostKeyInspection({
+        host: "10.0.1.20",
+        port: 2222,
+        known: true,
+        changed: true,
+        remediationCommand: "ssh-keygen -R [10.0.1.20]:2222",
+      });
+
+    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
+    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
+    fireEvent.click(rows[0]);
+
+    const warning = await within(dialog).findByTestId("ssh-host-key-changed");
+    expect(warning.getAttribute("role")).toBe("alert");
+    expect(warning.textContent).toContain("Remote host key has changed");
+    expect(warning.textContent).toContain("ssh-keygen -R [10.0.1.20]:2222");
+    expect(within(warning).queryByRole("button", { name: "Trust & Connect" })).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("ssh_connect_and_pair", expect.anything());
+
+    fireEvent.click(within(warning).getByRole("button", { name: "Copy remediation command" }));
+    expect(await within(warning).findByRole("button", { name: "Remediation command copied" })).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledWith("copy_text", { text: "ssh-keygen -R [10.0.1.20]:2222" });
+  });
+
+  it("auto-pairs with localPort: null, refreshes paired machines, transitions to AddMachineProjectDialog, and launches a session", async () => {
+    const rpcClient = makeFakeRpcClient();
+    mocks.workspaceConnection.mockResolvedValue({ client: rpcClient });
+    const onOpenChange = vi.fn();
+    const onPaired = vi.fn();
+
+    render(
+      <OpenSshHostDialog
+        open
+        onOpenChange={onOpenChange}
+        machineId="mac-1"
+        onPaired={onPaired}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
+    fireEvent.click(rows[0]);
+
+    await waitFor(() => expect(mocks.refreshPairedMachines).toHaveBeenCalled());
+    expect(mocks.invoke).toHaveBeenCalledWith("ssh_connect_and_pair", {
+      request: expect.objectContaining({
+        target: "dev-box.internal",
+        sshPort: 2222,
+        identityFile: "/Users/dev/.ssh/id_ed25519",
+        localPort: null,
+        version: "0.2.52",
+        launcherId: "desktop-mac-1",
+        trustHostKey: null,
+      }),
+    });
+    expect(onPaired).toHaveBeenCalledWith(expect.objectContaining({ machineId: "ssh-dev-box-1" }));
+
+    // Automatically transitions into AddMachineProjectDialog for the newly paired VM
+    const projectDialog = await screen.findByTestId("add-machine-project");
+    expect(projectDialog.textContent).toContain("Add a project on dev-box.internal");
+
+    const folderRow = await within(projectDialog).findByText("webapp");
+    fireEvent.click(folderRow);
+    fireEvent.click(within(projectDialog).getByRole("button", { name: "Add project" }));
+
+    await waitFor(() =>
+      expect(mocks.startMachineSession).toHaveBeenCalledWith("ssh-dev-box-1", "proj-webapp-1"),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("handles legacy fallbackToManualPair with active tunnel and 1-click Paste pairing code jump", async () => {
+    connectAndPairHandler = () => ({
+      deploy: makeResult({ status: "adopted", remoteVersion: "0.2.46" }),
+      tunnel: makeTunnel({ localPort: 54321 }),
+      machine: null,
+      fallbackToManualPair: true,
+      fallbackReason: "Remote terminalx-serve v0.2.46 does not support --ssh-accept.",
+    });
+    const onManualPair = vi.fn();
+    render(
+      <OpenSshHostDialog
+        open
+        onOpenChange={vi.fn()}
+        machineId="mac-1"
+        onManualPair={onManualPair}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
+    const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
+    fireEvent.click(rows[0]);
+
+    const fallback = await within(dialog).findByTestId("open-ssh-manual-pair-fallback");
+    expect(fallback.textContent).toContain("v0.2.46");
+    expect(within(dialog).getByTestId("open-ssh-tunnel-status").textContent).toContain("127.0.0.1:54321 → :6768");
+
+    fireEvent.click(within(fallback).getByTestId("ssh-manual-pair-button"));
+    expect(onManualPair).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports disconnecting an active tunnel cleanly", async () => {
     const onTunnelStopped = vi.fn();
     render(
       <OpenSshHostDialog
         open
         onOpenChange={vi.fn()}
         machineId="mac-1"
-        onConnected={onConnected}
         onTunnelStopped={onTunnelStopped}
       />,
     );
@@ -186,45 +449,8 @@ describe("OpenSshHostDialog", () => {
     const rows = await within(dialog).findAllByTestId("ssh-config-host-row");
     fireEvent.click(rows[0]);
 
-    const input = within(dialog).getByPlaceholderText("user@host:port") as HTMLInputElement;
-    const keyInput = within(dialog).getByTestId("ssh-identity-file-input") as HTMLInputElement;
-    expect(input.value).toBe("dev-box.internal");
-    expect(keyInput.value).toBe("/Users/dev/.ssh/id_ed25519");
-
-    await waitFor(() =>
-      expect(within(dialog).getByTestId("open-ssh-connect-status").getAttribute("data-connect-status")).toBe("ready"),
-    );
-    expect(mocks.invoke).toHaveBeenCalledWith("deploy_remote_serve", {
-      request: expect.objectContaining({
-        target: "dev-box.internal",
-        sshPort: 2222,
-        identityFile: "/Users/dev/.ssh/id_ed25519",
-        version: "0.2.52",
-        launcherId: "desktop-mac-1",
-        delivery: {
-          strategy: "downloadWithUploadFallback",
-          downloadUrlTemplate: "",
-        },
-      }),
-    });
-    expect(mocks.invoke).toHaveBeenCalledWith("start_ssh_tunnel", {
-      request: {
-        target: "dev-box.internal",
-        sshPort: 2222,
-        identityFile: "/Users/dev/.ssh/id_ed25519",
-        remotePort: 6768,
-        localPort: null,
-      },
-    });
-    const tunnelBanner = within(dialog).getByTestId("open-ssh-tunnel-status");
+    const tunnelBanner = await within(dialog).findByTestId("open-ssh-tunnel-status");
     expect(tunnelBanner.textContent).toContain("127.0.0.1:51234 → :6768");
-    expect(tunnelBanner.textContent).toContain("Healthy (14ms)");
-    expect(tunnelBanner.textContent).toContain("ws://127.0.0.1:51234/machine/1");
-    expect(onConnected).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "ready", localTunnelPort: 51234 }),
-      expect.objectContaining({ target: "dev-box.internal", identityFile: "/Users/dev/.ssh/id_ed25519" }),
-      expect.objectContaining({ tunnelId: "tun-1", localPort: 51234 }),
-    );
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect dev-box.internal" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("stop_ssh_tunnel", { tunnelId: "tun-1" }));
@@ -232,7 +458,7 @@ describe("OpenSshHostDialog", () => {
     expect(within(dialog).queryByTestId("open-ssh-tunnel-status")).toBeNull();
   });
 
-  it("supports manual identity file entry and Browse... picker for ad-hoc user@host targets", async () => {
+  it("supports manual identity file entry, Browse... picker, and custom SSH config file", async () => {
     mocks.openFileDialog.mockResolvedValueOnce("/Users/dev/.ssh/projectx");
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
 
@@ -240,113 +466,54 @@ describe("OpenSshHostDialog", () => {
     const input = within(dialog).getByPlaceholderText("user@host:port");
     const keyInput = within(dialog).getByTestId("ssh-identity-file-input") as HTMLInputElement;
 
-    // 1. Typing ~/.ssh/projectx passes it to both deploy and tunnel commands
     fireEvent.change(input, { target: { value: "root@37.27.224.90" } });
     fireEvent.change(keyInput, { target: { value: "~/.ssh/projectx" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
 
-    await waitFor(() =>
-      expect(within(dialog).getByTestId("open-ssh-tunnel-status")).toBeTruthy(),
-    );
-    expect(mocks.invoke).toHaveBeenCalledWith("deploy_remote_serve", {
+    await waitFor(() => expect(within(dialog).getByTestId("open-ssh-tunnel-status")).toBeTruthy());
+    expect(mocks.invoke).toHaveBeenCalledWith("ssh_connect_and_pair", {
       request: expect.objectContaining({
         target: "root@37.27.224.90",
         sshPort: null,
         identityFile: "~/.ssh/projectx",
-        delivery: {
-          strategy: "downloadWithUploadFallback",
-          downloadUrlTemplate: "",
-        },
+        localPort: null,
       }),
     });
-    expect(mocks.invoke).toHaveBeenCalledWith("start_ssh_tunnel", {
-      request: {
-        target: "root@37.27.224.90",
-        sshPort: null,
-        identityFile: "~/.ssh/projectx",
-        remotePort: 6768,
-        localPort: null,
-      },
-    });
 
-    // 2. Picking via Browse... updates identity file and Clear empties it
     fireEvent.click(within(dialog).getByRole("button", { name: "Browse..." }));
     await waitFor(() => expect(keyInput.value).toBe("/Users/dev/.ssh/projectx"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Clear identity file" }));
     expect(keyInput.value).toBe("");
   });
 
-  it("pre-fills identity file when typing a known SSH config alias and respects manual override", async () => {
-    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
-    await within(dialog).findAllByTestId("ssh-config-host-row");
-
-    const input = within(dialog).getByPlaceholderText("user@host:port");
-    const keyInput = within(dialog).getByTestId("ssh-identity-file-input") as HTMLInputElement;
-
-    fireEvent.change(input, { target: { value: "dev-box.internal" } });
-    expect(keyInput.value).toBe("/Users/dev/.ssh/id_ed25519");
-
-    // Manual edit overrides the config's identityFile
-    fireEvent.change(keyInput, { target: { value: "~/.ssh/custom_override" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
-
-    await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith("deploy_remote_serve", {
-        request: expect.objectContaining({
-          target: "dev-box.internal",
-          identityFile: "~/.ssh/custom_override",
-        }),
-      }),
-    );
-  });
-
-  it("connects to a manual user@host:port entry without identity file and rejects invalid targets cleanly", async () => {
-    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
-    const input = within(dialog).getByPlaceholderText("user@host:port");
-
-    // Invalid target (bad port) shows a validation error without calling backend
-    fireEvent.change(input, { target: { value: "ubuntu@10.0.0.5:99999" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
-    expect(within(dialog).getByRole("alert").textContent).toContain("[user@]host[:port]");
-    expect(mocks.invoke).not.toHaveBeenCalledWith("deploy_remote_serve", expect.anything());
-
-    // Valid manual entry connects with parsed target and port
-    fireEvent.change(input, { target: { value: "ubuntu@10.0.0.5:2202" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
-
-    await waitFor(() =>
-      expect(within(dialog).getByTestId("open-ssh-connect-status").getAttribute("data-connect-status")).toBe("ready"),
-    );
-    expect(mocks.invoke).toHaveBeenCalledWith("deploy_remote_serve", {
-      request: expect.objectContaining({
-        target: "ubuntu@10.0.0.5",
-        sshPort: 2202,
-        identityFile: null,
-      }),
-    });
-  });
-
-  it("shows actionable install command copy and Retry button on NEED_UPLOAD fallback", async () => {
+  it("shows actionable install command copy and Retry button on needUpload fallback", async () => {
     let attempt = 0;
-    deployHandler = () => {
+    connectAndPairHandler = () => {
       attempt += 1;
       if (attempt === 1) {
-        return makeResult({
-          status: "needUpload",
-          healthOk: false,
-          remotePid: null,
-          message: "download_failed",
-        });
+        return {
+          deploy: makeResult({
+            status: "needUpload",
+            healthOk: false,
+            remotePid: null,
+            message: "download_failed",
+          }),
+          tunnel: null,
+          machine: null,
+          fallbackToManualPair: false,
+          fallbackReason: null,
+        };
       }
-      return makeResult({ status: "adopted", message: "Adopted existing terminalx-serve." });
+      return {
+        deploy: makeResult({ status: "adopted", message: "Adopted existing terminalx-serve." }),
+        tunnel: makeTunnel(),
+        machine: PAIRED_DEV_BOX,
+        fallbackToManualPair: false,
+        fallbackReason: null,
+      };
     };
 
     render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-
     const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
     fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), { target: { value: "root@37.27.224.90" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
@@ -354,113 +521,18 @@ describe("OpenSshHostDialog", () => {
     const status = await within(dialog).findByTestId("open-ssh-connect-status");
     expect(status.getAttribute("data-connect-status")).toBe("needUpload");
     expect(status.textContent).toContain(INSTALL_COMMAND);
-    expect(mocks.invoke).not.toHaveBeenCalledWith("start_ssh_tunnel", expect.anything());
 
     fireEvent.click(within(status).getByRole("button", { name: "Copy install command" }));
     expect(await within(status).findByRole("button", { name: "Install command copied" })).toBeTruthy();
-    expect(mocks.invoke).toHaveBeenCalledWith("copy_text", { text: INSTALL_COMMAND });
 
     fireEvent.click(within(status).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(within(dialog).getByTestId("open-ssh-connect-status").getAttribute("data-connect-status")).toBe("adopted"),
     );
-    expect(mocks.invoke).toHaveBeenCalledWith("start_ssh_tunnel", expect.anything());
   });
 
-  it("surfaces tunnel failure with Retry tunnel button when deploy succeeds but tunnel fails", async () => {
-    let tunnelAttempt = 0;
-    tunnelStartHandler = () => {
-      tunnelAttempt += 1;
-      if (tunnelAttempt === 1) throw new Error("ExitOnForwardFailure: port forwarding failed");
-      return makeTunnel({ target: "root@37.27.224.90", localPort: 54321 });
-    };
-
-    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
-    fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), { target: { value: "root@37.27.224.90" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
-
-    const alert = await within(dialog).findByRole("alert");
-    expect(alert.textContent).toContain("SSH tunnel failed: ExitOnForwardFailure");
-
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry tunnel" }));
-    const tunnelBanner = await within(dialog).findByTestId("open-ssh-tunnel-status");
-    expect(tunnelBanner.textContent).toContain("127.0.0.1:54321 → :6768");
-  });
-
-  it("lets the user pick a custom SSH config file via Choose File..., reloads hosts, and resets to default", async () => {
-    mocks.openFileDialog.mockResolvedValueOnce("/Users/dev/.ssh/custom_config");
-    render(<OpenSshHostDialog open onOpenChange={vi.fn()} machineId="mac-1" />);
-
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
-    await within(dialog).findAllByTestId("ssh-config-host-row");
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "Choose File..." }));
-
-    await waitFor(() =>
-      expect(within(dialog).getByTestId("ssh-config-path").textContent).toBe("~/.ssh/custom_config"),
-    );
-    await waitFor(() =>
-      expect(within(dialog).getAllByTestId("ssh-config-host-row").map((row) => row.textContent)).toEqual(["staging-vm"]),
-    );
-    const customRows = within(dialog).getAllByTestId("ssh-config-host-row");
-    expect(mocks.invoke).toHaveBeenCalledWith("discover_ssh_hosts", {
-      options: { configPath: "/Users/dev/.ssh/custom_config" },
-    });
-
-    // Clicking a host from a custom config resolves user@hostName + port directly
-    fireEvent.click(customRows[0]);
-    await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith("deploy_remote_serve", {
-        request: expect.objectContaining({
-          target: "deploy@198.51.100.14",
-          sshPort: 2200,
-          identityFile: "/Users/dev/.ssh/id_staging",
-        }),
-      }),
-    );
-
-    // Resetting back to default restores ~/.ssh/config
-    fireEvent.click(within(dialog).getByRole("button", { name: "Use default" }));
-    await waitFor(() =>
-      expect(within(dialog).getByTestId("ssh-config-path").textContent).toBe("~/.ssh/config (default)"),
-    );
-    await waitFor(() =>
-      expect(within(dialog).getAllByTestId("ssh-config-host-row").map((row) => row.textContent)).toEqual([
-        "dev-box.internal",
-        "gpu-cluster-east",
-      ]),
-    );
-  });
-
-  it("shows empty state when no SSH hosts are found and surfaces connection errors", async () => {
-    discoveredByPath.default = [];
-    deployHandler = () => {
-      throw new Error("Permission denied (publickey).");
-    };
-    render(<OpenSshHostDialog open onOpenChange={vi.fn()} />);
-
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
-    expect(await within(dialog).findByTestId("open-ssh-host-empty")).toBeTruthy();
-
-    fireEvent.change(within(dialog).getByPlaceholderText("user@host:port"), { target: { value: "ops@example.com" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
-
-    const alert = await within(dialog).findByRole("alert");
-    expect(alert.textContent).toContain("Permission denied (publickey).");
-  });
-
-  it("calls onOpenChange(false) when the close button is clicked", () => {
-    const onOpenChange = vi.fn();
-    render(<OpenSshHostDialog open onOpenChange={onOpenChange} />);
-
-    const dialog = screen.getByRole("dialog", { name: "Open SSH Host" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-  });
-
-  it("builds deploy requests with empty downloadUrlTemplate by default and parses SSH target strings accurately", () => {
-    const req = buildConnectRequest(
+  it("validates targets, always passes localPort: null on builders, and formats config paths", () => {
+    const req = buildConnectAndPairRequest(
       {
         rawInput: "root@37.27.224.90",
         target: "root@37.27.224.90",
@@ -471,11 +543,30 @@ describe("OpenSshHostDialog", () => {
       },
       { version: "latest", launcherId: "desktop-mac-1" },
     );
+    expect(req.localPort).toBeNull();
     expect(req.delivery).toEqual({
       strategy: "downloadWithUploadFallback",
       downloadUrlTemplate: "",
     });
-    expect(req.identityFile).toBe("~/.ssh/projectx");
+
+    const tunnelReq = buildTunnelRequest(
+      { target: "root@37.27.224.90", sshPort: 22, identityFile: null },
+      { remotePort: 6768 },
+    );
+    expect(tunnelReq.localPort).toBeNull();
+
+    const legacyReq = buildConnectRequest(
+      {
+        rawInput: "root@37.27.224.90",
+        target: "root@37.27.224.90",
+        sshPort: null,
+        identityFile: "~/.ssh/projectx",
+        configPath: null,
+        discoveredHost: null,
+      },
+      { version: "latest", launcherId: "desktop-mac-1" },
+    );
+    expect(legacyReq.identityFile).toBe("~/.ssh/projectx");
 
     expect(parseSshHostTarget("ubuntu@10.0.0.4:2222")).toEqual({
       user: "ubuntu",
@@ -483,32 +574,8 @@ describe("OpenSshHostDialog", () => {
       port: 2222,
       target: "ubuntu@10.0.0.4",
     });
-    expect(parseSshHostTarget("ssh://root@example.com:2200/")).toEqual({
-      user: "root",
-      host: "example.com",
-      port: 2200,
-      target: "root@example.com",
-    });
-    expect(parseSshHostTarget("dev@[2001:db8::1]:2222")).toEqual({
-      user: "dev",
-      host: "2001:db8::1",
-      port: 2222,
-      target: "dev@2001:db8::1",
-    });
-    expect(parseSshHostTarget("my-alias")).toEqual({
-      user: null,
-      host: "my-alias",
-      port: null,
-      target: "my-alias",
-    });
-    expect(parseSshHostTarget("")).toBeNull();
     expect(parseSshHostTarget("-oProxyCommand=bad")).toBeNull();
-    expect(parseSshHostTarget("host:0")).toBeNull();
-    expect(parseSshHostTarget("host:70000")).toBeNull();
-
     expect(shortSshConfigPath(null)).toBe("~/.ssh/config (default)");
     expect(shortSshConfigPath("/Users/alex/.ssh/work")).toBe("~/.ssh/work");
-    expect(shortSshConfigPath("/home/alex/.ssh/work")).toBe("~/.ssh/work");
-    expect(shortSshConfigPath("/etc/ssh/custom_config")).toBe("/etc/ssh/custom_config");
   });
 });

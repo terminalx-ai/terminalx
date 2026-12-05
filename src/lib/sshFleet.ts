@@ -3,7 +3,8 @@
  * 1-Click SSH Cloud VM Auto-Deploy, Remote Auth & Multi-Instance Fleet Federation.
  */
 import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@/lib/api";
+import { invoke, type SshTunnelStatus } from "@/lib/api";
+import type { MachineRoute, PairedMachine } from "@/types/machines";
 
 export interface DiscoveredSshHost {
   alias: string;
@@ -188,6 +189,135 @@ export interface ThreadHandoffPayload {
   checksumSha256: string;
 }
 
+export interface SshHostKeyFingerprint {
+  keyType: string;
+  sha256: string;
+  rawKey: string;
+}
+
+export interface InspectSshHostKeyRequest {
+  target: string;
+  sshPort?: number | null;
+  identityFile?: string | null;
+  configPath?: string | null;
+}
+
+export interface SshHostKeyInspection {
+  host: string;
+  port: number;
+  known: boolean;
+  changed: boolean;
+  fingerprints: SshHostKeyFingerprint[];
+  knownHostsLine?: string | null;
+  remediationCommand?: string | null;
+}
+
+export interface TrustSshHostKeyRequest {
+  host: string;
+  port: number;
+  keyType: string;
+  rawKey: string;
+  expectedSha256: string;
+}
+
+export interface TrustSshHostKeyResult {
+  host: string;
+  port: number;
+  knownHostsLine: string;
+}
+
+export interface SshConnectAndPairRequest {
+  target: string;
+  sshPort?: number | null;
+  identityFile?: string | null;
+  configPath?: string | null;
+  version?: string;
+  launcherId?: string;
+  remotePort?: number;
+  localPort?: number | null;
+  ownershipMode?: OwnershipMode;
+  delivery?: BinaryDeliveryStrategy;
+  route?: MachineRoute;
+  trustHostKey?: TrustSshHostKeyRequest | null;
+}
+
+export interface SshConnectAndPairResult {
+  machine: PairedMachine | null;
+  tunnel: SshTunnelStatus | null;
+  deploy: DeployRemoteServeResult;
+  fallbackToManualPair: boolean;
+  fallbackReason: string | null;
+}
+
+export interface SshRemoteAccountLoginRequest {
+  target: string;
+  sshPort?: number | null;
+  identityFile?: string | null;
+  configPath?: string | null;
+  remotePort?: number;
+  binaryPath?: string | null;
+  machineId?: string | null;
+}
+
+export interface SshRemoteAccountLoginResult {
+  loginId: string;
+  alreadyAuthenticated: boolean;
+  verificationUri: string | null;
+  verificationUriComplete: string | null;
+  userCode: string | null;
+  expiresIn: number | null;
+  account: string | null;
+  message?: string | null;
+}
+
+export interface SshRemoteLoginStatusEvent {
+  loginId: string;
+  status: "authenticated" | "error";
+  account?: string | null;
+  message?: string | null;
+}
+
+export const SSH_REMOTE_LOGIN_STATUS_EVENT = "ssh_remote_login_status" as const;
+
+export interface SshStartPhonePairRequest {
+  target: string;
+  sshPort?: number | null;
+  identityFile?: string | null;
+  configPath?: string | null;
+  remotePort?: number;
+  binaryPath?: string | null;
+  machineId?: string | null;
+}
+
+export interface SshStartPhonePairResult {
+  sessionId: string;
+  code: string;
+  link: string;
+  expiresAt: number;
+}
+
+export interface SshPhonePairEvent {
+  sessionId: string;
+  event: "pending" | "approved" | "rejected" | "expired" | "error";
+  fingerprint?: string | null;
+  deviceName?: string | null;
+  message?: string | null;
+}
+
+export const SSH_PHONE_PAIR_EVENT = "ssh_phone_pair_event" as const;
+
+export interface SshApprovePhonePairRequest {
+  sessionId: string;
+  approve?: boolean;
+}
+
+export interface SshApprovePhonePairResult {
+  sessionId: string;
+  approved: boolean;
+  status: string;
+  message: string | null;
+}
+
 /** Auto-discover SSH hosts from `~/.ssh/config`, `Include` globs, and `ssh -G`. */
 export function discoverSshHosts(
   options?: DiscoverSshHostsOptions,
@@ -197,11 +327,53 @@ export function discoverSshHosts(
   });
 }
 
+/** Inspect an SSH host's key against `~/.ssh/known_hosts` and fetch its SHA-256 fingerprint(s). */
+export function inspectSshHostKey(
+  request: InspectSshHostKeyRequest,
+): Promise<SshHostKeyInspection> {
+  return invoke<SshHostKeyInspection>("inspect_ssh_host_key", { request });
+}
+
+/** Persist a user-verified SSH host key into `~/.ssh/known_hosts` after SHA-256 confirmation. */
+export function trustSshHostKey(
+  request: TrustSshHostKeyRequest,
+): Promise<TrustSshHostKeyResult> {
+  return invoke<TrustSshHostKeyResult>("trust_ssh_host_key", { request });
+}
+
 /** Plan or execute 1-click versioned `terminalx-serve` deployment over SSH. */
 export function deployRemoteServe(
   request: DeployRemoteServeRequest,
 ): Promise<DeployRemoteServeResult> {
   return invoke<DeployRemoteServeResult>("deploy_remote_serve", { request });
+}
+
+/** 1-click deploy (loopback-only), ephemeral SSH tunnel, and automatic E2EE pairing into Your machines. */
+export function sshConnectAndPair(
+  request: SshConnectAndPairRequest,
+): Promise<SshConnectAndPairResult> {
+  return invoke<SshConnectAndPairResult>("ssh_connect_and_pair", { request });
+}
+
+/** Start headless device-code account login on a remote SSH host so it joins Relay & Account Directory. */
+export function sshRemoteAccountLogin(
+  request: SshRemoteAccountLoginRequest,
+): Promise<SshRemoteAccountLoginResult> {
+  return invoke<SshRemoteAccountLoginResult>("ssh_remote_account_login", { request });
+}
+
+/** Start a remote phone QR pairing session on an SSH-managed `terminalx-serve` host. */
+export function sshStartPhonePair(
+  request: SshStartPhonePairRequest,
+): Promise<SshStartPhonePairResult> {
+  return invoke<SshStartPhonePairResult>("ssh_start_phone_pair", { request });
+}
+
+/** Approve or reject an incoming phone pairing request on an active SSH phone-pair session. */
+export function sshApprovePhonePair(
+  request: SshApprovePhonePairRequest,
+): Promise<SshApprovePhonePairResult> {
+  return invoke<SshApprovePhonePairResult>("ssh_approve_phone_pair", { request });
 }
 
 /** Rank candidate machine routes across local, direct, LAN, Tailscale, SSH tunnel, and relay. */

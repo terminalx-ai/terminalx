@@ -15,8 +15,21 @@ export const LISTEN_CHOICES: readonly { value: MachineListen; label: string; exp
   { value: "all", label: "All interfaces", exposes: "TCP 6768 on every address it has, public ones included." },
 ];
 
+export const LOOPBACK_LISTEN_CHOICE: { value: MachineListen; label: string; exposes: string } = {
+  value: "loopback",
+  label: "Loopback (SSH tunnel)",
+  exposes: "Zero public ports: TCP 6768 binds 127.0.0.1 only, reached over an SSH tunnel or the TerminalX relay.",
+};
+
+/** All listen choices including `loopback`, used on remote machine hosting pages. */
+export const REMOTE_LISTEN_CHOICES: readonly { value: MachineListen; label: string; exposes: string }[] = [
+  LISTEN_CHOICES[0],
+  LOOPBACK_LISTEN_CHOICE,
+  ...LISTEN_CHOICES.slice(1),
+];
+
 export function listenChoice(value: MachineListen) {
-  return LISTEN_CHOICES.find((choice) => choice.value === value) ?? LISTEN_CHOICES[0];
+  return REMOTE_LISTEN_CHOICES.find((choice) => choice.value === value) ?? LISTEN_CHOICES[0];
 }
 
 /** "Listening on 192.168.1.20:6768 and 100.93.49.78:6768", "Listening on every interface, port 6768", "No port is open". */
@@ -64,7 +77,7 @@ const NONE: MachineHostingState = { listen: null, runsAs: null, ready: false, bu
 function listenStatus(value: unknown): MachineListenStatus | null {
   if (!value || typeof value !== "object") return null;
   const status = value as Partial<MachineListenStatus>;
-  if (!LISTEN_CHOICES.some((choice) => choice.value === status.choice) || !Array.isArray(status.addresses)) return null;
+  if (!REMOTE_LISTEN_CHOICES.some((choice) => choice.value === status.choice) || !Array.isArray(status.addresses)) return null;
   return {
     choice: status.choice as MachineListen,
     chosen: status.chosen !== false,
