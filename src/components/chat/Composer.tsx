@@ -2048,7 +2048,8 @@ export function Composer({
               onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
               footer={dictation.available === true ? (<><DropdownMenuSeparator /><TranscriptionInputSubmenu /></>) : undefined}
             />
-            <MicButton dictation={dictation} disabled={disabled} />
+            {/* In narrow composers (< 460px), Dictate folds into the + menu unless actively dictating so the toolbar never overflows. */}
+            {(!isNarrow || dictation.dictating) && <MicButton dictation={dictation} disabled={disabled} />}
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}
             {/* What is on its way is drawn in the chat, as sending (#727); the button waits for it. */}
             {!sending && busy && canStop && !draft.trim() && !sendable.length && !pasteChips.length ? (

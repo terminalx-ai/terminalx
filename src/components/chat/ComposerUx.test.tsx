@@ -190,9 +190,10 @@ describe("PRO-208 composer options menu & narrow overflow", () => {
     }
 
     render(<NarrowComposer />);
-    // In narrow mode, secondary buttons fold out of the inline bar into More composer actions.
+    // In narrow mode, secondary buttons (including inline Dictate) fold out of the inline bar into More composer actions.
     expect(screen.queryByRole("button", { name: "Mention a file" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Attach files" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
 
     const trigger = screen.getByTestId("composer-options-menu");
     mouseClick(trigger);
@@ -201,6 +202,7 @@ describe("PRO-208 composer options menu & narrow overflow", () => {
     expect(screen.getByTestId("composer-option-add-snippet")).toBeTruthy();
     expect(screen.getByTestId("composer-overflow-mention")).toBeTruthy();
     expect(screen.getByTestId("composer-overflow-attach")).toBeTruthy();
+    expect(screen.getByTestId("composer-overflow-dictate")).toBeTruthy();
 
     // Link issue works
     fireEvent.click(screen.getByTestId("composer-option-link-issue"));
@@ -340,13 +342,17 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
     expect(screen.queryByTestId("composer-voice-mode-toggle")).toBeNull();
 
-    // Clicking Voice mode inside the + popover opens VoiceModeBar and starts listening.
-    mouseClick(screen.getByTestId("composer-options-menu"));
+    // Clicking Voice mode inside the + popover opens VoiceModeBar, starts listening,
+    // and never bounces focus back to the + trigger button (which would re-open its tooltip).
+    const trigger = screen.getByTestId("composer-options-menu");
+    mouseClick(trigger);
     await act(async () => {
       fireEvent.click(await screen.findByTestId("composer-option-voice-mode"));
     });
     expect(screen.getByTestId("voice-mode-bar")).toBeTruthy();
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Listening");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(document.activeElement).not.toBe(trigger);
 
     // Mute/unmute and switch to Push-to-Talk mode inside the mounted VoiceModeBar.
     fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
