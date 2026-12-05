@@ -28,6 +28,7 @@ const PromptsSettings = lazy(() => import("./PromptsSettings").then((m) => ({ de
 
 interface SectionContext {
   onOpenSkills?: () => void;
+  onOpenSearch?: () => void;
   projectPath?: string;
   /** The project page open in the sidebar (PRO-387). */
   projectPage?: ProjectPage;
@@ -46,7 +47,7 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   machines: () => <MachinesSettings showIntroduction={false} />,
   stats: () => <StatsUsageView />,
   general: () => <GeneralTab />,
-  appearance: () => <AppearanceTab />,
+  appearance: ({ onOpenSearch }) => <AppearanceTab onOpenSearch={onOpenSearch} />,
   organizations: ({ organizationId, organizationPage, onOpenOrganization }) => <OrganizationsTab organizationId={organizationId} page={organizationPage} onOpenOrganization={onOpenOrganization} />,
   agents: ({ onOpenSkills }) => <AgentsTab onOpenSkills={onOpenSkills} showIntroduction={false} />,
   defaultModels: () => <DefaultModelsSettings />,

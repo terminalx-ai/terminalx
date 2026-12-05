@@ -299,4 +299,15 @@ describe("PRO-197: command palette tabs, richer session rows, tab results, chips
     expect(input.value).toBe("kubernetes-nonexistent-xyz");
     expect((await screen.findByRole("status")).textContent).toBe("No settings match kubernetes-nonexistent-xyz");
   });
+
+  it("pre-populates recent sessions, projects, and top actions on empty query without collapsing results height", () => {
+    openPalette();
+    const listbox = screen.getByRole("listbox", { name: "Results" });
+    expect(listbox.className).toContain("flex-auto");
+    expect(listbox.className).not.toContain("flex-1");
+    expect(screen.getByRole("group", { name: "Recent sessions" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Recent projects" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "App" })).toBeTruthy();
+    expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+  });
 });
