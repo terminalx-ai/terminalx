@@ -59,8 +59,9 @@ try {
     const nav = settings.getByRole("navigation", { name: "Settings sections" });
     await nav.waitFor();
 
-    // Open Experimental section
-    await nav.getByRole("button", { name: "Experimental", exact: true }).click();
+    // Open General -> Experimental subtab (PR #1767 grouped settings)
+    await nav.getByRole("button", { name: "General", exact: true }).click();
+    await settings.getByRole("tab", { name: "Experimental", exact: true }).click();
     const expRoot = page.getByTestId("experimental-settings");
     await expRoot.waitFor();
 
@@ -91,8 +92,9 @@ try {
       "no browser page errors": errors.length === 0,
     }, { handoffDefault, legacyPtyDefault, ownAppDefault, ownAppAfterOff, ownAppAfterOn, errors });
 
-    // Open Machines section (Phase 1 SSH Fleet UI)
-    await nav.getByRole("button", { name: "Machines", exact: true }).click();
+    // Open Application -> Machines & SSH subtab (Phase 1 SSH Fleet UI)
+    await nav.getByRole("button", { name: "Application", exact: true }).click();
+    await settings.getByRole("tab", { name: "Machines & SSH", exact: true }).click();
     await page.waitForTimeout(300);
     const machinesText = await settings.textContent();
     if (shots) await page.screenshot({ path: join(shots, "phase1-settings-machines.png") });
@@ -103,8 +105,8 @@ try {
       "no browser page errors": errors.length === 0,
     }, { errors });
 
-    // Open About section (Phase 4 ReleaseRolloutCard)
-    await nav.getByRole("button", { name: "About", exact: true }).click();
+    // Open Application -> Updates & About subtab (Phase 4 ReleaseRolloutCard)
+    await settings.getByRole("tab", { name: "Updates & About", exact: true }).click();
     const rolloutCard = settings.getByTestId("release-rollout-card");
     await rolloutCard.waitFor();
     const currentVersionText = await settings.getByTestId("release-current-version").textContent();
@@ -175,12 +177,16 @@ try {
     if (shots) await page.screenshot({ path: join(shots, "phase2-composer-loadouts.png") });
     await page.keyboard.press("Escape");
 
-    // Verify Phase 4 VoiceModeToggle opens VoiceModeBar
-    const voiceToggle = page.getByTestId("composer-voice-mode-toggle").first();
-    await voiceToggle.waitFor();
-    await voiceToggle.click();
-    await page.waitForTimeout(250);
-    const voiceBarVisible = (await page.locator('[data-testid*="voice-mode"]').count()) >= 1;
+    // Verify Phase 4 Voice mode inside the Composer + menu opens VoiceModeBar
+    const plusMenu = composer.getByTestId("composer-options-menu").first();
+    await plusMenu.waitFor();
+    await plusMenu.click();
+    const voiceOption = page.getByTestId("composer-option-voice-mode");
+    await voiceOption.waitFor();
+    await voiceOption.click();
+    const voiceBar = page.getByTestId("voice-mode-bar");
+    await voiceBar.waitFor();
+    const voiceBarVisible = await voiceBar.isVisible();
     if (shots) await page.screenshot({ path: join(shots, "phase4-composer-voice-mode.png") });
 
     // Verify Phase 3 /swarm slash command menu appears
@@ -333,9 +339,11 @@ try {
     await page.waitForTimeout(400);
 
     // Ensure Swarm tab in RightPanel is visible and active (with active swarm indicator)
-    const swarmTabBtn = page.locator('[aria-label="Panel views"] button', { hasText: "Swarm" }).first();
+    const swarmTabBtn = page.locator('[aria-label="Panel views"] [role="tab"], [aria-label="Panel views"] button', { hasText: "Swarm" }).first();
     await swarmTabBtn.waitFor();
-    const swarmTabActive = (await swarmTabBtn.getAttribute("aria-pressed")) === "true";
+    const swarmTabActive =
+      (await swarmTabBtn.getAttribute("aria-selected")) === "true"
+      || (await swarmTabBtn.getAttribute("aria-pressed")) === "true";
 
     const boardRoot = page.getByTestId("swarm-board-view");
     await boardRoot.waitFor();
@@ -348,10 +356,10 @@ try {
     const boardTabText = await boardRoot.textContent();
     if (shots) await page.screenshot({ path: join(shots, "pro624-swarm-panel-board.png") });
 
-    // Switch to Hive Graph tab
-    await boardRoot.getByTestId("swarm-tab-hive").click();
-    await page.waitForTimeout(200);
-    const hiveSvgCount = await boardRoot.locator("svg").count();
+    // Switch to Graph tab (5-tab single-column SwarmBoardView)
+    await boardRoot.getByTestId("swarm-tab-graph").click();
+    await boardRoot.getByTestId("swarm-graph-panel").waitFor();
+    const hiveSvgCount = await boardRoot.getByTestId("swarm-graph-panel").locator("svg").count();
     if (shots) await page.screenshot({ path: join(shots, "pro624-swarm-panel-hive.png") });
 
     failed += report("PRO-620..PRO-624 — AntiMatter V2 Swarm Board Side Panel", {

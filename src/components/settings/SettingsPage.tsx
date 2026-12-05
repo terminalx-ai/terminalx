@@ -299,6 +299,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const [organizationId, setOrganizationId] = useState<string | undefined>(undefined);
   const [organizationPage, setOrganizationPage] = useState<OrganizationPage | null>(null);
 
+  const modalRef = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
@@ -483,11 +484,18 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     inputRef.current?.select();
   }, [searchOpen]);
 
+  useEffect(() => {
+    if (hasEscapeOverlay(resultsRef.current)) return;
+    const modal = modalRef.current;
+    if (modal && !modal.contains(document.activeElement)) modal.focus({ preventScroll: true });
+  }, []);
+
   useHotkey("escape", (event) => {
     if (hasEscapeOverlay(resultsRef.current)) return false;
     const eventTarget = event.target;
     const isReadOnlyField = (eventTarget instanceof HTMLInputElement || eventTarget instanceof HTMLTextAreaElement) && eventTarget.readOnly;
-    if (eventTarget !== inputRef.current && isEditable(eventTarget) && !isReadOnlyField) return false;
+    const insideModal = eventTarget instanceof Node && !!modalRef.current?.contains(eventTarget);
+    if (insideModal && eventTarget !== inputRef.current && isEditable(eventTarget) && !isReadOnlyField) return false;
     if (query) {
       changeQuery("");
       inputRef.current?.focus();
@@ -498,7 +506,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
       return;
     }
     close();
-  });
+  }, { global: true, priority: 25 });
 
   useHotkey("mod+f", () => {
     if (hasEscapeOverlay(resultsRef.current)) return false;
@@ -593,8 +601,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
         className="fixed inset-0 z-(--z-dialog-overlay) flex items-center justify-center bg-black/45 p-4 sm:p-7"
       >
         <div
+          ref={modalRef}
+          tabIndex={-1}
           data-testid="settings-modal"
-          className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 overflow-hidden rounded-[24px] bg-background text-foreground shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]"
+          className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 overflow-hidden rounded-[24px] bg-background text-foreground outline-none shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]"
         >
           <aside className="flex h-full min-h-0 w-[224px] shrink-0 flex-col border-r border-hairline bg-chrome/95">
             <nav aria-label="Settings sections" className="flex min-h-0 flex-1 flex-col">
@@ -771,7 +781,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               </div>
             )}
 
-            <div className="flex min-h-0 flex-1">
+            <div className="relative flex min-h-0 flex-1">
               <section
                 ref={content}
                 className={cn(
@@ -1102,6 +1112,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   </div>
                 </div>
               </section>
+              <div
+                aria-hidden
+                data-testid="settings-scroll-fade"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-[linear-gradient(to_bottom,transparent,var(--color-background))]"
+              />
             </div>
           </div>
         </div>

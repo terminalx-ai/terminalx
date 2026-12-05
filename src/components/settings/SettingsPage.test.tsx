@@ -11,7 +11,7 @@ import { setTheme } from "@/lib/theme";
 import { ShortcutsTab } from "./ShortcutsTab";
 import { movePaletteSelection } from "@/lib/commandPalette";
 import { groupSettingsByPage, searchSettings, SETTINGS_SEARCH_LIMIT, settingsSearchSummary } from "@/lib/settingsSearch";
-import { isMac } from "@/lib/hotkeys";
+import { isMac, useHotkey } from "@/lib/hotkeys";
 import { api, experimental } from "@/lib/api";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -739,5 +739,37 @@ describe("Settings · Stats & usage", () => {
     vi.spyOn(api, "statsUsageRefresh").mockReturnValue(new Promise(() => {}) as never);
     render(<TooltipProvider><SettingsPage initialTab={"general.openUsage" as SettingsTab} onBack={vi.fn()} /></TooltipProvider>);
     expect(screen.getByRole("heading", { level: 2, name: "Stats & usage" })).toBeTruthy();
+  });
+});
+
+describe("Settings Escape priority and scroll fade", () => {
+  it("closes Settings on Escape without leaking to a background priority-1 handler and renders a bottom scroll fade", () => {
+    const onBack = vi.fn();
+    const backgroundDeny = vi.fn();
+
+    function BackgroundApproval() {
+      useHotkey("escape", () => { backgroundDeny(); }, { global: true, priority: 1 });
+      return <textarea aria-label="Background composer" />;
+    }
+
+    render(
+      <>
+        <BackgroundApproval />
+        <SettingsPage onBack={onBack} />
+      </>,
+    );
+
+    expect(screen.getByTestId("settings-scroll-fade")).toBeTruthy();
+    const modal = screen.getByTestId("settings-modal");
+    expect(modal.contains(document.activeElement)).toBe(true);
+
+    // Even if Escape originates while focus is outside Settings (e.g. a background composer),
+    // Settings takes priority 25, closes cleanly, and never triggers the background approval deny handler.
+    const bgComposer = screen.getByRole("textbox", { name: "Background composer" });
+    bgComposer.focus();
+    fireEvent.keyDown(bgComposer, { key: "Escape" });
+
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(backgroundDeny).not.toHaveBeenCalled();
   });
 });

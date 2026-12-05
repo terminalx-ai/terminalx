@@ -103,7 +103,7 @@ describe("Settings → Shortcuts", () => {
 
   it("Escape on the buttons cancels the change; in the recorder it is a key like any other", () => {
     const closeSettings = vi.fn();
-    const unregister = registerHotkey("escape", closeSettings);
+    const unregister = registerHotkey("escape", closeSettings, { global: true, priority: 25 });
     render(<ShortcutsTab />);
     record("session.interrupt", { key: "Escape", code: "Escape", shiftKey: true });
     expect(screen.getByTestId("shortcut-editor")).toBeTruthy();
