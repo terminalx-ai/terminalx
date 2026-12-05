@@ -88,7 +88,7 @@ export function useNewSessionPicker({
     commandSource
       .load()
       .then((list) => {
-        if (live) setCommandList(list);
+        if (live) setCommandList(list && Array.isArray(list.commands) ? list : NO_COMMANDS);
       })
       .catch(() => {});
     return () => {
@@ -124,6 +124,7 @@ export function useNewSessionPicker({
     };
   }, [mentionOpen, cwd, mentionQuery, key]);
 
+  const commands = commandList?.commands ?? [];
   const open =
     key !== null &&
     key !== dismissed &&
@@ -131,7 +132,7 @@ export function useNewSessionPicker({
       ? !!cwd
       : tokenKind === "snippet"
         ? snippets.length > 0
-        : tokenKind === "slash" && (commandList.commands.length > 0 || snippets.length > 0 || !!commandList.note));
+        : tokenKind === "slash" && (commands.length > 0 || snippets.length > 0 || !!commandList?.note));
 
   const hits = mentionOpen ? (cachedFileHits(cwd!, mentionQuery!) ?? fileResult?.hits ?? []) : [];
   const loadingFiles = mentionOpen && !cachedFileHits(cwd!, mentionQuery!) && fileResult?.key !== key;
@@ -167,7 +168,7 @@ export function useNewSessionPicker({
           hint: "Snippet",
           icon: <Bookmark className="size-3.5" />,
         }));
-      const cmds = commandList.commands
+      const cmds = commands
         .filter((c) => c.name.toLowerCase().includes(q))
         .slice(0, 30)
         .map((c) => ({
@@ -180,7 +181,7 @@ export function useNewSessionPicker({
       return [...saved, ...cmds];
     }
     return [];
-  }, [open, token, hits, snippets, commandList.commands]);
+  }, [open, token, hits, snippets, commands]);
 
   const highlighted = selection.key === key ? Math.min(selection.row, Math.max(items.length - 1, 0)) : 0;
   const highlight = (row: number) => setSelection({ key: key ?? "", row });

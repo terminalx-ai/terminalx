@@ -50,7 +50,8 @@ const edit = (value: string) => fireEvent.input(box(), { target: { value } });
 const event = async (payload: unknown) => { await act(async () => deliver(payload)); };
 const learnCalls = () => mocks.invoke.mock.calls.filter(([cmd]) => cmd === "transcription_learn");
 async function record(text: string) {
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Dictate" })));
+  await act(async () => fireEvent.click(screen.getByTestId("composer-options-menu")));
+  await act(async () => fireEvent.click(screen.getByTestId("composer-overflow-dictate")));
   await event({ kind: "listening" });
   await event({ kind: "partial", text, raw: text, segment: 0 });
   await event({ kind: "final", text, raw: text, segment: 0 });

@@ -129,6 +129,21 @@ function renderView(onCreated = vi.fn()) {
   return { ...utils, onCreated };
 }
 
+const openPlus = async () => {
+  if (!screen.queryByTestId("new-session-plus-popover")) {
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+  }
+  return screen.findByTestId("new-session-plus-popover");
+};
+const clickAttach = async () => {
+  await openPlus();
+  fireEvent.click(screen.getByTestId("new-session-attach-action"));
+};
+const openStartFromMenu = async () => {
+  await openPlus();
+  fireEvent.click(screen.getByTestId("start-from-menu-item"));
+};
+
 describe("new session attachments", () => {
   it("retains the draft and attachment when fresh login preflight refuses creation, then sends once after login", async () => {
     let signedIn = true;
@@ -143,7 +158,7 @@ describe("new session attachments", () => {
     openDialog.mockResolvedValue(["/tmp/shot.png"]);
     const { onCreated } = renderView();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this task" } });
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await clickAttach();
     await screen.findByTitle("shot.png");
     const start = screen.getByRole("button", { name: "Create" });
     await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
@@ -185,7 +200,7 @@ describe("new session attachments", () => {
     const start = screen.getByRole("button", { name: "Create" });
     expect(start.hasAttribute("disabled")).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await clickAttach();
 
     expect(await screen.findByTitle("shot.png")).toBeTruthy();
     expect(invoke).toHaveBeenCalledWith("read_image_file", { path: "/tmp/shot.png" });
@@ -201,7 +216,7 @@ describe("new session attachments", () => {
   it("hands a picked file that is not an image to onCreated, to be stored once the session exists (PRO-290)", async () => {
     openDialog.mockResolvedValue(["/tmp/notes.md", "/tmp/shot.png"]);
     const { onCreated } = renderView();
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await clickAttach();
     expect(await screen.findByTitle("notes.md")).toBeTruthy();
     expect(await screen.findByTitle("shot.png")).toBeTruthy();
     expect(screen.getByTestId("attachment-summary").textContent).toBe("2 attached");
@@ -270,17 +285,21 @@ describe("folder projects", () => {
     await waitFor(() => expect(sessions.startSessionIn).toHaveBeenCalledWith("/tmp/empty-folder", null));
   });
 
-  it("starts Git projects on a new branch, with the branch picker, and previews its name", async () => {
+  it("starts Git projects on a new branch, with the branch picker in the tray and worktree/issue/start-from tucked in +", async () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "preview_workspace_name") return "quiet-fox";
       if (cmd === "work_status") return { isRepo: true, branch: "main", defaultBranch: "main" };
     });
     render(<NewSessionView />);
-    // The header says each choice on a chip of its own: the base branch, the worktree, and what to start from.
-    expect((await screen.findByRole("button", { name: "Base branch: main" })).textContent).toBe("from main");
-    expect(screen.getByRole("button", { name: "Session options" }).textContent).toBe("New worktree");
-    expect(screen.getByTestId("issue-chip").textContent).toBe("Issue");
-    expect(screen.getByRole("button", { name: "Start from" }).textContent).toBe("Start from");
+    const header = screen.getByTestId("new-session-header");
+    expect((await within(header).findByRole("button", { name: "Base branch: main" })).textContent).toBe("from main");
+    expect(within(header).queryByTestId("issue-chip")).toBeNull();
+    expect(within(header).queryByRole("button", { name: "Start from" })).toBeNull();
+
+    const plus = await openPlus();
+    expect(within(plus).getByTestId("issue-chip")).toBeTruthy();
+    expect(within(plus).getByTestId("start-from-menu-item")).toBeTruthy();
+    expect(within(plus).getByRole("switch", { name: "Start on a new branch in a worktree" }).getAttribute("aria-checked")).toBe("true");
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("preview_workspace_name", expect.anything()));
     expect(screen.queryByText("No Git")).toBeNull();
   });
@@ -292,7 +311,7 @@ describe("starting a quick chat", () => {
     store.selectedProject = null;
     const onCreated = vi.fn();
     render(<NewSessionView quick compact onCreated={onCreated} />);
-    const prompt = screen.getByPlaceholderText("Ask anything");
+    const prompt = screen.getByPlaceholderText("Ask anything, @ to mention, / for actions");
     const start = screen.getByRole("button", { name: "Ask" });
     expect(start.hasAttribute("disabled")).toBe(true);
     // Nothing about projects or worktrees is offered.
@@ -323,7 +342,7 @@ describe("starting a quick chat", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Working directory" }).textContent).toContain("notes"));
     expect(openDialog).toHaveBeenCalledWith(expect.objectContaining({ directory: true }));
 
-    fireEvent.change(screen.getByPlaceholderText("Ask anything"), { target: { value: "Summarise these" } });
+    fireEvent.change(screen.getByPlaceholderText("Ask anything, @ to mention, / for actions"), { target: { value: "Summarise these" } });
     await waitFor(() => expect(screen.getByRole("button", { name: "Ask" }).hasAttribute("disabled")).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Ask" }));
     await waitFor(() => expect(createQuickChat).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/Users/me/notes" })));
@@ -335,7 +354,7 @@ describe("starting a quick chat", () => {
     createQuickChat.mockRejectedValue(new Error("Not a directory: /nope"));
     const onCreated = vi.fn();
     render(<NewSessionView quick onCreated={onCreated} />);
-    const prompt = screen.getByPlaceholderText("Ask anything") as HTMLTextAreaElement;
+    const prompt = screen.getByPlaceholderText("Ask anything, @ to mention, / for actions") as HTMLTextAreaElement;
     fireEvent.change(prompt, { target: { value: "hello" } });
     await waitFor(() => expect(screen.getByRole("button", { name: "Ask" }).hasAttribute("disabled")).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Ask" }));
@@ -383,7 +402,7 @@ it("launches a non-issue branch with project automation defaults and the handoff
   });
   const onCreated = vi.fn();
   render(<NewSessionView onCreated={onCreated} />);
-  fireEvent.click(screen.getByRole("button", { name: "Session options" }));
+  await openPlus();
   expect(screen.getByRole("switch", { name: "Merge when green" }).getAttribute("aria-checked")).toBe("true");
   expect(screen.getByRole("switch", { name: "Resolve conflicts automatically" }).getAttribute("aria-checked")).toBe("true");
   fireEvent.keyDown(screen.getByRole("switch", { name: "Merge when green" }), { key: "Escape" });
@@ -411,19 +430,19 @@ it("starts a branch with both switches off, and one started from an issue picked
     throw new Error(`Unexpected command ${command}`);
   });
   render(<NewSessionView onCreated={vi.fn()} />);
-  const switches = () => {
-    if (!screen.queryByRole("switch", { name: "Merge when green" })) fireEvent.click(screen.getByRole("button", { name: "Session options" }));
+  const switches = async () => {
+    await openPlus();
     return [screen.getByRole("switch", { name: "Resolve conflicts automatically" }), screen.getByRole("switch", { name: "Merge when green" })].map((toggle) => toggle.getAttribute("aria-checked"));
   };
   const closeOptions = () => fireEvent.keyDown(screen.getByRole("switch", { name: "Merge when green" }), { key: "Escape" });
-  expect(switches()).toEqual(["false", "false"]);
+  expect(await switches()).toEqual(["false", "false"]);
   closeOptions();
 
-  fireEvent.click(screen.getByRole("button", { name: "Start from" }));
+  await openStartFromMenu();
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Issues" }), { button: 0 });
   fireEvent.click(await screen.findByRole("option", { name: /Merge issue sessions when green/ }));
   await screen.findByTestId("picked-issue");
-  expect(switches()).toEqual(["true", "true"]);
+  expect(await switches()).toEqual(["true", "true"]);
   closeOptions();
   await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
@@ -444,16 +463,17 @@ it("opening the main window preserves an unsent initial prompt in the source vie
 });
 
 describe("one new-chat composer (PRO-173)", () => {
-  it.each([false, true])("hides ready agent diagnostics and paths while retaining signed-in feedback (quick=%s)", async (quick) => {
+  it.each([false, true])("hides ready agent diagnostics, paths, and legacy footer bar (quick=%s)", async (quick) => {
     const path = "/Users/example/.local/bin/claude";
     store.harnesses = [{ ...harness, path }];
     render(<NewSessionView quick={quick} />);
     // The executable path is also absent while the initial check is pending.
     expect(screen.queryByText(path)).toBeNull();
-    await screen.findByText("Claude signed in");
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
     expect(screen.queryByRole("region", { name: "Claude setup" })).toBeNull();
     expect(screen.queryByText("Ready · local login found")).toBeNull();
     expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.queryByTestId("new-session-footer")).toBeNull();
     expect(screen.queryByText(path)).toBeNull();
     expect(screen.getByRole("textbox")).toBeTruthy();
   });
@@ -476,9 +496,8 @@ describe("one new-chat composer (PRO-173)", () => {
 
     readiness = "ready";
     act(() => window.dispatchEvent(new Event("focus")));
-    await screen.findByText("Codex signed in");
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
     expect(screen.queryByRole("region", { name: "Codex setup" })).toBeNull();
-    expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass");
     expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false);
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep this draft");
     expect(invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
@@ -503,7 +522,7 @@ describe("one new-chat composer (PRO-173)", () => {
     store.newSessionPreset = { projectPath: "/repos/removed", cwd: "/repos/removed/worktrees/task" };
     renderView();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Continue the task" } });
-    await screen.findByText("Claude signed in");
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
     expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(true);
     expect(screen.queryByRole("button", { name: project.name })).toBeNull();
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", metaKey: true });
@@ -516,7 +535,7 @@ describe("one new-chat composer (PRO-173)", () => {
     invoke.mockImplementation((command, args) => command === "preview_workspace_name" ? Promise.resolve("login-work")
       : command === "list_branches" ? Promise.resolve([]) : original(command, args));
     const { rerender, onCreated } = renderView();
-    fireEvent.click(screen.getByRole("button", { name: "Start from" }));
+    await openStartFromMenu();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Branches" }), { button: 0 });
     fireEvent.click(await screen.findByRole("option", { name: /New branch.*from feature\/login/ }));
     rerender(<NewSessionView onCreated={onCreated} />);
@@ -533,7 +552,7 @@ describe("one new-chat composer (PRO-173)", () => {
     invoke.mockImplementation((command, args) => command === "preview_workspace_name" ? Promise.resolve("other-work")
       : command === "list_branches" ? Promise.resolve([{ name: "feature/other", remote: false }]) : original(command, args));
     const { rerender, onCreated } = renderView();
-    fireEvent.click(screen.getByRole("button", { name: "Start from" }));
+    await openStartFromMenu();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Branches" }), { button: 0 });
     fireEvent.click(await screen.findByRole("option", { name: "feature/other New worktree" }));
     rerender(<NewSessionView onCreated={onCreated} />);
@@ -581,7 +600,7 @@ describe("one new-chat composer (PRO-173)", () => {
     const original = invoke.getMockImplementation()!;
     invoke.mockImplementation((command, args) => command === "preview_workspace_name" ? Promise.resolve("login-work") : original(command, args));
     const { onCreated } = renderView();
-    await screen.findByText("Claude signed in");
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
     expect(invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Fix login" } });
     await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
@@ -606,7 +625,7 @@ it.each([null, "release"])("starts a selected PR in its own worktree and keeps t
   const onCreated = vi.fn();
   render(<NewSessionView onCreated={onCreated} />);
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Check the edge cases" } });
-  fireEvent.click(screen.getByRole("button", { name: "Start from" }));
+  await openStartFromMenu();
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Pull requests" }), { button: 0 });
   fireEvent.click(await screen.findByRole("option", { name: /#12 Fix parser/ }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
@@ -668,7 +687,7 @@ describe("the new-session box as designed (PRO-396)", () => {
     withStartFrom();
     render(<NewSessionView />);
     const pick = async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Start from" }));
+      await openStartFromMenu();
       // It opens on Pull requests.
       expect(screen.getByRole("tab", { name: "Pull requests" }).getAttribute("aria-selected")).toBe("true");
       fireEvent.click(await screen.findByRole("option", { name: /#781 Per-project setup/ }));
@@ -691,9 +710,10 @@ describe("the new-session box as designed (PRO-396)", () => {
     expect(screen.queryByTestId("picked-pr")).toBeNull();
   });
 
-  it("opens Start from on Issues from the Issue chip", async () => {
+  it("opens Start from on Issues from the + popover menu", async () => {
     withStartFrom();
     render(<NewSessionView />);
+    await openPlus();
     fireEvent.click(screen.getByTestId("issue-chip"));
     await waitFor(() => expect(screen.getByRole("tab", { name: "Issues" }).getAttribute("aria-selected")).toBe("true"));
   });
@@ -711,22 +731,22 @@ describe("the new-session box as designed (PRO-396)", () => {
     expect(screen.getByRole("button", { name: "Base branch: release/0.9" }).textContent).toBe("from release/0.9");
   });
 
-  it("turns the worktree off and on from its chip", async () => {
+  it("turns the worktree off and on from the + popover menu", async () => {
     withStartFrom();
     const view = render(<NewSessionView />);
-    fireEvent.click(screen.getByRole("button", { name: "Session options" }));
+    await openPlus();
     fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
     view.rerender(<NewSessionView />);
-    expect(screen.getByRole("button", { name: "Session options" }).textContent).toBe("Current checkout");
     expect(screen.queryByTestId("base-branch-chip")).toBeNull();
   });
 
-  it("starts a file mention from the @ button and writes the picked path", async () => {
+  it("starts a file mention from the + popover menu and writes the picked path", async () => {
     withStartFrom();
     render(<NewSessionView />);
     const field = screen.getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.change(field, { target: { value: "Show the diff in" } });
-    fireEvent.click(screen.getByRole("button", { name: "Mention a file" }));
+    await openPlus();
+    fireEvent.click(screen.getByTestId("new-session-mention-trigger"));
     expect(field.value).toBe("Show the diff in @");
     const hit = await screen.findByRole("option", { name: "src/components/chat/AskCards.tsx" });
     expect(invoke).toHaveBeenCalledWith("search_files", { cwd: project.path, query: "", limit: 30 });
@@ -736,15 +756,16 @@ describe("the new-session box as designed (PRO-396)", () => {
     expect(invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
   });
 
-  it("splits the model and the permission mode into two chips, and joins Create to its other ways only when there are any", async () => {
+  it("keeps the model trigger quiet and tucks permissions inside the + popover", async () => {
     render(<NewSessionView />);
     expect(screen.getByTestId("agent-menu").textContent).not.toContain("Bypass");
-    expect(screen.getByTestId("agent-mode").tagName).toBe("BUTTON");
-    expect(screen.getByTestId("agent-mode").textContent).toBe("Bypass");
-    expect(within(screen.getByTestId("create-button")).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Create"]);
+    expect(screen.queryByTestId("agent-mode")).toBeNull();
+    await openPlus();
+    expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
+    expect(screen.getByTestId("new-session-create").getAttribute("aria-label")).toBe("Create");
   });
 
-  it("says what stands in the way inside the box, not under it", async () => {
+  it("says what stands in the way inside the box, not under it, with no legacy footer", async () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "check_agent_readiness") return { state: "signed_out", checkedAt: null, version: null };
     });
@@ -752,9 +773,9 @@ describe("the new-session box as designed (PRO-396)", () => {
     const note = await screen.findByText("Sign in to Claude to start a chat. Your draft is kept.");
     expect(note.closest("[data-composer-box]")).toBeTruthy();
     const box = screen.getByRole("textbox").closest("[data-composer-box]")!;
-    // Nothing follows the box: the footer is its last band.
     expect(box.nextElementSibling).toBeNull();
-    expect(box.lastElementChild).toBe(screen.getByTestId("new-session-footer"));
+    expect(screen.queryByTestId("new-session-footer")).toBeNull();
+    expect(box.lastElementChild).toBe(screen.getByTestId("new-session-notices"));
   });
 });
 
@@ -816,7 +837,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
   it("shows no setup line when no setup script is saved", async () => {
     project.scripts = { setup: "  \n", archive: "echo bye" };
     const { rerender } = renderView();
-    await screen.findByText(/Nothing starts until you press Create/);
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
     expect(screen.queryByTestId("setup-script-line")).toBeNull();
     delete project.scripts;
     rerender(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
@@ -922,7 +943,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Gemini · Bypass");
   });
 
-  it("lists only the agents that are installed and signed in, beside the Create note", async () => {
+  it("omits the legacy footer bar while selecting the ready agent", async () => {
     const codex = { id: "codex", name: "Codex", available: true, installHint: "" } as HarnessInfo;
     const gemini = { id: "gemini", name: "Gemini", available: true, installHint: "" } as HarnessInfo;
     const aider = { id: "aider", name: "Aider", available: false, installHint: "" } as HarnessInfo;
@@ -933,11 +954,9 @@ describe("what the new-session view says about the project and the agents (PRO-2
       return null;
     });
     renderView();
-    await waitFor(() => expect(screen.getAllByTestId("agent-signed-in").map((node) => node.textContent)).toEqual(["Claude signed in"]));
-    // The footer is a band of the box itself, not text under it on whatever is behind.
-    const footer = screen.getByTestId("new-session-footer");
-    expect(footer.textContent).toBe("Claude signed inNothing starts until you press Create");
-    expect(footer.closest("[data-composer-box]")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
+    expect(screen.queryByTestId("new-session-footer")).toBeNull();
+    expect(screen.queryByText(/Nothing starts until you press Create/)).toBeNull();
   });
 });
 
@@ -955,22 +974,25 @@ describe("Orchestrate (PRO-337)", () => {
   });
   afterEach(() => resetExperimentalSettingsForTests());
 
-  // Orchestrate is the other way to start, behind the chevron joined to Create.
-  const offered = () => screen.queryByRole("button", { name: "More ways to create" });
+  // Orchestrate is offered inside the + popover menu.
+  const offered = async () => {
+    await openPlus();
+    return screen.queryByTestId("orchestrate-menu-item");
+  };
   const orchestrate = async () => {
-    fireEvent.click(screen.getByRole("button", { name: "More ways to create" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /^Orchestrate/ }));
+    await openPlus();
+    fireEvent.click(await screen.findByTestId("orchestrate-menu-item"));
   };
 
-  it("is offered with Create for a local git project only while Orchestration runs is on", async () => {
+  it("is offered in the + menu for a local git project only while Orchestration runs is on", async () => {
     runsOn(true);
     const first = render(<NewSessionView />);
-    expect(offered()).toBeTruthy();
+    expect(await offered()).toBeTruthy();
     first.unmount();
 
     runsOn(false);
     const off = render(<NewSessionView />);
-    expect(offered()).toBeNull();
+    expect(await offered()).toBeNull();
     expect(screen.getByRole("button", { name: "Create" })).toBeTruthy();
     off.unmount();
 
@@ -978,14 +1000,14 @@ describe("Orchestrate (PRO-337)", () => {
     runsOn(true);
     project.kind = "folder";
     const folder = render(<NewSessionView />);
-    expect(offered()).toBeNull();
+    expect(await offered()).toBeNull();
     folder.unmount();
     project.kind = "git";
     const quick = render(<NewSessionView quick />);
-    expect(offered()).toBeNull();
+    expect(await offered()).toBeNull();
     quick.unmount();
     render(<NewSessionView compact />);
-    expect(offered()).toBeNull();
+    expect(await offered()).toBeNull();
   });
 
   it("starts the session Create would, marked to ask first, with the plan-a-run request last, on its Run tab", async () => {
@@ -1033,11 +1055,11 @@ describe("Orchestrate (PRO-337)", () => {
     });
     const onCreated = vi.fn();
     render(<><NewSessionView onCreated={onCreated} /><RunShown /></>);
-    fireEvent.click(screen.getByRole("button", { name: "Start from" }));
+    await openStartFromMenu();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Issues" }), { button: 0 });
     fireEvent.click(await screen.findByRole("option", { name: /Split the settings reads/ }));
     await screen.findByTestId("picked-issue");
-    await waitFor(() => expect(screen.getByRole("button", { name: "More ways to create" }).hasAttribute("disabled")).toBe(false));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
     await orchestrate();
     await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
     expect(invoke).toHaveBeenCalledWith("create_session", { req: expect.objectContaining({ orchestrate: true, useWorktree: true, worktreeName: "700-split-the-settings-reads" }) });
@@ -1120,8 +1142,8 @@ describe("repository default base branch (PRO-181)", () => {
     await waitFor(() => expect(within(header).getByTestId("base-branch-chip").textContent).toContain("from origin/develop"));
     expect(within(header).getByTestId("base-branch-chip").getAttribute("aria-label")).toBe("Base branch: origin/develop");
 
-    fireEvent.click(within(header).getByTestId("worktree-chip"));
-    await waitFor(() => expect(screen.getByText("New branch from origin/develop")).toBeTruthy());
+    await openPlus();
+    await waitFor(() => expect(screen.getByText("New worktree (origin/develop)")).toBeTruthy());
 
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Fix login" } });
     const start = screen.getByRole("button", { name: "Create" });
@@ -1134,23 +1156,29 @@ describe("repository default base branch (PRO-181)", () => {
 });
 
 describe("full-screen Home / New Session layout", () => {
-  it("renders the subtle top radial glow, calm heading, 20px composer card, and inline +, /, @ triggers", async () => {
+  it("renders the subtle top radial glow, monochrome emblem, calm heading, bottom-pinned 2-layer composer, and + popover triggers", async () => {
     const { container } = render(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
 
     expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 1, name: "What should we work on?" })).toBeTruthy();
+    expect(screen.getByTestId("home-emblem")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Welcome back. Where should we pick up?" })).toBeTruthy();
     const card = container.querySelector("[data-composer-box]");
     expect(card?.className).toContain("rounded-[20px]");
+    expect(screen.queryByTestId("new-session-footer")).toBeNull();
 
     expect(screen.getByTestId("project-chip")).toBeTruthy();
     expect(screen.getByTestId("agent-menu")).toBeTruthy();
     expect(screen.getByTestId("new-session-add-context")).toBeTruthy();
-    expect(screen.getByTestId("new-session-slash-trigger")).toBeTruthy();
-    expect(screen.getByTestId("new-session-mention-trigger")).toBeTruthy();
+    expect(screen.getByTestId("new-session-create")).toBeTruthy();
+    // Secondary triggers stay tucked inside the + popover by default.
+    expect(screen.queryByTestId("new-session-slash-trigger")).toBeNull();
+    expect(screen.queryByTestId("new-session-mention-trigger")).toBeNull();
 
+    await openPlus();
     fireEvent.click(screen.getByTestId("new-session-slash-trigger"));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("/");
 
+    await openPlus();
     fireEvent.click(screen.getByTestId("new-session-mention-trigger"));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("/ @");
   });

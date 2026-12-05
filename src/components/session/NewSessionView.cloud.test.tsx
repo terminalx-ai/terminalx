@@ -170,7 +170,7 @@ describe("new session in a cloud project", () => {
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
     expect(screen.getByTestId("cloud-runs-in").textContent?.trim()).toBe("Acme cloud");
     expect(screen.getByText("acme/api", { selector: "span" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Session options" }));
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
     expect(screen.getByRole("switch", { name: "New worktree on the cloud workspace" }).getAttribute("aria-checked")).toBe("true");
     // An agent not installed here still runs there.
     expect(screen.queryByText(/isn't installed/)).toBeNull();
@@ -189,7 +189,8 @@ describe("new session in a cloud project", () => {
     // The reader last pinned Opus 5 for local work. The workspace's CLI may not have it, so the alias goes instead,
     // and the button claims no version for it.
     expect(screen.getByRole("button", { name: "Opus" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Permissions: Bypass" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
     expect(flow.startInWorkspace).toHaveBeenCalledWith({ kind: "wake", node }, { agent: "claude", model: "opus", effort: null, mode: "bypassPermissions", prompt: "Fix the login redirect", useWorktree: true });
     expect(flow.prepareCloudCreate).not.toHaveBeenCalled();
     expect(invoke.mock.calls.map(([command]) => command)).toEqual(["transcription_personalization_load"]);
@@ -224,7 +225,8 @@ describe("new session in a cloud project", () => {
     view.rerender(<NewSessionView />);
     expect(modelConnection.targets).toHaveBeenLastCalledWith(null);
     expect(screen.getByRole("button", { name: "Opus" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Permissions: Bypass" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
   });
 
   /** The catalog with the workspace Create just made, at this point of its start. */
@@ -502,7 +504,14 @@ describe("the project picker", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByText("Local")).toBeTruthy();
     expect(within(menu).getByText("Acme cloud")).toBeTruthy();
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["raccoon", "acme/api", "scratchno repo", "Add a project…"]);
+    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual([
+      "raccoon",
+      "acme/api",
+      "scratchno repo",
+      "Add a project…",
+      "Open GitHub project…",
+      "Quick start…",
+    ]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: /scratch/ }));
     expect(sessions.startCloudSessionIn).toHaveBeenCalledWith("cloud:org-a:blank/scratch");
   });
@@ -517,7 +526,13 @@ describe("the project picker with no local projects", () => {
     expect(within(menu).queryByText("Local")).toBeNull();
     expect(within(menu).queryByText("Projects")).toBeNull();
     expect(within(menu).getByText("Acme cloud")).toBeTruthy();
-    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual(["acme/api", "scratchno repo", "Add a project…"]);
+    expect(within(menu).getAllByRole("menuitem").map((entry) => entry.textContent?.trim())).toEqual([
+      "acme/api",
+      "scratchno repo",
+      "Add a project…",
+      "Open GitHub project…",
+      "Quick start…",
+    ]);
     // The first thing in the menu is the cloud group's heading, not a separator under an empty section.
     const group = within(menu).getByRole("group", { name: "Acme cloud projects" });
     expect(menu.firstElementChild).toBe(group);
@@ -575,9 +590,9 @@ describe("the composer's pickers", () => {
   // hidden: an open modal menu hides the rest of the page from the accessibility tree.
   const picker = (name: RegExp) => screen.getByRole("button", { name, hidden: true });
 
-  it("project, and agent with model and permissions, each open on a real mouse click, and a second click closes it", async () => {
+  it("project, and agent with model, each open on a real mouse click, and permissions live inside the + popover", async () => {
     render(<NewSessionView useWorktree onUseWorktreeChange={vi.fn()} />);
-    for (const [name, label] of [[/acme\/api/, "Acme cloud"], [/^Opus/, "Agent"], [/^Opus/, "Model"], [/^Permissions/, "Permissions"]] as const) {
+    for (const [name, label] of [[/acme\/api/, "Acme cloud"], [/^Opus/, "Agent"], [/^Opus/, "Model"]] as const) {
       mouseClick(picker(name));
       const menu = await screen.findByRole("menu");
       expect(within(menu).getByText(label)).toBeTruthy();
@@ -585,6 +600,8 @@ describe("the composer's pickers", () => {
       mouseClick(picker(name));
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     }
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    expect((await screen.findByTestId("agent-mode")).textContent).toContain("Permissions");
   });
 
   it("each opens on an accessibility press (a click with no pointerdown)", async () => {

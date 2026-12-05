@@ -329,21 +329,20 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     onSetMode: vi.fn(),
   };
 
-  it("keeps VoiceModeBar collapsed when inactive, opens via toolbar toggle, wires mute/PTT, and closes cleanly", async () => {
+  it("keeps VoiceModeBar collapsed when inactive, opens via + menu, wires mute/PTT, and closes cleanly", async () => {
     render(<Composer {...baseProps} />);
 
-    // Collapsed by default: VoiceModeBar is hidden while the compact toggle stays in the toolbar.
+    // Collapsed by default: VoiceModeBar is hidden and the toolbar stays minimal.
     expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
-    const toggleBtn = screen.getByTestId("composer-voice-mode-toggle");
-    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("composer-voice-mode-toggle")).toBeNull();
 
-    // Clicking the toolbar toggle opens VoiceModeBar and starts listening.
+    // Clicking Voice mode inside the + popover opens VoiceModeBar and starts listening.
+    mouseClick(screen.getByTestId("composer-options-menu"));
     await act(async () => {
-      fireEvent.click(toggleBtn);
+      fireEvent.click(await screen.findByTestId("composer-option-voice-mode"));
     });
     expect(screen.getByTestId("voice-mode-bar")).toBeTruthy();
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Listening");
-    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
 
     // Mute/unmute and switch to Push-to-Talk mode inside the mounted VoiceModeBar.
     fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
@@ -355,7 +354,6 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     // Closing the voice bar stops the active voice session and collapses cleanly.
     fireEvent.click(screen.getByTestId("voice-mode-close"));
     expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
-    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("folds voice mode toggle into More composer actions when narrow", async () => {
@@ -375,15 +373,17 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(screen.queryByTestId("voice-mode-bar")).toBeNull();
   });
 
-  it("mounts TurnTrackPill in its own calm sub-bar instead of crowding the primary composer toolbar", () => {
+  it("tucks TurnTrackPill inside the + popover menu instead of crowding the primary composer toolbar", async () => {
     const { container } = render(<Composer {...baseProps} busy followUps="now" />);
-
-    const bar = screen.getByTestId("turn-track-bar");
-    expect(within(bar).getByTestId("turn-track-pill")).toBeTruthy();
 
     const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
     expect(within(toolbar).queryByTestId("turn-track-pill")).toBeNull();
     expect(within(toolbar).getByTestId("model-picker")).toBeTruthy();
+    expect(within(toolbar).getByTestId("composer-options-menu")).toBeTruthy();
+
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    const bar = await screen.findByTestId("turn-track-bar");
+    expect(within(bar).getByTestId("turn-track-pill")).toBeTruthy();
   });
 
   it("routes Queue, Steer, and Interrupt seamlessly via onSendWithTrack and allows consecutive queued messages", async () => {
@@ -408,8 +408,9 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     render(<BusyHarness />);
     const box = screen.getByRole("textbox");
 
-    // Select Queue in TurnTrackPill and send two consecutive queued follow-ups.
-    fireEvent.click(screen.getByTestId("turn-track-queue"));
+    // Open + popover, select Queue in TurnTrackPill, and send two consecutive queued follow-ups.
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("turn-track-queue"));
     fireEvent.change(box, { target: { value: "First queued follow-up" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -422,15 +423,17 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     });
     expect(onSendWithTrack).toHaveBeenNthCalledWith(2, "queue", "Second queued follow-up", [], undefined);
 
-    // Switch to Steer and Interrupt and confirm each routes cleanly.
-    fireEvent.click(screen.getByTestId("turn-track-steer"));
+    // Switch to Steer and Interrupt inside the + popover and confirm each routes cleanly.
+    if (!screen.queryByTestId("turn-track-steer")) mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("turn-track-steer"));
     fireEvent.change(box, { target: { value: "Steer live" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
     expect(onSendWithTrack).toHaveBeenNthCalledWith(3, "steer", "Steer live", [], undefined);
 
-    fireEvent.click(screen.getByTestId("turn-track-interrupt"));
+    if (!screen.queryByTestId("turn-track-interrupt")) mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("turn-track-interrupt"));
     fireEvent.change(box, { target: { value: "Interrupt now" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -470,8 +473,9 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(onSend).toHaveBeenCalledWith("Direct follow-up", []);
     expect(onSendWithTrack).not.toHaveBeenCalled();
 
-    // Explicitly clicking Queue routes through onSendWithTrack("queue", ...).
-    fireEvent.click(screen.getByTestId("turn-track-queue"));
+    // Explicitly clicking Queue inside the + popover routes through onSendWithTrack("queue", ...).
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("turn-track-queue"));
     fireEvent.change(box, { target: { value: "Explicitly queued" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));

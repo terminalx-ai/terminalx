@@ -1,18 +1,44 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { setPrefs } from "@/lib/prefs";
-import { keycaps } from "@/lib/shortcuts";
-import { WelcomeScreen } from "./WelcomeScreen";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { EmptyView } from "./EmptyView";
+import { WelcomeScreen } from "./WelcomeScreen";
 
 const mocks = vi.hoisted(() => ({
-  openNewSession: vi.fn(), openLocalProject: vi.fn(), name: "TerminalX Dev", sessions: [] as { id: string }[],
+  name: "TerminalX Dev",
+  store: {
+    sessions: [] as { id: string }[],
+    projects: [] as { path: string; name: string; kind?: string }[],
+    workspaces: {} as Record<string, unknown[]>,
+    harnesses: [] as unknown[],
+    loaded: true,
+    selectedProject: null as string | null,
+    newSessionPreset: null,
+    newSessionChat: false,
+    newSessionSectionId: null,
+    startFromRequest: 0,
+    cloudSessionPreset: null,
+    machineSessionPreset: null,
+  },
 }));
-vi.mock("@tauri-apps/api/app", () => ({ getName: async () => mocks.name }));
-vi.mock("@/lib/sessions", () => ({ openNewSession: mocks.openNewSession, useSessionStore: () => ({ sessions: mocks.sessions }) }));
-vi.mock("@/lib/projectStart", () => ({ openLocalProject: mocks.openLocalProject }));
 
-beforeEach(() => { mocks.sessions = []; mocks.openLocalProject.mockResolvedValue(null); setPrefs({ shortcuts: {} }); });
+vi.mock("@tauri-apps/api/app", () => ({ getName: async () => mocks.name }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null) }));
+vi.mock("@/lib/sessions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/sessions")>();
+  return {
+    ...actual,
+    useSessionStore: () => mocks.store,
+  };
+});
+
+beforeEach(() => {
+  mocks.store.sessions = [];
+  mocks.store.projects = [];
+});
 afterEach(cleanup);
 
 it.each(["TerminalX", "TerminalX Dev", "TerminalX Legacy"])("uses the build name %s", async (name) => {
@@ -22,33 +48,22 @@ it.each(["TerminalX", "TerminalX Dev", "TerminalX Legacy"])("uses the build name
   expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
 });
 
-it("opens the existing project and new-session flows in keyboard order", async () => {
-  render(<WelcomeScreen />);
-  expect(screen.getByText("Add a project to begin.")).toBeTruthy();
-  const buttons = screen.getAllByRole("button");
-  expect(buttons.map((button) => button.textContent?.trim())).toEqual(["Add Project", "New session"]);
-  await act(async () => fireEvent.click(buttons[0]));
-  expect(mocks.openLocalProject).toHaveBeenCalled();
-  fireEvent.click(buttons[1]);
-  expect(mocks.openNewSession).toHaveBeenCalled();
+it("renders the unified calm Home / New Session composer instead of the legacy welcome card", () => {
+  mocks.store.projects = [{ path: "/tmp/demo-workspace", name: "demo-workspace", kind: "git" }];
+  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
+  expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
+  expect(screen.getByTestId("home-emblem")).toBeTruthy();
+  expect(screen.getByRole("heading", { level: 1, name: "Welcome back. Where should we pick up?" })).toBeTruthy();
+  expect(screen.getByTestId("project-chip").textContent).toContain("demo-workspace");
+  expect(screen.getByPlaceholderText("Ask anything, @ to mention, / for actions")).toBeTruthy();
+  expect(screen.queryByText("Add a project to begin.")).toBeNull();
+  expect(screen.queryByLabelText("Keyboard shortcuts")).toBeNull();
 });
 
-it("reacts to remapped and unbound shortcuts, including floating chat", async () => {
-  mocks.sessions = [{ id: "session" }];
-  render(<WelcomeScreen />);
-  expect(screen.getByText("Select a session from the sidebar to begin.")).toBeTruthy();
-  const list = screen.getByLabelText("Keyboard shortcuts");
-  expect(within(list).queryByText("Open the floating chat window")).toBeNull();
-  act(() => setPrefs({ shortcuts: { "app.newSession": ["mod+shift+y"], "app.commandPalette": [], "app.quickChat": ["mod+shift+q"] } }));
-  expect(within(list).queryByText("Command palette")).toBeNull();
-  expect(within(list).getByText("Open the floating chat window")).toBeTruthy();
-  const keys = within(list).getByText("New session").nextElementSibling!;
-  expect([...keys.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(keycaps("mod+shift+y"));
-});
-
-it("reports a failed project picker", async () => {
-  mocks.openLocalProject.mockRejectedValue(new Error("Cannot open folder"));
-  render(<WelcomeScreen />);
-  fireEvent.click(screen.getByRole("button", { name: "Add Project" }));
-  expect((await screen.findByRole("alert")).textContent).toBe("Cannot open folder");
+it("shows Add project in the tray pill when no projects exist yet", () => {
+  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
+  expect(screen.getByTestId("project-chip").textContent).toContain("Add project");
+  expect(screen.getByTestId("new-session-add-context")).toBeTruthy();
+  expect(screen.getByTestId("agent-menu")).toBeTruthy();
+  expect(screen.getByTestId("new-session-create")).toBeTruthy();
 });

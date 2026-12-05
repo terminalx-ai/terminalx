@@ -7,7 +7,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowUp, AtSign, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageCircleQuestion, MessageSquare, Shield, ShieldAlert, ShieldCheck, Slash, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -55,8 +55,8 @@ import { chooseMode } from "@/lib/dialogs";
 import { files as filesApi, type ClaudeSubagent, type FileHit, type FileInput, type ImageInput, type SlashCommand, type TerminalOutputDump } from "@/lib/api";
 import type { TerminalPane } from "@/lib/terminal";
 import type { TabEntry } from "@/types/session";
-import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
-import { useVoiceModeSession, VoiceModeToggleButton, VoiceModeTray } from "@/components/voice/VoiceModeToggle";
+import { DictationStatus, useDictationInto, useDictationShortcuts } from "./Dictation";
+import { useVoiceModeSession, VoiceModeTray } from "@/components/voice/VoiceModeToggle";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
@@ -1479,7 +1479,7 @@ export function Composer({
       )}
       <div
         className={cn(
-          "relative rounded-2xl border-[0.5px] border-border-subtle bg-composer px-3 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
+          "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20 dark:bg-[#15151A]",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-accent/35",
         )}
@@ -1666,31 +1666,6 @@ export function Composer({
             {attach.notice}
           </div>
         )}
-        {showTurnTrackPill && (
-          <div
-            data-testid="turn-track-bar"
-            className="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-1 pb-2"
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="shrink-0 text-xs font-medium text-muted-foreground">Follow-up</span>
-              <TurnTrackPill
-                value={activeTurnTrack}
-                onChange={setTurnTrack}
-                canSteer={effectiveCanSteer}
-                steerDisabledReason={compacting ? "Steering is unavailable while compacting context" : undefined}
-                queuedCount={queuedCount}
-                disabled={disabled || sending}
-              />
-            </div>
-            <span className="hidden min-w-0 truncate text-xs text-faint sm:inline">
-              {activeTurnTrack === "interrupt"
-                ? "Interrupts the active turn and sends now"
-                : activeTurnTrack === "steer" && effectiveCanSteer
-                  ? "Guides the running turn without stopping it"
-                  : "Holds until the current turn finishes"}
-            </span>
-          </div>
-        )}
         {useRichEditor ? (
           <RichComposerEditor
             ref={ref}
@@ -1744,16 +1719,113 @@ export function Composer({
             className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
           />
         )}
-        {/* Too narrow for one row (a 760 px window with a bot's chat list open), the right-hand controls wrap to a
-            second row instead of leaving the composer. The model picker counts as its 3rem least for that and grows
-            back to its full label (`max-w-max`) whenever there is room, so a row that fits looks as it did. */}
-        <div className="mt-1.5 flex flex-wrap items-center gap-1" data-composer-toolbar>
+        {/* Minimal active chat composer toolbar: ONLY + menu and Model selector on the left, circular → Send/Stop on the right. */}
+        <div className="mt-1.5 flex items-center gap-1" data-composer-toolbar>
+          {/* Hidden mounts preserve file input & AI Editor popover triggerable from the + menu and shortcuts. */}
+          <AttachButton attach={attach} disabled={disabled} hideButton />
+          {showAiEditor && (
+            <ComposerAiEditor
+              draft={draft}
+              backend={aiEditor}
+              open={aiEditorOpen}
+              onOpenChange={setAiEditorOpen}
+              hideTrigger
+              disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
+              reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
+              canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}
+              onApply={(text) => {
+                setAiApplied({ before: draft, after: text, label: "AI Editor changed your draft." });
+                onDraftChange(text);
+                setAiEditorOpen(false);
+                requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+              }}
+              onApplyAndSend={(text) => {
+                setAiEditorOpen(false);
+                setAiApplied(null);
+                void send(false, text);
+              }}
+            />
+          )}
+
+          <ComposerOptionsMenu
+            disabled={disabled}
+            narrow={isNarrow}
+            onLinkIssue={onLinkIssue}
+            canPlanMode={canPlanMode}
+            planModeActive={pickedMode === "plan"}
+            planModeLocked={modeLock}
+            onTogglePlanMode={() => chooseMode(tab.harness, pickedMode === "plan" ? lastNonPlanMode.current : "plan", onSetMode)}
+            hasSnippets={snippets.length > 0}
+            snippetsShortcut={snippetsShortcutHint}
+            onOpenSnippets={() => setSnippetsOpen(true)}
+            onSlashCommand={startSlash}
+            onMentionFile={fileSource || mentioning ? startMention : undefined}
+            mentionLabel={mentioning ? "Mention a person or file" : "Mention a file"}
+            onAttachFiles={() => void attach.chooseFiles()}
+            onOpenAiEditor={showAiEditor && aiEditor ? () => setAiEditorOpen(true) : undefined}
+            aiEditorDisabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
+            onToggleDictate={dictation.available !== false ? dictation.toggle : undefined}
+            dictating={dictation.dictating}
+            onStashDraft={draft.trim() || pasteChips.length > 0 ? stashCurrentDraft : undefined}
+            canStashDraft={Boolean(draft.trim() || pasteChips.length > 0)}
+            stashedCount={sessionStashes.length}
+            onRestoreStash={restoreLatestStash}
+            onToggleSideQuestion={onAskSideQuestion ? () => setSideQuestionOpen((prev) => !prev) : undefined}
+            sideQuestionOpen={sideQuestionOpen}
+            onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
+            voiceModeActive={voiceMode.state.enabled}
+            voiceBarOpen={voiceMode.open}
+            permissionControl={
+              <PermissionChip
+                onOpen={setModeMenuOpen}
+                microphone={dictation.available === true}
+                planShortcut={onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined}
+                permissions={{
+                  label: permissionLabel,
+                  tone: modeIsUnguarded(tab.permissionMode) ? "danger" : pickedMode === "plan" ? "plan" : null,
+                  lock: modeLock,
+                  picked: pickedMode ?? null,
+                  reported: tab.permissionMode,
+                  requested: tab.requestedPermissionMode ?? null,
+                  onChoose: (mode) => chooseMode(tab.harness, mode, onSetMode),
+                }}
+              />
+            }
+            mcpStatus={mcpStatus}
+            contextControl={
+              <ContextPopover
+                tab={tab}
+                used={contextUsed}
+                max={contextMax}
+                reportedModel={reportedModel}
+                local={modelsAreLocal && !remote}
+                turns={turns}
+                compacting={compacting}
+                compactDisabled={disabled || !!heldReason || busy || sending}
+                onCompact={() => onSend("/compact", [])}
+              />
+            }
+            turnTrackControl={
+              showTurnTrackPill ? (
+                <TurnTrackPill
+                  value={activeTurnTrack}
+                  onChange={setTurnTrack}
+                  canSteer={effectiveCanSteer}
+                  steerDisabledReason={compacting ? "Steering is unavailable while compacting context" : undefined}
+                  queuedCount={queuedCount}
+                  disabled={disabled || sending}
+                />
+              ) : undefined
+            }
+            extraControl={beforeSend}
+          />
+
           <DropdownMenu {...modelMenu.root}>
             <DropdownMenuTrigger asChild {...modelMenu.trigger}>
               {/* In a narrow composer the label truncates inside the button; its icon and chevron stay (`min-w-12`). */}
-              <Button variant="ghost" size="sm" className="min-w-12 max-w-max flex-[1_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2.5 text-muted-foreground hover:border-border-subtle hover:bg-surface-hover" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
+              <Button variant="ghost" size="sm" className="h-7 min-w-12 max-w-max flex-[1_1_3rem] gap-1.5 overflow-hidden rounded-full border border-transparent px-2 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground" disabled={!!modelLock} title={modelLock ?? modelTitle} aria-label={modelLock ? `Model: ${modelLock}` : undefined} data-testid="model-picker">
                 <AgentMark id={tab.harness} className="size-3.5 shrink-0" />
-                <span className="min-w-0 truncate text-foreground">{modelName}</span>
+                <span className="min-w-0 truncate text-foreground/90">{modelName}</span>
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
                 {tab.harness === "claude" && <FastModeChip effective={tab.fastMode} requested={tab.requestedFastMode} />}
@@ -1945,136 +2017,14 @@ export function Composer({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <PermissionChip
-            onOpen={setModeMenuOpen}
-            microphone={dictation.available === true}
-            planShortcut={onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined}
-            permissions={{
-              label: permissionLabel,
-              tone: modeIsUnguarded(tab.permissionMode) ? "danger" : pickedMode === "plan" ? "plan" : null,
-              lock: modeLock,
-              picked: pickedMode ?? null,
-              reported: tab.permissionMode,
-              requested: tab.requestedPermissionMode ?? null,
-              onChoose: (mode) => chooseMode(tab.harness, mode, onSetMode),
-            }}
-          />
-
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            {mcpStatus}
-            {onAskSideQuestion && !isNarrow && (
-              <WithTooltip label={sideQuestionOpen ? "Hide side question" : "Ask side question"}>
-                <Button
-                  type="button"
-                  variant={sideQuestionOpen ? "secondary" : "ghost"}
-                  size="icon-sm"
-                  className="shrink-0 rounded-full"
-                  aria-label="Side question"
-                  aria-pressed={sideQuestionOpen}
-                  data-testid="side-question-trigger"
-                  disabled={disabled}
-                  onClick={() => setSideQuestionOpen((prev) => !prev)}
-                >
-                  <MessageCircleQuestion />
-                </Button>
-              </WithTooltip>
-            )}
-            <ContextPopover tab={tab} used={contextUsed} max={contextMax} reportedModel={reportedModel} local={modelsAreLocal && !remote}
-              turns={turns} compacting={compacting} compactDisabled={disabled || !!heldReason || busy || sending}
-              onCompact={() => onSend("/compact", [])} />
-            {!isNarrow && (
-              <WithTooltip label="Slash commands" keys={["/"]}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="shrink-0 rounded-full"
-                  aria-label="Slash commands"
-                  data-testid="composer-slash-trigger"
-                  disabled={disabled}
-                  onClick={startSlash}
-                >
-                  <Slash className="size-3.5" />
-                </Button>
-              </WithTooltip>
-            )}
-            {!isNarrow && (fileSource || mentioning) && (
-              <WithTooltip label={mentioning ? "Mention a person or file" : "Mention a file"} keys={["@"]}>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="shrink-0 rounded-full"
-                  aria-label={mentioning ? "Mention a person or file" : "Mention a file"}
-                  disabled={disabled}
-                  onClick={startMention}
-                >
-                  <AtSign />
-                </Button>
-              </WithTooltip>
-            )}
-            {/* Nothing can be sent: attaching and dictating into it are off too. */}
-            <AttachButton attach={attach} disabled={disabled} hideButton={isNarrow} />
-            {showAiEditor && (
-              <ComposerAiEditor
-                draft={draft}
-                backend={aiEditor}
-                open={aiEditorOpen}
-                onOpenChange={setAiEditorOpen}
-                hideTrigger={isNarrow}
-                disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
-                reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
-                canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}
-                onApply={(text) => {
-                  setAiApplied({ before: draft, after: text, label: "AI Editor changed your draft." });
-                  onDraftChange(text);
-                  setAiEditorOpen(false);
-                  requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
-                }}
-                onApplyAndSend={(text) => {
-                  setAiEditorOpen(false);
-                  setAiApplied(null);
-                  void send(false, text);
-                }}
-              />
-            )}
-            {!isNarrow && <MicButton dictation={dictation} disabled={disabled} />}
-            {!isNarrow && <VoiceModeToggleButton session={voiceMode} disabled={disabled} />}
-            <ComposerOptionsMenu
-              disabled={disabled}
-              narrow={isNarrow}
-              onLinkIssue={onLinkIssue}
-              canPlanMode={canPlanMode}
-              planModeActive={pickedMode === "plan"}
-              planModeLocked={modeLock}
-              onTogglePlanMode={() => chooseMode(tab.harness, pickedMode === "plan" ? lastNonPlanMode.current : "plan", onSetMode)}
-              hasSnippets={snippets.length > 0}
-              snippetsShortcut={snippetsShortcutHint}
-              onOpenSnippets={() => setSnippetsOpen(true)}
-              onSlashCommand={startSlash}
-              onMentionFile={fileSource ? startMention : undefined}
-              onAttachFiles={() => void attach.chooseFiles()}
-              onOpenAiEditor={showAiEditor && aiEditor ? () => setAiEditorOpen(true) : undefined}
-              aiEditorDisabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
-              onToggleDictate={dictation.available !== false ? dictation.toggle : undefined}
-              dictating={dictation.dictating}
-              onStashDraft={draft.trim() || pasteChips.length > 0 ? stashCurrentDraft : undefined}
-              canStashDraft={Boolean(draft.trim() || pasteChips.length > 0)}
-              stashedCount={sessionStashes.length}
-              onRestoreStash={restoreLatestStash}
-              onToggleSideQuestion={onAskSideQuestion ? () => setSideQuestionOpen((prev) => !prev) : undefined}
-              sideQuestionOpen={sideQuestionOpen}
-              onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
-              voiceModeActive={voiceMode.state.enabled}
-              voiceBarOpen={voiceMode.open}
-            />
-            {beforeSend}
+          <div className="ml-auto flex shrink-0 items-center">
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}
             {/* What is on its way is drawn in the chat, as sending (#727); the button waits for it. */}
             {!sending && busy && canStop && !draft.trim() && !sendable.length && !pasteChips.length ? (
               <WithTooltip label={stopMode === "force" ? "Stop session" : "Stop"} keys={keysOf(stopMode === "interrupt" ? "session.interrupt" : "session.stop")}>
                 <Button
                   size="icon-sm"
-                  className={CORNER}
+                  className={cn(CORNER, "size-7")}
                   variant={stopMode === "force" ? "destructive" : "secondary"}
                   aria-label={stopMode === "force" ? "Stop session" : "Stop"}
                   onClick={onStop}
@@ -2087,14 +2037,14 @@ export function Composer({
                 <WithTooltip label={sending ? "Sending…" : (heldReason ?? sendHint)} keys={keysOf("composer.send")}>
                   <Button
                     size="icon-sm"
-                    className={CORNER}
+                    className={cn(CORNER, "size-7")}
                     variant={draft.trim() || sendable.length || pasteChips.length ? "accent" : "secondary"}
                     aria-label={sending ? "Sending" : "Send"}
                     aria-busy={sending}
                     disabled={disabled || !!heldReason || sending || checkingMentions || prMention.attaching || (!draft.trim() && !sendable.length && !pasteChips.length)}
                     onClick={() => void send()}
                   >
-                    <ArrowUp />
+                    <ArrowRight className="size-3.5" />
                   </Button>
                 </WithTooltip>
               </SetupCheckCoach>
