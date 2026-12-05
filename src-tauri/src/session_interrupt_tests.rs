@@ -287,7 +287,7 @@ impl Headless {
         let entry: index::SessionEntry = serde_json::from_value(json!({
             "id": SESSION, "projectPath": dir, "cwd": dir,
             "title": "headless", "created": index::now(), "modified": index::now(),
-            "tabs": [{ "id": TAB, "harness": "cursor", "created": index::now() }]
+            "tabs": [{ "id": TAB, "harness": "cursor", "permissionMode": "default", "created": index::now() }]
         }))
         .unwrap();
         index::save(&[entry]).unwrap();

@@ -261,8 +261,10 @@ impl Window {
 
 /// Whether a caller with a terminal (`has_terminal`) or none may ask a
 /// runtime whose window is `window`; `proven` says the caller proved it is
-/// the window.
-pub fn terminal_rule(window: &Window, has_terminal: bool, proven: bool) -> Option<Refusal> {
+/// the window, and `under_sshd` says the kernel parent chain reaches a real
+/// `sshd` / `sshd-session` daemon (allowing non-interactive `ssh -T` pairing
+/// on a headless server without weakening detached-agent protection).
+pub fn terminal_rule(window: &Window, has_terminal: bool, proven: bool, under_sshd: bool) -> Option<Refusal> {
     if matches!(window, Window::Unrecognisable) {
         return Some(Refusal::UnsupportedDesktop);
     }
@@ -270,7 +272,7 @@ pub fn terminal_rule(window: &Window, has_terminal: bool, proven: bool) -> Optio
         return None;
     }
     match window {
-        Window::Headless => Some(Refusal::NoTerminal),
+        Window::Headless => (!under_sshd).then_some(Refusal::NoTerminal),
         Window::Keyed(_) => (!proven).then_some(Refusal::NotWindow),
         Window::Unrecognisable => Some(Refusal::UnsupportedDesktop),
     }
@@ -671,7 +673,9 @@ fn verify_peer(run: &Path, params: &mut Value, window: &Window, registering: boo
             }
             return (!(window.keyed() && proven)).then_some(Refusal::Unproven);
         }
-        terminal_rule(window, controlling_terminal(peer).is_some(), proven)
+        let has_terminal = controlling_terminal(peer).is_some();
+        let under_sshd = matches!(window, Window::Headless) && !has_terminal && has_sshd_ancestor(peer);
+        terminal_rule(window, has_terminal, proven, under_sshd)
     });
     if let Some(refusal) = refusal {
         log::warn!("refused a request that needs a person or the window from process {peer}: {}", refusal.says());
@@ -780,6 +784,131 @@ pub fn descends_from(pid: libc::pid_t, ancestor: libc::pid_t) -> bool {
         }
     }
     false
+}
+
+/// Whether `pid` has a real `sshd` / `sshd-session` daemon in its kernel
+/// parent chain (used to permit non-interactive `ssh -T` commands on a
+/// headless server). A detached agent reparents to PID 1, never under `sshd`.
+pub fn has_sshd_ancestor(pid: libc::pid_t) -> bool {
+    ancestor_chain_has_sshd(pid, parent_of, |ancestor| {
+        let name = process_name(ancestor);
+        let uid = process_uid(ancestor);
+        let exe = process_exe(ancestor);
+        is_sshd_process(name.as_deref(), uid, exe.as_deref())
+    })
+}
+
+fn ancestor_chain_has_sshd(
+    pid: libc::pid_t,
+    mut parent: impl FnMut(libc::pid_t) -> Option<libc::pid_t>,
+    mut is_sshd: impl FnMut(libc::pid_t) -> bool,
+) -> bool {
+    let mut current = pid;
+    for _ in 0..64 {
+        match parent(current) {
+            Some(p) if p > 1 && p != current => {
+                if is_sshd(p) {
+                    return true;
+                }
+                current = p;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn is_sshd_name(name: &str) -> bool {
+    matches!(name, "sshd" | "sshd-session")
+}
+
+fn is_system_sshd_exe(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.strip_suffix(" (deleted)").unwrap_or(&raw);
+    let clean = Path::new(trimmed);
+    let Some(file_name) = clean.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !is_sshd_name(file_name) {
+        return false;
+    }
+    let Some(parent) = clean.parent().and_then(|dir| dir.to_str()) else {
+        return false;
+    };
+    matches!(
+        parent,
+        "/usr/sbin"
+            | "/sbin"
+            | "/usr/libexec"
+            | "/usr/libexec/openssh"
+            | "/usr/lib/openssh"
+            | "/usr/lib/ssh"
+            | "/usr/local/sbin"
+            | "/usr/local/libexec"
+            | "/opt/homebrew/sbin"
+            | "/opt/homebrew/libexec"
+    )
+}
+
+/// Accept a root-owned `sshd`/`sshd-session` monitor/daemon, or a user-owned
+/// `sshd`/`sshd-session` child whose real kernel executable is in a system
+/// binary directory (handles Linux `hidepid=2` while rejecting spoofed
+/// `prctl(PR_SET_NAME)` or `/tmp/sshd` processes).
+fn is_sshd_process(name: Option<&str>, uid: Option<u32>, exe: Option<&Path>) -> bool {
+    if uid == Some(0) && name.is_some_and(is_sshd_name) {
+        return true;
+    }
+    exe.is_some_and(is_system_sshd_exe)
+}
+
+#[cfg(target_os = "macos")]
+fn c_char_array_to_string(buf: &[libc::c_char]) -> Option<String> {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let bytes: Vec<u8> = buf[..len].iter().map(|&c| c as u8).collect();
+    let s = String::from_utf8_lossy(&bytes).into_owned();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(target_os = "macos")]
+fn process_name(pid: libc::pid_t) -> Option<String> {
+    let info = bsd_info(pid)?;
+    c_char_array_to_string(&info.pbi_name).or_else(|| c_char_array_to_string(&info.pbi_comm))
+}
+
+#[cfg(target_os = "macos")]
+fn process_uid(pid: libc::pid_t) -> Option<u32> {
+    bsd_info(pid).map(|info| info.pbi_uid)
+}
+
+#[cfg(target_os = "macos")]
+fn process_exe(pid: libc::pid_t) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buffer = vec![0u8; 4096];
+    // SAFETY: proc_pidpath writes at most buffer.len() bytes into buffer.
+    let len = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    buffer.truncate(len as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buffer)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_name(pid: libc::pid_t) -> Option<String> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let trimmed = comm.trim_end_matches(['\r', '\n']);
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_uid(pid: libc::pid_t) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(format!("/proc/{pid}")).ok().map(|meta| meta.uid())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_exe(pid: libc::pid_t) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
 /// Whether `pid` still runs: not gone, and not a zombie waiting to be reaped.
@@ -1206,18 +1335,54 @@ pub(crate) mod tests {
     #[test]
     fn a_headless_runtime_refuses_a_caller_with_no_terminal() {
         let headless = Window::Headless;
-        assert_eq!(terminal_rule(&headless, false, false), Some(Refusal::NoTerminal), "a detached agent on a server");
-        assert_eq!(terminal_rule(&headless, false, true), Some(Refusal::NoTerminal), "a server has no window to prove");
-        assert_eq!(terminal_rule(&headless, true, false), None, "pair in a person's terminal");
+        assert_eq!(terminal_rule(&headless, false, false, false), Some(Refusal::NoTerminal), "a detached agent on a server");
+        assert_eq!(terminal_rule(&headless, false, true, false), Some(Refusal::NoTerminal), "a server has no window to prove");
+        assert_eq!(terminal_rule(&headless, false, false, true), None, "ssh -T under a real sshd ancestor");
+        assert_eq!(terminal_rule(&headless, true, false, false), None, "pair in a person's terminal");
     }
 
     #[test]
     fn a_desktop_runtime_lets_through_only_the_window_with_no_terminal() {
         let keyed = keyed(&signing_key(&[7; 32]));
-        assert_eq!(terminal_rule(&keyed, false, true), None, "the window");
-        assert_eq!(terminal_rule(&keyed, false, false), Some(Refusal::NotWindow), "a detached agent");
-        assert_eq!(terminal_rule(&keyed, true, false), None, "pair in a person's terminal");
+        assert_eq!(terminal_rule(&keyed, false, true, false), None, "the window");
+        assert_eq!(terminal_rule(&keyed, false, false, false), Some(Refusal::NotWindow), "a detached agent");
+        assert_eq!(terminal_rule(&keyed, false, false, true), Some(Refusal::NotWindow), "sshd ancestor does not bypass desktop window proof");
+        assert_eq!(terminal_rule(&keyed, true, false, false), None, "pair in a person's terminal");
+    }
 
+    #[test]
+    fn sshd_ancestor_check_requires_real_sshd_in_parent_chain() {
+        // Real sshd process detection: root-owned sshd/sshd-session, or system exe path.
+        assert!(is_sshd_process(Some("sshd"), Some(0), None));
+        assert!(is_sshd_process(Some("sshd-session"), Some(0), None));
+        assert!(is_sshd_process(Some("sshd"), Some(1000), Some(Path::new("/usr/sbin/sshd"))));
+        assert!(is_sshd_process(Some("sshd-session"), Some(1000), Some(Path::new("/usr/libexec/sshd-session"))));
+        assert!(is_sshd_process(Some("sshd-session"), Some(1000), Some(Path::new("/usr/lib/openssh/sshd-session"))));
+        assert!(is_sshd_process(Some("sshd"), Some(1000), Some(Path::new("/usr/sbin/sshd (deleted)"))));
+        // Spoofed user processes must be rejected.
+        assert!(!is_sshd_process(Some("sshd"), Some(1000), None), "non-root comm spoof without system exe");
+        assert!(!is_sshd_process(Some("sshd"), Some(1000), Some(Path::new("/tmp/sshd"))), "user-writable /tmp/sshd");
+        assert!(!is_sshd_process(Some("sshd-session"), Some(1000), Some(Path::new("/usr/bin/python3"))), "wrong exe");
+        assert!(!is_sshd_process(Some("systemd"), Some(0), Some(Path::new("/usr/lib/systemd/systemd"))));
+
+        // Parent chain traversal: peer(50) -> sh(40) -> sshd-session(30) -> sshd(20) -> init(1).
+        let parents = |pid: libc::pid_t| match pid {
+            50 => Some(40),
+            40 => Some(30),
+            30 => Some(20),
+            20 => Some(1),
+            _ => None,
+        };
+        assert!(ancestor_chain_has_sshd(50, parents, |pid| pid == 30 || pid == 20));
+        // Peer itself being named sshd does not count (must be an ancestor).
+        assert!(!ancestor_chain_has_sshd(50, |_| Some(1), |pid| pid == 50));
+        // Detached process reparented to PID 1 has no sshd ancestor.
+        assert!(!ancestor_chain_has_sshd(99, |pid| (pid == 99).then_some(1), |_| true));
+        // Self-loop terminates safely.
+        assert!(!ancestor_chain_has_sshd(77, Some, |_| false));
+
+        // Live kernel checks: PID 1 never has an sshd ancestor.
+        assert!(!has_sshd_ancestor(1));
     }
 
     #[test]
@@ -1244,7 +1409,9 @@ pub(crate) mod tests {
     fn an_unrecognisable_desktop_refuses_pairing_even_with_a_terminal_or_proof() {
         for terminal in [false, true] {
             for proof in [false, true] {
-                assert_eq!(terminal_rule(&Window::Unrecognisable, terminal, proof), Some(Refusal::UnsupportedDesktop));
+                for under_sshd in [false, true] {
+                    assert_eq!(terminal_rule(&Window::Unrecognisable, terminal, proof, under_sshd), Some(Refusal::UnsupportedDesktop));
+                }
             }
         }
     }

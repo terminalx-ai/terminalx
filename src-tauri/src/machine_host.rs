@@ -605,6 +605,7 @@ impl MachineHost {
                 Some("Sign in to TerminalX on it first (`terminalx-serve login` on a server).".into()),
             ));
         }
+        let allow_public = if matches!(listen, crate::listen::Listen::Relay | crate::listen::Listen::Loopback) { false } else { allow_public };
         crate::listen::choose(listen, allow_public).map_err(ControlError::internal)?;
         log::info!("machine host: listens on \"{}\" now; public callers are {}", listen.word(), if allow_public { "answered" } else { "refused" });
         let status = {
@@ -1794,7 +1795,7 @@ impl MachineHost {
         // Read before the code exists, so it is not shortened by slow commands.
         let machine = self.identity(&machine_id);
         // Only addresses a listener answers on: none under "Relay only".
-        let (listening, endpoints) = self.endpoints_once_listening();
+        let (listening, mut endpoints) = self.endpoints_once_listening();
         // The way in with no listener open, or none the computer can reach
         // (PRO-487): an invite for a fresh relay device.
         let relay = self.code_invite(&machine_id);
@@ -1804,6 +1805,21 @@ impl MachineHost {
                 "This machine opens no port and is not connected to the TerminalX relay, so no computer could use a code.",
                 Some("Sign in to TerminalX on it (`terminalx-serve login` on a server), or choose where it listens (`terminalx-serve hosting --listen lan`).".into()),
             ));
+        }
+        // Under `Listen::Loopback` with no relay, `direct_endpoints` stays empty
+        // so `machine.describe` never advertises 127.0.0.1 as a LAN endpoint,
+        // while `MachineCode` still carries the bound loopback endpoint so
+        // `MachineCode::decode` succeeds cleanly (e.g. for SSH tunnel pairing).
+        if endpoints.is_empty() && relay.is_none() {
+            let loopback_port = {
+                let state = self.state.lock().unwrap();
+                (state.plan().choice == crate::listen::Listen::Loopback)
+                    .then(|| state.bound().into_iter().find(|addr| addr.ip().is_loopback()).map(|addr| addr.port()))
+                    .flatten()
+            };
+            if let Some(port) = loopback_port {
+                endpoints.push(format!("ws://127.0.0.1:{port}{}", wire::MACHINE_PATH));
+            }
         }
         let invite = relay.as_ref().map(|relay| (relay.relay_device_id.clone(), relay.invite_expires_at));
         let (token, expires_at) = {
@@ -2335,7 +2351,7 @@ impl crate::remote::machine::MachineAccess for HostAccess {
         let host = self.host.upgrade();
         Box::pin(async move {
             let host = host.ok_or_else(|| RpcError::new("unavailable", "the machine host stopped"))?;
-            let listen = params["listen"].as_str().and_then(crate::listen::Listen::from_word).ok_or_else(|| RpcError::invalid("listen is one of relay, tailscale, lan, all"))?;
+            let listen = params["listen"].as_str().and_then(crate::listen::Listen::from_word).ok_or_else(|| RpcError::invalid("listen is one of relay, loopback, tailscale, lan, all"))?;
             let allow_public = match &params["allowPublic"] {
                 Value::Null => false,
                 Value::Bool(allow) => *allow,
@@ -2476,5 +2492,65 @@ impl crate::remote::host::RuntimeLink for KeyedLink {
 
     fn session_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
         self.inner.session_notify()
+    }
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::*;
+    use crate::listen::{Listen, Plan};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn loopback_listen_sets_without_relay_hides_from_describe_and_encodes_machine_code() {
+        struct RestorePlan(Plan);
+        impl Drop for RestorePlan {
+            fn drop(&mut self) {
+                crate::listen::remember(self.0);
+            }
+        }
+        let _home = crate::store::temp_home();
+        let _restore = RestorePlan(crate::listen::remembered());
+        let data = tempfile::tempdir().unwrap();
+        let keypair = HostKeypair::from_secret([19; 32]);
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(8));
+        let terminals = Arc::new(crate::pty::Terminals::new());
+        let rpc = WorkspaceRpc::machine(
+            crate::remote::machine::Identity { machine_id: keypair.host_id(), has_window: false },
+            0,
+            sink,
+            terminals,
+            None,
+        )
+        .unwrap();
+        let host = MachineHost::idle_for_test(data.path(), rpc, keypair);
+        host.state.lock().unwrap().enabled = true;
+
+        // `set_listen(Listen::Loopback, ...)` succeeds with no relay and clears `allow_public`.
+        let status = host.set_listen(Listen::Loopback, true).unwrap();
+        assert_eq!(status.choice, Listen::Loopback);
+        assert!(!status.allow_public);
+        drop(_restore);
+
+        // Bind only loopback (127.0.0.1:<ephemeral>).
+        host.listen_for_test(
+            Plan { choice: Listen::Loopback, chosen: true, allow_public: false, public_unanswered: false },
+            vec![std::net::Ipv4Addr::LOCALHOST, "192.168.1.20".parse().unwrap()],
+        )
+        .unwrap();
+        let bound = host.state.lock().unwrap().bound();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].ip(), std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        let bound_port = bound[0].port();
+
+        // `direct_endpoints()` (used by `machine.describe`) never advertises 127.0.0.1.
+        assert!(host.direct_endpoints().is_empty(), "machine.describe must not leak 127.0.0.1");
+
+        // `create_code()` includes `ws://127.0.0.1:<bound_port>/machine/1` when relay is None so `MachineCode::decode` succeeds.
+        let created = host.create_code(None).unwrap();
+        let decoded = wire::MachineCode::decode(&created.code).expect("loopback MachineCode decodes cleanly");
+        assert_eq!(decoded.direct_endpoints, vec![format!("ws://127.0.0.1:{bound_port}{}", wire::MACHINE_PATH)]);
+        assert!(decoded.relay.is_none());
+
+        host.stop_for_test();
     }
 }

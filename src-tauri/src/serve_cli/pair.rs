@@ -19,29 +19,44 @@
 //! person compares the fingerprint the phone shows and answers Allow here. The
 //! runtime serves that phone itself while no TerminalX window takes phones.
 
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::json;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use super::control_client::{refusal_code, Attachment, Runtime};
 use crate::machine_wire::{self, CreatedCode, CreatedPhoneCode, MachineCode, Status};
 
 const USAGE: &str = "\
-Usage: terminalx-serve pair [--phone] [--data-dir <dir>]
+Usage: terminalx-serve pair [--phone [--json]] [--ssh-accept] [--data-dir <dir>]
 
 Let another computer operate this one. Shows a one-time pairing code to paste
 into TerminalX on that computer (Settings → Machines → Add a machine), then
 asks you to allow it. Run it in a terminal of your own: it will not approve
 for an agent or a terminal TerminalX runs.
 
-  --phone   Pair a phone instead: shows a QR to scan with TerminalX on the
-            phone (Machines → Add), then asks you to allow it.";
+  --phone         Pair a phone instead: shows a QR to scan with TerminalX on the
+                  phone (Machines → Add), then asks you to allow it.
+  --phone --json  Machine-readable JSON-lines phone pairing over SSH: prints the
+                  offer and pending fingerprint, and reads approve/reject on stdin.
+  --ssh-accept    Headless SSH auto-pair: reads {\"clientPublicKeyB64\":\"...\"}
+                  on stdin, prints a one-time pairing code as JSON, and approves
+                  only if the incoming fingerprint matches that client key.";
 
 /// How long `pair` waits for hosting to start once it is on.
 const LISTEN_WAIT: Duration = Duration::from_secs(30);
+
+/// How long `pair --ssh-accept` waits for the expected client to connect.
+const SSH_ACCEPT_WAIT: Duration = Duration::from_secs(30);
+
+/// Maximum stdin line length read by headless JSON modes.
+const MAX_STDIN_LINE_BYTES: u64 = 4096;
 
 /// The control socket can answer a little before the local machine host.
 const HOST_START_WAIT: Duration = Duration::from_secs(5);
@@ -60,21 +75,58 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PairMode {
+    Interactive { phone: bool },
+    SshAccept,
+    PhoneJson,
+    Help,
+    Usage,
+}
+
+fn parse_mode(rest: &[String]) -> PairMode {
+    let args: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] => PairMode::Interactive { phone: false },
+        ["--phone"] => PairMode::Interactive { phone: true },
+        ["--ssh-accept"] => PairMode::SshAccept,
+        ["--phone", "--json"] | ["--json", "--phone"] => PairMode::PhoneJson,
+        ["-h" | "--help" | "help"] => PairMode::Help,
+        _ => PairMode::Usage,
+    }
+}
+
 fn pair(args: &[String]) -> Result<i32> {
     let (flag, rest) = super::take_data_dir(args)?;
-    let mut phone = false;
-    match rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] => {}
-        ["--phone"] => phone = true,
-        ["-h" | "--help" | "help"] => {
+    let phone = match parse_mode(&rest) {
+        PairMode::Interactive { phone } => phone,
+        PairMode::SshAccept => {
+            return Ok(match ssh_accept(flag.as_deref()) {
+                Ok(code) => code,
+                Err(error) => {
+                    let _ = emit_json_line(&json!({ "status": "error", "message": format!("{error:#}") }));
+                    1
+                }
+            });
+        }
+        PairMode::PhoneJson => {
+            return Ok(match pair_phone_json(flag.as_deref()) {
+                Ok(code) => code,
+                Err(error) => {
+                    let _ = emit_json_line(&json!({ "event": "error", "message": format!("{error:#}") }));
+                    1
+                }
+            });
+        }
+        PairMode::Help => {
             println!("{USAGE}");
             return Ok(0);
         }
-        _ => {
+        PairMode::Usage => {
             eprintln!("{USAGE}");
             return Ok(2);
         }
-    }
+    };
     if !terminal::is_terminal(0) || !terminal::is_terminal(1) {
         eprintln!("terminalx-serve pair: only a person at a terminal may pair a computer, and this one's input or output is not a terminal. Run it in a terminal of your own.");
         return Ok(2);
@@ -251,7 +303,7 @@ fn ask_where_to_listen(data: &Path) -> Result<Asked> {
         match terminal::ask("Choice [1]: ", None)? {
             terminal::Answer::Line(line) => match super::hosting::answer(&line) {
                 Some(listen) => break listen,
-                None => println!("Answer 1, 2, 3 or 4."),
+                None => println!("Answer 1, 2, 3, 4 or 5."),
             },
             terminal::Answer::Interrupted => return Ok(Asked::Interrupted),
             _ => return Ok(Asked::Nothing),
@@ -533,6 +585,330 @@ fn wait_phone(runtime: &Runtime, attachment: &Attachment, expires_at: i64) -> Re
         write!(out, "\r\x1b[KWaiting for the phone… {}", clock(left))?;
         out.flush()?;
         std::thread::sleep(POLL);
+    }
+}
+
+fn emit_json_line(value: &serde_json::Value) -> Result<()> {
+    let mut out = std::io::stdout();
+    writeln!(out, "{}", serde_json::to_string(value)?)?;
+    out.flush()?;
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SshAcceptRequest {
+    client_public_key_b64: String,
+}
+
+fn parse_ssh_accept_request(line: &str) -> Result<Zeroizing<String>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        bail!("expected a JSON line with clientPublicKeyB64 on stdin");
+    }
+    let request: SshAcceptRequest = serde_json::from_str(trimmed).context("invalid JSON request on stdin")?;
+    let key = Zeroizing::new(request.client_public_key_b64);
+    let decoded = Zeroizing::new(
+        STANDARD
+            .decode(key.as_str())
+            .context("clientPublicKeyB64 must be valid standard base64")?,
+    );
+    if decoded.len() != 32 {
+        bail!("clientPublicKeyB64 must decode to 32 bytes");
+    }
+    Ok(key)
+}
+
+fn read_single_stdin_line() -> Result<Zeroizing<String>> {
+    let stdin = std::io::stdin();
+    let mut limited = stdin.lock().take(MAX_STDIN_LINE_BYTES);
+    let mut line = Zeroizing::new(String::new());
+    limited.read_line(&mut line).context("read request from stdin")?;
+    Ok(line)
+}
+
+fn compute_expected_fingerprint(code: &MachineCode, client_public_key_b64: &str) -> Result<String> {
+    let host_pk: [u8; 32] = STANDARD
+        .decode(&code.public_key_b64)
+        .context("pairing code host key is not valid base64")?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("pairing code host key is not 32 bytes"))?;
+    let device_token = Zeroizing::new(code.device_token.clone());
+    crate::machine_host::direct::computer_fingerprint(&host_pk, client_public_key_b64, device_token.as_str())
+}
+
+fn fingerprints_match(actual: &str, expected: &str) -> bool {
+    bool::from(actual.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SshPendingDecision {
+    Approve(String),
+    Mismatch(String),
+    Ended(&'static str),
+    Interrupted,
+}
+
+fn await_ssh_pending(
+    expected_fingerprint: &str,
+    expires_at: i64,
+    deadline: Instant,
+    mut interrupted: impl FnMut() -> bool,
+    mut read_status: impl FnMut() -> Result<Status>,
+    mut now: impl FnMut() -> i64,
+    mut pause: impl FnMut(),
+) -> Result<SshPendingDecision> {
+    loop {
+        if interrupted() {
+            return Ok(SshPendingDecision::Interrupted);
+        }
+        let status = read_status()?;
+        if let Some(pending) = status.pending {
+            return Ok(if fingerprints_match(&pending.fingerprint, expected_fingerprint) {
+                SshPendingDecision::Approve(pending.request_id)
+            } else {
+                SshPendingDecision::Mismatch(pending.request_id)
+            });
+        }
+        if now() >= expires_at {
+            return Ok(SshPendingDecision::Ended("pairing code expired before client connected"));
+        }
+        if status.code.is_none() {
+            return Ok(SshPendingDecision::Ended("pairing code ended before approval"));
+        }
+        if Instant::now() >= deadline {
+            return Ok(SshPendingDecision::Ended("timed out waiting for client to pair"));
+        }
+        pause();
+    }
+}
+
+/// `pair --ssh-accept`: headless SSH auto-pair with strict fingerprint verification.
+/// Reads one JSON line `{"clientPublicKeyB64":"..."}` on stdin (never argv), emits
+/// `{"code":"txm2....","expiresAt":<ms>,"hostName":<opt>}` on stdout, polls for
+/// the pending pairing request, verifies `pending.fingerprint == expected_fp`
+/// before approving, and emits `{"status":"approved"}` on exit 0.
+fn ssh_accept(data_flag: Option<&Path>) -> Result<i32> {
+    let _signals = terminal::Interrupts::catch();
+    let line = read_single_stdin_line()?;
+    let client_public_key_b64 = parse_ssh_accept_request(line.as_str())?;
+    drop(line);
+
+    let data = super::resolve_data_dir(data_flag)?;
+    let runtime = Runtime::connect_or_start(&data)?;
+    let canonical = crate::paths::canonicalize(&data).with_context(|| format!("resolve {}", data.display()))?;
+    std::env::set_var("TERMINALX_HOME", &canonical);
+
+    let host_deadline = Instant::now() + HOST_START_WAIT;
+    let status = loop {
+        match runtime.status() {
+            Err(error) if refusal_code(&error) == Some("unsupported") && Instant::now() < host_deadline => {
+                std::thread::sleep(POLL);
+            }
+            result => break result?,
+        }
+    };
+    if !status.enabled {
+        bail!("other computers may not operate this server (hosting is off)");
+    }
+    let _status = wait_until_listening(&runtime, status, false)?;
+    let attachment = runtime.attach()?;
+    let created = create_code(&attachment)?;
+    let raw_code = Zeroizing::new(created.code);
+    let decoded = MachineCode::decode(raw_code.as_str()).context("the runtime made a code this build cannot read")?;
+    let expected_fp = compute_expected_fingerprint(&decoded, client_public_key_b64.as_str())?;
+    let host_name = (!decoded.machine.name.trim().is_empty()).then(|| printable(&decoded.machine.name));
+
+    emit_json_line(&json!({
+        "code": raw_code.as_str(),
+        "expiresAt": created.expires_at,
+        "hostName": host_name,
+    }))?;
+    drop(raw_code);
+    drop(decoded);
+    drop(client_public_key_b64);
+
+    let decision = await_ssh_pending(
+        &expected_fp,
+        created.expires_at,
+        Instant::now() + SSH_ACCEPT_WAIT,
+        terminal::interrupted,
+        || runtime.status(),
+        now_ms,
+        || std::thread::sleep(POLL),
+    )?;
+    match decision {
+        SshPendingDecision::Approve(request_id) => {
+            attachment.call(machine_wire::APPROVE, json!({ "requestId": request_id }))?;
+            emit_json_line(&json!({ "status": "approved" }))?;
+            Ok(0)
+        }
+        SshPendingDecision::Mismatch(request_id) => {
+            let _ = attachment.call(machine_wire::DECLINE, json!({ "requestId": request_id }));
+            emit_json_line(&json!({
+                "status": "error",
+                "message": "pending pairing fingerprint did not match expected client key",
+            }))?;
+            Ok(1)
+        }
+        SshPendingDecision::Ended(reason) => {
+            emit_json_line(&json!({ "status": "error", "message": reason }))?;
+            Ok(1)
+        }
+        SshPendingDecision::Interrupted => {
+            emit_json_line(&json!({ "status": "error", "message": "interrupted" }))?;
+            Ok(130)
+        }
+    }
+}
+
+fn extract_phone_code(link: &str) -> String {
+    url::Url::parse(link)
+        .ok()
+        .and_then(|url| url.query_pairs().find_map(|(k, v)| (k == "code").then(|| v.into_owned())))
+        .unwrap_or_default()
+}
+
+fn spawn_stdin_lines() -> mpsc::Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("pair-json-stdin".into()).spawn(move || {
+        let stdin = std::io::stdin();
+        let mut lock = stdin.lock();
+        loop {
+            let mut line = String::new();
+            match lock.by_ref().take(MAX_STDIN_LINE_BYTES).read_line(&mut line) {
+                Ok(0) | Err(_) => {
+                    let _ = tx.send(None);
+                    return;
+                }
+                Ok(_) => {
+                    if tx.send(Some(line.trim_end_matches(['\r', '\n']).to_owned())).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// `pair --phone --json`: machine-readable phone pairing over SSH without raw token stderr output.
+fn pair_phone_json(data_flag: Option<&Path>) -> Result<i32> {
+    let _signals = terminal::Interrupts::catch();
+    let data = super::resolve_data_dir(data_flag)?;
+    let runtime = Runtime::connect_or_start(&data)?;
+    let canonical = crate::paths::canonicalize(&data).with_context(|| format!("resolve {}", data.display()))?;
+    std::env::set_var("TERMINALX_HOME", &canonical);
+
+    let host_deadline = Instant::now() + HOST_START_WAIT;
+    let status = loop {
+        match runtime.status() {
+            Err(error) if refusal_code(&error) == Some("unsupported") && Instant::now() < host_deadline => {
+                std::thread::sleep(POLL);
+            }
+            result => break result?,
+        }
+    };
+    if status.phone_route || status.phones.window_open {
+        bail!("{}", crate::platform_profile::localize("TerminalX is open on this Mac, so its window pairs phones: Settings → Devices."));
+    }
+    if !status.hosting() {
+        bail!("phone hosting is off on this server");
+    }
+    let _status = wait_until_listening(&runtime, status, true)?;
+    let attachment = runtime.attach()?;
+    let created: CreatedPhoneCode = match attachment.call(machine_wire::PHONE_CODE, json!({})) {
+        Ok(value) => serde_json::from_value(value).context("read the phone pairing code")?,
+        Err(error) if refusal_code(&error) == Some("window_takes_phones") => {
+            bail!("{}", crate::platform_profile::localize("TerminalX is open on this Mac, so its window pairs phones: Settings → Devices."));
+        }
+        Err(error) => return Err(error),
+    };
+    let offer_code = Zeroizing::new(extract_phone_code(&created.link));
+    let offer_link = Zeroizing::new(created.link);
+    emit_json_line(&json!({
+        "event": "offer",
+        "code": offer_code.as_str(),
+        "link": offer_link.as_str(),
+        "expiresAt": created.expires_at,
+    }))?;
+    drop(offer_code);
+    drop(offer_link);
+
+    let stdin_rx = spawn_stdin_lines();
+    // Phase 1: wait for a phone to scan the QR/link and appear as pending.
+    let pending = loop {
+        if terminal::interrupted() {
+            emit_json_line(&json!({ "event": "rejected" }))?;
+            return Ok(130);
+        }
+        match stdin_rx.try_recv() {
+            Ok(Some(line)) if line.trim().eq_ignore_ascii_case("reject") => {
+                emit_json_line(&json!({ "event": "rejected" }))?;
+                return Ok(1);
+            }
+            Ok(None) | Err(TryRecvError::Disconnected) => {
+                emit_json_line(&json!({ "event": "rejected" }))?;
+                return Ok(1);
+            }
+            Ok(Some(_)) | Err(TryRecvError::Empty) => {}
+        }
+        let status = runtime.status()?;
+        if let Some(pending) = status.phones.pending {
+            break pending;
+        }
+        if now_ms() >= created.expires_at || status.phones.code.is_none() {
+            emit_json_line(&json!({ "event": "expired" }))?;
+            return Ok(1);
+        }
+        std::thread::sleep(POLL);
+    };
+
+    emit_json_line(&json!({
+        "event": "pending",
+        "fingerprint": printable(&pending.fingerprint),
+        "deviceName": "TerminalX Mobile",
+    }))?;
+
+    // Phase 2: wait for explicit `approve` or `reject` on stdin.
+    loop {
+        if terminal::interrupted() {
+            let _ = attachment.call(machine_wire::PHONE_DECLINE, json!({ "requestId": pending.request_id }));
+            emit_json_line(&json!({ "event": "rejected" }))?;
+            return Ok(130);
+        }
+        match stdin_rx.recv_timeout(POLL) {
+            Ok(Some(line)) if line.trim().eq_ignore_ascii_case("approve") => {
+                return match attachment.call(machine_wire::PHONE_APPROVE, json!({ "requestId": pending.request_id })) {
+                    Ok(_) => {
+                        emit_json_line(&json!({ "event": "approved" }))?;
+                        Ok(0)
+                    }
+                    Err(error) if refusal_code(&error) == Some("not_found") => {
+                        emit_json_line(&json!({ "event": "expired" }))?;
+                        Ok(1)
+                    }
+                    Err(error) => Err(error),
+                };
+            }
+            Ok(Some(_)) | Ok(None) | Err(RecvTimeoutError::Disconnected) => {
+                let _ = attachment.call(machine_wire::PHONE_DECLINE, json!({ "requestId": pending.request_id }));
+                emit_json_line(&json!({ "event": "rejected" }))?;
+                return Ok(1);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if now_ms() >= pending.expires_at {
+                    let _ = attachment.call(machine_wire::PHONE_DECLINE, json!({ "requestId": pending.request_id }));
+                    emit_json_line(&json!({ "event": "expired" }))?;
+                    return Ok(1);
+                }
+                let status = runtime.status()?;
+                if status.phones.pending.is_none() {
+                    emit_json_line(&json!({ "event": "expired" }))?;
+                    return Ok(1);
+                }
+            }
+        }
     }
 }
 
@@ -860,5 +1236,107 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         assert_eq!(run(&["--data-dir".into(), data.path().display().to_string()]), 2);
         assert!(!data.path().join("settings.json").exists(), "nothing was turned on");
+    }
+
+    #[test]
+    fn parse_mode_recognizes_ssh_accept_and_phone_json_flags() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_mode(&args(&[])), PairMode::Interactive { phone: false });
+        assert_eq!(parse_mode(&args(&["--phone"])), PairMode::Interactive { phone: true });
+        assert_eq!(parse_mode(&args(&["--ssh-accept"])), PairMode::SshAccept);
+        assert_eq!(parse_mode(&args(&["--phone", "--json"])), PairMode::PhoneJson);
+        assert_eq!(parse_mode(&args(&["--json", "--phone"])), PairMode::PhoneJson);
+        assert_eq!(parse_mode(&args(&["--help"])), PairMode::Help);
+        for wrong in [&["--json"][..], &["--ssh-accept", "--phone"], &["--ssh-accept", "--json"], &["--unknown"]] {
+            assert_eq!(parse_mode(&args(wrong)), PairMode::Usage, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn ssh_accept_request_validates_32_byte_base64_public_key() {
+        let valid_key = STANDARD.encode([9u8; 32]);
+        let parsed = parse_ssh_accept_request(&format!(r#"{{"clientPublicKeyB64":"{valid_key}"}}"#)).unwrap();
+        assert_eq!(parsed.as_str(), valid_key);
+
+        assert!(parse_ssh_accept_request("").is_err());
+        assert!(parse_ssh_accept_request("{}").is_err());
+        assert!(parse_ssh_accept_request(r#"{"clientPublicKeyB64":"not-base64!!!"}"#).is_err());
+        assert!(parse_ssh_accept_request(&format!(r#"{{"clientPublicKeyB64":"{}"}}"#, STANDARD.encode([1u8; 16]))).is_err());
+    }
+
+    #[test]
+    fn ssh_accept_approves_only_matching_fingerprint_and_rejects_hijack() {
+        let keypair = crate::relay_e2ee::HostKeypair::from_secret([11; 32]);
+        let client_pub = STANDARD.encode([22u8; 32]);
+        let attacker_pub = STANDARD.encode([33u8; 32]);
+        let token = crate::relay_e2ee::random_token();
+        let code = MachineCode::new(
+            token.clone(),
+            STANDARD.encode(keypair.public()),
+            crate::machine_wire::MachineIdentity {
+                machine_id: keypair.host_id(),
+                name: "vm-box".into(),
+                os: crate::machine_wire::MachineOs { family: "linux".into(), version: None },
+                version: "0.2.52".into(),
+            },
+            vec!["ws://127.0.0.1:6768/machine/1".into()],
+            9_999_999_999_999,
+        );
+        let expected_fp = compute_expected_fingerprint(&code, &client_pub).unwrap();
+        let attacker_fp = compute_expected_fingerprint(&code, &attacker_pub).unwrap();
+        assert_ne!(expected_fp, attacker_fp);
+
+        let status_with_pending = |fp: &str| -> Status {
+            serde_json::from_value(json!({
+                "enabled": true,
+                "hostKey": "ready",
+                "machineId": keypair.host_id(),
+                "listening": "127.0.0.1:6768",
+                "phoneRoute": false,
+                "computers": [],
+                "error": null,
+                "code": { "expiresAt": 9_999_999_999_999i64 },
+                "pending": {
+                    "requestId": "req-1",
+                    "label": "MacBook",
+                    "platform": "macos",
+                    "fingerprint": fp,
+                    "transport": "direct",
+                    "requestedAt": 1,
+                    "expiresAt": 9_999_999_999_999i64
+                }
+            }))
+            .unwrap()
+        };
+
+        let approved = await_ssh_pending(
+            &expected_fp,
+            9_999_999_999_999,
+            Instant::now() + Duration::from_secs(5),
+            || false,
+            || Ok(status_with_pending(&expected_fp)),
+            || 10,
+            || {},
+        )
+        .unwrap();
+        assert_eq!(approved, SshPendingDecision::Approve("req-1".into()));
+
+        let hijacked = await_ssh_pending(
+            &expected_fp,
+            9_999_999_999_999,
+            Instant::now() + Duration::from_secs(5),
+            || false,
+            || Ok(status_with_pending(&attacker_fp)),
+            || 10,
+            || {},
+        )
+        .unwrap();
+        assert_eq!(hijacked, SshPendingDecision::Mismatch("req-1".into()));
+    }
+
+    #[test]
+    fn extract_phone_code_reads_query_param_from_pairing_link() {
+        assert_eq!(extract_phone_code("terminalx://pair?code=abc_123-XYZ&name=Build%20server"), "abc_123-XYZ");
+        assert_eq!(extract_phone_code("terminalx://pair?name=OnlyName"), "");
     }
 }

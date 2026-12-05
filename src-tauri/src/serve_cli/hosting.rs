@@ -17,7 +17,7 @@ use crate::listen::{Listen, Plan, RunsAs};
 use crate::store::settings::MachinesSettings;
 
 const USAGE: &str = "\
-Usage: terminalx-serve hosting [--listen relay|tailscale|lan|all] [--allow-public] [--data-dir <dir>]
+Usage: terminalx-serve hosting [--listen relay|loopback|tailscale|lan|all] [--allow-public] [--data-dir <dir>]
 
 Where this server listens for paired computers and phones (TCP 6768).
 Alone, it shows the choice and the addresses listening now.
@@ -25,6 +25,8 @@ Alone, it shows the choice and the addresses listening now.
   --listen relay      No port is opened. Computers and phones reach this
                       server through the TerminalX relay, end-to-end
                       encrypted. Needs `terminalx-serve login`.
+  --listen loopback   Loopback only (127.0.0.1), for SSH tunnel access.
+                      No LAN or public port is opened.
   --listen tailscale  This server's Tailscale address only.
   --listen lan        Its private network and Tailscale addresses.
   --listen all        Every address it has, public ones included.
@@ -73,8 +75,8 @@ fn parse(rest: &[String]) -> Asked {
         }
     }
     match listen {
-        // Nothing listens under "relay", so there is no caller to allow.
-        Some(Listen::Relay) if allow_public => Asked::Usage,
+        // Nothing listens under "relay", and "loopback" only accepts local connections.
+        Some(Listen::Relay | Listen::Loopback) if allow_public => Asked::Usage,
         Some(listen) => Asked::Choose(listen, allow_public),
         None if allow_public => Asked::Usage,
         None => Asked::Show,
@@ -241,14 +243,14 @@ fn listening_line(view: &View) -> String {
 
 /// The lines about listening, public callers and the runtime's user.
 pub(super) fn lines(view: &View) -> Vec<String> {
-    let mut lines = vec![listening_line(view), "           (`terminalx-serve hosting --listen relay|tailscale|lan|all` changes it)".to_string()];
+    let mut lines = vec![listening_line(view), "           (`terminalx-serve hosting --listen relay|loopback|tailscale|lan|all` changes it)".to_string()];
     if view.ask_public() {
         lines.push("Public     DECIDE: this server listened on every interface before this setting existed, and it".into());
         lines.push(format!("           can be reached from the internet{}.", view.public_address.as_ref().map(|address| format!(" ({address})")).unwrap_or_default()));
         lines.push("           Callers from public addresses are refused until you choose:".into());
         lines.push("             keep the public address:  terminalx-serve hosting --listen all --allow-public".into());
-        lines.push("             close it:                 terminalx-serve hosting --listen relay   (or tailscale, lan)".into());
-    } else if view.plan.choice != Listen::Relay {
+        lines.push("             close it:                 terminalx-serve hosting --listen relay   (or loopback, tailscale, lan)".into());
+    } else if !matches!(view.plan.choice, Listen::Relay | Listen::Loopback) {
         lines.push(format!("Public     callers from public addresses are {}", if view.plan.allow_public { "answered (--allow-public)" } else { "refused" }));
     }
     let runs_as = &view.runs_as;
@@ -295,6 +297,7 @@ pub(super) fn answer(line: &str) -> Option<Listen> {
         "2" => Some(Listen::Tailscale),
         "3" => Some(Listen::Lan),
         "4" => Some(Listen::All),
+        "5" => Some(Listen::Loopback),
         word => Listen::from_word(word),
     }
 }
@@ -328,10 +331,13 @@ mod tests {
     fn the_listen_command_takes_one_choice_and_public_callers_only_with_a_listener() {
         assert_eq!(parse(&args(&[])), Asked::Show);
         assert_eq!(parse(&args(&["--listen", "relay"])), Asked::Choose(Listen::Relay, false));
+        assert_eq!(parse(&args(&["--listen", "loopback"])), Asked::Choose(Listen::Loopback, false));
+        assert_eq!(parse(&args(&["--listen=loopback"])), Asked::Choose(Listen::Loopback, false));
         assert_eq!(parse(&args(&["--listen=lan"])), Asked::Choose(Listen::Lan, false));
         assert_eq!(parse(&args(&["--allow-public", "--listen", "all"])), Asked::Choose(Listen::All, true));
         assert_eq!(parse(&args(&["--help"])), Asked::Help);
-        for wrong in [&["--listen"][..], &["--listen", "everything"], &["--listen", "lan", "--listen", "all"], &["--allow-public"], &["--listen", "relay", "--allow-public"], &["lan"]] {
+        assert!(USAGE.contains("loopback"), "help output must mention loopback for feature detection");
+        for wrong in [&["--listen"][..], &["--listen", "everything"], &["--listen", "lan", "--listen", "all"], &["--allow-public"], &["--listen", "relay", "--allow-public"], &["--listen", "loopback", "--allow-public"], &["lan"]] {
             assert_eq!(parse(&args(wrong)), Asked::Usage, "{wrong:?}");
         }
         assert_eq!(run(&args(&["--listen", "everything"])), 2);
@@ -340,9 +346,9 @@ mod tests {
     #[test]
     fn the_first_pairing_question_defaults_to_relay_only_and_names_this_servers_addresses() {
         assert_eq!(answer("\n"), Some(Listen::Relay), "Enter keeps the default");
-        assert_eq!((answer("1"), answer(" 2 "), answer("3"), answer("4")), (Some(Listen::Relay), Some(Listen::Tailscale), Some(Listen::Lan), Some(Listen::All)));
-        assert_eq!((answer("LAN"), answer("all")), (Some(Listen::Lan), Some(Listen::All)));
-        assert_eq!((answer("5"), answer("y"), answer("public")), (None, None, None), "All interfaces is never a slip of the key");
+        assert_eq!((answer("1"), answer(" 2 "), answer("3"), answer("4"), answer("5")), (Some(Listen::Relay), Some(Listen::Tailscale), Some(Listen::Lan), Some(Listen::All), Some(Listen::Loopback)));
+        assert_eq!((answer("LAN"), answer("all"), answer("loopback")), (Some(Listen::Lan), Some(Listen::All), Some(Listen::Loopback)));
+        assert_eq!((answer("6"), answer("y"), answer("public")), (None, None, None), "All interfaces is never a slip of the key");
 
         let interfaces: Vec<std::net::Ipv4Addr> = ["127.0.0.1", "10.0.0.4", "100.93.49.78", "203.0.113.7"].iter().map(|ip| ip.parse().unwrap()).collect();
         let asked = question(&interfaces);
@@ -351,6 +357,7 @@ mod tests {
         assert!(rows[2].starts_with("  2) Tailscale") && rows[2].ends_with("Here: 100.93.49.78."), "{asked}");
         assert!(rows[3].starts_with("  3) Local network") && rows[3].ends_with("Here: 10.0.0.4, 100.93.49.78."), "{asked}");
         assert!(rows[4].starts_with("  4) All interfaces") && rows[4].ends_with("Here that includes 203.0.113.7."), "{asked}");
+        assert!(rows[5].starts_with("  5) Loopback (SSH tunnel)") && rows[5].ends_with("Here: 127.0.0.1."), "{asked}");
         assert!(question(&["192.168.1.9".parse().unwrap()]).contains("2) Tailscale       TCP 6768 on this computer's Tailscale address only. This server has none now, so nothing would listen."));
     }
 
@@ -376,6 +383,11 @@ mod tests {
 
         let off = view(MachinesSettings { allow_operating: false, listen: Some(Listen::Lan), allow_public: Some(false) }, &["10.0.0.4"], sam(false));
         assert!(lines(&off)[0].contains("Local network: nothing listens while hosting is off"));
+
+        let loopback = view(MachinesSettings { allow_operating: true, listen: Some(Listen::Loopback), allow_public: Some(false) }, &["203.0.113.7", "10.0.0.4"], sam(false));
+        let said = lines(&loopback).join("\n");
+        assert!(said.starts_with("Listening  Loopback (SSH tunnel): 127.0.0.1:6768"), "{said}");
+        assert!(!said.contains("Public"), "loopback accepts no public callers: {said}");
     }
 
     #[test]
