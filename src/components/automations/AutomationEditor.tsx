@@ -226,6 +226,18 @@ export function AutomationEditor({
   }, [open, automation, prefill]);
 
   useEffect(() => {
+    // Projects may arrive after the editor opens (e.g., before session boot completes).
+    // Seed only an empty new selection, without discarding other draft fields.
+    if (!open || automation || !firstProject || input.projectPath) return;
+    setInput((current) => {
+      if (current.projectPath) return current;
+      const seeded = { ...current, projectPath: firstProject.path };
+      if (!userEditedRef.current) baselineRef.current = JSON.stringify(seeded);
+      return seeded;
+    });
+  }, [open, automation, input.projectPath, firstProject?.path]);
+
+  useEffect(() => {
     // Agent discovery and the catalog may arrive after the editor opens.
     // Seed only empty new selections, without discarding other draft fields.
     if (!open || automation || !firstHarness) return;

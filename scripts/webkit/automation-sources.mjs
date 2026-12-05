@@ -15,7 +15,7 @@ import { AutomationEditor } from '/src/components/automations/AutomationEditor.t
 import { bootSessions } from '/src/lib/sessions.ts';
 import '/src/styles/app.css';
 // The editor starts on the first project, so the store has its projects first.
-await Promise.race([bootSessions().catch(() => {}), new Promise((done) => setTimeout(done, 3000))]);
+await Promise.race([bootSessions().catch(() => {}), new Promise((done) => setTimeout(done, 10000))]);
 createRoot(document.getElementById('root')).render(<div style={{height:'100vh'}}><AutomationEditor open automation={null} onOpenChange={()=>{}} onSaved={()=>{}}/></div>);
 `;
 const fixture = `
