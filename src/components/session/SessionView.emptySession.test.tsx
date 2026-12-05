@@ -52,8 +52,9 @@ vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: 
 
 const { backend, FEATURE, MAIN, PROJECT, page: browserPage, session: sessionEntry, tab: tabEntry } = await import("@/test/tabsBackend");
 const { bootSessions, refreshSessions, getSessionStore, useSessionStore } = await import("@/lib/sessions");
+const { closePeer, workspaceRow } = await import("@/lib/sessionTabs");
 const { bootBrowser, refreshBrowserPages } = await import("@/lib/browser");
-const { dropSessionTerminals } = await import("@/lib/terminal");
+const { dropSessionTerminals, getTerminalState } = await import("@/lib/terminal");
 const { resetTabLayouts, getTabState } = await import("@/lib/tabLayouts");
 const { UNDO_OFFERED_MS, resetCloseUndos } = await import("@/lib/closeUndo");
 const { setPrefs } = await import("@/lib/prefs");
@@ -350,7 +351,10 @@ describe("a branch's sessions as tabs", () => {
     render(<Main />);
     await click(within(sidebar()).getByRole("button", { name: /^main, / }));
     expect(store().selectedSessionId).toBe("on-main");
-    expect(stripNames()).toEqual(["On main"]);
+    // Only on-main's single tab belongs to this workspace (so the redundant single-tab strip collapses, and on-fix is never joined).
+    expect(workspaceRow(sessionOf("on-main")!).tabs.map((t) => (t.kind === "agent" ? t.tab.title : t.id))).toEqual(["On main"]);
+    expect(screen.queryByRole("tab", { name: "On the fix" })).toBeNull();
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     expect(PROJECT).toBe(MAIN);
   });
 });
@@ -363,11 +367,18 @@ describe("closing a session's last running tab", () => {
     ]);
   });
 
+  const closeSingleTab = async () => {
+    const row = workspaceRow(sessionOf("other")!);
+    await act(async () => {
+      await closePeer("other", row.tabs[0], row.tabs, getTerminalState().selected.other);
+    });
+  };
+
   it("offers Undo, which reopens it on the same conversation", async () => {
     render(<Main />);
     await click(within(sidebar()).getByRole("button", { name: /^No branch, / }));
     expect(store().selectedSessionId).toBe("other");
-    fireEvent.click(within(strip()).getByRole("button", { name: "Close Continue work from the prior TerminalX" }));
+    await closeSingleTab();
     await waitFor(() => expect(backend.callsOf("remove_tab")).toEqual([{ sessionId: "other", tabId: "o1" }]));
     // The last tab closed: the window is at welcome, and the notice says the agent stopped.
     const notice = await screen.findByTestId("close-undo");
@@ -379,7 +390,6 @@ describe("closing a session's last running tab", () => {
     await flush();
     expect(store().selectedSessionId).toBe("other");
     expect(sessionOf("other")!.tabs.map((tab) => [tab.id, tab.providerSessionId])).toEqual([["o1", "conversation-o1"]]);
-    expect(screen.getByRole("tab", { name: "Continue work from the prior TerminalX" }).getAttribute("aria-selected")).toBe("true");
     // Done: nothing is offered twice.
     expect(screen.queryByTestId("close-undo")).toBeNull();
   });
@@ -389,7 +399,7 @@ describe("closing a session's last running tab", () => {
     try {
       render(<Main />);
       await click(within(sidebar()).getByRole("button", { name: /^No branch, / }));
-      fireEvent.click(within(strip()).getByRole("button", { name: "Close Continue work from the prior TerminalX" }));
+      await closeSingleTab();
       const notice = await screen.findByTestId("close-undo");
       // The backend let go of the closed tab behind this window's back.
       backend.closed = [];
@@ -413,7 +423,7 @@ describe("closing a session's last running tab", () => {
     try {
       render(<Main />);
       await click(within(sidebar()).getByRole("button", { name: /^No branch, / }));
-      fireEvent.click(within(strip()).getByRole("button", { name: "Close Continue work from the prior TerminalX" }));
+      await closeSingleTab();
       await screen.findByTestId("close-undo");
       await act(async () => void vi.advanceTimersByTime(UNDO_OFFERED_MS));
       expect(screen.queryByTestId("close-undo")).toBeNull();

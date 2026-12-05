@@ -571,6 +571,7 @@ export const SessionView = memo(function SessionView({
   onToggleSidebar,
   cloud,
   chrome,
+  showLegacyHeaderActions = false,
 }: {
   session: SessionEntry;
   sidebarOpen: boolean;
@@ -579,6 +580,8 @@ export const SessionView = memo(function SessionView({
   cloud?: CloudSessionModel;
   /** What this window draws around the session; the main window's full chrome when absent. */
   chrome?: SessionChrome;
+  /** Opt-in toggle for legacy header action buttons (Open In, Share, Branch Git, Continue). Default false. */
+  showLegacyHeaderActions?: boolean;
 }) {
   const compact = !!chrome?.compact;
   // PRO-28: the side panel's Ports tab, from the header's menus; a compact window has no panel.
@@ -855,6 +858,7 @@ export const SessionView = memo(function SessionView({
       read: cloud.client?.hasCapability("machine/8") ? () => cloud.client!.sessionUsage(cloud.backend.logSessionId) : null,
     }} />
     : null;
+  const calmLocalHeader = local && !cloud && !compact && !showLegacyHeaderActions;
   return (
     <TerminalChatProvider session={local && !cloud ? session : undefined}>
     <div className="relative flex h-full min-h-0 min-w-0 flex-1">
@@ -866,7 +870,10 @@ export const SessionView = memo(function SessionView({
         ) : (
         <header
           data-tauri-drag-region="deep"
-          className="@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline bg-card/80 pl-2"
+          className={cn(
+            "@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 pl-2",
+            calmLocalHeader ? "bg-transparent pr-2" : "border-b border-hairline bg-card/80",
+          )}
           style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
         >
           {!sidebarOpen && !compact && <AppMenu />}
@@ -877,14 +884,14 @@ export const SessionView = memo(function SessionView({
               </Button>
             </WithTooltip>
           )}
-          {!compact && <NavigationButtons />}
+          {!compact && (!calmLocalHeader || !sidebarOpen) && <NavigationButtons />}
           {compact ? (
             <div className="flex min-w-0 flex-1 items-center gap-1 text-sm" data-testid="session-compact-leading">{chrome?.leading}</div>
           ) : (
           /* A cloud header in a narrow window gives way in order (see HEADER_CHIP_YIELDS), and clips rather than run under the buttons on the right. */
           <div className={cn("flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm", cloud && "overflow-hidden @max-[360px]/session-header:gap-0.5 @max-[360px]/session-header:px-0 @max-[360px]/session-header:[&>*]:ml-0")} data-testid="session-breadcrumb">
-            {/* Where the project lives, first: GitHub's mark (the account on hover; a click asks GitHub again), GitLab's, another host, or this computer when it has no remote yet. */}
-            {identityPath && githubIdentity && <ProjectHome identity={githubIdentity} onRefresh={() => void refreshGithubIdentity(identityPath)} />}
+            {/* Where the project lives, first: hidden in the calm local header, kept for legacy/cloud modes. */}
+            {!calmLocalHeader && identityPath && githubIdentity && <ProjectHome identity={githubIdentity} onRefresh={() => void refreshGithubIdentity(identityPath)} />}
             {/* A machine session names its machine first, with how it is reached (21.08); the sidebar names its project. */}
             {machine && cloud && <MachineSessionChip cloud={cloud} />}
             {/* A cloud session that goes by its project's name (untitled, or locked with nothing else to name) has one title, not the same one twice. */}
@@ -893,10 +900,27 @@ export const SessionView = memo(function SessionView({
                 <span className={cn("max-w-[30%] truncate text-muted-foreground", cloud && HEADER_PROJECT_YIELDS, cloud && HEADER_TIGHT)} title={cloud ? cloud.projectName : quick ? "A quick chat: it has no project" : project?.name} data-testid="session-project">
                   {cloud ? cloud.projectName : quick ? sessionProjectName(session, project) : (project?.name ?? "project")}
                 </span>
-                <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint", cloud && HEADER_TIGHT)} />
+                {calmLocalHeader ? (
+                  <span aria-hidden className="shrink-0 text-faint">/</span>
+                ) : (
+                  <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint", cloud && HEADER_TIGHT)} />
+                )}
               </>
             )}
-            {local && workspaceLabel && own?.placeholder ? (
+            {calmLocalHeader ? (
+              <>
+                <span
+                  className="truncate font-medium text-foreground"
+                  title={[workspaceLabel, workspaceTitle, baseNote].filter(Boolean).join("\n")}
+                  data-testid="session-title"
+                >
+                  {session.title || workspaceLabel || "Untitled"}
+                </span>
+                {session.worktreeRemoved && <span className="shrink-0 text-2xs text-faint">· workspace removed</span>}
+                {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
+                {costChip}
+              </>
+            ) : local && workspaceLabel && own?.placeholder ? (
               /* Its worktree's branch still has the name drawn for it: until somebody names a branch, the chat goes by its title. */
               <>
                 <span className="truncate text-foreground" title={[`On ${own.branch}, a name drawn for the workspace`, workspaceTitle].join("\n")} data-testid="session-title">
@@ -1061,9 +1085,19 @@ export const SessionView = memo(function SessionView({
           )}
 
           {/* At the right edge whatever the width. */}
-          {/* The header's actions fill the bar's height, square, so their hover is a full band. An icon on its own is
-              20px in a 40px-wide button (32px when the header is tight); one beside a label (Share) stays at the label's scale. */}
-          <div className={cn("ml-auto flex shrink-0 items-stretch self-stretch [&_button]:h-full [&_button]:rounded-none [&_button:has(>svg:only-child)>svg]:size-5 [&_button:has(>svg:only-child)]:w-10", HEADER_TIGHT_BUTTONS, !compact && "max-w-[70%]")}>
+          {/* Calm local header keeps only subtle session actions (⋮) and right-panel toggle; legacy action pills remain opt-in. */}
+          <div
+            className={cn(
+              "ml-auto flex shrink-0 items-center",
+              calmLocalHeader
+                ? "gap-0.5"
+                : cn(
+                    "items-stretch self-stretch [&_button]:h-full [&_button]:rounded-none [&_button:has(>svg:only-child)>svg]:size-5 [&_button:has(>svg:only-child)]:w-10",
+                    HEADER_TIGHT_BUTTONS,
+                    !compact && "max-w-[70%]",
+                  ),
+            )}
+          >
             {/* PRO-355: ports forwarded to this Mac, and the "Forward ports to this Mac" popover (14.10, 21.08). */}
             {cloud && cloud.ports.offered && !cloud.locked && !compact && (
               <PortForwardChip
@@ -1081,35 +1115,35 @@ export const SessionView = memo(function SessionView({
             {runOffered && <RunPill run={run} onOpen={() => showRunView(session.id, true)} />}
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
             {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
-            {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal. */}
-            {local && !cloud && !compact && !session.worktreeRemoved && (
+            {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal (tucked behind showLegacyHeaderActions). */}
+            {!calmLocalHeader && local && !cloud && !compact && !session.worktreeRemoved && (
               <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant="header" enableMenuShortcut={!runOffered} className="@max-[600px]/session-header:hidden" />
             )}
             {/* The project's saved actions and preview URLs (PRO-363); a cloud session's are its runtime's, so it has none here. */}
             {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} />}
             {/* A machine session's are the machine's, run there (PRO-403). */}
             {machine && cloud && !compact && <MachineRunMenu key={`run-menu:${session.id}`} cloud={cloud} />}
-            {local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} />}
+            {!calmLocalHeader && local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} />}
             {machine && !compact && <MachineBranchButton key={`machine-branch:${session.id}`} branch={machineBranch} workspace={cloud?.removableWorkspace} />}
-            {/* The compact (floating) window has no share dialog to open. */}
-            {local && !compact && <LocalShareButton sessionId={session.id} />}
+            {/* Local Share button tucked behind showLegacyHeaderActions (still accessible inside SessionMenu). */}
+            {!calmLocalHeader && local && !compact && <LocalShareButton sessionId={session.id} />}
             {/* A cloud workspace session's Run, Git and Share, where a local session has them (#1289). */}
             {cloud && !start && !machine && !compact && <CloudHeaderActions cloud={cloud} runMenuReason={backend.unavailable?.runMenu ?? null} />}
-            {continueTab && (
+            {!calmLocalHeader && continueTab && (
               <WithTooltip label={continueLabel}>
                 <Button variant="ghost" size="icon-sm" aria-label={continueLabel} onClick={continueTab}>
                   <SessionContinue />
                 </Button>
               </WithTooltip>
             )}
-            {/* The "+" that opens a tab, where no row of tabs ends with it (the floating window's row comes and goes). Keyed by session: a menu left open never carries over to another session. */}
-            {!start && (!stripRow || compact) && !cloud?.locked && !(machine && !compact) && <TabActions key={session.id} session={session} selected={selected} cloud={cloud} onShowPorts={showPorts} newTabs={!chrome?.noNewTab} />}
+            {/* The "+" that opens a tab, where no row of tabs ends with it (tucked in calm local header; kept for compact/cloud/legacy). */}
+            {!calmLocalHeader && !start && (!(tabsInPanes ? paneLayout.showStrip : stripRow) || compact) && !cloud?.locked && !(machine && !compact) && <TabActions key={session.id} session={session} selected={selected} cloud={cloud} onShowPorts={showPorts} newTabs={!chrome?.noNewTab} />}
             {/* With the row of tabs, the switch is at the right end of each pane's strip (PRO-381, 03.14). */}
             {activeTab && switchInHeader && (
               <WithTooltip label={activeInTerminal ? viewSwitch.toChat : viewSwitch.toTerminal} shortcut="session.toggleTerminalView">
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size={calmLocalHeader ? "icon-xs" : "icon-sm"}
                   aria-label={activeInTerminal ? viewSwitch.toChat : viewSwitch.toTerminal}
                   aria-pressed={activeInTerminal}
                   disabled={switching}
@@ -1125,7 +1159,7 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label={terminalOffer.reason ?? undefined}>
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size={calmLocalHeader ? "icon-xs" : "icon-sm"}
                   aria-label="Terminal view is not available"
                   aria-disabled
                   title={terminalOffer.reason ?? undefined}
@@ -1137,7 +1171,7 @@ export const SessionView = memo(function SessionView({
                 </Button>
               </WithTooltip>
             )}
-            {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
+            {!calmLocalHeader && tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
               <SplitPaneMenuButton
                 workspace={paneLayout.row.workspace}
                 initialKind={selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat"}
@@ -1160,12 +1194,21 @@ export const SessionView = memo(function SessionView({
                 className="size-7 px-0"
               />
             )}
+            {calmLocalHeader && !session.worktreeRemoved && (
+              <SessionMenu
+                session={session}
+                branch={here ? here.branch : (session.branch ?? null)}
+                terminalView={menuTerminalView}
+                onContinue={continueTab}
+              />
+            )}
             {!compact && (
               <WithTooltip label={prefs.panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size={calmLocalHeader ? "icon-xs" : "icon-sm"}
                   aria-label="Toggle panel"
+                  className={cn(calmLocalHeader && "text-muted-foreground hover:text-foreground")}
                   onClick={() => setPrefs({ panelOpen: !prefs.panelOpen })}
                 >
                   <PanelRight />

@@ -101,7 +101,8 @@ afterEach(() => {
 describe("a file opened in a local session", () => {
   it("is a tab in the session's tab strip beside the chat tab, which stays and can be selected", async () => {
     await show();
-    expect(names()).toEqual(["Per-project scripts"]);
+    // Single active chat tab hides the redundant second tab bar until a second tab opens.
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     const id = await open("docs/scripts.md");
     expect(names()).toEqual(["Per-project scripts", "scripts.md"]);
     expect(selected()).toBe("scripts.md");
@@ -159,8 +160,8 @@ describe("a file opened in a local session", () => {
     await open("src/app.ts");
     await act(async () => { runShortcut("files.closeAll"); });
     await flush();
-    expect(names()).toEqual(["Per-project scripts"]);
-    expect(selected()).toBe("Per-project scripts");
+    // Returning to a single active chat tab collapses the redundant second tab strip again.
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     expect(getTerminalState().selected.work?.kind).not.toBe("review");
   });
 
@@ -173,8 +174,7 @@ describe("a file opened in a local session", () => {
     const row = workspaceRow(getSessionStore().sessions.find((entry) => entry.id === "work")!);
     await act(async () => { await closePeer("work", row.tabs[1], row.tabs, getTerminalState().selected.work); });
     await flush();
-    expect(names()).toEqual(["Per-project scripts"]);
-    expect(selected()).toBe("Per-project scripts");
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     expect(getEditors().editors).toEqual([]);
     await act(async () => { await reopenClosedTab(workspaceRow(getSessionStore().sessions.find((entry) => entry.id === "work")!)); });
     await flush();

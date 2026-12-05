@@ -285,9 +285,9 @@ describe("the chat / terminal switch on a local agent tab", () => {
     const view = render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
     expect(screen.getByText("Base may be out of date").getAttribute("title")).toBe(local.worktreeBase.warning);
     view.rerender(wrap(<SessionView session={{ ...local, worktreeBase: { ...local.worktreeBase, fetched: true, warning: null } }} sidebarOpen onToggleSidebar={() => undefined} />));
-    // Fetched as it should be: a detail, in the branch's tooltip rather than on the bar.
+    // Fetched as it should be: a detail, in the title's tooltip rather than on the bar.
     expect(screen.queryByText("Base 1234567 · fetched at creation")).toBeNull();
-    expect(screen.getByTestId("session-branch").getAttribute("title")).toContain("Base 1234567 · fetched at creation");
+    expect(screen.getByTestId("session-title").getAttribute("title")).toContain("Base 1234567 · fetched at creation");
     const toggle = await screen.findByRole("button", { name: "Show terminal view" });
     expect(screen.queryByTestId("terminal-view-unavailable")).toBeNull();
     fireEvent.click(toggle);
@@ -350,14 +350,14 @@ describe("a local session's row of tabs under the title bar", () => {
     ...patch,
   });
   /** The session as the store has it, so closing a tab is seen. */
-  function Local() {
+  function Local({ showLegacyHeaderActions = false }: { showLegacyHeaderActions?: boolean }) {
     const session = useSessionStore().sessions.find((candidate) => candidate.id === "strip-1");
-    return session ? <SessionView session={session} sidebarOpen onToggleSidebar={() => undefined} /> : null;
+    return session ? <SessionView session={session} sidebarOpen onToggleSidebar={() => undefined} showLegacyHeaderActions={showLegacyHeaderActions} /> : null;
   }
-  const show = (patch: Partial<SessionEntry> = {}) => {
+  const show = (patch: Partial<SessionEntry> = {}, options: { showLegacyHeaderActions?: boolean } = {}) => {
     upsertSession(local(patch));
     selectSessionTab("strip-1", { kind: "agent", id: "st-1" });
-    const view = render(wrap(<Local />));
+    const view = render(wrap(<Local showLegacyHeaderActions={options.showLegacyHeaderActions} />));
     return view.container.querySelector("header")!;
   };
   const spawned = () => guard.calls.filter((call) => call.command === "pty_spawn");
@@ -441,8 +441,19 @@ describe("a local session's row of tabs under the title bar", () => {
     await waitFor(() => expect(screen.getByTestId("strip-terminal-view").getAttribute("aria-label")).toBe("Show terminal view"));
   });
 
+  it("simplifies the default local header to project / title + Session actions + Toggle panel and hides the duplicate tab strip for a single tab", () => {
+    const singleHeader = show({ tabs: [tab("st-1", "claude", "Investigate")] });
+    expect(screen.getByTestId("session-project").textContent).toBe("project");
+    expect(screen.getByTestId("session-title").textContent).toBe("Fix the login loop");
+    expect(within(singleHeader).getByRole("button", { name: "Session actions" })).toBeTruthy();
+    expect(within(singleHeader).getByRole("button", { name: "Toggle panel" })).toBeTruthy();
+    expect(within(singleHeader).queryByRole("button", { name: "Share session…" })).toBeNull();
+    expect(within(singleHeader).queryByRole("button", { name: "Continue in New Session…" })).toBeNull();
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
+  });
+
   it("names the place in the title bar, with the actions at the right, and puts the tabs in a row under it with the + after them", () => {
-    const header = show();
+    const header = show({}, { showLegacyHeaderActions: true });
     // The title bar: the project and the branch, with the session's chips.
     expect(screen.getByTestId("session-project").textContent).toBe("project");
     expect(within(screen.getByTestId("session-branch")).getByText("fix")).toBeTruthy();
@@ -477,7 +488,7 @@ describe("a local session's row of tabs under the title bar", () => {
   });
 
   it.each(["title-bar button", "workspace menu"])("opens the shared continuation dialog for the visible tab from the %s", async (entry) => {
-    const header = show();
+    const header = show({}, { showLegacyHeaderActions: entry === "title-bar button" });
     // The tab on screen can differ from the session's persisted activeTab.
     fireEvent.click(screen.getByRole("tab", { name: "Write the fix" }));
     if (entry === "workspace menu") {
@@ -509,7 +520,7 @@ describe("a local session's row of tabs under the title bar", () => {
       cwd: "/Users/me/notes",
       branch: null,
       worktreeName: null,
-    });
+    }, { showLegacyHeaderActions: true });
     expect(within(header).queryByRole("button", { name: "Session actions" })).toBeNull();
     expect(within(header).getByRole("button", { name: "Continue in New Session…" })).toBeTruthy();
   });
@@ -572,7 +583,7 @@ describe("a local session's row of tabs under the title bar", () => {
 
   it("leaves the tabs to the sidebar alone, with the + among the title bar's actions, when the row is turned off", () => {
     mocks.prefs.tabStrip = false;
-    const header = show();
+    const header = show({}, { showLegacyHeaderActions: true });
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.getByTestId("session-project").textContent).toBe("project");
     expect(header.lastElementChild!.contains(within(header).getByRole("button", { name: "New tab" }))).toBe(true);
@@ -648,7 +659,9 @@ describe("a local session's row of tabs under the title bar", () => {
       fireEvent.click(within(strip).getByRole("button", { name: "Close Review the fix" }));
       await waitFor(() => expect(runtime.params("session.close")).toHaveLength(1));
       expect(runtime.params("session.close")[0]).toMatchObject({ sessionId: "s-1", tabId: "t-2", remove: true });
-      await waitFor(() => expect(within(strip).getAllByRole("tab").map((tab) => [tab.getAttribute("aria-label"), tab.getAttribute("aria-selected")])).toEqual([["Fix login", "true"]]));
+      // Once only one active tab remains, the redundant second tab strip collapses and Fix login stays active.
+      await waitFor(() => expect(screen.queryByTestId("workspace-tab-strip")).toBeNull());
+      expect(screen.getByRole("textbox", { name: "Prompt" })).toBeTruthy();
     });
 
     it.each(["driver", "viewer"] as const)("leaves a %s's row without a close, which the runtime would refuse them", async (role) => {
@@ -704,8 +717,7 @@ describe("a local session's row of tabs under the title bar", () => {
   });
 
   it("leaves the reader on the terminal they are in when the last agent tab is closed from the strip", async () => {
-    // The title bar and the row of tabs under it.
-    const header = show({ tabs: [tab("st-1", "claude", "Investigate")] }).parentElement!;
+    const header = show({ tabs: [tab("st-1", "claude", "Investigate")] }, { showLegacyHeaderActions: true }).parentElement!;
     fireEvent.click(within(header).getByRole("button", { name: "New tab" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Terminal" }));
     await waitFor(() => expect(spawned()).toHaveLength(1));
@@ -720,8 +732,9 @@ describe("a local session's row of tabs under the title bar", () => {
     fireEvent.click(header.querySelector('[aria-label="Close Investigate"]') as HTMLElement);
     await waitFor(() => expect(guard.calls.some((call) => call.command === "remove_tab")).toBe(true));
     await settle();
-    // The terminal is still the tab on screen, and no shell was opened behind it.
-    expect(tabs().map((item) => [item.getAttribute("aria-label"), item.getAttribute("aria-selected")])).toEqual([["Terminal 1", "true"]]);
+    // The terminal is still the tab on screen (single tab collapses the strip), and no extra shell was opened behind it.
+    expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
+    expect(screen.getByTestId("xterm")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Continue in New Session…" })).toBeNull();
     expect(spawned()).toHaveLength(1);
   });
@@ -745,9 +758,14 @@ describe("a local session's row of tabs under the title bar", () => {
   });
 
   it("returns to welcome without spawning a shell when the last tab closes", async () => {
-    const header = show({ tabs: [tab("st-1", "claude", "Investigate")] }).parentElement!;
+    show({ tabs: [tab("st-1", "claude", "Investigate")] });
     act(() => selectSession("strip-1"));
-    fireEvent.click(header.querySelector('[aria-label="Close Investigate"]') as HTMLElement);
+    const row = workspaceRow(getSessionStore().sessions.find((entry) => entry.id === "strip-1")!);
+    const { closePeer } = await import("@/lib/sessionTabs");
+    const { getTerminalState } = await import("@/lib/terminal");
+    await act(async () => {
+      await closePeer("strip-1", row.tabs[0], row.tabs, getTerminalState().selected["strip-1"]);
+    });
     await waitFor(() => expect(getSessionStore()).toMatchObject({ selectedSessionId: null, view: "welcome" }));
     await settle();
     expect(spawned()).toHaveLength(0);
@@ -877,7 +895,7 @@ describe("a quick chat in the floating window's compact chrome", () => {
       tabs: [{ id: "lt-gh", harness: "claude", model: "", permissionMode: "bypassPermissions", status: "idle", created: "", modified: "" }],
     };
     upsertSession(local);
-    render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
+    render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} showLegacyHeaderActions />));
     const chip = await screen.findByTestId("session-github-account");
     // The mark alone; the account is what it says on hover.
     expect(chip.textContent).toBe("");
@@ -915,7 +933,7 @@ describe("a quick chat in the floating window's compact chrome", () => {
       tabs: [{ id: `ht-${testId}`, harness: "claude", model: "", permissionMode: "bypassPermissions", status: "idle", created: "", modified: "" }],
     };
     upsertSession(local);
-    render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
+    render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} showLegacyHeaderActions />));
     const mark = await screen.findByTestId(testId);
     expect(mark.getAttribute("aria-label")).toBe(label);
     expect(screen.getByTestId("session-breadcrumb").firstElementChild).toBe(mark);
@@ -932,7 +950,7 @@ describe("a quick chat in the floating window's compact chrome", () => {
     mocks.prefs.panelOpen = true;
     const Local = () => {
       const current = useSessionStore().sessions.find((entry) => entry.id === session.id)!;
-      return <SessionView session={current} sidebarOpen onToggleSidebar={() => undefined} />;
+      return <SessionView session={current} sidebarOpen onToggleSidebar={() => undefined} showLegacyHeaderActions />;
     };
     upsertSession(session);
     const view = render(wrap(<Local />));
