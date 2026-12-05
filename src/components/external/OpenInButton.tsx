@@ -15,6 +15,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
+import { Button } from "@/components/ui/button";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
@@ -74,7 +76,8 @@ export function OpenInSplitButton({
   col?: number;
   /** Short workspace/file name shown in the menu heading ("Open dedupe-permission-cards in"). */
   title?: string;
-  variant?: "header" | "compact";
+  /** "icon": the calm session header's one quiet trigger; it opens the same menu, whose rows start with the default app. */
+  variant?: "header" | "compact" | "icon";
   /** When true (session header without active Run view), ⇧⌘O opens this menu. */
   enableMenuShortcut?: boolean;
   className?: string;
@@ -120,6 +123,113 @@ export function OpenInSplitButton({
     void copyText(path).catch((e) => showError("Couldn’t copy path", e));
   };
 
+  const menuContent = (
+    <DropdownMenuContent
+      align="end"
+      data-custom-digit-menu=""
+      data-testid="open-in-menu"
+      className="w-[18rem]"
+      onKeyDown={(event) => {
+        const copyKeys = (isMac ? event.metaKey : event.ctrlKey) && event.altKey && !event.shiftKey && event.code === "KeyC";
+        if (copyKeys) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleCopyPath();
+          return;
+        }
+        if (/^[1-9]$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
+          const index = Number(event.key) - 1;
+          const picked = apps[index];
+          if (picked) {
+            event.preventDefault();
+            event.stopPropagation();
+            handleOpenApp(picked.id);
+          }
+        }
+      }}
+    >
+      <DropdownMenuLabel className="truncate">{heading}</DropdownMenuLabel>
+      {apps.length > 0 ? (
+        apps.map((app, index) => {
+          const isDefault = defaultApp?.id === app.id;
+          return (
+            <DropdownMenuItem
+              key={app.id}
+              onSelect={() => handleOpenApp(app.id)}
+              data-testid={`open-in-app-${app.id}`}
+              className="gap-2"
+            >
+              <AppGlyph app={app} />
+              <span className="min-w-0 flex-1 truncate">{app.name}</span>
+              {isDefault && (
+                <span className="shrink-0 rounded bg-veil-strong px-1 py-0.5 text-2xs text-faint">
+                  default {bindingText("mod+o")}
+                </span>
+              )}
+              {index < 9 && (
+                <span aria-hidden className="shrink-0 pl-1 font-mono text-2xs text-faint">
+                  {index + 1}
+                </span>
+              )}
+            </DropdownMenuItem>
+          );
+        })
+      ) : (
+        <DropdownMenuItem disabled className="text-xs text-faint">
+          No supported editors detected
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={handleReveal} data-testid="open-in-finder" className="gap-2">
+        <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="flex-1">{fileManager}</span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={handleCopyPath} data-testid="open-in-copy-path" className="gap-2">
+        <Copy className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="flex-1">Copy path</span>
+        <span aria-hidden className="shrink-0 font-sans text-2xs text-faint">
+          {bindingText("mod+alt+c")}
+        </span>
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        onSelect={(e) => {
+          e.preventDefault();
+          void refresh();
+        }}
+        data-testid="open-in-choose-apps"
+        className="gap-2"
+      >
+        <RefreshCw className="size-3.5 shrink-0 text-muted-foreground" />
+        <span>Choose apps…</span>
+      </DropdownMenuItem>
+      <div className="border-t border-hairline px-2.5 py-1.5 text-2xs text-faint">
+        Most recently used first · {bindingText("mod+shift+o")} opens this menu
+      </div>
+    </DropdownMenuContent>
+  );
+
+  if (variant === "icon") {
+    return (
+      <DropdownMenu open={open} onOpenChange={(next) => { setOpen(next); if (next) void refresh(); }}>
+        <WithTooltip label={defaultApp ? `Open in ${defaultApp.name} or another app` : "Open in an external app"}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Open in external app menu"
+              data-testid="open-in-menu-trigger"
+              className={cn("text-muted-foreground hover:text-foreground", open && "bg-veil-raised text-foreground", className)}
+            >
+              <ExternalLink />
+            </Button>
+          </DropdownMenuTrigger>
+        </WithTooltip>
+        {menuContent}
+      </DropdownMenu>
+    );
+  }
+
   const isHeader = variant === "header";
   const partClass = isHeader
     ? "inline-flex h-full shrink-0 items-center whitespace-nowrap text-xs text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
@@ -159,89 +269,7 @@ export function OpenInSplitButton({
             </span>
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="end"
-          data-custom-digit-menu=""
-          data-testid="open-in-menu"
-          className="w-[18rem]"
-          onKeyDown={(event) => {
-            const copyKeys = (isMac ? event.metaKey : event.ctrlKey) && event.altKey && !event.shiftKey && event.code === "KeyC";
-            if (copyKeys) {
-              event.preventDefault();
-              event.stopPropagation();
-              handleCopyPath();
-              return;
-            }
-            if (/^[1-9]$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
-              const index = Number(event.key) - 1;
-              const picked = apps[index];
-              if (picked) {
-                event.preventDefault();
-                event.stopPropagation();
-                handleOpenApp(picked.id);
-              }
-            }
-          }}
-        >
-          <DropdownMenuLabel className="truncate">{heading}</DropdownMenuLabel>
-          {apps.length > 0 ? (
-            apps.map((app, index) => {
-              const isDefault = defaultApp?.id === app.id;
-              return (
-                <DropdownMenuItem
-                  key={app.id}
-                  onSelect={() => handleOpenApp(app.id)}
-                  data-testid={`open-in-app-${app.id}`}
-                  className="gap-2"
-                >
-                  <AppGlyph app={app} />
-                  <span className="min-w-0 flex-1 truncate">{app.name}</span>
-                  {isDefault && (
-                    <span className="shrink-0 rounded bg-veil-strong px-1 py-0.5 text-2xs text-faint">
-                      default {bindingText("mod+o")}
-                    </span>
-                  )}
-                  {index < 9 && (
-                    <span aria-hidden className="shrink-0 pl-1 font-mono text-2xs text-faint">
-                      {index + 1}
-                    </span>
-                  )}
-                </DropdownMenuItem>
-              );
-            })
-          ) : (
-            <DropdownMenuItem disabled className="text-xs text-faint">
-              No supported editors detected
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={handleReveal} data-testid="open-in-finder" className="gap-2">
-            <Folder className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="flex-1">{fileManager}</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={handleCopyPath} data-testid="open-in-copy-path" className="gap-2">
-            <Copy className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="flex-1">Copy path</span>
-            <span aria-hidden className="shrink-0 font-sans text-2xs text-faint">
-              {bindingText("mod+alt+c")}
-            </span>
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={(e) => {
-              e.preventDefault();
-              void refresh();
-            }}
-            data-testid="open-in-choose-apps"
-            className="gap-2"
-          >
-            <RefreshCw className="size-3.5 shrink-0 text-muted-foreground" />
-            <span>Choose apps…</span>
-          </DropdownMenuItem>
-          <div className="border-t border-hairline px-2.5 py-1.5 text-2xs text-faint">
-            Most recently used first · {bindingText("mod+shift+o")} opens this menu
-          </div>
-        </DropdownMenuContent>
+        {menuContent}
       </DropdownMenu>
     </div>
   );

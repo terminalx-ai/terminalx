@@ -21,7 +21,13 @@ import { openSettingRow } from "@/lib/settingsLinks";
 import type { SessionEntry } from "@/types/session";
 import type { AgentEvent } from "@/types/events";
 
-export function BranchGitButton({ session, tabId }: { session: SessionEntry; tabId?: string }) {
+/**
+ * The header's Git step, and the Git shortcuts (commit and push, create PR, pull, fix checks, merge) that
+ * the command palette's rows run too. `keysOnly`: the calm local header draws no Git pill, yet the keys,
+ * the palette rows and their confirmation dialogs must still work, so it mounts this with only the dialog
+ * and a quiet result line.
+ */
+export function BranchGitButton({ session, tabId, keysOnly = false }: { session: SessionEntry; tabId?: string; keysOnly?: boolean }) {
   const statusKey = session.tabs.map((tab) => `${tab.id}:${tab.status}`).join(",");
   const { snapshot, error: readError, refreshing, refresh } = useBranchStep(session.id, statusKey);
   const [running, setRunning] = useState<string | null>(null);
@@ -175,9 +181,12 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
   if ((!snapshot || snapshot.state === "hidden" || snapshot.state === "merged") && !error && !running && !pending) return null;
   const needsMessage = !pending?.agentPrompt && (pending?.action === "commitPush" || pending?.action === "createPr");
   const manualPrUrl = snapshot ? githubCompareUrl(snapshot.remoteUrl, snapshot.base, snapshot.branch) : null;
+  // Without the pill, what the step is doing shows on the result line, so a key's action is never silent.
+  const progress = notice ?? (keysOnly ? running : null);
+  if (keysOnly && !failure && !progress && !pending) return null;
   return (
-    <div className="flex min-w-0 items-center gap-2" data-testid="branch-git-button">
-      <div className="flex shrink-0 items-center">
+    <div className="flex min-w-0 items-center gap-2" data-testid={keysOnly ? "branch-git-keys" : "branch-git-button"}>
+      {!keysOnly && <div className="flex shrink-0 items-center">
         <WithTooltip label={tooltip} shortcut={state?.action ? BRANCH_ACTIONS[state.action].shortcut : undefined}>
           <Button variant="outline" size="sm" className={cn("max-w-52 rounded-r-none border-r-0", failing && "border-destructive/30 bg-destructive/15 text-destructive hover:bg-destructive/25")} aria-label={label} data-tone={failing ? "bad" : undefined} disabled={!state?.action || !enabled(state.action) || !!pending} onClick={() => state?.action && void prepare(state.action)}>
             {running || refreshing || agentWorking ? <Loader2 className="size-3.5 animate-spin" /> : failing ? <CircleX className="size-3.5" /> : <GitBranch className="size-3.5" />}
@@ -212,9 +221,9 @@ export function BranchGitButton({ session, tabId }: { session: SessionEntry; tab
             <DropdownMenuItem disabled={refreshing} onSelect={() => refresh()}>Refresh Git status</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>
+      </div>}
       {failure ? <span role="alert" className="max-w-48 truncate text-xs text-destructive" title={failure}>{failure}</span>
-        : notice && <span role="status" className="max-w-48 truncate text-xs text-muted-foreground" title={notice}>{notice}</span>}
+        : progress && <span role="status" className="max-w-48 truncate text-xs text-muted-foreground" title={progress}>{progress}</span>}
       <Dialog open={!!pending} onOpenChange={(open) => { if (!open) setPending(null); }}>
         <DialogContent>
           <DialogHeader>

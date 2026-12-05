@@ -133,11 +133,25 @@ vi.mock("@/lib/orchestration", async (importOriginal) => ({
   showRunView: runShortcut.showRunView,
   useRun: (sessionId: string | undefined, enabled = true) => (enabled && sessionId ? runShortcut.runs[sessionId] ?? null : undefined),
 }));
-vi.mock("@/lib/status", () => ({
-  bootStatus: vi.fn(),
-  useStatus: () => ({ settings: { visible: true } }),
-  useStatusSelector: (selector: (s: { settings: { visible: boolean } }) => unknown) => selector({ settings: { visible: true } }),
-}));
+// The status bar setting (Settings → General → Status bar), as the status store holds it.
+const statusBarSetting = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  return {
+    visible: true,
+    listeners,
+    set(visible: boolean) { this.visible = visible; for (const listener of listeners) listener(); },
+  };
+});
+vi.mock("@/lib/status", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => { statusBarSetting.listeners.add(listener); return () => { statusBarSetting.listeners.delete(listener); }; };
+  const useVisible = () => useSyncExternalStore(subscribe, () => statusBarSetting.visible);
+  return {
+    bootStatus: vi.fn(),
+    useStatus: () => ({ settings: { visible: useVisible() } }),
+    useStatusSelector: (selector: (s: { settings: { visible: boolean } }) => unknown) => selector({ settings: { visible: useVisible() } }),
+  };
+});
 vi.mock("@/components/layout/StatusBar", () => ({
   StatusBar: ({ onOpenAgentSettings, onOpenUsageDetails }: { onOpenAgentSettings: () => void; onOpenUsageDetails: () => void }) => (
     <><button type="button" onClick={onOpenAgentSettings}>Agent settings</button><button type="button" onClick={onOpenUsageDetails}>Open Stats & Usage</button></>
@@ -288,6 +302,7 @@ const { openSettingRow, openStatsSettings } = await import("@/lib/settingsLinks"
 const { dismissUnknownSettingLink } = await import("@/lib/settingsDeepLink");
 
 beforeEach(() => {
+  statusBarSetting.visible = true;
   pairing.devices = [];
   scriptSettings.real = false;
   scriptSettings.step.mockClear();
@@ -682,7 +697,7 @@ describe("settings page navigation", () => {
   });
 
   it("opens the section an action asks for, and General again on the next general open", async () => {
-    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
+    render(<AppShell />);
     fireEvent.click(await screen.findByRole("button", { name: "Agent settings" }));
     expect(await section()).toBe("agents");
     close();
@@ -703,7 +718,7 @@ describe("settings page navigation", () => {
   });
 
   it("opens Storage from the corner's clean-up indicator, wherever the app is", async () => {
-    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
+    render(<AppShell />);
     fireEvent.click(screen.getByRole("button", { name: "Show the leftover clean-up" }));
     expect(await section()).toBe("storage");
     // The indicator sits above Settings too: asked again from another section, it comes back to Storage.
@@ -715,7 +730,7 @@ describe("settings page navigation", () => {
   });
 
   it("tells Settings each time it is asked for, so a section picked by hand gives way to the one asked for", async () => {
-    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
+    render(<AppShell />);
     pressSettingsShortcut();
     const first = Number((await screen.findByTestId("settings-page")).dataset.openRequest);
     // Same section as before (General): only the request count tells Settings to go back to it.
@@ -730,7 +745,7 @@ describe("settings page navigation", () => {
 
   // PRO-463: Stats & usage is a page of Settings; every way in opens it there.
   it("opens Stats & usage in Settings from the usage menu, a session's cost, the shortcut and the palette's entry", async () => {
-    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
+    render(<AppShell />);
     fireEvent.click(screen.getByRole("button", { name: "Open Stats & Usage" }));
     expect(await section()).toBe("stats");
     close();
@@ -743,7 +758,7 @@ describe("settings page navigation", () => {
   });
 
   it("goes from a named section straight to General when the shortcut is pressed with Settings open", async () => {
-    render(<AppShell shellVisibility={{ showStatusBar: true }} />);
+    render(<AppShell />);
     fireEvent.click(screen.getByRole("button", { name: "Agent settings" }));
     expect(await section()).toBe("agents");
     pressSettingsShortcut();
@@ -973,17 +988,15 @@ it("docks NotificationsOffCard in-flow above the status bar rather than overlapp
   act(() => resetNotificationsOffForTest());
 });
 
-it("hides the bottom StatusBar by default and restores it when opted in via shell visibility", async () => {
-  const { setShellVisibility } = await import("./AppShell");
-  act(() => setShellVisibility(null));
-  const { rerender } = render(<AppShell />);
+it("shows the bottom StatusBar exactly when the Status bar setting is on", async () => {
+  render(<AppShell />);
+  expect(screen.getByRole("button", { name: "Agent settings" })).toBeTruthy();
+
+  act(() => statusBarSetting.set(false));
   expect(screen.queryByRole("button", { name: "Agent settings" })).toBeNull();
 
-  act(() => setShellVisibility({ showStatusBar: true }));
-  rerender(<AppShell />);
+  act(() => statusBarSetting.set(true));
   expect(await screen.findByRole("button", { name: "Agent settings" })).toBeTruthy();
-
-  act(() => setShellVisibility(null));
 });
 
 it("frames the main workspace inside a calm rounded inset sheet and drops the frame in zen mode", () => {
