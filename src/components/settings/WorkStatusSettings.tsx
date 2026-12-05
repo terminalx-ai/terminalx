@@ -40,11 +40,11 @@ export function WorkStatusSettings() {
   };
 
   return (
-    <div className="py-1" data-testid="work-status-settings">
+    <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5" data-testid="work-status-settings">
       <RegisteredSetting setting="account.workStatus"
         control={<Switch aria-label="Show my team what I’m working on" checked={shareWithTeam ?? true} disabled={shareWithTeam === null} onCheckedChange={(on) => void changeShare(on)} />}
       />
-      {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="pb-3 text-xs text-destructive">{error}</p>}
     </div>
   );
 }

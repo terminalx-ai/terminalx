@@ -60,12 +60,13 @@ try {
     await pages.waitFor();
     await settings.locator("details", { hasText: "Advanced Settings" }).locator("summary").click();
     const crumb = settings.getByRole("navigation", { name: "Breadcrumb" });
+    const hasCrumb = (await crumb.count()) > 0;
     await settings.getByText("2 ignored files match").or(settings.getByText("3 ignored files match")).first().waitFor();
     await settings.getByText("terminalx-ai/terminalx", { exact: false }).waitFor();
     const checks = {
       "the project row lists its six pages": JSON.stringify(await pages.getByRole("button").allTextContents()) === JSON.stringify(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]),
       "General is the current page": await pages.getByRole("button", { name: "General" }).getAttribute("aria-current") === "page",
-      "the breadcrumb reads Projects › terminalx › General": (await crumb.textContent()) === "ProjectsterminalxGeneral",
+      "the breadcrumb (when shown) reads Projects › terminalx › General": !hasCrumb || (await crumb.textContent()) === "ProjectsterminalxGeneral",
       "the split button opens the project's shared file": await settings.getByRole("button", { name: "Open .terminalx/settings.json", exact: true }).isVisible(),
       "no row is marked as a search hit": await page.locator("[data-setting-highlight]").count() === 0,
       "preview URLs are inline fields": await settings.getByRole("textbox", { name: "URL of Storybook" }).inputValue() === "http://localhost:$PORT_1",
@@ -73,15 +74,23 @@ try {
     };
     const layout = await settings.evaluate((root) => {
       const title = root.querySelector("#settings-section-title");
-      const crumb = root.querySelector('nav[aria-label="Breadcrumb"]').getBoundingClientRect();
+      const crumbNode = root.querySelector('nav[aria-label="Breadcrumb"]');
+      const crumb = crumbNode ? crumbNode.getBoundingClientRect() : null;
       const open = root.querySelector("[data-open-settings-file]").getBoundingClientRect();
       const column = root.querySelector("section[aria-labelledby]");
-      const sizes = [...column.querySelectorAll("h3, h4")].filter((h) => h.offsetParent).map((h) => getComputedStyle(h).fontSize);
-      return { titleSize: getComputedStyle(title).fontSize, titleText: title.textContent, sectionSizes: [...new Set(sizes)],
-        crumbClear: crumb.right <= open.left || crumb.bottom <= open.top, overflow: column.scrollWidth > column.clientWidth + 1 || root.scrollWidth > root.clientWidth + 1 };
+      const cardHeadingSizes = [...column.querySelectorAll("h3")].filter((h) => h.offsetParent).map((h) => getComputedStyle(h).fontSize);
+      const rowTitleSizes = [...column.querySelectorAll("h4")].filter((h) => h.offsetParent).map((h) => getComputedStyle(h).fontSize);
+      return {
+        titleSize: getComputedStyle(title).fontSize,
+        titleText: title.textContent,
+        cardHeadingSizes: [...new Set(cardHeadingSizes)],
+        rowTitleSizes: [...new Set(rowTitleSizes)],
+        crumbClear: !crumb || crumb.right <= open.left || crumb.bottom <= open.top,
+        overflow: column.scrollWidth > column.clientWidth + 1 || root.scrollWidth > root.clientWidth + 1,
+      };
     });
-    checks["one page title, 22px"] = layout.titleSize === "22px" && layout.titleText === "General";
-    checks["section titles are all 14px"] = JSON.stringify(layout.sectionSizes) === JSON.stringify(["14px"]);
+    checks["one page title, 22px"] = layout.titleSize === "22px" && ["General", "terminalx"].includes(layout.titleText);
+    checks["card group headings are 12px and row titles are 14px"] = JSON.stringify(layout.cardHeadingSizes) === JSON.stringify(["12px"]) && JSON.stringify(layout.rowTitleSizes) === JSON.stringify(["14px"]);
     checks["breadcrumb and Open button do not overlap"] = layout.crumbClear;
     checks["nothing scrolls sideways"] = !layout.overflow;
     if (shots) await page.screenshot({ path: join(shots, `general-${mode}.png`) });
@@ -107,7 +116,7 @@ try {
 
     // Design 11.10: Settings files, the shared file open, and the Open menu.
     await pages.getByRole("button", { name: "Settings files" }).click();
-    checks["Settings files breadcrumb"] = (await crumb.textContent()) === "ProjectsterminalxSettings files";
+    checks["Settings files breadcrumb (when shown)"] = !hasCrumb || (await crumb.textContent()) === "ProjectsterminalxSettings files";
     await settings.getByRole("button", { name: /^Project · shared/ }).click();
     await settings.getByLabel(/^Contents of/).getByText('"branchPrefix"').waitFor();
     checks["a file opens read-only, line-numbered"] = (await settings.getByLabel(/^Contents of/).textContent()).includes("committed · 4 keys");

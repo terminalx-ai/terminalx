@@ -24,14 +24,21 @@ const TURNED_OFF: readonly { label: string; detail: string }[] = [
  * change, a card listing what it turns off once it is on or an organisation
  * manages it. A managed switch reads as on and locked, not greyed out.
  */
-export function DataPrivacySettings() {
+export function DataPrivacySettings({ inCard = false }: { inCard?: boolean } = {}) {
   const privacy = useDataPrivacy();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const card = privacy.enabled || privacy.managed;
   const locked = privacy.ready && privacy.managed;
   return (
-    <div className={cn(card && "my-2 rounded-lg border border-hairline bg-card px-4 py-2")} data-testid="data-privacy-settings">
+    <div
+      className={cn(
+        inCard
+          ? "px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5"
+          : card && "my-2 rounded-xl border border-hairline bg-veil-card/40 px-4 py-1 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5",
+      )}
+      data-testid="data-privacy-settings"
+    >
       <RegisteredSetting
         setting="account.dataPrivacy"
         titleAccessory={privacy.managed ? (
@@ -53,8 +60,8 @@ export function DataPrivacySettings() {
         />}
       />
       {card && (
-        <div className="pb-2">
-          <p className="mt-2 text-2xs font-medium uppercase tracking-wider text-faint">Turned off while it’s on</p>
+        <div className="pb-3.5">
+          <p className="mt-1 text-2xs font-medium uppercase tracking-wider text-faint">Turned off while it’s on</p>
           <ul className="mt-2 flex flex-col gap-1.5 text-xs text-muted-foreground">
             {TURNED_OFF.map((item) => (
               <li key={item.label} className="flex items-start gap-2">
@@ -68,7 +75,7 @@ export function DataPrivacySettings() {
           )}
         </div>
       )}
-      {(error || privacy.error) && <p role="alert" className="mb-2 text-xs text-destructive">{error || privacy.error}</p>}
+      {(error || privacy.error) && <p role="alert" className="pb-3 text-xs text-destructive">{error || privacy.error}</p>}
     </div>
   );
 }

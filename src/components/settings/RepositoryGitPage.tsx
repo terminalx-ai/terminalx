@@ -207,59 +207,62 @@ export function RepositoryGitPage({ project }: { project: Project }) {
   );
 
   return (
-    <div className="flex flex-col" data-testid="repository-git-page">
-      <RegisteredSetting
-        setting="repositories.defaultBaseBranch"
-        instance={project.path}
-        control={
-          <select
-            aria-label="Base branch for new workspaces"
-            className={selectClass}
-            value={selectedBase}
-            disabled={saving}
-            onChange={(event) => void updateRepoSettings({ defaultBaseBranch: event.target.value || null })}
-          >
-            <option value="">{autoBaseLabel}</option>
-            {branchOptions.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
-        }
-      />
+    <div className="flex flex-col gap-6" data-testid="repository-git-page">
+      <section aria-label="Branches and remote">
+        <h3 className="mb-2 text-xs font-medium text-foreground">Branches &amp; Remote</h3>
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
+          <RegisteredSetting
+            setting="repositories.defaultBaseBranch"
+            instance={project.path}
+            control={
+              <select
+                aria-label="Base branch for new workspaces"
+                className={selectClass}
+                value={selectedBase}
+                disabled={saving}
+                onChange={(event) => void updateRepoSettings({ defaultBaseBranch: event.target.value || null })}
+              >
+                <option value="">{autoBaseLabel}</option>
+                {branchOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            }
+          />
 
-      <RegisteredSetting
-        setting="repositories.remote"
-        instance={project.path}
-        control={
-          <select
-            aria-label="Remote"
-            className={selectClass}
-            value={selectedRemote}
-            disabled={saving}
-            onChange={(event) => void updateRepoSettings({ remote: event.target.value || null })}
-          >
-            <option value="">origin (default)</option>
-            {remoteOptions.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
-        }
-      />
+          <RegisteredSetting
+            setting="repositories.remote"
+            instance={project.path}
+            control={
+              <select
+                aria-label="Remote"
+                className={selectClass}
+                value={selectedRemote}
+                disabled={saving}
+                onChange={(event) => void updateRepoSettings({ remote: event.target.value || null })}
+              >
+                <option value="">origin (default)</option>
+                {remoteOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            }
+          />
 
-      <RegisteredSetting setting="repositories.branchPrefix" instance={project.path}>
-        <section className="flex flex-col gap-2.5 border-b border-hairline py-4" aria-labelledby={prefixGroupId}>
-          <div className="flex flex-wrap items-center gap-2">
-            <span id={prefixGroupId} className="text-xs font-medium">Branch name prefix</span>
-            {prefixEntry && (
-              <ValueSource
-                value={prefixEntry}
-                label="Branch name prefix"
-                repository
-                files={files}
-                onReset={(layer) => savePrefix(null, layer)}
-              />
-            )}
-          </div>
+          <RegisteredSetting setting="repositories.branchPrefix" instance={project.path}>
+            <section className="flex flex-col gap-2.5 px-4 py-3.5" aria-labelledby={prefixGroupId}>
+              <div className="flex flex-wrap items-center gap-2">
+                <span id={prefixGroupId} className="text-sm font-medium text-foreground">Branch name prefix</span>
+                {prefixEntry && (
+                  <ValueSource
+                    value={prefixEntry}
+                    label="Branch name prefix"
+                    repository
+                    files={files}
+                    onReset={(layer) => savePrefix(null, layer)}
+                  />
+                )}
+              </div>
           <p className="-mt-1 text-xs text-muted-foreground">Put in front of every new workspace branch in this repository.</p>
           <div role="radiogroup" aria-labelledby={prefixGroupId} className="flex flex-col gap-1.5">
             {([
@@ -329,40 +332,47 @@ export function RepositoryGitPage({ project }: { project: Project }) {
               </select>
             </div>
           )}
-        </section>
-      </RegisteredSetting>
+            </section>
+          </RegisteredSetting>
+        </div>
+      </section>
 
-      <RegisteredSetting
-        setting="repositories.removeWorkspaceBehavior"
-        instance={project.path}
-        titleAccessory={
-          removeEntry ? (
-            <ValueSource
-              value={removeEntry}
-              label="When removing a workspace"
-              repository
-              files={files}
-              onReset={(layer) => saveRemoveBehavior(null, layer)}
-            />
-          ) : undefined
-        }
-        control={
-          <select
-            aria-label="When removing a workspace"
-            className={selectClass}
-            value={removeValue}
-            disabled={removeLocked}
-            onChange={(event) => void saveRemoveBehavior(event.target.value as RemoveWorkspaceBehavior)}
-          >
-            {REMOVE_WORKSPACE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-        }
-      />
-      {removeEntry?.locked && <p className="mt-1 text-xs text-muted-foreground">Locked by managed configuration.</p>}
-      {notice && <p role="status" className="mt-2 text-xs text-muted-foreground">{notice}</p>}
-      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+      <section aria-label="Workspace removal">
+        <h3 className="mb-2 text-xs font-medium text-foreground">Workspace Removal</h3>
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
+          <RegisteredSetting
+            setting="repositories.removeWorkspaceBehavior"
+            instance={project.path}
+            titleAccessory={
+              removeEntry ? (
+                <ValueSource
+                  value={removeEntry}
+                  label="When removing a workspace"
+                  repository
+                  files={files}
+                  onReset={(layer) => saveRemoveBehavior(null, layer)}
+                />
+              ) : undefined
+            }
+            control={
+              <select
+                aria-label="When removing a workspace"
+                className={selectClass}
+                value={removeValue}
+                disabled={removeLocked}
+                onChange={(event) => void saveRemoveBehavior(event.target.value as RemoveWorkspaceBehavior)}
+              >
+                {REMOVE_WORKSPACE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            }
+          />
+          {removeEntry?.locked && <p className="px-4 py-2.5 text-xs text-muted-foreground">Locked by managed configuration.</p>}
+        </div>
+      </section>
+      {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
   );
 }

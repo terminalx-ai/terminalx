@@ -52,7 +52,7 @@ export function RepositoryPreviewUrlsSettings({ urls, onChange }: {
   };
   return (
     <section aria-labelledby={`${id}-title`}>
-      <h4 id={`${id}-title`} className="text-sm font-medium">Preview URLs</h4>
+      <h4 id={`${id}-title`} className="text-sm font-medium text-foreground">Preview URLs</h4>
       <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground">Use $PORT or $PORT_1 for the first workspace port, $PORT_2 for the second, and so on.</p>
       <ol aria-label="Saved preview URLs" className="mt-2.5 grid gap-2">
         {rows.map(({ entry, saved }, index) => {
