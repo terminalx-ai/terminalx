@@ -39,7 +39,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openRightPanelTab, openSettingsSection, report, serve, showLegacyBottomDock, sidebar } from "./harness.mjs";
 
 const output = fileURLToPath(new URL("./output/", import.meta.url));
 const shots = process.env.MACHINES_SCREENS_SHOTS ?? join(output, "machines-screens");
@@ -268,6 +268,10 @@ const measure = (page) =>
     // A label only a screen reader gets is not drawn at all. Everything else is 12 px or larger.
     const DESIGNED_SMALL = [
       "kbd",
+      "[data-chat-scroller] code",
+      '[data-testid="panel-core-tab-changes"]',
+      'main aside [role="radiogroup"]',
+      'nav[aria-label="Settings sections"] [role="group"] > div',
       '[data-testid="new-session-create"] span.border',
       '[data-testid="machine-session-row"] span.tabular-nums',
       '[data-testid="paired-machine"] span.rounded.h-5',
@@ -321,7 +325,7 @@ try {
       await besideDesign(browser, path, design);
     };
     const world = (settings, none = false) => open(browser, server.url, { cloud: false, localProjects: 1 }, VIEWPORT, {
-      extra: `localStorage.setItem("raccoon.mode", ${JSON.stringify(mode)});\n${fixture(settings, none)}`,
+      extra: `${LEGACY_SIDEBAR_SCRIPT}\nlocalStorage.setItem("raccoon.mode", ${JSON.stringify(mode)});\n${fixture(settings, none)}`,
       colorScheme: mode,
     });
 
@@ -350,8 +354,8 @@ try {
       await strip.waitFor();
       await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
       if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
-      const changes = page.locator("main aside").getByRole("tab", { name: /^Changes/ });
-      if (await changes.count()) await changes.first().click();
+      await openRightPanelTab(page, "changes");
+      await showLegacyBottomDock(page);
       await strip.getByRole("button", { name: "New tab" }).click();
       const menu = page.getByRole("menu");
       await menu.waitFor();
@@ -373,7 +377,7 @@ try {
       const page = await world(false);
       await sidebar(page);
       for (const machine of ["m-mini", "m-server"]) await page.locator(`[data-testid="machine-section"][data-machine="${machine}"][data-reachable="true"]`).waitFor();
-      await page.locator("main").getByRole("button", { name: "New session", exact: true }).click();
+      await page.getByTestId("destination-list").getByRole("button", { name: "New session", exact: true }).click();
       await page.getByTestId("where-it-runs").first().click();
       const where = page.getByTestId("where-menu");
       await where.waitFor();
@@ -394,15 +398,12 @@ try {
       await sidebar(page);
       await page.waitForTimeout(500);
       const sections = await page.locator('[data-testid="machines-section"]').count();
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
-      const settings = page.getByRole("main", { name: "Settings", exact: true });
-      const nav = settings.getByRole("navigation", { name: "Settings sections" });
-      await nav.getByRole("button", { name: "Machines", exact: true }).click();
+      const { settings } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
       await settings.getByTestId("machines-first-run").waitFor();
       await page.waitForTimeout(300);
       await take(page, "21.02-first-run", "21.02.png");
       const m = await measure(page);
-      await nav.getByRole("button", { name: "Experimental", exact: true }).click();
+      await openSettingsSection(page, "General", { subTab: "Experimental" });
       await settings.getByTestId("experimental-settings").waitFor();
       const experimentalSwitch = await settings.getByRole("switch", { name: "Machines", exact: true }).count();
       failed += report(`21.02 Settings → Machines, nothing paired (${mode})`, {
@@ -417,9 +418,7 @@ try {
     {
       const page = await world(true);
       await sidebar(page);
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
-      const settings = page.getByRole("main", { name: "Settings", exact: true });
-      await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Machines", exact: true }).click();
+      const { settings } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
       await settings.getByTestId("machines-settings").waitFor();
       // The card says its state itself since the designed page (PRO-349, #1029): ci-box's reads Needs update.
       await settings.locator('[data-testid="paired-machine"][data-machine="m-ci"][data-state="needsUpdate"]').getByText("Needs update", { exact: true }).waitFor();

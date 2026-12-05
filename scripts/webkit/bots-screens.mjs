@@ -9,7 +9,7 @@
 // session is in a turn says so in its sidebar row and in Doing now (PRO-515).
 //
 //   pnpm build && node scripts/webkit/bots-screens.mjs
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar } from "./harness.mjs";
 
 const extra = (on) => `(() => {
   const stub = window.__PW_STUB__;
@@ -140,7 +140,7 @@ let failed = 0;
 try {
   // Off: nothing of Bots shows.
   {
-    const page = await open(browser, server.url, { cloud: false, localProjects: 2 }, { width: 1440, height: 900 }, { extra: extra(false) });
+    const page = await open(browser, server.url, { cloud: false, localProjects: 2 }, { width: 1440, height: 900 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${extra(false)}` });
     const rail = await sidebar(page);
     await rail.getByRole("button", { name: "Automations" }).waitFor();
     await page.waitForTimeout(300);
@@ -151,7 +151,7 @@ try {
     await page.close();
   }
 
-  const page = await open(browser, server.url, { cloud: false, localProjects: 2 }, viewports[0], { extra: extra(true) });
+  const page = await open(browser, server.url, { cloud: false, localProjects: 2 }, viewports[0], { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${extra(true)}` });
   const rail = await sidebar(page);
   await rail.getByTestId("destination-list").getByRole("button", { name: "Bots", exact: true }).click();
   const main = page.locator("main");

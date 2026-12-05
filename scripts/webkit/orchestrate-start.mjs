@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve } from "./harness.mjs";
 
 const shots = process.env.ORCHESTRATE_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -130,7 +130,7 @@ try {
   // The issue page, each tracker, the switch on and off, wide and narrow.
   for (const [colorScheme, provider, enabled, width] of issueCases) {
       const at = `${colorScheme}, ${provider}, ${enabled ? "on" : "off"}, ${width}px`;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height: 700 }, { extra: `(${issueSetup})(${JSON.stringify({ provider, enabled })});`, colorScheme });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height: 700 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n(${issueSetup})(${JSON.stringify({ provider, enabled })});`, colorScheme });
       page.setDefaultTimeout(30_000);
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
@@ -190,7 +190,7 @@ try {
   // The sidebar: the run's lead and the session that only started others.
   for (const [colorScheme, size] of sidebarCases) {
       const at = `${colorScheme}, sidebar, ${size.width}px`;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, size, { extra: `(${sidebarSetup})();`, colorScheme });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, size, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n(${sidebarSetup})();`, colorScheme });
       page.setDefaultTimeout(30_000);
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));

@@ -8,7 +8,7 @@
 // columns do not overlap, and every change keeps its Undo inside its row.
 //
 //   pnpm build && node scripts/webkit/bot-role-memory.mjs
-import { launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
 
 const extra = `(() => {
   const stub = window.__PW_STUB__;
@@ -132,7 +132,7 @@ const server = await serve();
 const browser = await launch();
 let failed = 0;
 try {
-  const page = await open(browser, server.url, { cloud: false, localProjects: 2 }, viewports[0], { extra });
+  const page = await open(browser, server.url, { cloud: false, localProjects: 2 }, viewports[0], { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${extra}` });
   const rail = await sidebar(page);
   await rail.getByTestId("destination-list").getByRole("button", { name: "Bots", exact: true }).click();
   const main = page.locator("main");

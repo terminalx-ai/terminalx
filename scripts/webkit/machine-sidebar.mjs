@@ -28,7 +28,7 @@
 //   pnpm build && npx playwright install webkit && node scripts/webkit/machine-sidebar.mjs
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.MACHINE_SIDEBAR_SHOTS || null;
 if (shots) await mkdir(shots, { recursive: true });
@@ -199,7 +199,7 @@ const browser = await launch();
 let failed = 0;
 
 for (const colorScheme of ["light", "dark"]) {
-  const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1280, height: 820 }, { extra: fixture(true), colorScheme });
+  const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1280, height: 820 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${fixture(true)}`, colorScheme });
   await sidebar(page);
   await page.locator('[data-testid="machine-section"][data-machine="m-mini"][data-reachable="true"]').waitFor();
   await page.locator('[data-testid="machine-section"][data-machine="m-server"][data-reachable="true"]').waitFor();

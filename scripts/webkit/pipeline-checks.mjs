@@ -6,7 +6,7 @@
 // pnpm build && node scripts/webkit/pipeline-checks.mjs
 // Set PIPELINE_CHECKS_SHOTS to a directory to also save screenshots.
 import { join } from "node:path";
-import { launch, open, report, serve } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve } from "./harness.mjs";
 
 const shots = process.env.PIPELINE_CHECKS_SHOTS;
 
@@ -74,7 +74,7 @@ try {
     for (const outcome of ["waiting", "failed"]) {
       for (const width of [1100, 800]) {
         const name = `${mode}, ${outcome}, ${width}px`;
-        const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width, height: 1000 }, { extra: `(${setup})(${JSON.stringify({ mode, outcome })});` });
+        const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width, height: 1000 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n(${setup})(${JSON.stringify({ mode, outcome })});` });
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await page.getByRole("button", { name: /^Issues/ }).click();

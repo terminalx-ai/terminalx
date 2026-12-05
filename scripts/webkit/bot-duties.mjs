@@ -161,7 +161,7 @@ try {
         }).filter((rect) => rect.width > 0 && rect.height > 0));
         const editorNow = await box(editor);
         failed += report(`bot duty editor ${name} wakes on ${choice}`, {
-          "the five choices do not overlap and stay inside the editor": groups.length === 5 && disjoint(groups) && groups.every((group) => group.right <= editorNow.right + 0.5),
+          "the six choices do not overlap and stay inside the editor": groups.length === 6 && disjoint(groups) && groups.every((group) => group.right <= editorNow.right + 0.5),
           "the fields stay inside the editor and do not overlap": fields.length > 4 && fields.every((field) => field.right <= editorNow.right + 0.5 && field.left >= editorNow.left - 0.5) && disjoint(fields),
           "no page errors": errors.length === 0,
         }, { groups, fields, editorNow, errors });

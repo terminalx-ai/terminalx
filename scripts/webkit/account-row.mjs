@@ -10,7 +10,7 @@
 //   pnpm build && npx playwright install webkit && pnpm test:webkit-layout
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, report, serve } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, report, serve } from "./harness.mjs";
 
 const stub = `${await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8")}`;
 const shots = process.env.ACCOUNT_ROW_SHOTS;
@@ -30,7 +30,7 @@ const runs = shots
   : [{ mode: "dark", ...cases[0] }, { mode: "light", ...cases[1] }, { mode: "dark", ...cases[2] }];
 for (const { mode, name, fixture, account } of runs) {
     const page = await browser.newPage({ viewport: { width: 1100, height: 600 } });
-    await page.addInitScript(`localStorage.setItem("raccoon.mode", ${JSON.stringify(mode)});\nwindow.__PW_FIXTURE__ = ${JSON.stringify(fixture)};\n${stub}
+    await page.addInitScript(`localStorage.setItem("raccoon.mode", ${JSON.stringify(mode)});\n${LEGACY_SIDEBAR_SCRIPT}\nwindow.__PW_FIXTURE__ = ${JSON.stringify(fixture)};\n${stub}
       const pairing = { relay: { phase: "offline", message: ${JSON.stringify(REASON)}, attempt: 12 }, host: null, devices: [], activePairing: null, pendingApproval: null, keepAwake: true, lastError: null,
         accountListing: { state: "pending", reason: ${JSON.stringify(`Relay is unavailable: ${REASON}`)} } };
       window.__PW_RETRIES__ = 0;

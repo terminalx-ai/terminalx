@@ -2,7 +2,7 @@
 // PRO-187: real WebKit right-clicks and Shift+F10 on project, conversation,
 // tab and file rows. Run after pnpm build: node scripts/webkit/context-menus.mjs
 import assert from "node:assert/strict";
-import { launch, open, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openRightPanelTab, serve, sidebar } from "./harness.mjs";
 
 function setup(layout) {
   localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarLayout: layout, sidebarOpen: true, panelOpen: true, tabStrip: true }));
@@ -23,7 +23,7 @@ const server = await serve();
 const browser = await launch();
 try {
   for (const layout of ["simple", "list"]) {
-    const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1280, height: 800 }, { extra: `(${setup})(${JSON.stringify(layout)})` });
+    const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1280, height: 800 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n(${setup})(${JSON.stringify(layout)})` });
     page.setDefaultTimeout(30_000);
     await sidebar(page);
     const menu = page.getByRole("menu");
@@ -89,7 +89,7 @@ try {
     await close();
     await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "tab" && document.activeElement.getAttribute("aria-label") === "Second conversation");
 
-    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await openRightPanelTab(page, "files");
     const file = page.getByRole("treeitem", { name: "README.md" });
     await file.click({ button: "right" });
     await menu.waitFor();

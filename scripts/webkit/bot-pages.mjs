@@ -5,7 +5,7 @@
 // Run after pnpm build: node scripts/webkit/bot-pages.mjs
 // Each part's <NAME>_SHOTS=<dir> (BOT_ITEMS_SHOTS, BOT_HANDOFFS_SHOTS, BOT_RUNS_SHOTS, BOT_SUGGESTIONS_SHOTS) saves a
 // screenshot of each of its cases.
-import { launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -113,7 +113,7 @@ async function botItems() {
 
   for (const { viewport, colorScheme } of matrix(shots)) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${fixture}`, colorScheme });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       const rail = await sidebar(page);
@@ -324,7 +324,7 @@ async function botHandoffs() {
     : [{ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "dark" }, { viewport: { width: 760, height: 520 }, colorScheme: "light" }];
   for (const { viewport, colorScheme } of handoffCases) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${fixture}`, colorScheme });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await sidebar(page);
@@ -555,7 +555,7 @@ async function botRuns() {
 
   for (const { viewport, colorScheme } of matrix(shots)) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${fixture}`, colorScheme });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await sidebar(page);
@@ -712,7 +712,7 @@ async function botSuggestions() {
 
   for (const { viewport, colorScheme } of matrix(shots)) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${fixture}`, colorScheme });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       // Open the bot's session until its view shows: the first open can land before the bots are read.

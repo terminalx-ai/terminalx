@@ -6,7 +6,7 @@
 // Set ISSUE_WORK_SHOTS to also save screenshots.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, report, serve } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, report, serve } from "./harness.mjs";
 
 const stub = await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8");
 const shots = process.env.ISSUE_WORK_SHOTS;
@@ -70,7 +70,7 @@ try {
           },
         ];
       };
-      await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${stub}\n(${setup})(${JSON.stringify({ mode })});`);
+      await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${LEGACY_SIDEBAR_SCRIPT}\n${stub}\n(${setup})(${JSON.stringify({ mode })});`);
       await page.goto(server.url);
       await page.getByRole("button", { name: /^Issues/ }).click();
       await page.getByTestId("issue-work-chip").first().waitFor();

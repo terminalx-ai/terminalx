@@ -11,7 +11,7 @@
 // Set SIDEBAR_MENUS_SHOTS to a directory to also save screenshots.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.SIDEBAR_MENUS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -48,7 +48,7 @@ const browser = await launch();
 let failed = 0;
 try {
   for (const colorScheme of ["dark", "light"]) {
-    const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width: 1440, height: 900 }, { extra: `(${setup})()`, colorScheme });
+    const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width: 1440, height: 900 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n(${setup})()`, colorScheme });
     page.setDefaultTimeout(30_000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));

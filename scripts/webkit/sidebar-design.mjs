@@ -89,7 +89,7 @@ try {
         sizes: [...new Set(titles.map((title) => title && style(title).fontSize))],
         branchText: local.some((row) => /raccoon\/|approval diff/.test(row.querySelector("button")?.textContent ?? "")),
         monoInRows: local.some((row) => [...row.querySelectorAll("span")].some((span) => span.textContent && !span.closest("[data-row-meta]") && /mono/i.test(style(span).fontFamily))),
-        oneLine: local.every((row) => box(row).height <= 31),
+        oneLine: local.every((row) => box(row).height <= 34),
         faces: document.querySelectorAll('[data-testid="bot-face"], [data-testid="chat-mark"], [data-testid="chat-preview"]').length,
         groupCount: groupRows.length,
         pitches,
@@ -100,7 +100,7 @@ try {
         sectionTitlesWhole: sectionTitles.length > 0 && sectionTitles.every((title) => title.scrollWidth <= title.clientWidth + 1 && box(title).width >= box(title.closest("[data-row-sessions]")).width * 0.5),
         sectionLocation: section ? /terminalx ·|raccoon\//.test(section.textContent) : null,
         headings: headings.map((heading) => heading.textContent),
-        headingsUpper: headings.length > 0 && headings.every((heading) => style(heading).textTransform === "uppercase" && px(style(heading).letterSpacing) > 0),
+        headingsStyled: headings.length > 0 && headings.every((heading) => style(heading).fontSize === "12px" && Number(style(heading).fontWeight) >= 500),
         sectionsBeforeProjects: (() => {
           const sections = headings.find((heading) => heading.textContent === "Sections");
           // Beside a cloud organization, Local is a row like the organization's and heads the projects (02.04).
@@ -123,11 +123,11 @@ try {
       };
     }, layout === "simple");
 
-    // The destinations, then Overview selected: an inset, rounded pill.
+    // The destinations, then Home selected: an inset, rounded pill.
     const destinations = rail.getByTestId("destination-list");
     const names = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("")));
     const chips = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.querySelector("kbd")?.textContent ?? null));
-    await destinations.getByRole("button", { name: /^Overview/ }).click();
+    await destinations.getByRole("button", { name: /^Home/ }).click();
     const selected = await destinations.locator('[aria-pressed="true"]').evaluate((button) => {
       const rail = button.closest('[data-testid="sidebar-rail"]').getBoundingClientRect();
       const r = button.getBoundingClientRect();
@@ -138,9 +138,9 @@ try {
       await page.screenshot({ path: join(shots, `sidebar-design-${layout}-${colorScheme}.png`), clip: { x: box.x, y: box.y, width: box.width, height: box.height } });
     }
 
-    // The View menu: a text button; GROUP BY then SORT BY.
+    // The View menu: a filter button; GROUP BY then SORT BY.
     const view = rail.getByTestId("sidebar-filter");
-    const viewText = (await view.innerText()).trim();
+    const viewLabel = ((await view.getAttribute("aria-label")) ?? "").trim();
     await view.click();
     const menu = page.getByRole("menu");
     const labels = await menu.evaluate((node) => [...node.querySelectorAll('[role="group"] > div, div')].map((element) => element.textContent).filter((text) => /^(Group by|Sort by)$/.test(text)));
@@ -164,32 +164,31 @@ try {
     const titles = ["Show the diff inside edit approvals", "Fix duplicate permission cards", "Per-project setup and run scripts", "Session overview table"];
     failed += report(name, {
       "rows are named by their session's title, not a branch": titles.every((title) => facts.titles.includes(title)) && !facts.branchText,
-      "titles are in the UI font at 12px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "12px") && !facts.monoInRows,
+      "titles are in the UI font at 14px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "14px") && !facts.monoInRows,
       "rows are one line, with no bot faces or second lines": facts.oneLine && facts.faces === 0,
       ...(layout === "simple" ? {
         "a section's titles take their row, with no project · branch label": facts.sectionTitlesWhole && facts.sectionLocation === false,
         "a project lists all its sessions, with no View all": facts.groupCount === 4 && !facts.viewAll,
-        "rows sit on a 30px pitch": facts.pitches.length > 0 && facts.pitches.every((pitch) => pitch === 30),
+        "rows sit on a 32px pitch": facts.pitches.length > 0 && facts.pitches.every((pitch) => pitch === 32),
         "pinned sessions are in the Pinned group, not their project": facts.pinned,
         "a section's header is its icon, name and count, with no leading chevron": facts.sectionIcon === "🚀" && !facts.sectionChevronFirst && facts.sectionLabel === "Release 0.9 2",
-        "SECTIONS heads the sections, and PROJECTS (or Local, beside an organization) follows them": facts.headings[0] === "Sections" && facts.sectionsBeforeProjects,
+        "Sections heads the sections, and Projects (or Local, beside an organization) follows them": facts.headings[0] === "Sections" && facts.sectionsBeforeProjects,
       } : {
-        "the list is headed SESSIONS · by status": facts.headings[0]?.startsWith("Sessions") && facts.headings[0]?.includes("by status"),
+        "the list is headed Sessions · by status": facts.headings[0]?.startsWith("Sessions") && facts.headings[0]?.includes("by status"),
         "status headers lead with their chevron": facts.statusChevronFirst && facts.statusCount >= 3,
         "a status header's + shows on hover": statusAdd,
       }),
-      // Home leads the destinations with its own shortcut since #1103 (fe780f37).
-      "destinations are Home, Overview, New session, Search, Automations and Issues": JSON.stringify(names) === JSON.stringify(["Home", "Overview", "New session", "Search", "Automations", "Issues"]),
-      "Home, Overview, New session and Search carry their shortcuts": chips.length === 6 && chips.slice(0, 4).every(Boolean) && chips.slice(4).every((chip) => chip === null),
+      "destinations are New session, Home, Search, Automations and Customizations": JSON.stringify(names) === JSON.stringify(["New session", "Home", "Search", "Automations", "Customizations"]),
+      "destinations hide shortcut keycaps by default": chips.length === 5 && chips.every((chip) => chip === null),
       "the selected destination is inset and rounded": selected.left >= 8 && selected.right >= 8 && px(selected.radius) > 0,
-      "list headings are uppercase and letter-spaced": facts.headingsUpper,
+      "list headings are 12px and medium-weight": facts.headingsStyled,
       "row meta is at least 12px": facts.metaSizes.length > 0 && facts.metaSizes.every((size) => size >= 12),
       "the organization is one row: its mark, name and cloud note": facts.orgMark && /cloud/.test(facts.orgNote ?? ""),
-      "cloud sessions are 30px rows, with no no-repo chip or guide line": !facts.noRepo && !facts.cloudGuideLines && facts.cloudRowHeights.every((height) => height === 30),
-      "View is a text button, with GROUP BY Project, Status, Sections and SORT BY Updated, Created": viewText.startsWith("View") && JSON.stringify(labels) === JSON.stringify(["Group by", "Sort by"]) && JSON.stringify(groupChoices) === JSON.stringify(["Project", "Status", "Sections", "Updated", "Created"]) && checkboxes.join() === "Custom order,Show archived",
+      "cloud sessions are compact single-line rows, with no no-repo chip or guide line": !facts.noRepo && !facts.cloudGuideLines && facts.cloudRowHeights.every((height) => height >= 30 && height <= 34),
+      "View is a filter button with GROUP BY Project, Status, Sections and SORT BY Updated, Created": viewLabel.startsWith("View") && JSON.stringify(labels) === JSON.stringify(["Group by", "Sort by"]) && JSON.stringify(groupChoices) === JSON.stringify(["Project", "Status", "Sections", "Updated", "Created"]) && checkboxes.join() === "Custom order,Show archived",
       "the sidebar does not scroll sideways": !facts.sideways,
       "no browser errors": errors.length === 0,
-    }, { facts, names, chips, selected, viewText, labels, groupChoices, checkboxes, errors });
+    }, { facts, names, chips, selected, viewLabel, labels, groupChoices, checkboxes, errors });
     await page.close();
   }
 } finally {

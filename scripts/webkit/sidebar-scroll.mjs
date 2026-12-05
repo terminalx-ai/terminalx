@@ -36,14 +36,14 @@ for (const { name, fixture, last, extra = "" } of fixtures) {
     list.evaluate((element) => {
       const rail = element.closest('[data-testid="sidebar-rail"]');
       const top = (selector) => rail.querySelector(selector).getBoundingClientRect().top;
-      return { titlebarTop: top('[data-testid="sidebar-titlebar"]'), destinationsTop: top('[data-testid="destination-list"]'), accountTop: top('[data-testid="sidebar-account-row"]') };
+      return { titlebarTop: top('[data-testid="sidebar-titlebar"]'), destinationsTop: top('[data-testid="destination-list"]'), footerTop: top('[data-testid="sidebar-footer"]') };
     });
   const layout = await list.evaluate((element) => {
     const style = getComputedStyle(element);
-    const account = element.nextElementSibling;
-    const footer = account.getBoundingClientRect();
+    const footerEl = element.nextElementSibling;
+    const footer = footerEl.getBoundingClientRect();
     const box = element.getBoundingClientRect();
-    return { overflowY: style.overflowY, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight, bottom: box.bottom, footerTop: footer.top, footerIsAccountRow: account.dataset.testid === "sidebar-account-row", viewport: innerHeight };
+    return { overflowY: style.overflowY, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight, bottom: box.bottom, footerTop: footer.top, footerIsSidebarFooter: footerEl.dataset.testid === "sidebar-footer", viewport: innerHeight };
   });
   const before = await frame();
   const scrolled = await list.evaluate((element) => {
@@ -67,11 +67,11 @@ for (const { name, fixture, last, extra = "" } of fixtures) {
     {
       "the list scrolls (overflow-y auto)": layout.overflowY === "auto",
       "its content overflows it": layout.scrollHeight > layout.clientHeight,
-      "the list ends at the account row, inside the window": layout.footerIsAccountRow && Math.abs(layout.bottom - layout.footerTop) < 1 && layout.footerTop < layout.viewport,
+      "the list ends at the footer row, inside the window": layout.footerIsSidebarFooter && Math.abs(layout.bottom - layout.footerTop) < 1 && layout.footerTop < layout.viewport,
       "setting scrollTop moves it": scrolled > 0,
-      "the titlebar, the destinations and the account row stay put while it scrolls": JSON.stringify(whileScrolled) === JSON.stringify(before),
+      "the titlebar, the destinations and the footer row stay put while it scrolls": JSON.stringify(whileScrolled) === JSON.stringify(before),
       "the wheel over the list moves it": wheeled > 0,
-      "the last row scrolls into view above the account row": lastVisible,
+      "the last row scrolls into view above the footer row": lastVisible,
     },
     { layout, before, whileScrolled, scrolled, wheeled },
   );
