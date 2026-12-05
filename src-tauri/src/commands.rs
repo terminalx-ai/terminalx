@@ -3514,8 +3514,13 @@ pub async fn sole_workspace_of(session_id: String) -> CmdResult<Option<String>> 
 
 #[tauri::command]
 pub async fn list_harnesses() -> CmdResult<Vec<harness::HarnessInfo>> {
-    crate::binpath::recheck_missing();
-    tauri::async_runtime::spawn_blocking(harness::offered).await.map_err(err)
+    // Re-reads the login shell's PATH, so it runs off the async runtime.
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::binpath::recheck_missing();
+        harness::offered()
+    })
+    .await
+    .map_err(err)
 }
 
 /// Install an agent's CLI or sign in to it (PRO-152) in setup pane `id`,
@@ -3539,12 +3544,17 @@ pub async fn agent_setup_running(state: State<'_, AppState>, harness: String) ->
 
 #[tauri::command]
 pub async fn check_agent_readiness(harness: String) -> CmdResult<harness::readiness::Readiness> {
-    if let Some(binary) = harness::binary_of(&harness) {
-        crate::binpath::invalidate_binary(binary);
-    } else {
-        crate::binpath::recheck_missing();
-    }
-    tauri::async_runtime::spawn_blocking(move || harness::readiness::check(&harness)).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(binary) = harness::binary_of(&harness) {
+            crate::binpath::invalidate_binary(binary);
+        } else {
+            // Re-reads the login shell's PATH, so it runs off the async runtime.
+            crate::binpath::recheck_missing();
+        }
+        harness::readiness::check(&harness)
+    })
+    .await
+    .map_err(err)
 }
 
 /// The latest published release of an agent's CLI, or `None` when it cannot be told (PRO-377).

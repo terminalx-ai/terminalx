@@ -179,8 +179,17 @@ impl StructuredChatEngine {
         Ok(spawned)
     }
 
-    /// Pre-warm at most 1 idle pooled `codex app-server` in the background at
-    /// app/runtime startup when Codex is already installed and authenticated.
+    /// Prime the Codex CLI in the background at app/runtime startup when Codex
+    /// is already installed and authenticated, so the first Codex tab does not
+    /// pay the one-time executable assessment and cold page cache.
+    ///
+    /// This deliberately does not park a pooled `codex app-server`: a pooled
+    /// server keeps the environment it was spawned with for every thread it
+    /// hosts, and a startup server has no tab identity (no session/tab id,
+    /// control or hook token, ports or TerminalX home). Its pool key could never
+    /// match a real tab's key, so it would only hold a process until the idle
+    /// TTL. Tabs warm their own identity-scoped server through
+    /// [`Self::start_session`] / [`Self::prewarm_codex_server`].
     /// Safe to call multiple times (idempotent); skipped during shutdown.
     pub fn prewarm_defaults_async(self: &Arc<Self>) {
         if self.shutting_down.load(Ordering::Acquire)
@@ -192,11 +201,11 @@ impl StructuredChatEngine {
         let _ = std::thread::Builder::new()
             .name("tx-structured-prewarm".into())
             .spawn(move || {
-                engine.prewarm_default_codex_if_authenticated();
+                engine.prime_default_codex_if_authenticated();
             });
     }
 
-    fn prewarm_default_codex_if_authenticated(&self) {
+    fn prime_default_codex_if_authenticated(&self) {
         if self.shutting_down.load(Ordering::Acquire) {
             return;
         }
@@ -212,43 +221,18 @@ impl StructuredChatEngine {
         if !has_user_auth && !has_managed_auth && !has_saved_key {
             return;
         }
-
-        let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
-        let mut env = std::collections::BTreeMap::new();
-        let settings = crate::store::settings::load_arc();
-        if settings.experimental.agent_tools_mcp {
-            if let Ok(codex_home) =
-                crate::harness::codex::home::prepare_native(&cwd.to_string_lossy(), None)
-            {
-                env.insert(
-                    "CODEX_HOME".to_string(),
-                    codex_home.to_string_lossy().into_owned(),
-                );
-            }
-        }
-        let cfg = StructuredSessionConfig {
-            session_id: "prewarm".into(),
-            tab_id: "codex".into(),
-            provider: ProviderKind::Codex,
-            cwd,
-            binary: Some(binary),
-            model: None,
-            effort: None,
-            permission_mode: None,
-            provider_session_id: None,
-            account_key: "local".into(),
-            env,
-            extra_args: Vec::new(),
-            ollama: None,
-            custom_route: None,
-            auth_method: None,
-            api_key: None,
-            gcp_project: None,
-            gcp_location: None,
-            system_prompt_append: None,
-        };
-        if let Err(err) = self.prewarm_codex_server(&cfg) {
-            log::debug!("codex pool pre-warm skipped: {err:#}");
+        let mut cmd = std::process::Command::new(&binary);
+        cmd.arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        crate::structured_chat::provider::apply_login_path(
+            &mut cmd,
+            &binary,
+            &std::collections::BTreeMap::new(),
+        );
+        if let Err(err) = cmd.status() {
+            log::debug!("codex startup priming skipped: {err:#}");
         }
     }
 
@@ -1252,20 +1236,25 @@ sleep 60
         };
 
         let engine = StructuredChatEngine::new();
-        assert!(engine.prewarm_codex_server(&make_cfg("prewarm")).unwrap());
+        assert!(engine.prewarm_codex_server(&make_cfg("tab-1")).unwrap());
         assert_eq!(engine.codex_pool().stats().idle_servers, 1);
 
-        // Claiming from two different tabs must reuse the single warm server in ms.
+        // The tab whose identity the warm server carries claims it in ms.
         let t0 = Instant::now();
         let info1 = engine.start_session(make_cfg("tab-1"), None).unwrap();
-        let info2 = engine.start_session(make_cfg("tab-2"), None).unwrap();
         let claim_elapsed = t0.elapsed();
-        assert!(info1.alive && info2.alive);
+        assert!(info1.alive);
         assert!(
             claim_elapsed < Duration::from_millis(200),
             "claiming pre-warmed codex server took {claim_elapsed:?}"
         );
         assert_eq!(engine.codex_pool().stats().total_servers, 1);
+
+        // A tab with a different identity/token gets its own server: it must
+        // never run inside tab-1's process environment.
+        let info2 = engine.start_session(make_cfg("tab-2"), None).unwrap();
+        assert!(info2.alive);
+        assert_eq!(engine.codex_pool().stats().total_servers, 2);
         assert_eq!(engine.codex_pool().stats().total_leases, 2);
 
         // Wait briefly for the spawned script to record its PID, then shut down cleanly.
@@ -1276,22 +1265,23 @@ sleep 60
                     .lines()
                     .filter_map(|l| l.trim().parse::<i32>().ok())
                     .collect();
-                if !parsed.is_empty() {
+                if parsed.len() >= 2 {
                     break parsed;
                 }
             }
-            assert!(Instant::now() < deadline, "fake codex did not write pid");
+            assert!(Instant::now() < deadline, "fake codex did not write pids");
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert_eq!(pids.len(), 1, "only ONE codex server process should have been spawned");
+        assert_eq!(pids.len(), 2, "one codex server per tab identity, no extra cold spawn");
 
         engine.shutdown_all();
         assert_eq!(engine.codex_pool().stats().total_servers, 0);
 
-        // Verify the child process is completely gone (zero orphans).
-        let pid = pids[0];
-        let alive = unsafe { libc::kill(pid, 0) == 0 };
-        assert!(!alive, "pooled codex process {pid} leaked after shutdown_all()");
+        // Verify every child process is completely gone (zero orphans).
+        for pid in pids {
+            let alive = unsafe { libc::kill(pid, 0) == 0 };
+            assert!(!alive, "pooled codex process {pid} leaked after shutdown_all()");
+        }
     }
 
     #[cfg(unix)]
