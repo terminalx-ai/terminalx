@@ -160,7 +160,6 @@ export const RightPanel = memo(function RightPanel({
   computer = false,
   browser = false,
   dock,
-  showLegacyBottomDock: showLegacyBottomDockProp = false,
 }: {
   cwd: string;
   isGit?: boolean;
@@ -206,10 +205,8 @@ export const RightPanel = memo(function RightPanel({
   computer?: boolean;
   /** A local session's panel: the Browser tab, the workspace's pages beside the chat, shared with the agent. */
   browser?: boolean;
-  /** Terminals that are not this computer's, docked below the tabs when the legacy bottom dock is shown (PRO-347). */
+  /** Terminals that are not this computer's, docked below the tabs whenever the bottom dock is shown (PRO-347). */
   dock?: ReactNode;
-  /** Opt-in visibility toggle for the legacy bottom terminal dock (default false). */
-  showLegacyBottomDock?: boolean;
 }) {
   const prefs = usePrefs();
   const activeSwarmId = useActiveSwarmId();
@@ -221,7 +218,13 @@ export const RightPanel = memo(function RightPanel({
   const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(null);
   const [maximized, setMaximized] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
-  const [showLegacyBottomDock, setShowLegacyBottomDock] = useState(showLegacyBottomDockProp);
+  // The bottom terminal dock is hidden until someone asks for it: the + menu's switch, or anything that
+  // unfolds it (`panelTerminalOpen`: "Move to dock", "Show setup log", a run, a machine terminal).
+  // Unfolding it pins it, so folding it again keeps its tab row (Setup, Run, Device) on screen.
+  const showBottomDock = prefs.panelTerminalDock === true || prefs.panelTerminalOpen === true;
+  useEffect(() => {
+    if (prefs.panelTerminalOpen === true && prefs.panelTerminalDock !== true) setPrefs({ panelTerminalDock: true });
+  }, [prefs.panelTerminalOpen, prefs.panelTerminalDock]);
   const [modifiedFiles, setModifiedFiles] = useState<RightPanelModifiedFile[]>([]);
   const [linkedPrs, setLinkedPrs] = useState<RightPanelPullRequestSummary[]>([]);
   const [swarmWorkers, setSwarmWorkers] = useState<SwarmWorker[]>([]);
@@ -235,11 +238,21 @@ export const RightPanel = memo(function RightPanel({
     const saved = id ? rememberedPanelTab(id) : null;
     return saved && saved !== "changes" ? saved : null;
   };
+  // Open core tabs of the sessions this panel showed before, so going back reopens the same ones.
+  const openCoreTabsBySessionRef = useRef<Map<string, PanelTab[]>>(new Map());
+  // Going back to a session picks its remembered tab only while that tab is still open there:
+  // one closed since must not come back, so the last still-open tab (other than Review) is shown instead.
+  const sessionStartTab = (id: string | undefined): PanelTab | null => {
+    const remembered = rememberedNonDiffTab(id);
+    const restored = id ? openCoreTabsBySessionRef.current.get(id) : undefined;
+    if (!restored || restored.length === 0 || (remembered && restored.includes(remembered))) return remembered;
+    return restored.filter((item) => item !== "changes").at(-1) ?? remembered;
+  };
   const [choice, setChoice] = useState<{ sessionId: string | undefined; tab: PanelTab | null }>(() => ({
     sessionId,
     tab: takePanelTab() ?? rememberedNonDiffTab(sessionId),
   }));
-  const picked = choice.sessionId === sessionId ? choice.tab : rememberedNonDiffTab(sessionId);
+  const picked = choice.sessionId === sessionId ? choice.tab : sessionStartTab(sessionId);
   const current = useRef(sessionId);
   current.current = sessionId;
 
@@ -281,7 +294,6 @@ export const RightPanel = memo(function RightPanel({
 
   // Dynamic open-tabs-only state scoped per session when switching between real sessions.
   const [openCoreTabs, setOpenCoreTabs] = useState<PanelTab[]>(() => [tab]);
-  const openCoreTabsBySessionRef = useRef<Map<string, PanelTab[]>>(new Map());
   const prevSessionIdRef = useRef<string | undefined>(sessionId);
 
   useEffect(() => {
@@ -290,7 +302,7 @@ export const RightPanel = memo(function RightPanel({
     if (!prevId || !sessionId || prevId === sessionId) return;
     openCoreTabsBySessionRef.current.set(prevId, openCoreTabs);
     const restored = openCoreTabsBySessionRef.current.get(sessionId);
-    const nextTab = rememberedNonDiffTab(sessionId) ?? (branchPicture ? "branch" : "files");
+    const nextTab = sessionStartTab(sessionId) ?? (branchPicture ? "branch" : "files");
     const safeTab = isCoreTabAvailable(nextTab) ? nextTab : fallback;
     setOpenCoreTabs(restored && restored.length > 0 ? restored : [safeTab]);
     setOpenHubTabs([]);
@@ -321,6 +333,14 @@ export const RightPanel = memo(function RightPanel({
     setChoice({ sessionId: current.current, tab: nextTab });
   }, []);
 
+  /** Back from an auxiliary tab to the core tabs, on the picked one if still open, else the last one open. */
+  const showOpenCoreTab = useCallback(() => {
+    setActiveAuxTab(null);
+    if (visibleOpenCoreTabs.includes(tab)) return;
+    const last = visibleOpenCoreTabs.at(-1);
+    if (last) setChoice({ sessionId: current.current, tab: last });
+  }, [visibleOpenCoreTabs, tab]);
+
   const openHubTab = useCallback((hubTab: RightPanelHubTabId) => {
     if (hubTab === "hub") {
       setActiveAuxTab("hub");
@@ -334,11 +354,12 @@ export const RightPanel = memo(function RightPanel({
     (closing: PanelTab) => {
       const remainingCore = visibleOpenCoreTabs.filter((item) => item !== closing);
       setOpenCoreTabs(remainingCore);
-      if (activeAuxTab === null && tab === closing) {
-        const nextCore = remainingCore.at(-1);
-        if (nextCore) {
-          setChoice({ sessionId: current.current, tab: nextCore });
-        } else if (openHubTabs.length > 0) {
+      const nextCore = remainingCore.at(-1);
+      // The closed tab is forgotten as the pick even while a Terminal, Side Question or subagent tab is
+      // shown, so closing that one later falls back to a core tab still open, never the closed one.
+      if (tab === closing) setChoice({ sessionId: current.current, tab: nextCore ?? null });
+      if (activeAuxTab === null && tab === closing && !nextCore) {
+        if (openHubTabs.length > 0) {
           setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
         } else if (openSubagents.length > 0) {
           setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
@@ -358,7 +379,7 @@ export const RightPanel = memo(function RightPanel({
         if (remainingHub.length > 0) {
           setActiveAuxTab(remainingHub[remainingHub.length - 1]);
         } else if (visibleOpenCoreTabs.length > 0) {
-          setActiveAuxTab(null);
+          showOpenCoreTab();
         } else if (openSubagents.length > 0) {
           setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
         } else {
@@ -366,7 +387,7 @@ export const RightPanel = memo(function RightPanel({
         }
       }
     },
-    [openHubTabs, activeAuxTab, visibleOpenCoreTabs, openSubagents],
+    [openHubTabs, activeAuxTab, visibleOpenCoreTabs, openSubagents, showOpenCoreTab],
   );
 
   const openSubagentTab = useCallback((worker: SwarmWorker) => {
@@ -388,7 +409,7 @@ export const RightPanel = memo(function RightPanel({
         if (remainingSub.length > 0) {
           setActiveAuxTab(`subagent:${remainingSub[remainingSub.length - 1].name}`);
         } else if (visibleOpenCoreTabs.length > 0) {
-          setActiveAuxTab(null);
+          showOpenCoreTab();
         } else if (openHubTabs.length > 0) {
           setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
         } else {
@@ -396,7 +417,7 @@ export const RightPanel = memo(function RightPanel({
         }
       }
     },
-    [openSubagents, activeAuxTab, visibleOpenCoreTabs, openHubTabs],
+    [openSubagents, activeAuxTab, visibleOpenCoreTabs, openHubTabs, showOpenCoreTab],
   );
 
   const focusWorkerSession = useCallback(
@@ -1007,7 +1028,7 @@ export const RightPanel = memo(function RightPanel({
             )}
             onClick={() => {
               if (activeAuxTab === "hub" && visibleOpenCoreTabs.length > 0) {
-                setActiveAuxTab(null);
+                showOpenCoreTab();
               } else {
                 openHubTab("hub");
               }
@@ -1106,8 +1127,10 @@ export const RightPanel = memo(function RightPanel({
               portsCount={portsCount}
               hasComputer={computer}
               hasTerminals={Boolean(terminals || dock)}
-              showLegacyBottomDock={showLegacyBottomDock}
-              onToggleLegacyBottomDock={() => setShowLegacyBottomDock((prev) => !prev)}
+              showLegacyBottomDock={showBottomDock}
+              onToggleLegacyBottomDock={() =>
+                setPrefs(showBottomDock ? { panelTerminalDock: false, panelTerminalOpen: false } : { panelTerminalDock: true, panelTerminalOpen: true })
+              }
               onRefresh={() => setRefreshTick((t) => t + 1)}
               openFiles={openCodeFiles}
               modifiedFiles={modifiedFiles}
@@ -1132,10 +1155,7 @@ export const RightPanel = memo(function RightPanel({
                 sessionId={sessionId}
                 canOpenLocalShell={Boolean(terminals && sessionId)}
                 active={activeAuxTab === "terminal"}
-                onExpandDock={() => {
-                  setShowLegacyBottomDock(true);
-                  setPrefs({ panelTerminalOpen: true });
-                }}
+                onExpandDock={() => setPrefs({ panelTerminalDock: true, panelTerminalOpen: true })}
                 onOpenFiles={() => openCoreTab("files")}
               />
             </div>
@@ -1274,9 +1294,9 @@ export const RightPanel = memo(function RightPanel({
             />
           </div>
         </div>
-        {/* Legacy bottom terminal dock hidden by default; opt-in via + launcher overflow menu. */}
-        {showLegacyBottomDock && terminals && sessionId && <TerminalDock sessionId={sessionId} cwd={cwd} />}
-        {showLegacyBottomDock && dock}
+        {/* Bottom terminal dock: hidden until asked for (see `showBottomDock`). */}
+        {showBottomDock && terminals && sessionId && <TerminalDock sessionId={sessionId} cwd={cwd} />}
+        {showBottomDock && dock}
       </div>
     </aside>
   );

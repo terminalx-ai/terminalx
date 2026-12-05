@@ -10,7 +10,9 @@ const {
   openTargetMock,
   openBrowserPageMock,
   terminalDockMounted,
+  prefsState,
 } = vi.hoisted(() => ({
+  prefsState: { panelWidth: 360 } as Record<string, unknown>,
   workStatus: vi.fn(),
   gitPanelMounted: vi.fn(),
   filesMounted: vi.fn(),
@@ -29,7 +31,11 @@ vi.mock("@/lib/browser", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/browser")>()),
   openBrowserPage: openBrowserPageMock,
 }));
-vi.mock("@/lib/prefs", () => ({ usePrefs: () => ({ panelWidth: 360 }), getPrefs: () => ({ sidebarShowArchived: false }), setPrefs: vi.fn() }));
+vi.mock("@/lib/prefs", () => ({
+  usePrefs: () => ({ ...prefsState }),
+  getPrefs: () => ({ sidebarShowArchived: false }),
+  setPrefs: vi.fn((patch: Record<string, unknown>) => Object.assign(prefsState, patch)),
+}));
 vi.mock("@/lib/hotkeys", () => ({ useHotkey: vi.fn(), keycaps: () => [], useShortcut: vi.fn(), useShortcutKeys: () => [], useShortcutKeycaps: () => () => [] }));
 vi.mock("@/lib/dialogs", () => ({ openSettle: vi.fn(), openWorkspaceDelete: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({ setActiveTab: setActiveTabMock, openTarget: openTargetMock }));
@@ -64,7 +70,14 @@ vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: u
 const { setActiveSwarmId } = await import("@/lib/swarmCommand");
 const { rememberPanelTab, resetPanelTabs, showPanelTab } = await import("@/lib/panelTab");
 const { RightPanel } = await import("./RightPanel");
-afterEach(() => { cleanup(); vi.clearAllMocks(); setActiveSwarmId(null); resetPanelTabs(); });
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  setActiveSwarmId(null);
+  resetPanelTabs();
+  for (const key of Object.keys(prefsState)) delete prefsState[key];
+  prefsState.panelWidth = 360;
+});
 
 it("shows files without mounting Git panels or resolving branch labels for folders", () => {
   render(<RightPanel cwd="/tmp/folder" isGit={false} labelMode="base" />);
@@ -157,10 +170,107 @@ it("frames the body inside an inset sheet card, hides the legacy bottom dock by 
   fireEvent.keyDown(separator, { key: "ArrowLeft" });
   expect(document.documentElement.style.getPropertyValue("--panel-w")).toBe("376px");
 
-  // Legacy bottom dock remains available when explicitly opted in.
+  // The bottom dock shows once the saved preference says so.
   view.unmount();
-  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s1" showLegacyBottomDock />);
+  prefsState.panelTerminalDock = true;
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s1" />);
   expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
+});
+
+it("shows the bottom dock whenever something unfolds it, keeps it pinned when folded, and saves the + menu switch", async () => {
+  const { setPrefs } = await import("@/lib/prefs");
+  const props = { cwd: "/repo", isGit: true, branch: "main", terminals: true, sessionId: "s1" } as const;
+  const view = render(<RightPanel {...props} dock={<div data-testid="machine-dock">Machine terminals</div>} />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+  expect(screen.queryByTestId("machine-dock")).toBeNull();
+
+  // "Move to dock", "Show setup log", a run or a machine terminal unfold the dock through panelTerminalOpen.
+  prefsState.panelTerminalOpen = true;
+  view.rerender(<RightPanel {...props} dock={<div data-testid="machine-dock">Machine terminals</div>} />);
+  expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
+  expect(screen.getByTestId("machine-dock")).toBeTruthy();
+  // Unfolding pins it, saved, so folding it keeps its tab row (Setup, Run, Device) on screen.
+  expect(setPrefs).toHaveBeenCalledWith({ panelTerminalDock: true });
+  prefsState.panelTerminalOpen = false;
+  view.rerender(<RightPanel {...props} dock={<div data-testid="machine-dock">Machine terminals</div>} />);
+  expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
+
+  // The + menu's switch hides it and saves that, and shows it again unfolded.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByTestId("hub-toggle-legacy-dock"));
+  expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: false, panelTerminalOpen: false });
+  view.rerender(<RightPanel {...props} dock={<div data-testid="machine-dock">Machine terminals</div>} />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+  expect(screen.queryByTestId("machine-dock")).toBeNull();
+});
+
+it("never reopens a closed core tab when an auxiliary tab closes", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s1" />);
+  const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((tab) => tab.textContent);
+  const selected = () => within(screen.getByRole("tablist", { name: "Panel views" })).queryAllByRole("tab", { selected: true }).map((tab) => tab.textContent);
+
+  // Review and Files open, Files shown; Terminal from +.
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-branch"));
+  fireEvent.click(screen.getByTestId("hub-open-changes"));
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  expect(selected()).toEqual(["Files"]);
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  expect(selected()).toEqual(["Terminal"]);
+
+  // Closing Files while Terminal is shown, then Terminal, lands on Review.
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
+  fireEvent.click(screen.getByTestId("panel-hub-tab-close-terminal"));
+  expect(tabs()).toEqual(["Review"]);
+  expect(selected()).toEqual(["Review"]);
+});
+
+it("never reopens a closed core tab when a subagent tab closes or the + launcher toggles back", () => {
+  setActiveSwarmId("swarm-1");
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s1" />);
+  const tablist = () => screen.getByRole("tablist", { name: "Panel views" });
+  const tabs = () => within(tablist()).getAllByRole("tab").map((tab) => tab.textContent);
+  const selected = () => within(tablist()).queryAllByRole("tab", { selected: true }).map((tab) => tab.textContent);
+
+  // Checks, Files and Swarm open; Swarm shown, then a subagent tab from its board.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-swarm"));
+  fireEvent.click(screen.getByRole("button", { name: "Jump worker" }));
+  expect(selected()).toEqual(["@worker-1"]);
+
+  // Closing Swarm (the pick) behind the subagent tab, then the subagent tab, lands on Files.
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-swarm"));
+  fireEvent.click(screen.getByTestId("panel-subagent-tab-close-worker-1"));
+  expect(tabs()).toEqual(["Checks", "Files"]);
+  expect(selected()).toEqual(["Files"]);
+
+  // From the + launcher, closing Files behind it and toggling + back lands on Checks.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(tabs()).toEqual(["Checks"]);
+  expect(selected()).toEqual(["Checks"]);
+});
+
+it("going back to a session never reopens a tab closed there since it was remembered", () => {
+  const view = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="a" />);
+  const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((tab) => tab.textContent);
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  // Files (remembered for "a") closes behind the Terminal tab.
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
+  expect(tabs()).toEqual(["Checks", "Terminal"]);
+
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="b" />);
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="a" />);
+  expect(tabs()).toEqual(["Checks"]);
+  expect(screen.getByTestId("panel-core-tab-branch").getAttribute("aria-selected")).toBe("true");
 });
 
 it("renders the first-class Swarm tab synced with activeSwarmId and focuses worker tabs on click", () => {
