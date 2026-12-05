@@ -1109,14 +1109,11 @@ pub fn probe_health_over_loopback(local_port: u16, timeout: Duration) -> TunnelH
     }
 
     // Fallback for already-published `runtime-v0.2.46` builds that only serve WebSocket on `/machine/1`.
-    let remaining = timeout
-        .checked_sub(start.elapsed())
-        .filter(|d| !d.is_zero())
-        .unwrap_or_else(|| Duration::from_millis(250));
+    // Give the fallback its own full `timeout` so a slow WAN `/health` close cannot starve `/machine/1`.
     let ws_req = format!(
         "GET /machine/1 HTTP/1.1\r\nHost: 127.0.0.1:{local_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
-    let ws_status = probe_http_once(addr, remaining, &ws_req).and_then(|(code, _)| code);
+    let ws_status = probe_http_once(addr, timeout, &ws_req).and_then(|(code, _)| code);
     let latency_ms = start.elapsed().as_millis() as u64;
 
     if ws_status == Some(101) {
@@ -1624,6 +1621,34 @@ mod tests {
         });
 
         let probe = probe_health_over_loopback(port, Duration::from_secs(2));
+        handle.join().unwrap();
+        assert!(probe.ok);
+        assert_eq!(probe.status_code, Some(101));
+    }
+
+    #[test]
+    fn probes_loopback_websocket_fallback_gets_full_timeout_after_slow_health_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            // Simulate a slow WAN SSH channel closing `/health` empty after 180ms.
+            let (mut s1, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let _ = s1.read(&mut buf);
+            std::thread::sleep(Duration::from_millis(180));
+            drop(s1);
+
+            // Simulate a 150ms WAN RTT on the `/machine/1` WebSocket upgrade fallback.
+            let (mut s2, _) = listener.accept().unwrap();
+            let _ = s2.read(&mut buf);
+            std::thread::sleep(Duration::from_millis(150));
+            let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+            let _ = s2.write_all(resp.as_bytes());
+        });
+
+        // Total elapsed (~330ms) exceeds the per-step 250ms timeout, proving `/machine/1`
+        // gets its own full 250ms budget instead of being starved by `/health`'s 180ms RTT.
+        let probe = probe_health_over_loopback(port, Duration::from_millis(250));
         handle.join().unwrap();
         assert!(probe.ok);
         assert_eq!(probe.status_code, Some(101));

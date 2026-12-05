@@ -159,7 +159,7 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(existing) = guard.get_mut(&key) {
             if existing.is_running() {
-                let status = existing.snapshot(Duration::from_millis(800));
+                let status = existing.snapshot(Duration::from_millis(2_500));
                 if status.health.ok {
                     return Ok(status);
                 }
@@ -186,7 +186,7 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
         .spawn()
         .map_err(|e| format!("Failed spawning SSH tunnel for {}: {e}", req.target))?;
 
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(15);
     let last_probe = loop {
         match child.try_wait() {
             Ok(Some(exit_status)) => {
@@ -206,7 +206,7 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
             }
         }
 
-        let probe = probe_health_over_loopback(local_port, Duration::from_millis(600));
+        let probe = probe_health_over_loopback(local_port, Duration::from_millis(2_000));
         if probe.ok {
             break probe;
         }
@@ -216,7 +216,7 @@ pub fn start_ssh_tunnel(req: &StartSshTunnelRequest) -> Result<SshTunnelStatus, 
             let stderr = read_child_stderr(&mut child);
             let detail = if stderr.is_empty() {
                 format!(
-                    "remote port {} did not answer /health or /machine/1 within 8s",
+                    "remote port {} did not answer /health or /machine/1 within 15s",
                     req.remote_port
                 )
             } else {
@@ -275,7 +275,7 @@ pub fn list_ssh_tunnels() -> Vec<SshTunnelStatus> {
     let mut dead_keys = Vec::new();
     let mut active = Vec::new();
     for (key, tunnel) in guard.iter_mut() {
-        let snapshot = tunnel.snapshot(Duration::from_millis(350));
+        let snapshot = tunnel.snapshot(Duration::from_millis(1_500));
         if snapshot.alive {
             active.push(snapshot);
         } else {
