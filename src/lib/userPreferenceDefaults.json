@@ -51,5 +51,6 @@
   "mode": "system",
   "accent": "default",
   "colourVision": "default",
-  "lowContrast": false
+  "lowContrast": false,
+  "contrast": "default"
 }

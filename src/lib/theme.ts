@@ -16,6 +16,15 @@ export const COLOUR_VISION_MODES: readonly { id: ColourVisionMode; label: string
 
 export const DEFAULT_COLOUR_VISION: ColourVisionMode = "default";
 
+/** How far text and borders stand off their surfaces: one setting, so Low and Strong can never both be on. */
+export type ContrastLevel = "default" | "low" | "strong";
+
+export const CONTRAST_LEVELS: readonly { id: ContrastLevel; label: string }[] = [
+  { id: "default", label: "Default" },
+  { id: "low", label: "Low" },
+  { id: "strong", label: "Strong" },
+];
+
 export interface AccentInfo {
   id: AccentSwatchId;
   name: string;
@@ -65,6 +74,7 @@ const MODE_KEY = "raccoon.mode";
 const ACCENT_KEY = "raccoon.accent";
 const COLOUR_VISION_KEY = "raccoon.colourVision";
 const LOW_CONTRAST_KEY = "raccoon.lowContrast";
+const CONTRAST_KEY = "raccoon.contrast";
 let fileWriter: ((patch: Record<string, unknown>) => void) | null = null;
 
 export function legacyThemePreferences(): Record<string, unknown> {
@@ -73,12 +83,14 @@ export function legacyThemePreferences(): Record<string, unknown> {
   const accent = readStorage(ACCENT_KEY);
   const colourVision = readStorage(COLOUR_VISION_KEY);
   const lowContrast = readStorage(LOW_CONTRAST_KEY);
+  const contrastLevel = readStorage(CONTRAST_KEY);
+  const contrast = contrastLevel !== null || lowContrast !== null ? storedContrast() : null;
   return {
     ...(theme ? { theme: coerceTheme(theme) } : {}),
     ...(mode ? { mode: coerceMode(mode) } : {}),
     ...(accent ? { accent: coerceAccent(accent) } : {}),
     ...(colourVision ? { colourVision: coerceColourVision(colourVision) } : {}),
-    ...(lowContrast !== null ? { lowContrast: lowContrast === "true" } : {}),
+    ...(contrast ? { contrast, lowContrast: contrast === "low" } : {}),
   };
 }
 
@@ -89,8 +101,8 @@ export function applyFileTheme(values: Record<string, unknown>, clearLegacy = tr
   const mode = coerceMode(values.mode);
   const accent = coerceAccent(values.accent);
   const colourVision = coerceColourVision(values.colourVision);
-  const lowContrast = values.lowContrast === true;
-  state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, lowContrast };
+  const contrast = resolveContrast(values.contrast, values.lowContrast);
+  state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, contrast, lowContrast: contrast === "low" };
   if (clearLegacy) {
     try {
       localStorage.removeItem(THEME_KEY);
@@ -98,6 +110,7 @@ export function applyFileTheme(values: Record<string, unknown>, clearLegacy = tr
       localStorage.removeItem(ACCENT_KEY);
       localStorage.removeItem(COLOUR_VISION_KEY);
       localStorage.removeItem(LOW_CONTRAST_KEY);
+      localStorage.removeItem(CONTRAST_KEY);
     } catch { /* storage unavailable */ }
   }
   emit();
@@ -117,6 +130,27 @@ export function coerceAccent(value: unknown): AccentId {
 
 export function coerceColourVision(value: unknown): ColourVisionMode {
   return value === "red-green" || value === "blue-yellow" ? value : DEFAULT_COLOUR_VISION;
+}
+
+export function coerceContrast(value: unknown): ContrastLevel {
+  return value === "low" || value === "strong" ? value : "default";
+}
+
+/**
+ * The contrast level from `contrast` and the older `lowContrast` switch it replaces. Both are written together, so
+ * they agree; a build from before `contrast` writes only `lowContrast`, and its choice wins where the two disagree
+ * about Low, so turning Low on or off there is never undone here.
+ */
+export function resolveContrast(contrast: unknown, lowContrast: unknown): ContrastLevel {
+  if (lowContrast === true) return "low";
+  const level = coerceContrast(contrast);
+  if (level === "low" && lowContrast === false) return "default";
+  return level;
+}
+
+function storedContrast(): ContrastLevel {
+  const low = readStorage(LOW_CONTRAST_KEY);
+  return resolveContrast(readStorage(CONTRAST_KEY), low === null ? undefined : low === "true");
 }
 
 /** The swatch colour currently active for `theme` and `accent` ("default" resolves to the theme's own accent). */
@@ -150,6 +184,8 @@ interface ThemeState {
   resolvedMode: ResolvedMode;
   accent: AccentId;
   colourVision: ColourVisionMode;
+  contrast: ContrastLevel;
+  /** `contrast === "low"`, for readers of the older switch. */
   lowContrast: boolean;
 }
 
@@ -172,8 +208,8 @@ let state: ThemeState = (() => {
   const mode = coerceMode(readStorage(MODE_KEY));
   const accent = coerceAccent(readStorage(ACCENT_KEY));
   const colourVision = coerceColourVision(readStorage(COLOUR_VISION_KEY));
-  const lowContrast = readStorage(LOW_CONTRAST_KEY) === "true";
-  return { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, lowContrast };
+  const contrast = storedContrast();
+  return { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, contrast, lowContrast: contrast === "low" };
 })();
 
 const listeners = new Set<() => void>();
@@ -187,8 +223,10 @@ function apply() {
   else root.setAttribute("data-accent", state.accent);
   if (state.colourVision === "default") root.removeAttribute("data-colour-vision");
   else root.setAttribute("data-colour-vision", state.colourVision);
-  if (state.lowContrast) root.setAttribute("data-low-contrast", "true");
+  if (state.contrast === "low") root.setAttribute("data-low-contrast", "true");
   else root.removeAttribute("data-low-contrast");
+  if (state.contrast === "strong") root.setAttribute("data-contrast", "strong");
+  else root.removeAttribute("data-contrast");
   const codeTheme = root.getAttribute("data-code-theme");
   if (codeTheme) applyCodeThemeCss(coerceCodeTheme(codeTheme), state.resolvedMode);
 }
@@ -246,11 +284,20 @@ export function setColourVision(colourVision: ColourVisionMode) {
   emit();
 }
 
-export function setLowContrast(lowContrast: boolean) {
-  const next = Boolean(lowContrast);
-  state = { ...state, lowContrast: next };
-  if (fileWriter) fileWriter({ lowContrast: next }); else writeStorage(LOW_CONTRAST_KEY, String(next));
+export function setContrast(contrast: ContrastLevel) {
+  const next = coerceContrast(contrast);
+  const low = next === "low";
+  state = { ...state, contrast: next, lowContrast: low };
+  // `lowContrast` is kept in step so a build from before `contrast` still shows Low as it was chosen.
+  if (fileWriter) fileWriter({ contrast: next, lowContrast: low });
+  else { writeStorage(CONTRAST_KEY, next); writeStorage(LOW_CONTRAST_KEY, String(low)); }
   emit();
+}
+
+/** The Low contrast switch: on is Low, off is Default (never Strong, which it does not show). */
+export function setLowContrast(lowContrast: boolean) {
+  if (!lowContrast && state.contrast !== "low") return;
+  setContrast(lowContrast ? "low" : "default");
 }
 
 /** Light if the window shows dark now, dark if light; a dark-only theme stays as it is. */
@@ -272,14 +319,14 @@ if (typeof document !== "undefined") apply();
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if (fileWriter) return;
-    if ((e.key !== THEME_KEY && e.key !== MODE_KEY && e.key !== ACCENT_KEY && e.key !== COLOUR_VISION_KEY && e.key !== LOW_CONTRAST_KEY) || e.storageArea !== localStorage) return;
+    if ((e.key !== THEME_KEY && e.key !== MODE_KEY && e.key !== ACCENT_KEY && e.key !== COLOUR_VISION_KEY && e.key !== LOW_CONTRAST_KEY && e.key !== CONTRAST_KEY) || e.storageArea !== localStorage) return;
     const theme = coerceTheme(readStorage(THEME_KEY));
     const mode = coerceMode(readStorage(MODE_KEY));
     const accent = coerceAccent(readStorage(ACCENT_KEY));
     const colourVision = coerceColourVision(readStorage(COLOUR_VISION_KEY));
-    const lowContrast = readStorage(LOW_CONTRAST_KEY) === "true";
-    if (theme === state.theme && mode === state.mode && accent === state.accent && colourVision === state.colourVision && lowContrast === state.lowContrast) return;
-    state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, lowContrast };
+    const contrast = storedContrast();
+    if (theme === state.theme && mode === state.mode && accent === state.accent && colourVision === state.colourVision && contrast === state.contrast) return;
+    state = { theme, mode, resolvedMode: resolveMode(theme, mode), accent, colourVision, contrast, lowContrast: contrast === "low" };
     emit();
   });
 }

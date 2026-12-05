@@ -17,7 +17,8 @@ import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/chang
 import { AgentsPanel } from "./AgentsPanel";
 import { Markdown } from "@/components/chat/Markdown";
 import { cn } from "@/lib/cn";
-import { ACCENTS, THEMES, THEME_DEFAULT_ACCENT, effectiveAccent, hasLightMode, setAccent, setLowContrast, setMode, setTheme, useTheme, type AccentSwatchId, type Mode, type ThemeId } from "@/lib/theme";
+import { ACCENTS, CONTRAST_LEVELS, THEMES, THEME_DEFAULT_ACCENT, effectiveAccent, hasLightMode, setAccent, setContrast, setMode, setTheme, useTheme, type AccentSwatchId, type ContrastLevel, type Mode, type ThemeId } from "@/lib/theme";
+import { UI_FONTS, setUiFont, useUiFont, type UiFontId } from "@/lib/uiFont";
 import { codeThemeTokens } from "@/lib/codeThemes";
 import { resolveCodeFont } from "@/lib/fonts";
 import { OpenSettingsFileButton } from "./SettingSources";
@@ -306,18 +307,6 @@ function ThemePreview({ theme, mode }: { theme: ThemeId; mode: "light" | "dark" 
   );
 }
 
-const UI_FONTS = [
-  { id: "inter", label: "Inter", stack: '"Inter Variable", "Inter", "Plus Jakarta Sans", "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
-  { id: "geist", label: "Geist Sans", stack: '"Geist Variable", "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
-  { id: "system", label: "System UI", stack: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' },
-] as const;
-
-type UiFontId = (typeof UI_FONTS)[number]["id"];
-type ContrastLevel = "default" | "strong";
-
-const UI_FONT_STORAGE_KEY = "raccoon.uiFont";
-const CONTRAST_STORAGE_KEY = "raccoon.contrast";
-
 const THEME_PALETTE_HEX: Record<ThemeId, {
   dark: { background: string; foreground: string; accent: string };
   light: { background: string; foreground: string; accent: string };
@@ -349,15 +338,6 @@ const ACCENT_HEX: Record<AccentSwatchId, { dark: string; light: string }> = {
   teal: { dark: "#4EBFC2", light: "#1A767A" },
   rose: { dark: "#EC7A9A", light: "#B2375B" },
 };
-
-function readLocalOption<T extends string>(key: string, valid: readonly T[], fallback: T): T {
-  try {
-    const value = localStorage.getItem(key);
-    return value && valid.includes(value as T) ? (value as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 function PillToggle<T extends string>({
   value,
@@ -442,34 +422,13 @@ function SwatchPill({ color, hex, interactive, onClick, ariaLabel, ariaExpanded 
 }
 
 export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = {}) {
-  const { theme, mode, resolvedMode, accent } = useTheme();
+  const { theme, mode, resolvedMode, accent, contrast } = useTheme();
   const prefs = usePrefs();
   const status = useStatus();
   const light = hasLightMode(theme);
   const toggleKeys = useKeymap()["app.toggleMode"][0];
-  const [uiFont, setUiFont] = useState<UiFontId>(() => readLocalOption(UI_FONT_STORAGE_KEY, ["inter", "geist", "system"], "inter"));
-  const [contrast, setContrast] = useState<ContrastLevel>(() => readLocalOption(CONTRAST_STORAGE_KEY, ["default", "strong"], "default"));
+  const uiFont = useUiFont();
   const [accentPickerOpen, setAccentPickerOpen] = useState(false);
-
-  const changeUiFont = (next: UiFontId) => {
-    setUiFont(next);
-    try { localStorage.setItem(UI_FONT_STORAGE_KEY, next); } catch { /* ignore */ }
-    const entry = UI_FONTS.find((font) => font.id === next);
-    if (entry && typeof document !== "undefined") {
-      document.documentElement.style.setProperty("--font-sans", entry.stack);
-    }
-  };
-
-  const changeContrast = (next: ContrastLevel) => {
-    setContrast(next);
-    try { localStorage.setItem(CONTRAST_STORAGE_KEY, next); } catch { /* ignore */ }
-    if (next === "strong") {
-      setLowContrast(false);
-      if (typeof document !== "undefined") document.documentElement.setAttribute("data-contrast", "strong");
-    } else if (typeof document !== "undefined") {
-      document.documentElement.removeAttribute("data-contrast");
-    }
-  };
 
   const palette = THEME_PALETTE_HEX[theme][resolvedMode];
   const activeAccentSwatch = effectiveAccent(theme, accent);
@@ -553,11 +512,8 @@ export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = 
               <PillToggle<ContrastLevel>
                 ariaLabel="Contrast"
                 value={contrast}
-                onChange={changeContrast}
-                options={[
-                  { value: "default", label: "Default" },
-                  { value: "strong", label: "Strong" },
-                ]}
+                onChange={setContrast}
+                options={CONTRAST_LEVELS.map((level) => ({ value: level.id, label: level.label }))}
               />
             </div>
 
@@ -567,7 +523,7 @@ export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = 
                 <select
                   aria-label="Interface font"
                   value={uiFont}
-                  onChange={(event) => changeUiFont(event.target.value as UiFontId)}
+                  onChange={(event) => setUiFont(event.target.value as UiFontId)}
                   className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs text-foreground outline-none"
                 >
                   {UI_FONTS.map((font) => (

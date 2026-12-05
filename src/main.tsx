@@ -8,6 +8,7 @@ import { keepShellUnscrolled } from "./lib/shellScroll";
 import { installAppContextMenu } from "./lib/contextMenu";
 import { bootSettingsFile } from "./lib/settingsFile";
 import { followReduceTransparency } from "./lib/glass";
+import { followUiFont } from "./lib/uiFont";
 import { startDraftPersistence } from "./lib/draftPersistence";
 import { AppErrorScreen, ErrorBoundary } from "./components/ErrorBoundary";
 
@@ -20,6 +21,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 keepShellUnscrolled();
 followReduceTransparency();
+followUiFont();
 installAppContextMenu();
 // Run independent native boot reads in parallel before mounting, so startup
 // does not serialize data privacy behind settings file listeners/status.
