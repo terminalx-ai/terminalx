@@ -18,6 +18,14 @@ import {
   X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/menu";
+import { Segmented } from "@/components/ui/controls";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
@@ -30,6 +38,7 @@ import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { TerminalDock } from "@/components/terminal/TerminalDock";
 import { ComputerPanel } from "@/components/computer/ComputerPanel";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
+import { isArtifactPreviewUrl } from "@/lib/remoteDevProxy";
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import {
   refreshSessionSwarms,
@@ -174,7 +183,7 @@ type NonHubPanelTab =
 
 const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: ShortcutId }[] = [
   { id: "artifacts", label: "Artifacts", icon: Sparkles },
-  { id: "changes", label: "Review", icon: FileDiff, shortcut: "panel.changes" },
+  { id: "changes", label: "Changes", icon: FileDiff, shortcut: "panel.changes" },
   { id: "branch", label: "Checks", icon: GitPullRequest, shortcut: "panel.repository" },
   { id: "files", label: "Files", icon: FolderTree, shortcut: "panel.files" },
   { id: "swarm", label: "Swarm", icon: Network },
@@ -365,6 +374,9 @@ export const RightPanel = memo(function RightPanel({
   }, [openTerminalIds, sessionDockPanes]);
   const [maximized, setMaximized] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
+  const [artifactsScope, setArtifactsScope] = useState<"session" | "team">("session");
+  const [pendingArtifactUrl, setPendingArtifactUrl] = useState<{ url: string; seq: number } | null>(null);
+  const [draggedCoreTab, setDraggedCoreTab] = useState<PanelTab | null>(null);
   // The bottom terminal dock stays hidden on cold session load unless `panelTerminalDock` is
   // explicitly enabled, a workspace setup script is actively running, or an in-session action
   // unfolds `panelTerminalOpen`. Stale persisted `panelTerminalOpen: true` on cold boot is
@@ -831,6 +843,49 @@ export const RightPanel = memo(function RightPanel({
     [sessionId, focusWorkerSession],
   );
 
+  const closeAllPanelTabs = useCallback(() => {
+    setOpenCoreTabs([]);
+    setOpenHubTabs([]);
+    setOpenSubagents([]);
+    setActiveAuxTab("hub");
+  }, []);
+
+  const closeOtherPanelTabs = useCallback(
+    (keep: { kind: "core"; id: PanelTab } | { kind: "hub"; id: OpenableHubTabId } | { kind: "subagent"; worker: SwarmWorker }) => {
+      if (keep.kind === "core") {
+        setOpenCoreTabs([keep.id]);
+        setOpenHubTabs([]);
+        setOpenSubagents([]);
+        setActiveAuxTab(null);
+        setChoice({ sessionId: current.current, tab: keep.id });
+      } else if (keep.kind === "hub") {
+        setOpenCoreTabs([]);
+        setOpenHubTabs([keep.id]);
+        setOpenSubagents([]);
+        setActiveAuxTab(keep.id);
+      } else {
+        setOpenCoreTabs([]);
+        setOpenHubTabs([]);
+        setOpenSubagents([keep.worker]);
+        setActiveAuxTab(`subagent:${keep.worker.name}`);
+      }
+    },
+    [],
+  );
+
+  const reorderCoreTab = useCallback((from: PanelTab, to: PanelTab) => {
+    if (from === to) return;
+    setOpenCoreTabs((prev) => {
+      const fromIdx = prev.indexOf(from);
+      const toIdx = prev.indexOf(to);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  }, []);
+
   const setTab = useCallback(
     (next: PanelTab) => {
       openCoreTab(next);
@@ -1168,7 +1223,11 @@ export const RightPanel = memo(function RightPanel({
   const handleOpenUrlFromHub = useCallback(
     (url: string) => {
       if (browser && sessionId) {
-        void openBrowserPage(cwd, url).catch(() => {});
+        if (isArtifactPreviewUrl(url)) {
+          setPendingArtifactUrl((prev) => ({ url, seq: (prev?.seq ?? 0) + 1 }));
+        } else {
+          void openBrowserPage(cwd, url).catch(() => {});
+        }
         openCoreTab("browser");
       }
     },
@@ -1254,80 +1313,121 @@ export const RightPanel = memo(function RightPanel({
             const Icon = meta.icon;
             const active = effectiveCoreTab === id;
             const tabStop = active || (!hasAnySelectedTab && idx === 0);
+            const totalOpenTabs =
+              visibleOpenCoreTabs.length +
+              openPanelFiles.length +
+              visibleOpenTerminals.length +
+              openHubTabs.length +
+              openSubagents.length;
             return (
-              <span
-                key={id}
-                className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
-                  active
-                    ? "bg-veil-strong text-foreground"
-                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                )}
-              >
-                <WithTooltip
-                  label={id === "branch" && checksMark === "failed" ? "Checks · failing" : meta.label}
-                  shortcut={meta.shortcut}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    data-testid={`panel-core-tab-${id}`}
-                    onClick={() => openCoreTab(id)}
-                    aria-selected={active}
-                    tabIndex={tabStop ? 0 : -1}
-                    className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              <ContextMenu key={id}>
+                <ContextMenuTrigger asChild>
+                  <span
+                    draggable={visibleOpenCoreTabs.length > 1}
+                    onDragStart={(e) => {
+                      setDraggedCoreTab(id);
+                      e.dataTransfer?.setData("text/plain", id);
+                    }}
+                    onDragOver={(e) => {
+                      if (draggedCoreTab && draggedCoreTab !== id) e.preventDefault();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedCoreTab) reorderCoreTab(draggedCoreTab, id);
+                      setDraggedCoreTab(null);
+                    }}
+                    onDragEnd={() => setDraggedCoreTab(null)}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        closeCoreTab(id);
+                      }
+                    }}
+                    className={cn(
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                      active
+                        ? "bg-veil-strong text-foreground"
+                        : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                      draggedCoreTab === id && "opacity-60",
+                    )}
                   >
-                    <Icon aria-hidden className="size-3.5 shrink-0" />
-                    <span>{meta.label}</span>
-                    {id === "swarm" && effectiveSwarmId && (
-                      <span
-                        className="inline-block size-1.5 rounded-full bg-accent"
-                        role="img"
-                        aria-label="active swarm"
-                        data-testid="panel-swarm-active"
-                      />
-                    )}
-                    {id === "ports" && portsCount > 0 && (
-                      <span
-                        className="font-normal tabular-nums text-faint"
-                        data-testid="panel-ports-count"
+                    <WithTooltip
+                      label={id === "branch" && checksMark === "failed" ? "Checks · failing" : meta.label}
+                      shortcut={meta.shortcut}
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        data-testid={`panel-core-tab-${id}`}
+                        onClick={() => openCoreTab(id)}
+                        aria-selected={active}
+                        tabIndex={tabStop ? 0 : -1}
+                        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                       >
-                        {portsCount}
-                      </span>
-                    )}
-                    {id === "changes" && changesCount != null && changesCount > 0 && (
-                      <span
-                        className="font-mono text-xs tabular-nums text-faint"
-                        data-testid="panel-changes-count"
-                      >
-                        {changesCount}
-                      </span>
-                    )}
-                    {id === "branch" && checksMark === "failed" && (
-                      <span
-                        className="inline-block size-1.5 rounded-full bg-destructive"
-                        role="img"
-                        aria-label="failing"
-                        data-testid="panel-checks-failing"
-                      />
-                    )}
-                  </button>
-                </WithTooltip>
-                <button
-                  type="button"
-                  data-testid={`panel-core-tab-close-${id}`}
-                  aria-label={`Close ${meta.label} tab`}
-                  onClick={() => closeCoreTab(id)}
-                  className={cn(
-                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
-                    active
-                      ? "opacity-75 hover:opacity-100"
-                      : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
-                  )}
-                >
-                  <X aria-hidden className="size-2.5" />
-                </button>
-              </span>
+                        <Icon aria-hidden className="size-3.5 shrink-0" />
+                        <span>{meta.label}</span>
+                        {id === "swarm" && effectiveSwarmId && (
+                          <span
+                            className="inline-block size-1.5 rounded-full bg-accent"
+                            role="img"
+                            aria-label="active swarm"
+                            data-testid="panel-swarm-active"
+                          />
+                        )}
+                        {id === "ports" && portsCount > 0 && (
+                          <span
+                            className="font-normal tabular-nums text-faint"
+                            data-testid="panel-ports-count"
+                          >
+                            {portsCount}
+                          </span>
+                        )}
+                        {id === "changes" && changesCount != null && changesCount > 0 && (
+                          <span
+                            className="font-mono text-xs tabular-nums text-faint"
+                            data-testid="panel-changes-count"
+                          >
+                            {changesCount}
+                          </span>
+                        )}
+                        {id === "branch" && checksMark === "failed" && (
+                          <span
+                            className="inline-block size-1.5 rounded-full bg-destructive"
+                            role="img"
+                            aria-label="failing"
+                            data-testid="panel-checks-failing"
+                          />
+                        )}
+                      </button>
+                    </WithTooltip>
+                    <button
+                      type="button"
+                      data-testid={`panel-core-tab-close-${id}`}
+                      aria-label={`Close ${meta.label} tab`}
+                      onClick={() => closeCoreTab(id)}
+                      className={cn(
+                        "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                        active
+                          ? "opacity-75 hover:opacity-100"
+                          : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
+                      )}
+                    >
+                      <X aria-hidden className="size-2.5" />
+                    </button>
+                  </span>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="min-w-44">
+                  <ContextMenuItem onSelect={() => closeCoreTab(id)}>Close tab</ContextMenuItem>
+                  <ContextMenuItem
+                    disabled={totalOpenTabs <= 1}
+                    onSelect={() => closeOtherPanelTabs({ kind: "core", id })}
+                  >
+                    Close other tabs
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem onSelect={closeAllPanelTabs}>Close all tabs</ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
             );
           })}
 
@@ -1795,7 +1895,13 @@ export const RightPanel = memo(function RightPanel({
           })}
           {openHubTabs.includes("side-question") && (
             <div className={cn("h-full", activeAuxTab !== "side-question" && "hidden")}>
-              <RightPanelSideQuestionTab cwd={cwd} mentionTabId={mentionTabId} />
+              <RightPanelSideQuestionTab
+                sessionId={sessionId}
+                cwd={cwd}
+                events={events}
+                live={live}
+                mentionTabId={mentionTabId}
+              />
             </div>
           )}
           {openHubTabs.includes("plugins") && (
@@ -1883,8 +1989,41 @@ export const RightPanel = memo(function RightPanel({
               )}
             </>
           )}
-          {/* Local session artifacts (PRO-245) or organization templates when no local session. */}
-          {effectiveCoreTab === "artifacts" && hasLocalArtifacts && sessionId && (
+          {/* Local session artifacts (PRO-245) + Team org artifacts toggle when both exist. */}
+          {effectiveCoreTab === "artifacts" && hasLocalArtifacts && sessionId && artifactsOrg && (
+            <div className="flex h-full min-h-0 flex-col" data-testid="artifacts-panel-dual">
+              <div
+                data-testid="artifacts-scope-header"
+                className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-card/70 px-2.5"
+              >
+                <span className="text-xs font-medium text-muted-foreground">Artifacts</span>
+                <Segmented<"session" | "team">
+                  aria-label="Artifacts scope"
+                  value={artifactsScope}
+                  onChange={setArtifactsScope}
+                  className="h-6 border border-hairline text-2xs"
+                  options={[
+                    { value: "session", label: "Session" },
+                    { value: "team", label: "Team" },
+                  ]}
+                />
+              </div>
+              <div className="min-h-0 flex-1">
+                {artifactsScope === "session" ? (
+                  <LocalArtifactsTab
+                    key={`${sessionId}:${refreshTick}`}
+                    sessionId={sessionId}
+                    cwd={cwd}
+                    tabId={mentionTabId ?? null}
+                    active
+                  />
+                ) : (
+                  <ArtifactsTab orgId={artifactsOrg} tabId={mentionTabId ?? null} />
+                )}
+              </div>
+            </div>
+          )}
+          {effectiveCoreTab === "artifacts" && hasLocalArtifacts && sessionId && !artifactsOrg && (
             <LocalArtifactsTab key={`${sessionId}:${refreshTick}`} sessionId={sessionId} cwd={cwd} tabId={mentionTabId ?? null} active />
           )}
           {effectiveCoreTab === "artifacts" && !hasLocalArtifacts && artifactsOrg && (
@@ -1903,7 +2042,12 @@ export const RightPanel = memo(function RightPanel({
           {/* Keep BrowserPanel mounted while its tab stays open so artifact pages & picked tab survive tab switches; `active` pauses screencast while hidden. */}
           {browser && sessionId && visibleOpenCoreTabs.includes("browser") && (
             <div className={cn("h-full", effectiveCoreTab !== "browser" && "hidden")}>
-              <BrowserPanel sessionId={sessionId} cwd={cwd} active={effectiveCoreTab === "browser"} />
+              <BrowserPanel
+                sessionId={sessionId}
+                cwd={cwd}
+                active={effectiveCoreTab === "browser"}
+                pendingArtifactUrl={pendingArtifactUrl}
+              />
             </div>
           )}
           {/* First-class live Swarm Board tab (PRO-624). */}

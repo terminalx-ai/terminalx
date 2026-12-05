@@ -417,6 +417,7 @@ for (const colorScheme of shots ? ["dark", "light"] : ["dark"]) {
   await page.mouse.down();
   await page.mouse.move(from.left - 40, y, { steps: 4 });
   await page.mouse.move(to.left + 10, y, { steps: 8 });
+  await painted(page);
   const indicator = await page.locator('[data-testid="tab-drop-indicator"]').boundingBox();
   await snap(page, "dragging");
   await page.keyboard.press("Escape");

@@ -594,12 +594,12 @@ function ProjectFilterMenu() {
   }
   for (const session of store.sessions) {
     const path = sidebarProjectOf(session, store.chatsPath, store);
-    if (path && !choices.has(path)) choices.set(path, path.split("/").pop() || path);
+    if (path && !choices.has(path)) choices.set(path, path.split(/[\\/]/).filter(Boolean).pop() || path);
   }
   for (const org of cloud) if (visibleIds.has(org.orgId)) {
     for (const project of org.projects) choices.set(project.key, `${project.fullName} · ${org.orgName}`);
   }
-  if (sidebarProject && !choices.has(sidebarProject)) choices.set(sidebarProject, sidebarProject.split("/").pop() || sidebarProject);
+  if (sidebarProject && !choices.has(sidebarProject)) choices.set(sidebarProject, sidebarProject.split(/[\\/]/).filter(Boolean).pop() || sidebarProject);
   const matching = [...choices].filter(([path, name]) => `${name} ${path}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).sort((a, b) => a[1].localeCompare(b[1]));
   const keepSearchFocus = (event: PointerEvent) => {
     // A pointer leaving a formerly hovered result also moves Radix focus.

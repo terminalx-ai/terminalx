@@ -37,7 +37,7 @@ import { useAccount } from "@/lib/account";
 import { api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest } from "@/lib/api";
 import { issuePrompt, issuePromptWithComments, issueWorktreeName } from "@/lib/issueSession";
 import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
-import { clearNewSessionPreset, createChat, createQuickChat, linkSessionIssue, refreshHarnesses, runNewSessionHere, startSessionIn, startCloudSessionIn, selectProject, selectProjectInSidebar, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
+import { clearNewSessionPreset, createChat, createQuickChat, linkSessionIssue, refreshHarnesses, runNewSessionHere, startSessionIn, startCloudSessionIn, selectProject, selectProjectInSidebar, selectSession, takeNewSessionPrompt, upsertSession, useSessionStore } from "@/lib/sessions";
 import { dropOptimisticTabLog, reconcileOptimisticTabLog, showFirstMessage } from "@/lib/agentEvents";
 import {
   createOptimisticSessionId,
@@ -465,6 +465,7 @@ export function NewSessionView({
   }, [machineKey, machineAttempt]);
   // An issue's start or a handoff opened the form on a machine with something in it: taken once.
   const seed = useNewSessionSeed();
+  const pendingPrompt = store.newSessionPrompt ?? null;
   const [issueSource, setIssueSource] = useState<string | null>(null);
   /** A folder the chat runs in instead of its default directory; it does not become a project. */
   const [quickCwd, setQuickCwd] = useState<string | null>(null);
@@ -649,6 +650,27 @@ export function NewSessionView({
     setIssue(seed.issue);
     setIssueSource(seed.issueProjectPath);
   }, [seed, !!machine]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // One-shot prompt handoff (e.g. Automations "Create with Prompt" / "Set up in chat"):
+  // pre-seed the composer once, place the caret at the end, and focus the textarea.
+  useEffect(() => {
+    if (!pendingPrompt) return;
+    takeNewSessionPrompt?.(pendingPrompt.nonce);
+    setText(pendingPrompt.text);
+    const end = pendingPrompt.text.length;
+    setCaret(end);
+    const focusComposer = () => {
+      const field = ref.current;
+      if (!field) return;
+      field.focus();
+      field.setSelectionRange(end, end);
+    };
+    focusComposer();
+    const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(focusComposer) : null;
+    return () => {
+      if (frame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+    };
+  }, [pendingPrompt]);
 
   const pickBranch = (next: BranchTarget) => {
     if (!project) return;

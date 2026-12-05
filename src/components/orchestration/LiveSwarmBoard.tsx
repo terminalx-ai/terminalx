@@ -31,6 +31,10 @@ export interface LiveSwarmBoardProps {
   hideExpandToggle?: boolean;
   /** Whether clicking a worker also opens SwarmBoardView's inline inspector drawer (default true). */
   inlineWorkerInspector?: boolean;
+  /** Optional Task DAG gate handlers (default to posting board decision messages when omitted). */
+  onApproveGate?: (nodeId: string, reason?: string) => void;
+  onRejectGate?: (nodeId: string, reason?: string) => void;
+  onStartNode?: (nodeId: string) => void;
   className?: string;
 }
 
@@ -43,6 +47,9 @@ export function LiveSwarmBoard({
   onOpenWorkerTab,
   hideExpandToggle = false,
   inlineWorkerInspector = true,
+  onApproveGate,
+  onRejectGate,
+  onStartNode,
   className,
 }: LiveSwarmBoardProps) {
   const reduced = useReducedMotion();
@@ -154,6 +161,30 @@ export function LiveSwarmBoard({
     });
   };
 
+  const handleApproveGate =
+    onApproveGate ??
+    ((nodeId: string, reason?: string) => {
+      void sendMessage(
+        `[approved] Gate \`${nodeId}\` approved${reason?.trim() ? `: ${reason.trim()}` : ""}`,
+        { author: currentHandle },
+      );
+    });
+
+  const handleRejectGate =
+    onRejectGate ??
+    ((nodeId: string, reason?: string) => {
+      void sendMessage(
+        `[rejected] Gate \`${nodeId}\` rejected${reason?.trim() ? `: ${reason.trim()}` : ""}`,
+        { author: currentHandle },
+      );
+    });
+
+  const handleStartNode =
+    onStartNode ??
+    ((nodeId: string) => {
+      void sendMessage(`@all Starting task \`${nodeId}\``, { author: currentHandle });
+    });
+
   return (
     <SwarmBoardView
       state={state}
@@ -171,6 +202,9 @@ export function LiveSwarmBoard({
       onAddWorker={handleAddWorker}
       onSwitchWorkerModel={switchWorkerModel}
       onKillWorker={killWorker}
+      onApproveGate={handleApproveGate}
+      onRejectGate={handleRejectGate}
+      onStartNode={handleStartNode}
       hideExpandToggle={hideExpandToggle}
       inlineWorkerInspector={inlineWorkerInspector}
       className={className}

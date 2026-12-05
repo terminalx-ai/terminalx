@@ -30,7 +30,7 @@ function setup({ mode, sidebarWidth }) {
   );
   const now = Date.now();
   const at = (mins) => new Date(now - mins * 60_000).toISOString();
-  const makeSession = (id, title, projectPath, branch, mins) => ({
+  const makeSession = (id, title, projectPath, branch, mins, status = "idle") => ({
     id,
     title,
     projectPath,
@@ -53,16 +53,16 @@ function setup({ mode, sidebarWidth }) {
         harness: "claude",
         model: "claude-opus-5-5",
         permissionMode: "default",
-        status: "idle",
+        status,
         created: at(mins + 10),
         modified: at(mins),
       },
     ],
   });
   const sessions = [
-    makeSession("s1", "Show the diff inside edit approvals and stabilize hover geometry", "/repos/terminalx", "raccoon/approval-diff", 1),
-    makeSession("s2", "Fix duplicate permission cards in streaming transcript", "/repos/terminalx", "raccoon/dedupe-permission-cards", 5),
-    makeSession("s3", "Per-project setup and run scripts configuration", "/repos/terminalx", "raccoon/project-scripts", 18),
+    makeSession("s1", "Show the diff inside edit approvals and stabilize hover geometry", "/repos/terminalx", "raccoon/approval-diff", 1, "waiting"),
+    makeSession("s2", "Fix duplicate permission cards in streaming transcript", "/repos/terminalx", "raccoon/dedupe-permission-cards", 5, "in_progress"),
+    makeSession("s3", "Per-project setup and run scripts configuration", "/repos/terminalx", "raccoon/project-scripts", 18, "idle"),
     ...Array.from({ length: 18 }, (_, i) =>
       makeSession(`extra-${i}`, `Long regression session title number ${i + 1} for scroll testing`, "/repos/server", `raccoon/scroll-${i}`, 30 + i * 5),
     ),
@@ -289,6 +289,197 @@ try {
     );
 
     await page.close();
+  }
+
+  // ── Phase B: All 4 palettes (den, slate, moss, ember) + html[data-glass] opaque scrim verification
+  {
+    const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, { width: 1280, height: 700 }, {
+      extra: `(${setup})(${JSON.stringify({ mode: "dark", sidebarWidth: 268 })});`,
+      colorScheme: "dark",
+    });
+    page.setDefaultTimeout(20_000);
+    await sidebar(page);
+    const paletteChecks = await page.evaluate(() => {
+      const results = {};
+      for (const theme of ["den", "slate", "moss", "ember"]) {
+        document.documentElement.dataset.theme = theme;
+        document.body.dataset.theme = theme;
+        document.documentElement.dataset.mode = "dark";
+        document.body.dataset.mode = "dark";
+        const bodyStyle = getComputedStyle(document.body);
+        const sidebarVar = bodyStyle.getPropertyValue("--sidebar").trim();
+        const shellVar = bodyStyle.getPropertyValue("--surface-shell").trim();
+        const hoverVar = bodyStyle.getPropertyValue("--surface-row-hover").trim();
+        results[theme] = {
+          sidebarNotTransparent: sidebarVar !== "" && sidebarVar !== "transparent",
+          shellDefined: shellVar !== "",
+          hoverUsesSrgb: hoverVar.includes("srgb"),
+        };
+      }
+      // Verify macOS glass mode keeps --surface-row-selected opaque (alpha === 1)
+      document.documentElement.setAttribute("data-glass", "");
+      document.documentElement.dataset.theme = "den";
+      document.body.dataset.theme = "den";
+      const probe = document.createElement("div");
+      probe.style.backgroundColor = "var(--surface-row-selected)";
+      document.body.appendChild(probe);
+      const glassSelectedBg = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      document.documentElement.removeAttribute("data-glass");
+      const alphaMatch = /rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/.exec(glassSelectedBg);
+      const glassOpaque = !alphaMatch || Number.parseFloat(alphaMatch[1]) >= 0.99;
+      return { results, glassSelectedBg, glassOpaque };
+    });
+    failed += report(
+      "4-palette & glass scrims",
+      {
+        "all 4 palettes define opaque --sidebar and --surface-shell": Object.values(paletteChecks.results).every((r) => r.sidebarNotTransparent && r.shellDefined),
+        "row hover scrim mixes in sRGB to match alpha compositing": Object.values(paletteChecks.results).every((r) => r.hoverUsesSrgb),
+        "html[data-glass] keeps selected row scrim opaque": paletteChecks.glassOpaque,
+      },
+      paletteChecks,
+    );
+    await page.close();
+  }
+
+  // ── Phase C: ChatListSidebar (status layout), Machines + Cloud rows, and narrow 680px Settings modal
+  {
+    const now = Date.now();
+    const at = (mins) => new Date(now - mins * 60_000).toISOString();
+    const page = await open(browser, server.url, { cloud: true, localProjects: 0 }, { width: 680, height: 860 }, {
+      extra: `
+        (${setup})(${JSON.stringify({ mode: "dark", sidebarWidth: 268 })});
+        const prefs = JSON.parse(localStorage.getItem("raccoon.prefs") || "{}");
+        localStorage.setItem("raccoon.prefs", JSON.stringify({ ...prefs, sidebarLayout: "status", sidebarWidth: 268 }));
+        const { answers } = window.__PW_STUB__;
+        answers.pairing_status = {
+          relay: { phase: "connected", message: "Connected", attempt: 0 },
+          host: null,
+          devices: [],
+          activePairing: null,
+          pendingApproval: null,
+          remoteControl: true,
+          keepAwake: false,
+          guestsMayApprovePermissions: false,
+          lastError: null,
+          accountListing: { state: "listed" },
+        };
+        answers.list_paired_machines = [
+          { machineId: "m-1", name: "Mac mini", platform: "darwin", lastSeenAt: ${JSON.stringify(at(2))}, directUrl: "ws://127.0.0.1:9", relayId: "r-1" },
+        ];
+        answers.machine_catalog_snapshot = {
+          "m-1": {
+            source: "live",
+            projects: [
+              {
+                key: "m-1:/code/app",
+                machineId: "m-1",
+                project: { projectId: "p-1", name: "remote-app", path: "/code/app", kind: "git", archived: false },
+                sessions: [
+                  { key: "machine:m-1:s1", machineId: "m-1", sessionId: "s1", projectId: "p-1", title: "Deploy staging worker", branch: "main", modified: ${JSON.stringify(at(3))}, archived: false, pinned: false, tabs: [{ id: "t1", title: "Deploy", status: "idle", unread: false }] },
+                ],
+              },
+            ],
+          },
+        };
+      `,
+      colorScheme: "dark",
+    });
+    page.setDefaultTimeout(20_000);
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    const rail = await sidebar(page);
+    const list = rail.getByTestId("conversation-list");
+    await list.locator('[data-row-sessions~="s2"]').waitFor();
+    await page.mouse.move(620, 600);
+    await settle(page);
+
+    // ChatListSidebar hover stability
+    const statusRest = await measureSession(page, "s2");
+    await list.locator('[data-row-sessions~="s2"]').hover();
+    await settle(page);
+    const statusHov = await measureSession(page, "s2");
+
+    // Live subtle indicator present on working/waiting rows in default Onyx view, absent on idle rows
+    const liveIndicators = await page.evaluate(() => ({
+      workingHasLiveDot: !!document.querySelector('[data-row-sessions~="s2"] [data-testid="live-row-status"]'),
+      idleHasNoLiveDot: !document.querySelector('[data-row-sessions~="s3"] [data-testid="live-row-status"]'),
+    }));
+
+    // Narrow 680px Settings modal a11y + collapsed drawer
+    await rail.getByRole("button", { name: "Settings", exact: true }).click();
+    const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+    await settingsDialog.waitFor();
+    const narrowSettings = await page.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="settings-modal"]');
+      const nav = dialog?.querySelector('nav[aria-label="Settings sections"]');
+      const navToggle = dialog?.querySelector('button[aria-label="Toggle settings navigation"]');
+      return {
+        role: dialog?.getAttribute("role"),
+        ariaModal: dialog?.getAttribute("aria-modal"),
+        navHiddenAtRest: nav ? nav.getBoundingClientRect().width === 0 : false,
+        toggleVisible: navToggle ? navToggle.getBoundingClientRect().width > 0 : false,
+        dialogOverflowX: dialog ? dialog.scrollWidth > dialog.clientWidth + 1 : true,
+      };
+    });
+    await settingsDialog.getByRole("button", { name: "Toggle settings navigation" }).click();
+    await settle(page, 60);
+    const drawerOpened = await settingsDialog.locator('nav[aria-label="Settings sections"]').evaluate((el) => el.getBoundingClientRect().width > 180);
+    await page.keyboard.press("Escape"); // closes drawer first
+    await settle(page, 60);
+    const drawerClosedByEsc = await settingsDialog.locator('nav[aria-label="Settings sections"]').evaluate((el) => el.getBoundingClientRect().width === 0);
+    await page.keyboard.press("Escape"); // closes Settings dialog
+    await settingsDialog.waitFor({ state: "detached" });
+
+    failed += report(
+      "status layout, live dots & narrow Settings modal",
+      {
+        "ChatListSidebar status row hover delta is 0px": statusRest.row.height === statusHov.row.height && statusRest.title.width === statusHov.title.width,
+        "ChatListSidebar has zero horizontal overflow": !statusRest.navOverflowX && !statusHov.navOverflowX,
+        "subtle live indicator shows on active rows and stays hidden on idle rows": liveIndicators.workingHasLiveDot && liveIndicators.idleHasNoLiveDot,
+        "Settings modal has role=dialog and aria-modal=true": narrowSettings.role === "dialog" && narrowSettings.ariaModal === "true",
+        "Settings modal collapses sidebar below 720px with zero overflow": narrowSettings.navHiddenAtRest && narrowSettings.toggleVisible && !narrowSettings.dialogOverflowX,
+        "Settings narrow nav drawer opens and closes on Escape": drawerOpened && drawerClosedByEsc,
+        "no browser errors": errors.length === 0,
+      },
+      { statusRest, statusHov, liveIndicators, narrowSettings, drawerOpened, drawerClosedByEsc, errors },
+    );
+    await page.close();
+  }
+
+  // ── Phase D: Non-Mac Windows/Linux single WindowControls owner invariant
+  {
+    const winContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+    const page = await winContext.newPage();
+    page.setDefaultTimeout(20_000);
+    // Override navigator.platform to Win32 before app scripts evaluate isMac
+    await page.addInitScript(`
+      Object.defineProperty(navigator, "platform", { get: () => "Win32", configurable: true });
+      Object.defineProperty(navigator, "userAgent", { get: () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/605.1.15", configurable: true });
+    `);
+    await page.addInitScript(`
+      window.__PW_FIXTURE__ = { cloud: false, localProjects: 0 };
+      window.__TAURI_INTERNALS__ = {
+        invoke: async () => null,
+        transformCallback: () => 0,
+        metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+      };
+    `);
+    await page.goto(server.url, { waitUntil: "load" });
+    await page.waitForTimeout(300);
+    // Verify non-Mac platform detection works and at most one top-right corner WindowControls exists
+    const winCheck = await page.evaluate(() => {
+      const corners = [...document.querySelectorAll('[data-testid="window-controls"][data-corner="true"]')];
+      return { platform: navigator.platform, cornerCount: corners.length };
+    });
+    failed += report(
+      "non-Mac WindowControls single-owner check",
+      {
+        "emulated Win32 platform renders single WindowControls corner": winCheck.platform === "Win32" && winCheck.cornerCount <= 1,
+      },
+      winCheck,
+    );
+    await winContext.close();
   }
 } finally {
   await browser.close();

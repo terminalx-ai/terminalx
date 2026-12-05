@@ -1102,3 +1102,14 @@ it("frames the main workspace inside a calm rounded inset sheet and drops the fr
   expect(container.querySelector("[data-inset-sheet]")?.className).not.toContain("rounded-[var(--card-radius,12px)]");
   act(() => setPrefs({ zenMode: false }));
 });
+
+it("deduplicates WindowControls in UnselectedWorkspace when the right panel is open", () => {
+  sessionStore.view = "new";
+  sessionStore.projects = [{ path: "/repo", name: "repo", kind: "git" }];
+  sessionStore.selectedProject = "/repo";
+  act(() => setPrefs({ panelOpen: true, zenMode: false }));
+  const { container } = render(<AppShell />);
+  const header = container.querySelector("main header");
+  expect(header?.querySelector('[data-testid="window-controls"]')).toBeNull();
+  act(() => setPrefs({ panelOpen: false }));
+});

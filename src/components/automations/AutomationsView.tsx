@@ -11,30 +11,40 @@ import {
   CircleAlert,
   CircleDot,
   Clock3,
+  Cloud,
   Copy,
   ExternalLink,
   FolderGit2,
   GitBranch,
   GitPullRequest,
   Loader2,
+  MessageSquare,
+  Monitor,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
+  TriangleAlert,
   X,
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 import { AutomationEditor } from "@/components/automations/AutomationEditor";
+import { openSchedulesDialog } from "@/components/cloud/CloudSchedulesDialog";
 import { shownOnAutomations } from "@/lib/botDuties";
 import { useBotStore } from "@/lib/bots";
 import { eventTriggerSentence } from "@/components/automations/AutomationSourceFields";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { OnyxSelect } from "@/components/ui/select";
 import { WithTooltip } from "@/components/ui/tooltip";
+import { signIn, useAccount } from "@/lib/account";
 import { errorMessage } from "@/lib/api";
 import { describeSchedule, nextWallTime, relativeNext } from "@/lib/automationSchedule";
 import {
@@ -45,9 +55,11 @@ import {
   updateAutomation,
   useAutomationStore,
 } from "@/lib/automations";
+import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { cn } from "@/lib/cn";
 import { PERMISSION_MODES } from "@/lib/models";
-import { selectSession, useSessionStore } from "@/lib/sessions";
+import { ThisComputer } from "@/lib/platform";
+import { openNewSessionWithPrompt, selectSession, useSessionStore } from "@/lib/sessions";
 import { formatDuration, relativeTime } from "@/lib/time";
 import type { Automation, AutomationInput, AutomationRun, AutomationRunStatus, PullRequestEvent } from "@/types/automations";
 
@@ -136,18 +148,18 @@ function toInput(automation: Automation): AutomationInput {
   };
 }
 
-function formatAutomationNext(automation: Automation): string {
+function formatAutomationNext(automation: Automation, nowMs?: number): string {
   if (!automation.enabled) return "Paused";
-  const rel = relativeNext(automation.nextRunAt);
+  const rel = relativeNext(automation.nextRunAt, nowMs);
   if (rel) return `Next ${rel}`;
   return "Scheduled";
 }
 
-function formatScheduleDetail(automation: Automation): string {
+function formatScheduleDetail(automation: Automation, nowMs?: number): string {
   const desc = describeSchedule(automation.schedule);
   if (!automation.enabled) return desc;
   const wall = nextWallTime(automation.nextRunAt, automation.schedule.timezone);
-  const rel = relativeNext(automation.nextRunAt);
+  const rel = relativeNext(automation.nextRunAt, nowMs);
   if (wall && rel) return `${desc}, next ${wall} (${rel})`;
   if (wall) return `${desc}, next ${wall}`;
   if (rel) return `${desc}, next ${rel}`;
@@ -178,8 +190,11 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   const owned = store.automations.filter((automation) => shownOnAutomations(automation, botStore));
   const automationStore = { ...store, automations: owned };
   const sessionStore = useSessionStore();
+  const catalog = useCloudCatalog();
+  const account = useAccount();
   const [selectedId, setSelectedId] = useState(initialAutomationId);
   const [editing, setEditing] = useState<Automation | null | undefined>(undefined);
+  const [duplicating, setDuplicating] = useState<Automation | null>(null);
   const [expandedRun, setExpandedRun] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [listVersion, setListVersion] = useState(0);
@@ -192,6 +207,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   const [runFilter, setRunFilter] = useState<RunFilter>("all");
   const [promptOpen, setPromptOpen] = useState(true);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -202,6 +218,24 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
 
   const selected = automationStore.automations.find((automation) => automation.id === selectedId) ?? null;
   const runs = selected ? (automationStore.runs[selected.id] ?? []) : [];
+  const hasLiveRun = runs.some((entry) => entry.status === "running" || entry.status === "pending");
+
+  // Live-ticking relative/elapsed timers: 1s while viewing an active run, 30s otherwise.
+  useEffect(() => {
+    const intervalMs = selected && hasLiveRun ? 1_000 : 30_000;
+    const timer = window.setInterval(() => setNowMs(Date.now()), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [selected?.id, hasLiveRun]);
+
+  const orgCloudWorkspaces = useMemo(() => {
+    if (!organizationId) return [];
+    const org = catalog.orgs[organizationId];
+    if (!org) return [];
+    return org.workspaces
+      .map((entry) => entry.workspace)
+      .filter((ws) => ws.state !== "destroyed" && ws.you?.role !== "none")
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [catalog.orgs, organizationId]);
 
   const filteredRuns = useMemo(() => {
     if (runFilter === "all") return runs;
@@ -249,7 +283,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   // Keyboard shortcuts: `/` focuses search in list; `Escape` returns from detail to list when no modal/menu is open.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (editing !== undefined || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      if (editing !== undefined || duplicating !== null || document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
       if (event.key === "Escape" && selected && !isEditableTarget(event.target)) {
         event.preventDefault();
         setSelectedId(null);
@@ -265,7 +299,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editing, selected, organizationId]);
+  }, [editing, duplicating, selected, organizationId]);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -337,19 +371,44 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     }
   };
 
-  const editorModal = editing !== undefined ? (
-    <AutomationEditor
-      open
-      automation={editing}
-      onOpenChange={(open) => {
-        if (!open) setEditing(undefined);
-      }}
-      onSaved={(automation) => {
-        setSelectedId(automation.id);
-        setEditing(undefined);
-      }}
-    />
-  ) : null;
+  const openDuplicate = (automation: Automation) => {
+    setEditing(undefined);
+    setDuplicating(automation);
+  };
+
+  const handleCreateWithPrompt = () => {
+    openNewSessionWithPrompt(
+      "Help me create a new automation. Ask me what should run, how often (or on which repository event), and write the schedule and instructions for me.",
+    );
+  };
+
+  const handleSetupRemoteInChat = () => {
+    openNewSessionWithPrompt(
+      "Help me set up or update a remote automation. Ask me what should run, when it should trigger, and which workspace or repository to target, then configure the schedule for me.",
+    );
+  };
+
+  if (editing !== undefined || duplicating !== null) {
+    return (
+      <AutomationEditor
+        open
+        presentation="inline"
+        automation={duplicating ? null : (editing ?? null)}
+        duplicateFrom={duplicating}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEditing(undefined);
+            setDuplicating(null);
+          }
+        }}
+        onSaved={(automation) => {
+          setSelectedId(automation.id);
+          setEditing(undefined);
+          setDuplicating(null);
+        }}
+      />
+    );
+  }
 
   if (selected) {
     const { Icon: TriggerIcon, label: triggerKindLabel } = triggerBadgeMeta(selected);
@@ -401,10 +460,15 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               <WithTooltip label="Refresh runs">
                 <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh runs" onClick={() => void refresh()}>
                   <RefreshCw className={cn(refreshing && "animate-spin")} />
+                </Button>
+              </WithTooltip>
+              <WithTooltip label="Duplicate automation">
+                <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Duplicate automation" onClick={() => openDuplicate(selected)}>
+                  <Copy />
                 </Button>
               </WithTooltip>
               <Button variant="ghost" size="sm" className="rounded-full" onClick={() => setEditing(selected)}>
@@ -455,7 +519,12 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
             <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2.5 rounded-xl border border-hairline bg-card/80 px-4 py-3 text-xs">
               <SummaryItem label="Agent" value={selected.model ? `${harnessName} · ${selected.model}` : harnessName} />
               <SummaryItem label="Permissions" value={permissionLabel(selected.mode)} />
-              <SummaryItem label="Workspace" value={selected.workspace === "newWorktree" ? "New worktree per run" : "Existing session"} />
+              <SummaryItem
+                label="Workspace"
+                value={selected.workspace === "newWorktree"
+                  ? (selected.baseRef ? `New worktree (${selected.baseRef})` : "New worktree per run")
+                  : (selected.reuseSession ? "Existing session (reused)" : "Existing session")}
+              />
               <SummaryItem label="First check" value={selected.precheck ? `On (${selected.precheck.timeoutSeconds}s)` : "Off"} />
               <div className="col-span-2 flex min-w-0 items-start gap-2 border-t border-hairline pt-2.5 text-muted-foreground">
                 {selected.issueTrigger || selected.eventTrigger ? <TriggerIcon className="mt-0.5 size-3.5 shrink-0 text-faint" /> : <Clock3 className="mt-0.5 size-3.5 shrink-0 text-faint" />}
@@ -463,7 +532,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                   {(() => {
                     const detailSchedule = selected.issueTrigger || selected.eventTrigger
                       ? (issueTriggerSentence(selected) ?? "")
-                      : formatScheduleDetail(selected);
+                      : formatScheduleDetail(selected, nowMs);
                     return (
                       <div className="truncate text-foreground" title={detailSchedule}>
                         {detailSchedule}
@@ -524,6 +593,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
             <RunTable
               runs={filteredRuns}
               totalCount={runs.length}
+              nowMs={nowMs}
               loading={!!automationStore.loadingRuns[selected.id]}
               expandedRun={expandedRun}
               onExpandedRunChange={setExpandedRun}
@@ -531,38 +601,72 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
             />
           </div>
         </section>
-        {editorModal}
       </div>
     );
   }
 
+  const isSignedOut = !organizationId && account.status.state !== "signed-in";
+
   return (
     <div className="automation-workspace flex h-full min-h-0 min-w-0 flex-col">
-      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-hairline px-6 py-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight text-foreground">Automations</h1>
-            {!organizationId && automationStore.loaded && automationStore.automations.length > 0 && (
-              <span className="tx-status-pill tx-pill-neutral text-2xs tabular-nums">
-                {activeCount} active{pausedCount > 0 ? ` · ${pausedCount} paused` : ""}
-              </span>
+      <header className="flex shrink-0 flex-wrap items-center gap-3 px-6 pt-6 pb-4">
+        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">Automations</h1>
+              {!organizationId && automationStore.loaded && automationStore.automations.length > 0 && (
+                <span className="tx-status-pill tx-pill-neutral text-2xs tabular-nums">
+                  {activeCount} active{pausedCount > 0 ? ` · ${pausedCount} paused` : ""}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+            {(organizationId || automationStore.automations.length > 0) && (
+              <WithTooltip label="Refresh">
+                <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh automations" onClick={() => void refresh()}>
+                  <RefreshCw className={cn(refreshing && "animate-spin")} />
+                </Button>
+              </WithTooltip>
+            )}
+            <Button variant="secondary" size="default" className="rounded-full px-3.5" onClick={handleCreateWithPrompt}>
+              <Sparkles className="size-3.5" /> Create with Prompt
+            </Button>
+            {organizationId && orgCloudWorkspaces.length > 0 ? (
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="secondary" size="default" className="rounded-full px-3.5">
+                    <Plus className="size-3.5" /> New <ChevronDown className="size-3.5 text-faint" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  <DropdownMenuItem onSelect={() => setEditing(null)}>
+                    <Monitor className="size-3.5 text-muted-foreground" />
+                    <span>On {ThisComputer.toLowerCase()}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className="text-2xs text-faint">Cloud workspace</DropdownMenuLabel>
+                  {orgCloudWorkspaces.map((ws) => (
+                    <DropdownMenuItem
+                      key={ws.id}
+                      onSelect={() => openSchedulesDialog({ orgId: organizationId, workspaceId: ws.id, name: ws.name.trim() || "Cloud workspace" })}
+                    >
+                      <Cloud className="size-3.5 text-muted-foreground" />
+                      <span className="truncate">{ws.name.trim() || ws.id}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <Button variant="secondary" size="default" className="rounded-full px-3.5" onClick={() => setEditing(null)}>
+                <Plus className="size-3.5" /> New
+              </Button>
             )}
           </div>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">Scheduled prompts and repository triggers running in isolated agent sessions.</p>
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          <WithTooltip label="Refresh">
-            <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh automations" onClick={() => void refresh()}>
-              <RefreshCw className={cn(refreshing && "animate-spin")} />
-            </Button>
-          </WithTooltip>
-          <Button variant="accent" size="sm" className="rounded-full px-3.5" onClick={() => setEditing(null)}>
-            <Plus /> New automation
-          </Button>
         </div>
       </header>
 
-      {error && <DismissibleError message={error} onDismiss={() => setError(null)} className="mx-6 mt-3" />}
+      {error && <DismissibleError message={error} onDismiss={() => setError(null)} className="mx-6 mt-1" />}
       {organizationId ? (
         <OrganizationAutomationsList
           organizationId={organizationId}
@@ -572,32 +676,79 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
             name: automation.name,
             trigger: issueTriggerSentence(automation) ?? describeSchedule(automation.schedule),
             paused: !automation.enabled,
+            lastRun: automation.lastOutcome
+              ? {
+                  label: STATUS_LABEL[automation.lastOutcome],
+                  at: automation.lastRunAt ? relativeTime(automation.lastRunAt) : undefined,
+                  tone: statusPillTone(automation.lastOutcome),
+                }
+              : undefined,
+            onRunNow: () => void runAutomation(automation, true),
+            onEdit: () => setEditing(automation),
+            onDuplicate: () => openDuplicate(automation),
+            onToggleEnabled: () => void toggleAutomationEnabled(automation, !automation.enabled),
+            onDelete: () => void removeAutomation(automation),
           }))}
           localLoading={!automationStore.loaded}
           onSelectLocal={setSelectedId}
         />
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
-          <div className="mx-auto max-w-4xl">
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-2 scrollbar-thin">
+          <div className="mx-auto max-w-4xl space-y-4">
+            {isSignedOut && (
+              <div
+                data-testid="automations-connect-banner"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-card/50 px-4 py-2.5"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 text-xs text-foreground">
+                  <TriangleAlert aria-hidden className="size-4 shrink-0 text-warning" />
+                  <span className="min-w-0">Connect an account so the agent can run automations while you’re offline.</span>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="shrink-0 rounded-full px-3.5"
+                  disabled={account.status.state === "signing-in"}
+                  onClick={() => void signIn()}
+                >
+                  {account.status.state === "signing-in" ? "Connecting…" : "Connect"}
+                </Button>
+              </div>
+            )}
+
+            <div
+              data-testid="automations-chat-setup-card"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-hairline bg-card/60 px-4 py-3.5"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
+                  <Sparkles aria-hidden className="size-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-foreground">Set up or change a remote automation in chat</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    Describe what should run and when — the agent will ask any follow-up questions and configure the schedule for you.
+                  </p>
+                </div>
+              </div>
+              <Button variant="accent" size="default" className="shrink-0 rounded-full px-4" onClick={handleSetupRemoteInChat}>
+                <MessageSquare className="size-3.5" /> Set up in chat
+              </Button>
+            </div>
+
             {!automationStore.loaded ? (
-              <div className="flex items-center gap-2 px-2 py-6 text-sm text-muted-foreground">
+              <div className="flex items-center gap-2 px-1 py-6 text-sm text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" /> Reading automations…
               </div>
             ) : automationStore.automations.length === 0 ? (
-              <div className="flex min-h-60 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-hairline-strong bg-card/40 px-6 py-10 text-center">
-                <div className="flex size-11 items-center justify-center rounded-xl border border-hairline bg-well/80">
-                  <CalendarClock className="size-5 text-muted-foreground" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-sm font-medium text-foreground">No automations yet</p>
-                  <p className="max-w-sm text-xs text-muted-foreground">Save a prompt to run on a schedule or whenever you need it.</p>
-                </div>
-                <Button variant="secondary" size="sm" className="mt-1 rounded-full px-4" onClick={() => setEditing(null)}>
-                  <Plus /> Create your first automation
-                </Button>
+              <div className="pt-8 space-y-1.5" data-testid="automations-empty-state">
+                <h2 className="text-base font-medium text-foreground">No automations yet</h2>
+                <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+                  Run a prompt on a schedule, like a morning summary of yesterday’s changes. Runs show up here.
+                </p>
               </div>
             ) : (
-              <>
+              <div className="pt-2">
                 <div className="mb-5 flex flex-wrap items-center gap-2.5">
                   <div className="relative min-w-48 flex-1">
                     <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
@@ -629,6 +780,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                   </div>
                   <Segmented<StatusFilter>
                     aria-label="Filter automations by status"
+                    className="h-8"
                     value={statusFilter}
                     onChange={setStatusFilter}
                     options={[
@@ -637,22 +789,23 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                       { value: "paused", label: "Paused" },
                     ]}
                   />
-                  <select
+                  <OnyxSelect
                     aria-label="Filter automations by trigger"
+                    variant="compact"
                     value={triggerFilter}
-                    onChange={(event) => setTriggerFilter(event.target.value as TriggerFilter)}
-                    className="h-7 rounded-full border border-hairline bg-well px-3 text-xs font-medium text-foreground outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
-                  >
-                    <option value="all">All triggers</option>
-                    <option value="schedule">Scheduled</option>
-                    <option value="issues">GitHub issues</option>
-                    <option value="linear">Linear issues</option>
-                    <option value="pullRequests">GitHub PRs</option>
-                  </select>
+                    onValueChange={(next) => setTriggerFilter(next as TriggerFilter)}
+                    options={[
+                      { value: "all", label: "All triggers" },
+                      { value: "schedule", label: "Scheduled" },
+                      { value: "issues", label: "GitHub issues" },
+                      { value: "linear", label: "Linear issues" },
+                      { value: "pullRequests", label: "GitHub PRs" },
+                    ]}
+                  />
                 </div>
 
                 {groups.length === 0 ? (
-                  <div className="flex min-h-44 flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-hairline bg-card/40 px-6 py-8 text-center">
+                  <div className="flex min-h-40 flex-col items-center justify-center gap-2.5 rounded-2xl border border-hairline bg-card/40 px-6 py-8 text-center">
                     <p className="text-sm font-medium text-foreground">No matching automations</p>
                     <p className="text-xs text-muted-foreground">Try adjusting your search or filter criteria.</p>
                     {hasActiveFilters && (
@@ -685,7 +838,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                           const pollState = automationStore.issueStates[automation.id];
                           const timingText = automation.issueTrigger || automation.eventTrigger
                             ? (pollState?.lastPolledAt ? `Checked ${relativeTime(pollState.lastPolledAt)}` : "Waiting for check")
-                            : formatAutomationNext(automation);
+                            : formatAutomationNext(automation, nowMs);
                           const showSubtitle = triggerSentence.trim().length > 0
                             && triggerSentence.trim().toLowerCase() !== triggerLabel.trim().toLowerCase();
                           const isBusy = runningId === automation.id;
@@ -720,7 +873,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                     {!automation.enabled && (
                                       <span className="tx-status-pill tx-pill-neutral shrink-0 text-2xs">Paused</span>
                                     )}
-                                    <span className="hidden shrink-0 items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground sm:inline-flex">
+                                    <span className="hidden shrink-0 items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground @[620px]:inline-flex">
                                       <TriggerIcon className="size-2.5 text-faint" />
                                       {triggerLabel}
                                     </span>
@@ -730,6 +883,16 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                       {triggerSentence}
                                     </div>
                                   )}
+                                  {/* Narrow container metadata row: keeps outcome pill & timing reachable below 620px */}
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-2 @[620px]:hidden">
+                                    {automation.lastOutcome && (
+                                      <span className={cn("tx-status-pill text-2xs", statusPillTone(automation.lastOutcome))}>
+                                        <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass(automation.lastOutcome))} />
+                                        {STATUS_LABEL[automation.lastOutcome]}
+                                      </span>
+                                    )}
+                                    <span className="text-2xs tabular-nums text-faint">{timingText}</span>
+                                  </div>
                                   {pollState?.lastPollError && (
                                     <div className="mt-1 flex items-center gap-1 truncate text-2xs text-destructive">
                                       <CircleAlert className="size-3 shrink-0" />
@@ -742,9 +905,9 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                 </div>
                               </button>
 
-                              {/* Right metadata + zero-shift hover/focus quick actions */}
-                              <div className="flex shrink-0 items-center gap-2.5 pr-3.5">
-                                <div className="relative hidden min-w-28 items-center justify-end sm:flex">
+                              {/* Right metadata + zero-shift hover/focus quick actions (wide) & overflow menu (narrow) */}
+                              <div className="flex shrink-0 items-center gap-2 pr-3.5">
+                                <div className="relative hidden min-w-32 items-center justify-end @[620px]:flex">
                                   <div className="flex flex-col items-end gap-1 text-right transition-opacity group-hover/card:opacity-0 group-focus-within/card:opacity-0">
                                     <span className="whitespace-nowrap text-2xs tabular-nums text-muted-foreground">{timingText}</span>
                                     {automation.lastOutcome && (
@@ -780,6 +943,16 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                         <Pencil />
                                       </Button>
                                     </WithTooltip>
+                                    <WithTooltip label="Duplicate">
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        aria-label="Duplicate"
+                                        onClick={() => openDuplicate(automation)}
+                                      >
+                                        <Copy />
+                                      </Button>
+                                    </WithTooltip>
                                     <WithTooltip label="Delete">
                                       <Button
                                         variant="ghost"
@@ -793,6 +966,25 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                     </WithTooltip>
                                   </div>
                                 </div>
+
+                                {/* Narrow container overflow menu so Run/Edit/Duplicate/Delete stay reachable below 620px */}
+                                <div className="@[620px]:hidden">
+                                  <DropdownMenu modal={false}>
+                                    <DropdownMenuTrigger asChild>
+                                      <Button variant="ghost" size="icon-xs" aria-label="More actions" data-testid={`narrow-actions-${automation.id}`}>
+                                        <MoreHorizontal />
+                                      </Button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end">
+                                      <DropdownMenuItem disabled={isBusy} onSelect={() => void runAutomation(automation, true)}>Run now</DropdownMenuItem>
+                                      <DropdownMenuItem onSelect={() => setEditing(automation)}>Edit</DropdownMenuItem>
+                                      <DropdownMenuItem onSelect={() => openDuplicate(automation)}>Duplicate</DropdownMenuItem>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => void removeAutomation(automation)}>Delete</DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
+                                </div>
+
                                 <Switch
                                   size="sm"
                                   checked={automation.enabled}
@@ -809,12 +1001,11 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                     </section>
                   ))
                 )}
-              </>
+              </div>
             )}
           </div>
         </div>
       )}
-      {editorModal}
     </div>
   );
 }
@@ -848,6 +1039,7 @@ function SummaryItem({ label, value }: { label: string; value: string }) {
 function RunTable({
   runs,
   totalCount,
+  nowMs,
   loading,
   expandedRun,
   onExpandedRunChange,
@@ -855,6 +1047,7 @@ function RunTable({
 }: {
   runs: AutomationRun[];
   totalCount: number;
+  nowMs: number;
   loading: boolean;
   expandedRun: string | null;
   onExpandedRunChange: (id: string | null) => void;
@@ -901,7 +1094,7 @@ function RunTable({
         {runs.map((run) => {
           const expanded = expandedRun === run.runId;
           const start = run.startedAt ? Date.parse(run.startedAt) : NaN;
-          const end = run.endedAt ? Date.parse(run.endedAt) : Date.now();
+          const end = run.endedAt ? Date.parse(run.endedAt) : nowMs;
           const duration = Number.isFinite(start) ? formatDuration(Math.max(0, end - start)) : null;
           const session = sessionStore.sessions.find((value) => value.id === run.sessionId);
           const waiting = (run.status === "running" || run.status === "pending") && session?.tabs?.find((tab) => tab.id === run.tabId)?.status === "waiting";

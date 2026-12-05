@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 import type { Automation, AutomationRun } from "@/types/automations";
 
-const { automationStore, createAutomation, updateAutomation, runAutomationNow, selectSession, openUrl } = vi.hoisted(() => ({
+const { automationStore, createAutomation, updateAutomation, runAutomationNow, selectSession, openNewSessionWithPrompt, openUrl, signInMock, accountState } = vi.hoisted(() => ({
   automationStore: {
     loaded: true,
     automations: [] as Automation[],
@@ -17,7 +17,17 @@ const { automationStore, createAutomation, updateAutomation, runAutomationNow, s
   updateAutomation: vi.fn(),
   runAutomationNow: vi.fn(),
   selectSession: vi.fn(),
+  openNewSessionWithPrompt: vi.fn(),
   openUrl: vi.fn(),
+  signInMock: vi.fn(async () => undefined),
+  accountState: {
+    status: { state: "signed-out" as "signed-out" | "signed-in" | "signing-in", identity: null, expiresAt: null, lastError: null, context: null, organizations: [] },
+  },
+}));
+
+vi.mock("@/lib/account", () => ({
+  useAccount: () => accountState,
+  signIn: signInMock,
 }));
 
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn(async () => true), chooseInApp: vi.fn(async () => "action") }));
@@ -73,12 +83,23 @@ vi.mock("@/lib/prefs", () => ({
 const sessionList = vi.hoisted(() => ({ archived: false, status: "completed" }));
 vi.mock("@/lib/sessions", () => ({
   selectSession,
+  openNewSessionWithPrompt,
   useSessionStore: () => ({
     projects: [{ path: "/repo", name: "Raccoon" }, { path: "/docs", name: "Docs", kind: "folder" }],
     harnesses: discovery.harnesses,
     sessions: [{ id: "session-7", title: "Automation run 7", projectPath: "/repo", archived: sessionList.archived, tabs: [{ id: "tab-7", status: sessionList.status }] }],
   }),
 }));
+
+function pickCombo(label: string, optionName: string | RegExp) {
+  fireEvent.click(screen.getByRole("combobox", { name: label }));
+  fireEvent.click(screen.getByRole("option", { name: optionName }));
+}
+
+function openMoreOptions() {
+  const details = screen.getByTestId("automation-more-options") as HTMLDetailsElement;
+  if (!details.open) fireEvent.click(details.querySelector("summary")!);
+}
 
 const { AutomationsView } = await import("./AutomationsView");
 const { automationsApi } = await import("@/lib/api");
@@ -167,6 +188,10 @@ beforeEach(() => {
   refreshModels.mockClear();
   setPrefs.mockClear();
   selectSession.mockReset();
+  openNewSessionWithPrompt.mockReset();
+  signInMock.mockReset();
+  accountState.status = { state: "signed-out", identity: null, expiresAt: null, lastError: null, context: null, organizations: [] };
+  Element.prototype.scrollIntoView = vi.fn();
   openUrl.mockReset();
   createAutomation.mockReset();
   updateAutomation.mockReset();
@@ -257,41 +282,46 @@ describe("automation workspace navigation", () => {
     expect(openUrl).toHaveBeenCalledWith("https://example.test/issues/69");
   });
 
-  it("opens 24px-radius create and edit automation modals with predictable cancel navigation", async () => {
-    render(<AutomationsView />);
+  it("opens calm inline create and edit automation canvases with zero native selects and predictable cancel navigation", async () => {
+    const { container } = render(<AutomationsView />);
+    expect(container.querySelector("select")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    expect(await screen.findByRole("heading", { name: "New automation" })).toBeTruthy();
-    const createDialog = screen.getByRole("dialog");
-    expect(createDialog.className).toContain("rounded-[24px]");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    expect(await screen.findByTestId("automation-editor-canvas")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(container.querySelector("select")).toBeNull();
+    expect(container.querySelector('input[type="time"]')).toBeNull();
+    expect(screen.getByTestId("name-required-pill")).toBeTruthy();
+    expect(screen.getByTestId("prompt-required-pill")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("automation-editor-canvas")).toBeNull();
     expect(screen.getByRole("button", { name: /Dependency audit/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    expect(await screen.findByRole("heading", { name: "Edit automation" })).toBeTruthy();
-    const editDialog = screen.getByRole("dialog");
-    expect(editDialog.className).toContain("rounded-[24px]");
+    expect(await screen.findByTestId("automation-editor-canvas")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Dependency audit");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("automation-editor-canvas")).toBeNull();
     expect(screen.getByRole("table", { name: "Automation runs" })).toBeTruthy();
   });
 
   it("returns to the saved automation detail after create and edit", async () => {
     render(<AutomationsView />);
 
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Nightly audit" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Run the nightly audit." } });
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Run the nightly audit." } });
+    expect(screen.queryByTestId("name-required-pill")).toBeNull();
+    expect(screen.queryByTestId("prompt-required-pill")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
     expect(await screen.findByRole("heading", { name: "Nightly audit" })).toBeTruthy();
     expect(screen.getByRole("table", { name: "Automation runs" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Nightly repository audit" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByRole("heading", { name: "Nightly repository audit" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Back to automations" })).toBeTruthy();
@@ -300,33 +330,33 @@ describe("automation workspace navigation", () => {
 
 describe("automation permission mode", () => {
   const permissions = () => screen.getByTitle("Permissions");
-  const trigger = (name: string) => screen.getByRole("radio", { name });
+  const selectTrigger = (name: string) => pickCombo("Automation trigger", name);
   const bypassWarning = () => screen.queryByRole("note", { name: "Bypass permissions warning" });
 
   it.each(["auto", "manual"])("defaults a new scheduled automation to Bypass permissions when the interactive-session mode is %s", async (lastMode) => {
     prefs.lastMode = lastMode;
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
 
     expect(permissions().textContent).toBe("Bypass permissions");
     expect(bypassWarning()).toBeTruthy();
     expect(bypassWarning()!.textContent).toContain("Claude Code stops asking about anything.");
 
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Nightly audit" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Run the nightly audit." } });
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Run the nightly audit." } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByRole("heading", { name: "Nightly audit" });
     expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "bypassPermissions", issueTrigger: null }));
   });
 
   it("keeps the chosen mode when the trigger changes in either direction", async () => {
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
 
     // The default survives the switch to GitHub issues (it used to reset to Auto).
-    fireEvent.click(trigger("GitHub issues"));
+    selectTrigger("GitHub issues");
     expect(permissions().textContent).toBe("Bypass permissions");
     expect(bypassWarning()).toBeTruthy();
     expect(screen.getByText(/Issue titles and descriptions can be untrusted/).textContent).toContain("each run uses the Permissions mode chosen above");
@@ -335,15 +365,15 @@ describe("automation permission mode", () => {
     // An explicit choice survives too, both ways, and the warning follows the mode.
     await pick("Permissions", "Ask every time");
     expect(bypassWarning()).toBeNull();
-    fireEvent.click(trigger("Schedule"));
+    selectTrigger("Scheduled");
     expect(permissions().textContent).toBe("Ask every time");
-    fireEvent.click(trigger("GitHub issues"));
+    selectTrigger("GitHub issues");
     expect(permissions().textContent).toBe("Ask every time");
     expect(bypassWarning()).toBeNull();
 
     await pick("Permissions", "Bypass permissions");
     expect(bypassWarning()).toBeTruthy();
-    fireEvent.click(trigger("Schedule"));
+    selectTrigger("Scheduled");
     expect(permissions().textContent).toBe("Bypass permissions");
   });
 
@@ -354,11 +384,11 @@ describe("automation permission mode", () => {
 
     // Edit: the saved mode is shown, not the interactive default, and is saved back untouched.
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await screen.findByRole("heading", { name: "Edit automation" });
+    await screen.findByTestId("automation-editor-canvas");
     expect(permissions().textContent).toBe("Ask every time");
     expect(bypassWarning()).toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Dependency audit (manual)" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("heading", { name: "Dependency audit (manual)" });
     expect(updateAutomation).toHaveBeenLastCalledWith("automation-1", expect.objectContaining({ mode: "manual" }));
 
@@ -382,7 +412,7 @@ describe("automation permission mode", () => {
     fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
 
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await screen.findByRole("heading", { name: "Edit automation" });
+    await screen.findByTestId("automation-editor-canvas");
     expect(permissions().textContent).toBe("Bypass permissions");
     expect(bypassWarning()).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -397,11 +427,17 @@ it("offers existing-session automations without Git actions for folders", async 
   prefs.lastProject = "/docs";
   try {
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
-    expect(screen.queryByRole("radio", { name: "New worktree per run" })).toBeNull();
-    expect(screen.queryByRole("radio", { name: "GitHub issues" })).toBeNull();
-    expect(await screen.findByLabelText("Session")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+    fireEvent.click(screen.getByRole("combobox", { name: "Run workspace" }));
+    expect(screen.queryByRole("option", { name: "New worktree each run" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Automation trigger" }));
+    expect(screen.queryByRole("option", { name: "GitHub issues" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+
+    expect(await screen.findByRole("combobox", { name: "Session" })).toBeTruthy();
   } finally {
     prefs.lastProject = "/repo";
   }
@@ -417,7 +453,7 @@ describe("automation launch controls", () => {
     const view = render(<AutomationsView />);
     fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await screen.findByRole("heading", { name: "Edit automation" });
+    await screen.findByTestId("automation-editor-canvas");
     return view;
   }
 
@@ -426,11 +462,11 @@ describe("automation launch controls", () => {
     prefs.lastModel = { claude: "claude-sonnet-4-6" };
     if (lateModels) catalog.models = [];
     const view = render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Draft before discovery" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Keep this prompt." } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Keep this prompt." } });
     await pick("Permissions", "Ask every time");
-    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
 
     // Only one installed agent: there is no other agent to switch through.
     discovery.harnesses = [structuredClone(initialHarnesses[0])];
@@ -443,9 +479,9 @@ describe("automation launch controls", () => {
     expect(screen.getByTitle("Model").textContent).toBe("Sonnet 4.6");
     expect(screen.getByTitle("Permissions").textContent).toBe("Ask every time");
     expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Draft before discovery");
-    expect((screen.getByRole("textbox", { name: "Prompt" }) as HTMLTextAreaElement).value).toBe("Keep this prompt.");
-    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toBe("Keep this prompt.");
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({
       name: "Draft before discovery", prompt: "Keep this prompt.", harness: "claude",
       model: "claude-sonnet-4-6", effort: null, mode: "manual",
@@ -457,7 +493,7 @@ describe("automation launch controls", () => {
     prefs.lastModel = { claude: "claude-sonnet-4-6" };
     catalog.models = [];
     const view = render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Unsaved draft" } });
     catalog.models = structuredClone(initialModels);
     view.rerender(<AutomationsView />);
@@ -473,7 +509,7 @@ describe("automation launch controls", () => {
     view.rerender(<AutomationsView />);
     expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Unsaved draft");
     expect(screen.getByTitle("Model").textContent).toBe("Unavailable: sonnet");
-    expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("refreshes grouped, annotated models without resetting the edit and saves Default effort", async () => {
@@ -488,7 +524,7 @@ describe("automation launch controls", () => {
     await pick("Effort", "Default");
     await pick("Permissions", "Bypass permissions");
     expect(screen.getByRole("note", { name: "Bypass permissions warning" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(updateAutomation).toHaveBeenCalledWith("automation-1", expect.objectContaining({
       name: "Changed audit", model: "claude-sonnet-4-6", effort: null, mode: "bypassPermissions",
     })));
@@ -501,10 +537,10 @@ describe("automation launch controls", () => {
     await edit();
     expect(screen.getByTitle("Model").textContent).toBe(`Unavailable: ${model}`);
     expect(screen.getByRole("alert").textContent).toContain("Model no longer available");
-    expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     await pick("Model", "Sonnetlatest");
     expect(screen.queryByRole("alert")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(updateAutomation).toHaveBeenCalledWith("automation-1", expect.objectContaining({ model: "sonnet" })));
   });
 
@@ -512,15 +548,15 @@ describe("automation launch controls", () => {
     prefs.lastModel = { claude: "retired", codex: "sonnet" };
     prefs.lastEffort = { codex: "max" };
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
     expect(screen.getByTitle("Model").textContent).toContain("Sonnet");
     await pick("Effort", "High");
     await pick("Agent", "Codex");
     expect(screen.getByTitle("Model").textContent).toBe("GPT-6 Astra");
     expect(screen.getByTitle("Effort").textContent).toBe("Default");
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Codex audit" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Audit" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Audit" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({
       harness: "codex", model: "gpt-6-astra", effort: null, mode: "bypassPermissions",
     })));
@@ -535,15 +571,16 @@ describe("archiving a run when it completes", () => {
 
   it("is on for a new automation and saves with it", async () => {
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+    openMoreOptions();
     expect(archive().getAttribute("aria-checked")).toBe("true");
     expect(keepLatest()?.getAttribute("aria-checked")).toBe("false");
 
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Nightly audit" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Run the nightly audit." } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Run the nightly audit." } });
     fireEvent.click(keepLatest()!);
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByRole("heading", { name: "Nightly audit" });
     expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({ archiveOnComplete: true, keepLatestRunVisible: true }));
   });
@@ -552,18 +589,20 @@ describe("archiving a run when it completes", () => {
     render(<AutomationsView />);
     fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await screen.findByRole("heading", { name: "Edit automation" });
+    await screen.findByTestId("automation-editor-canvas");
+    openMoreOptions();
     expect(archive().getAttribute("aria-checked")).toBe("false");
     expect(keepLatest()).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("table", { name: "Automation runs" });
     expect(updateAutomation).toHaveBeenLastCalledWith("automation-1", expect.objectContaining({ archiveOnComplete: false, keepLatestRunVisible: false }));
 
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await screen.findByRole("heading", { name: "Edit automation" });
+    await screen.findByTestId("automation-editor-canvas");
+    openMoreOptions();
     fireEvent.click(archive());
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("table", { name: "Automation runs" });
     expect(updateAutomation).toHaveBeenLastCalledWith("automation-1", expect.objectContaining({ archiveOnComplete: true }));
   });
@@ -581,7 +620,8 @@ describe("archiving a run when it completes", () => {
     render(<AutomationsView />);
     fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await screen.findByRole("heading", { name: "Edit automation" });
+    await screen.findByTestId("automation-editor-canvas");
+    openMoreOptions();
     expect(screen.queryByRole("switch", { name: "Archive each run when it completes" })).toBeNull();
     expect(screen.getByText(/nothing to archive/)).toBeTruthy();
   });
@@ -609,14 +649,15 @@ describe("archiving a run when it completes", () => {
 describe("event trigger sources", () => {
   it("saves a GitHub pull request trigger from the picker and shows its pull request in the run history", async () => {
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
-    expect(screen.getByRole("radio", { name: "Linear issue" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("radio", { name: "GitHub pull request" }));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+    fireEvent.click(screen.getByRole("combobox", { name: "Automation trigger" }));
+    expect(screen.getByRole("option", { name: "Linear issue" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "GitHub pull request" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Repository" }), { target: { value: "acme/widgets" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Review pushes" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Review #{{number}}." } });
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Review #{{number}}." } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByRole("heading", { name: "Review pushes" });
     expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
       issueTrigger: null,
@@ -639,17 +680,17 @@ describe("event trigger sources", () => {
 
   it("sets an issue search's runs a day, empty for the default, and shows its day's hold (PRO-490 review)", async () => {
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
-    fireEvent.click(screen.getByRole("radio", { name: "GitHub issues" }));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+    pickCombo("Automation trigger", "GitHub issues");
     fireEvent.change(screen.getByRole("textbox", { name: "Repository" }), { target: { value: "acme/widgets" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Fix issues" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Fix it." } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Fix it." } });
     const field = screen.getByRole("textbox", { name: "Runs a day, at most" });
     fireEvent.change(field, { target: { value: "1.5" } });
-    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(field, { target: { value: "20" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByRole("heading", { name: "Fix issues" });
     expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({ issueTrigger: expect.objectContaining({ maxRunsPerDay: 20 }) }));
   });
@@ -675,10 +716,11 @@ describe("an automation's first check", () => {
   const firstCheck = () => screen.getByRole("switch", { name: "Run a first check" });
   const openNew = async () => {
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Review duty" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Review what is new." } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Review what is new." } });
+    openMoreOptions();
   };
   const trial = (outcome: "nothingNew" | "proceed" | "failed", stdoutTail = "", reason: string | null = null) => ({
     outcome,
@@ -692,7 +734,7 @@ describe("an automation's first check", () => {
     await openNew();
     expect(firstCheck().getAttribute("aria-checked")).toBe("false");
     expect(screen.queryByRole("textbox", { name: "Command" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByRole("heading", { name: "Review duty" });
     expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({ precheck: null }));
   });
@@ -700,10 +742,10 @@ describe("an automation's first check", () => {
   it("saves the command and timeout, and needs a command once turned on", async () => {
     await openNew();
     fireEvent.click(firstCheck());
-    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByRole("textbox", { name: "Command" }), { target: { value: "gh pr list --json number" } });
     fireEvent.change(screen.getByRole("spinbutton", { name: "Timeout (seconds)" }), { target: { value: "5000" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByRole("heading", { name: "Review duty" });
     expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({ precheck: { command: "gh pr list --json number", timeoutSeconds: 300 } }));
   });
@@ -770,19 +812,19 @@ describe("an automation's first check", () => {
     expect(screen.getByText(/First check · exit 0/)).toBeTruthy();
   });
 
-  it("handles clearing Starts datetime-local without RangeError and formats local wall-clock time (U-07)", async () => {
+  it("handles clearing Starts datetime without RangeError and formats local wall-clock time (U-07)", async () => {
     await openNew();
     const starts = screen.getByLabelText("Starts") as HTMLInputElement;
-    expect(starts.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(starts.value).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
     expect(() => fireEvent.change(starts, { target: { value: "" } })).not.toThrow();
     expect(starts.value).toBe("");
-    fireEvent.change(starts, { target: { value: "2026-06-15T14:30" } });
-    expect(starts.value).toBe("2026-06-15T14:30");
+    fireEvent.change(starts, { target: { value: "2026-06-15 14:30" } });
+    expect(starts.value).toBe("2026-06-15 14:30");
   });
 
   it("preserves commas and spaces while typing multi-label GitHub report fields (U-08)", async () => {
     await openNew();
-    fireEvent.click(screen.getByRole("radio", { name: "GitHub issues" }));
+    pickCombo("Automation trigger", "GitHub issues");
     const addLabels = screen.getByLabelText("Add labels") as HTMLInputElement;
     const removeLabels = screen.getByLabelText("Remove labels") as HTMLInputElement;
     const failureLabels = screen.getByLabelText("Failure labels") as HTMLInputElement;
@@ -800,6 +842,30 @@ describe("an automation's first check", () => {
 });
 
 describe("Automations UX parity, validation & keyboard ergonomics", () => {
+  it("renders signed-out Connect banner, chat setup card, borderless empty state, and wires chat prompt CTAs", () => {
+    automationStore.automations = [];
+    const { container, rerender } = render(<AutomationsView />);
+
+    expect(container.querySelector(".border-dashed")).toBeNull();
+    expect(screen.getByTestId("automations-connect-banner")).toBeTruthy();
+    expect(screen.getByTestId("automations-chat-setup-card")).toBeTruthy();
+    expect(screen.getByText("No automations yet")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(signInMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Create with Prompt/ }));
+    expect(openNewSessionWithPrompt).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Set up in chat/ }));
+    expect(openNewSessionWithPrompt).toHaveBeenCalledTimes(2);
+
+    // Connect banner hides when signed in
+    accountState.status = { state: "signed-in", identity: null, expiresAt: null, lastError: null, context: null, organizations: [] };
+    rerender(<AutomationsView />);
+    expect(screen.queryByTestId("automations-connect-banner")).toBeNull();
+  });
+
   it("filters automations by search query, status, and trigger kind with a reset empty state", () => {
     automationStore.automations = [
       automation("automation-1", "Dependency audit"),
@@ -820,9 +886,9 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(screen.getByText("Paused digest")).toBeTruthy();
     expect(screen.queryByText("Dependency audit")).toBeNull();
 
-    // Status filter back to All + Trigger filter: GitHub PRs
+    // Status filter back to All + Trigger filter: GitHub PRs via OnyxSelect
     fireEvent.click(screen.getByRole("radio", { name: "All" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Filter automations by trigger" }), { target: { value: "pullRequests" } });
+    pickCombo("Filter automations by trigger", "GitHub PRs");
     expect(screen.getByText("PR review bot")).toBeTruthy();
     expect(screen.queryByText("Dependency audit")).toBeNull();
 
@@ -898,13 +964,13 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
 
   it("validates cron as the scheduler reads it and spells out the days a weekday field means", async () => {
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Cron days" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Check build" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Cron" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Check build" } });
+    pickCombo("Repeats", "Custom cron");
     const cronInput = screen.getByRole("textbox", { name: "Five-field cron expression" });
-    const create = () => screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement;
+    const create = () => screen.getByRole("button", { name: "Create" }) as HTMLButtonElement;
 
     // Weekday 0 is not a day to the scheduler (Sunday is 1), so the editor refuses it and says how weekdays count.
     fireEvent.change(cronInput, { target: { value: "0 9 * * 0" } });
@@ -922,55 +988,50 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(screen.queryByText(/Runs only on/)).toBeNull();
   });
 
-  it("validates 5-field cron & timezone, inserts prompt tokens, supports Cmd/Ctrl+Enter, and guards dirty close", async () => {
+  it("validates 5-field cron, picks timezone via Onyx popover, supports Cmd/Ctrl+Enter, and guards dirty close", async () => {
     const { confirmInApp } = await import("@/lib/confirm");
     const confirmMock = vi.mocked(confirmInApp);
     confirmMock.mockReset();
 
     render(<AutomationsView />);
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
 
     // Clean close does NOT prompt confirmInApp
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(confirmMock).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("automation-editor-canvas")).toBeNull();
 
-    // Reopen and validate cron + timezone + zero empty spacers
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    await screen.findByRole("heading", { name: "New automation" });
-    const grid = document.querySelector(".automation-editor-grid")!;
-    const emptySpacers = [...grid.children].filter((el) => el.tagName === "DIV" && el.children.length === 0 && (el.textContent?.trim() ?? "") === "");
-    expect(emptySpacers.length).toBe(0);
+    // Reopen and validate cron + timezone
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    const canvas = await screen.findByTestId("automation-editor-canvas");
 
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Cron test" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Check build" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Check build" } });
 
-    // Switch to Cron and enter invalid 3-field cron
-    fireEvent.click(screen.getByRole("radio", { name: "Cron" }));
+    // Switch to Custom cron and enter invalid 3-field cron
+    pickCombo("Repeats", "Custom cron");
     const cronInput = screen.getByRole("textbox", { name: "Five-field cron expression" });
     fireEvent.change(cronInput, { target: { value: "* * *" } });
-    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Enter 5 space-separated fields/)).toBeTruthy();
 
     fireEvent.change(cronInput, { target: { value: "*/15 * * * *" } });
-    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(false);
 
-    // Invalid timezone blocks save
-    const tzInput = screen.getByLabelText("Timezone");
-    fireEvent.change(tzInput, { target: { value: "Mars/Olympus" } });
-    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(tzInput, { target: { value: "UTC" } });
-    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(false);
+    // Pick UTC timezone via searchable OnyxTimezonePicker
+    fireEvent.click(screen.getByRole("combobox", { name: "Timezone" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Search timezones" }), { target: { value: "UTC" } });
+    fireEvent.click(screen.getByRole("option", { name: "UTC" }));
 
-    // Dirty cancel prompts confirmInApp; declining keeps modal open
+    // Dirty cancel prompts confirmInApp; declining keeps canvas open
     confirmMock.mockResolvedValueOnce(false);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByTestId("automation-editor-canvas")).toBeTruthy();
 
     // Ctrl+Enter submits the valid form
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(canvas, { key: "Enter", ctrlKey: true });
     expect(await screen.findByRole("heading", { name: "Cron test" })).toBeTruthy();
     expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
       name: "Cron test",
@@ -1003,7 +1064,7 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     render(<AutomationsView />);
 
     const enabledCard = document.querySelector<HTMLElement>('[data-automation-card="automation-missing-next"]')!;
-    expect(within(enabledCard).getByText("Scheduled")).toBeTruthy();
+    expect(within(enabledCard).getAllByText("Scheduled").length).toBeGreaterThanOrEqual(1);
     expect(enabledCard.textContent).not.toMatch(/\bNext\b/);
     // The [Schedule] badge appears once; there is no duplicate "Schedule" subtitle underneath it.
     expect(within(enabledCard).getAllByText("Schedule")).toHaveLength(1);
@@ -1030,22 +1091,78 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(document.body.textContent).not.toContain(", next");
   });
 
-  it("gives the New automation modal an explicit height (never h-fit + container-type collapse)", async () => {
-    automationStore.automations = [];
-    automationStore.runs = {};
+  it("supports starter templates, More options Advanced settings (baseRef, grace minutes), and owner/name repo validation", async () => {
     render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+    openMoreOptions();
 
-    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
-    const modal = await screen.findByTestId("automation-editor-modal");
+    // Starter template fills name, instructions & schedule
+    fireEvent.click(screen.getByRole("button", { name: "Weekly dependency digest" }));
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Weekly dependency digest");
+    expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toContain("outdated dependencies");
 
-    expect(modal.className).toContain("h-[min(48rem,calc(100dvh-2.5rem))]");
-    expect(modal.className).not.toMatch(/\bh-fit\b/);
-    // Keep container-type: inline-size (.automation-workspace) on an inner wrapper, never on the fixed inset-0 dialog.
-    expect(modal.classList.contains("automation-workspace")).toBe(false);
-    const workspace = modal.querySelector(".automation-workspace");
-    expect(workspace).toBeTruthy();
-    expect(workspace?.querySelector("header")).toBeTruthy();
-    expect(workspace?.querySelector("footer")).toBeTruthy();
-    expect(workspace?.querySelector("[data-dialog-scroll-area]")).toBeTruthy();
+    // Configure baseRef + missedRunGraceMinutes inside More options
+    fireEvent.change(screen.getByRole("textbox", { name: "Base branch or ref" }), { target: { value: "origin/main" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Missed run grace (minutes)" }), { target: { value: "120" } });
+
+    // Switch to GitHub issues and verify owner/name repo validation
+    pickCombo("Automation trigger", "GitHub issues");
+    fireEvent.change(screen.getByRole("textbox", { name: "Repository" }), { target: { value: "invalid-repo" } });
+    expect(screen.getByText("Enter repository as owner/name.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Insert prompt token chip
+    fireEvent.click(screen.getByRole("button", { name: "{{number}}" }));
+    expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toContain("{{number}}");
+
+    // Switch back to Scheduled and save with baseRef + missedRunGraceMinutes
+    pickCombo("Automation trigger", "Scheduled");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("heading", { name: "Weekly dependency digest" })).toBeTruthy();
+    expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
+      baseRef: "origin/main",
+      missedRunGraceMinutes: 120,
+    }));
+  });
+
+  it("duplicates a local automation from detail view and supports Same conversation each run pill", async () => {
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    await screen.findByRole("heading", { name: "Dependency audit" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate automation" }));
+    expect(await screen.findByTestId("automation-editor-canvas")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Dependency audit copy");
+
+    // Switch workspace pill directly to "Same conversation each run"
+    pickCombo("Run workspace", "Same conversation each run");
+    openMoreOptions();
+    expect(screen.getByText(/nothing to archive/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
+      name: "Dependency audit copy",
+      workspace: "session",
+      reuseSession: true,
+    })));
+  });
+
+  it("focuses search with '/' unless a listbox is open, and clears search on Escape", () => {
+    render(<AutomationsView />);
+    const search = screen.getByRole("searchbox", { name: "Search automations" }) as HTMLInputElement;
+
+    // Opening the trigger filter listbox suppresses '/' focus hijack
+    fireEvent.click(screen.getByRole("combobox", { name: "Filter automations by trigger" }));
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).not.toBe(search);
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: "Dependency" } });
+    expect(search.value).toBe("Dependency");
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search.value).toBe("");
   });
 });

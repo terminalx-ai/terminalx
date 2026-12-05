@@ -55,7 +55,7 @@ try {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const settings = page.getByRole("main", { name: "Settings", exact: true });
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
     const nav = settings.getByRole("navigation", { name: "Settings sections" });
     await nav.waitFor();
 
@@ -105,8 +105,12 @@ try {
       "no browser page errors": errors.length === 0,
     }, { errors });
 
-    // Open Application -> Updates & About subtab (Phase 4 ReleaseRolloutCard)
+    // Open Application -> Updates & About subtab (Phase 4 ReleaseRolloutCard inside Advanced Settings)
     await settings.getByRole("tab", { name: "Updates & About", exact: true }).click();
+    const advSummary = settings.locator("summary", { hasText: "Advanced Settings" });
+    if (await advSummary.isVisible().catch(() => false)) {
+      await advSummary.click();
+    }
     const rolloutCard = settings.getByTestId("release-rollout-card");
     await rolloutCard.waitFor();
     const currentVersionText = await settings.getByTestId("release-current-version").textContent();

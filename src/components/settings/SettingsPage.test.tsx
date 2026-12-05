@@ -473,8 +473,8 @@ describe("Settings dismissal", () => {
     }
     render(<SettingsWithDialog />);
 
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Settings overlay" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Settings overlay" })).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onBack).toHaveBeenCalledTimes(1);
@@ -670,7 +670,7 @@ it("does not move focus out of an open dialog when a row link arrives", () => {
     </>;
   }
   render(<WithDialog />);
-  expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+  expect(screen.getByRole("dialog", { name: "Confirm sign in" }).contains(document.activeElement)).toBe(true);
 });
 
 
@@ -781,5 +781,58 @@ describe("Settings Escape priority and scroll fade", () => {
 
     expect(onBack).toHaveBeenCalledTimes(1);
     expect(backgroundDeny).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings modal dialog semantics, focus trap & visibility toggles", () => {
+  it("exposes role=dialog, aria-modal=true, narrow nav toggle, and traps Tab focus inside the modal", () => {
+    render(<TooltipProvider><SettingsPage initialTab="general" onBack={vi.fn()} /></TooltipProvider>);
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    const toggle = screen.getByRole("button", { name: "Toggle settings navigation" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    // Shift+Tab from the first focusable element wraps to the last focusable inside the modal.
+    toggle.focus();
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(toggle);
+  });
+
+  it("exposes unified Status bar and Sidebar visibility switches in Appearance Advanced Settings", async () => {
+    const { statusBar } = await import("@/lib/api");
+    const setSettingsSpy = vi.spyOn(statusBar, "setSettings").mockResolvedValue({
+      visible: true,
+      usage: true,
+      resources: true,
+      percent: "used",
+      usageMode: "detailed",
+      usageRefreshMinutes: 1,
+    });
+    const { getSidebarVisibilityOverrides, setSidebarVisibilityOverrides } = await import("@/components/layout/ProjectRail");
+    setSidebarVisibilityOverrides(null);
+
+    render(<TooltipProvider><SettingsPage initialTab="appearance" onBack={vi.fn()} /></TooltipProvider>);
+    const statusSwitch = screen.getByRole("switch", { name: "Appearance status bar" });
+    const initiallyVisible = statusSwitch.getAttribute("aria-checked") === "true";
+    fireEvent.click(statusSwitch);
+    expect(setSettingsSpy).toHaveBeenCalledWith({ visible: !initiallyVisible });
+
+    const accountSwitch = screen.getByRole("switch", { name: "Sidebar account bar" });
+    expect(accountSwitch.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(accountSwitch);
+    expect(getSidebarVisibilityOverrides().showAccountFooter).toBe(true);
+
+    const marksSwitch = screen.getByRole("switch", { name: "Sidebar status marks" });
+    fireEvent.click(marksSwitch);
+    expect(getSidebarVisibilityOverrides().showStatusMarks).toBe(true);
+
+    const extrasSwitch = screen.getByRole("switch", { name: "Sidebar row extras" });
+    fireEvent.click(extrasSwitch);
+    expect(getSidebarVisibilityOverrides().showRowExtras).toBe(true);
+
+    setSidebarVisibilityOverrides(null);
   });
 });

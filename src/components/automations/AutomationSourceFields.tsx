@@ -2,6 +2,7 @@ import { thisComputer } from "@/lib/platform";
 import { useEffect, useRef, useState } from "react";
 import { ExternalLink, Loader2 } from "@/icons";
 import { Checkbox, Switch } from "@/components/ui/controls";
+import { OnyxSelect } from "@/components/ui/select";
 import {
   AUTOMATION_INPUT,
   AUTOMATION_LABEL,
@@ -142,12 +143,19 @@ export function RunsPerDayField({ value, onChange }: { value: number | undefined
 
 export const NEEDS_NEWER = "This trigger needs a newer TerminalX: it is kept as it is and not checked.";
 
+/** Validates `owner/name` GitHub repository slug matching Rust `definition_from_input`. */
+export function isValidGithubRepo(repo: string): boolean {
+  const trimmed = repo.trim();
+  const parts = trimmed.split("/");
+  return parts.length === 2 && parts.every((part) => part.length > 0 && !/\s/.test(part));
+}
+
 /** Whether the trigger has what saving it needs. */
 export function eventTriggerReady(trigger: AutomationEventTrigger): boolean {
   const source = trigger.source;
   if (!eventTriggerKnown(trigger)) return true;
   if (!runsPerDayValid(trigger.maxRunsPerDay)) return false;
-  return source.kind === "linearIssue" ? !!source.teamId.trim() : !!source.repo.trim() && source.events.length > 0;
+  return source.kind === "linearIssue" ? !!source.teamId.trim() : isValidGithubRepo(source.repo) && source.events.length > 0;
 }
 
 /** How the list and the detail header say what an event trigger waits for. */
@@ -313,39 +321,48 @@ function LinearFields({ projectPath, source, onChange, report = true }: { projec
   const patchReport = (next: Partial<LinearIssueReport>) => onChange({ report: { ...source.report, ...next } });
   return (
     <>
-      <label className={AUTOMATION_LABEL}>
-        Team
-        <select
+      <div className={AUTOMATION_LABEL}>
+        <span>Team</span>
+        <OnyxSelect
+          aria-label="Team"
           value={source.teamId}
           aria-invalid={!source.teamId.trim() || undefined}
-          onChange={(event) => onChange({ teamId: event.target.value, teamName: teams.find((team) => team.id === event.target.value)?.name ?? null, report: { ...source.report, moveToStateId: null, moveToStateName: null } })}
-          className={AUTOMATION_INPUT}
-        >
-          {!source.teamId && <option value="">Choose a team</option>}
-          {source.teamId && !teams.some((team) => team.id === source.teamId) && <option value={source.teamId}>{source.teamName ?? source.teamId}</option>}
-          {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
-        </select>
+          onValueChange={(teamId) => onChange({ teamId, teamName: teams.find((team) => team.id === teamId)?.name ?? null, report: { ...source.report, moveToStateId: null, moveToStateName: null } })}
+          options={[
+            ...(!source.teamId ? [{ value: "", label: "Choose a team" }] : []),
+            ...(source.teamId && !teams.some((team) => team.id === source.teamId) ? [{ value: source.teamId, label: source.teamName ?? source.teamId }] : []),
+            ...teams.map((team) => ({ value: team.id, label: team.name })),
+          ]}
+        />
         {teamsError && <span className="text-2xs font-normal text-destructive">{teamsError}</span>}
-      </label>
-      <label className={AUTOMATION_LABEL}>
-        State
-        <select value={source.state ?? "open"} onChange={(event) => onChange({ state: event.target.value })} className={AUTOMATION_INPUT}>
-          {LINEAR_STATES.map((state) => <option key={state.value} value={state.value}>{state.label}</option>)}
-        </select>
-      </label>
+      </div>
+      <div className={AUTOMATION_LABEL}>
+        <span>State</span>
+        <OnyxSelect
+          aria-label="State"
+          value={source.state ?? "open"}
+          onValueChange={(state) => onChange({ state })}
+          options={LINEAR_STATES.map((state) => ({ value: state.value, label: state.label }))}
+        />
+      </div>
       <label className={AUTOMATION_LABEL}>
         Labels (any of)
         <ListInput value={source.labels} onChange={(labels) => onChange({ labels })} placeholder="bot" />
       </label>
-      <label className={AUTOMATION_LABEL}>
-        Assignee
-        <select value={source.assignee ?? ""} onChange={(event) => onChange({ assignee: event.target.value || null })} className={AUTOMATION_INPUT}>
-          <option value="">Anyone</option>
-          <option value="me">Me</option>
-          <option value="unassigned">Unassigned</option>
-          {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
-        </select>
-      </label>
+      <div className={AUTOMATION_LABEL}>
+        <span>Assignee</span>
+        <OnyxSelect
+          aria-label="Assignee"
+          value={source.assignee ?? ""}
+          onValueChange={(assignee) => onChange({ assignee: assignee || null })}
+          options={[
+            { value: "", label: "Anyone" },
+            { value: "me", label: "Me" },
+            { value: "unassigned", label: "Unassigned" },
+            ...members.map((member) => ({ value: member.id, label: member.name })),
+          ]}
+        />
+      </div>
       <label className={`${AUTOMATION_LABEL} col-span-2`}>
         Text in the title
         <input value={source.text ?? ""} onChange={(event) => onChange({ text: event.target.value || null })} className={AUTOMATION_INPUT} placeholder="Optional" />
@@ -369,14 +386,21 @@ function LinearFields({ projectPath, source, onChange, report = true }: { projec
           >
             Comment when a run fails
           </Checkbox>
-          <label className={`${AUTOMATION_LABEL} col-span-2`}>
-            Move the issue to
-            <select value={source.report.moveToStateId ?? ""} onChange={(event) => patchReport({ moveToStateId: event.target.value || null, moveToStateName: states.find((state) => state.id === event.target.value)?.name ?? null })} className={AUTOMATION_INPUT}>
-              <option value="">Leave it where it is</option>
-              {source.report.moveToStateId && !states.some((state) => state.id === source.report.moveToStateId) && <option value={source.report.moveToStateId}>{source.report.moveToStateName ?? "Saved state"}</option>}
-              {states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
-            </select>
-          </label>
+          <div className={`${AUTOMATION_LABEL} col-span-2`}>
+            <span>Move the issue to</span>
+            <OnyxSelect
+              aria-label="Move the issue to"
+              value={source.report.moveToStateId ?? ""}
+              onValueChange={(moveToStateId) => patchReport({ moveToStateId: moveToStateId || null, moveToStateName: states.find((state) => state.id === moveToStateId)?.name ?? null })}
+              options={[
+                { value: "", label: "Leave it where it is" },
+                ...(source.report.moveToStateId && !states.some((state) => state.id === source.report.moveToStateId)
+                  ? [{ value: source.report.moveToStateId, label: source.report.moveToStateName ?? "Saved state" }]
+                  : []),
+                ...states.map((state) => ({ value: state.id, label: state.name })),
+              ]}
+            />
+          </div>
         </>
       )}
     </>
@@ -400,16 +424,21 @@ function PullRequestFields({ projectPath, source, onChange }: { projectPath: str
   const toggle = (event: PullRequestEvent, on: boolean) => onChange({ events: on ? [...source.events.filter((value) => value !== event), event] : source.events.filter((value) => value !== event) });
   return (
     <>
-      <label className={AUTOMATION_LABEL}>
-        Repository
-        <input
-          value={source.repo}
-          aria-invalid={!source.repo.trim() || undefined}
-          onChange={(event) => onChange({ repo: event.target.value })}
-          className={`${AUTOMATION_INPUT} font-mono`}
-          placeholder="owner/repo"
-        />
-      </label>
+      <div className="flex min-w-0 flex-col gap-1">
+        <label className={AUTOMATION_LABEL}>
+          Repository
+          <input
+            value={source.repo}
+            aria-invalid={!isValidGithubRepo(source.repo) || undefined}
+            onChange={(event) => onChange({ repo: event.target.value })}
+            className={`${AUTOMATION_INPUT} font-mono`}
+            placeholder="owner/repo"
+          />
+        </label>
+        {source.repo.trim().length > 0 && !isValidGithubRepo(source.repo) && (
+          <span className="text-2xs font-normal text-destructive">Enter repository as owner/name.</span>
+        )}
+      </div>
       <label className={AUTOMATION_LABEL}>
         Base branch
         <input value={source.base ?? ""} onChange={(event) => onChange({ base: event.target.value || null })} className={`${AUTOMATION_INPUT} font-mono`} placeholder="Any" />
@@ -439,14 +468,19 @@ function PullRequestFields({ projectPath, source, onChange }: { projectPath: str
         Labels (all of)
         <ListInput value={source.labels} onChange={(labels) => onChange({ labels })} placeholder="Optional" />
       </label>
-      <label className={`${AUTOMATION_LABEL} col-span-2`}>
-        Drafts
-        <select value={source.draft == null ? "" : String(source.draft)} onChange={(event) => onChange({ draft: event.target.value === "" ? null : event.target.value === "true" })} className={AUTOMATION_INPUT}>
-          <option value="">Drafts and ready ones</option>
-          <option value="false">Only ready for review</option>
-          <option value="true">Only drafts</option>
-        </select>
-      </label>
+      <div className={`${AUTOMATION_LABEL} col-span-2`}>
+        <span>Drafts</span>
+        <OnyxSelect
+          aria-label="Drafts"
+          value={source.draft == null ? "" : String(source.draft)}
+          onValueChange={(next) => onChange({ draft: next === "" ? null : next === "true" })}
+          options={[
+            { value: "", label: "Drafts and ready ones" },
+            { value: "false", label: "Only ready for review" },
+            { value: "true", label: "Only drafts" },
+          ]}
+        />
+      </div>
       <label className={AUTOMATION_TOGGLE_ROW}>
         <span className="min-w-0">
           <span className="block font-medium text-foreground">Also wake on pull requests from forks</span>

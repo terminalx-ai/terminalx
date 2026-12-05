@@ -361,11 +361,11 @@ it("never reopens a closed core tab when an auxiliary tab closes", async () => {
   await waitFor(() => expect(selected()).toEqual(["Terminal 1"]));
   const termPane = getTerminalState().panes.find((pane) => pane.sessionId === "s1")!;
 
-  // Closing Files while Terminal 1 is shown, then Terminal 1, lands on Review.
+  // Closing Files while Terminal 1 is shown, then Terminal 1, lands on Changes.
   fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
   fireEvent.click(screen.getByTestId(`panel-terminal-tab-close-${termPane.id}`));
-  expect(tabs()).toEqual(["Review"]);
-  expect(selected()).toEqual(["Review"]);
+  expect(tabs()).toEqual(["Changes"]);
+  expect(selected()).toEqual(["Changes"]);
 });
 
 it("never reopens a closed core tab when a subagent tab closes or the + launcher toggles back", () => {

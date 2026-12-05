@@ -363,7 +363,7 @@ export function useSidebarSortable(id: string) {
     <button type="button" ref={sortable.setActivatorNodeRef} {...sortable.attributes} {...sortable.listeners}
       aria-label={`Reorder ${item.name}`} title="Drag to reorder, or press Space"
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
-      className="flex size-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-faint hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing">
+      className="flex size-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 active:cursor-grabbing">
       <GripVertical className="size-3" />
     </button>
   ) : null;
@@ -406,7 +406,7 @@ export function useSidebarSectionDrag(section: { id: string; name: string }, sor
     <button type="button" ref={sort.setActivatorNodeRef} {...sort.attributes} {...sort.listeners}
       aria-label={`Reorder section ${section.name}`} title="Drag to reorder sections, or press Space"
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
-      className="flex size-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-faint opacity-0 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing group-hover/row:opacity-100">
+      className="flex size-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-faint opacity-0 outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 active:cursor-grabbing group-hover/row:opacity-100">
       <GripVertical className="size-3" />
     </button>
   ) : null;

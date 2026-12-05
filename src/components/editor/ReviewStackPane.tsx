@@ -96,9 +96,24 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
   useEffect(() => {
     const el = scroller.current, inner = content.current;
     if (!loaded || !el || !inner) return;
+    let trailingFrame = 0;
+    const alignAnchor = () => {
+      const held = anchor.current;
+      if (!held?.section.isConnected) return;
+      const moved = held.section.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
+      if (Math.abs(moved) > 1) write(el, el.scrollTop + moved);
+    };
     const remember = () => {
       // The scroll this tab made itself keeps the anchor it was made for.
       if (written.current !== null && Math.abs(el.scrollTop - written.current) <= 1) return;
+      // While a programmatic file-jump is settling, lazy editors above may clamp scrollTop before ResizeObserver runs;
+      // keep the target anchor unless scrollTop jumped far away (e.g. an external scrollIntoViewIfNeeded call).
+      if (settling.current !== null) {
+        if (written.current === null || el.scrollTop >= written.current - Math.max(200, el.clientHeight * 0.5)) {
+          return;
+        }
+        settle(false);
+      }
       written.current = null;
       const top = el.getBoundingClientRect().top;
       let section: HTMLElement | null = null;
@@ -111,12 +126,17 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
       anchor.current = section ? { section, offset: section.getBoundingClientRect().top - top } : null;
     };
     const keep = () => {
-      // Raised a frame later: resizing what this observes from its own callback is a ResizeObserver loop.
-      if (settling.current !== null) requestAnimationFrame(() => { if (settling.current !== null) inner.style.minHeight = `${inner.offsetHeight}px`; });
-      const held = anchor.current;
-      if (!held?.section.isConnected) return;
-      const moved = held.section.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-      if (Math.abs(moved) > 1) write(el, el.scrollTop + moved);
+      alignAnchor();
+      // Raised a frame later: resizing what this observes from its own callback is a ResizeObserver loop,
+      // and a trailing frame catches late CodeMirror measurement flushes during a programmatic jump.
+      if (settling.current !== null) {
+        if (trailingFrame) cancelAnimationFrame(trailingFrame);
+        trailingFrame = requestAnimationFrame(() => {
+          trailingFrame = 0;
+          if (settling.current !== null) inner.style.minHeight = `${inner.offsetHeight}px`;
+          alignAnchor();
+        });
+      }
     };
     const reader = () => { if (settling.current !== null) settle(false); };
     const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
@@ -125,6 +145,7 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
     for (const name of events) el.addEventListener(name, reader, { passive: true });
     el.addEventListener("scroll", remember, { passive: true });
     return () => {
+      if (trailingFrame) cancelAnimationFrame(trailingFrame);
       resized?.disconnect();
       for (const name of events) el.removeEventListener(name, reader);
       el.removeEventListener("scroll", remember);

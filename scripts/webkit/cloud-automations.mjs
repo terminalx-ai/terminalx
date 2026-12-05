@@ -107,12 +107,16 @@ try {
   assert.equal(await dialog.getByText(/Next run/).count(),0,'GitHub has no fabricated timer');
   await checkFreshRunRows(page, dialog);
   await dialog.getByRole('button',{name:'New scheduled task',exact:true}).click();
+  assert.equal(await dialog.locator('select').count(),0,width+'px zero native <select> in CloudSchedulesDialog');
+  assert.equal(await dialog.locator('input[type="time"]').count(),0,width+'px zero native <input type="time"> in CloudSchedulesDialog');
   await dialog.getByLabel('Name',{exact:true}).fill('PR report');await dialog.getByLabel('Prompt',{exact:true}).fill('Review the change.');
   await dialog.getByRole('radio',{name:'GitHub event',exact:true}).click();
-  await dialog.getByLabel('GitHub repository',{exact:true}).selectOption('row1');
-  const missingId = dialog.getByRole('option',{name:'acme/no-id (repository ID unavailable)',exact:true});
-  assert(await missingId.evaluate(el=>el instanceof HTMLOptionElement && el.disabled && el.hasAttribute('disabled')), 'missing authoritative repository ID disables native option');
-  await dialog.getByLabel('Workspace mode',{exact:true}).selectOption('fresh');
+  await dialog.getByRole('combobox',{name:'GitHub repository',exact:true}).click();
+  const missingId = page.getByRole('option',{name:'acme/no-id (repository ID unavailable)',exact:true});
+  assert(await missingId.evaluate(el=>el.getAttribute('aria-disabled')==='true' && el.hasAttribute('data-disabled')), 'missing authoritative repository ID disables Onyx option');
+  await page.getByRole('option',{name:'acme/repo',exact:true}).click();
+  await dialog.getByRole('combobox',{name:'Workspace mode',exact:true}).click();
+  await page.getByRole('option',{name:'New workspace per run',exact:true}).click();
   await dialog.getByLabel('Archive after days',{exact:true}).fill('365');
   await dialog.getByLabel('Allow pull requests from forks',{exact:true}).check();
   await dialog.getByTestId('cloud-schedule-cost').getByText(/Creation is already included/).waitFor();
@@ -184,7 +188,8 @@ try {
  await dialog.getByRole('checkbox',{name:/I understand this task starts/}).check();
  assert(await dialog.getByRole('button',{name:'Create scheduled task',exact:true}).isEnabled(),'valid legacy form and spend consent permit create before switching mode');
  const priorEstimates=await page.evaluate(()=>window.automationCalls.filter(c=>c.kind==='estimate').length);
- await dialog.getByLabel('Workspace mode',{exact:true}).selectOption('fresh');
+ await dialog.getByRole('combobox',{name:'Workspace mode',exact:true}).click();
+ await page.getByRole('option',{name:'New workspace per run',exact:true}).click();
  // The quote debounce is 400ms: observe beyond two complete debounce windows.
  await page.waitForTimeout(1000);
  assert(await dialog.getByRole('button',{name:'Create scheduled task',exact:true}).isDisabled());

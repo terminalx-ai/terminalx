@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, Layers, MessageSquare, Rows2, X } from "@/icons";
+import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, Layers, List, MessageSquare, RotateCcw, Rows2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
@@ -25,6 +25,7 @@ import {
 import type { GitSource } from "@/lib/gitSource";
 import { dirName, fileName } from "@/lib/paths";
 import { useReducedMotion } from "@/lib/reducedMotion";
+import { useViewedChanges } from "@/lib/viewedChanges";
 import type { ChangedFile } from "@/types/session";
 import {
   InlineCommentComposer,
@@ -33,7 +34,7 @@ import {
   PendingReviewCommentsBar,
   useLineRangeSelection,
 } from "./InlineDiffComments";
-import { FileReviewedToggle, ReviewedFilesBar, type ReviewedFilesFilter } from "./ReviewedFilesBar";
+import { FileReviewedToggle, type ReviewedFilesFilter } from "./ReviewedFilesBar";
 import { DiffStats, TOO_LARGE } from "./FileDiff";
 import { STATUS_LETTER } from "./FileList";
 
@@ -122,6 +123,7 @@ export function CombinedDiffView({
 
   const [mode, setMode] = useState<CombinedDiffLayoutMode>(initialMode);
   const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
+  const [showFileJump, setShowFileJump] = useState(false);
   const [loadedMap, setLoadedMap] = useState<
     Record<string, { before: string; after: string; isTooLarge?: boolean; error?: string }>
   >({});
@@ -203,8 +205,64 @@ export function CombinedDiffView({
   );
 
   const reviewed = useReviewedFiles(workspaceKey, hashList, reviewedStore);
+  const viewed = useViewedChanges(workspaceKey);
   const commentApi = useInlineDiffComments(activeCommentStore);
   const rangeSelection = useLineRangeSelection();
+
+  const changedFileByPath = useMemo(() => {
+    const map = new Map<string, ChangedFile>();
+    for (const file of changedFiles ?? []) map.set(file.path, file);
+    return map;
+  }, [changedFiles]);
+
+  // Keep CombinedDiffView's reviewed marks synchronized with Single-mode & ReviewStack's `useViewedChanges`.
+  const shouldSyncViewed = !reviewedStore && Boolean(changedFiles?.length);
+  useEffect(() => {
+    if (!shouldSyncViewed) return;
+    for (const file of model.files) {
+      const cf = changedFileByPath.get(file.path);
+      if (!cf?.blobHash) continue;
+      const isViewed = viewed.status(cf).viewed;
+      const currentStatus = reviewed.getStatus(file.path, file.contentHash);
+      if (isViewed && !currentStatus.reviewed) {
+        reviewed.markReviewed(file.path, file.contentHash);
+      } else if (!isViewed && currentStatus.reviewed) {
+        reviewed.unmarkReviewed(file.path);
+      }
+    }
+  }, [shouldSyncViewed, model.files, changedFileByPath, viewed, reviewed]);
+
+  const handleToggleFileReviewed = useCallback(
+    (path: string, contentHash: string) => {
+      const wasReviewed = reviewed.getStatus(path, contentHash).reviewed;
+      const nextReviewed = !wasReviewed;
+      if (nextReviewed) reviewed.markReviewed(path, contentHash);
+      else reviewed.unmarkReviewed(path);
+      if (shouldSyncViewed) {
+        const cf = changedFileByPath.get(path);
+        if (cf?.blobHash) viewed.set(cf, nextReviewed);
+      }
+    },
+    [reviewed, shouldSyncViewed, changedFileByPath, viewed],
+  );
+
+  const handleMarkAllReviewed = useCallback(() => {
+    reviewed.markAll();
+    if (shouldSyncViewed) {
+      for (const cf of changedFiles ?? []) {
+        if (cf.blobHash) viewed.set(cf, true);
+      }
+    }
+  }, [reviewed, shouldSyncViewed, changedFiles, viewed]);
+
+  const handleResetAllReviewed = useCallback(() => {
+    reviewed.clear();
+    if (shouldSyncViewed) {
+      for (const cf of changedFiles ?? []) {
+        if (cf.blobHash) viewed.set(cf, false);
+      }
+    }
+  }, [reviewed, shouldSyncViewed, changedFiles, viewed]);
 
   const effectiveFilter: ReviewedFilesFilter =
     reviewedFilter === "stale" && reviewed.progress.staleCount === 0
@@ -310,126 +368,260 @@ export function CombinedDiffView({
       data-testid="combined-diff-view"
       className={cn("@container flex h-full min-h-0 flex-col bg-background outline-none", className)}
     >
-      {/* Top toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-card/85 px-3 py-1.5 text-xs">
-        <span className="font-medium text-foreground tabular-nums">
-          {model.totalFiles} {model.totalFiles === 1 ? "file" : "files"}
-        </span>
-        <DiffStats additions={model.totalAdditions} deletions={model.totalDeletions} pill />
-        <span className="hidden items-center gap-1 text-2xs text-faint @[540px]:inline-flex">
-          Press{" "}
-          <kbd className="rounded border border-hairline-strong bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground shadow-surface">
-            j
-          </kbd>
-          /
-          <kbd className="rounded border border-hairline-strong bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground shadow-surface">
-            k
-          </kbd>{" "}
-          to navigate files
-        </span>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {visibleFiles.length > 1 && (
-            <Button
-              size="xs"
-              variant="ghost"
-              data-testid="combined-toggle-all"
-              title={allCollapsed ? "Expand all files" : "Collapse all files"}
-              onClick={handleToggleAllCollapse}
+      {/* Compact unified sticky header combining file stats, reviewed progress/filter, layout toggle, and on-demand file jump */}
+      <div
+        data-testid="combined-sticky-header"
+        className="shrink-0 border-b border-hairline bg-card/85 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 font-medium tabular-nums text-foreground">
+              {model.totalFiles} {model.totalFiles === 1 ? "file" : "files"}
+            </span>
+            <DiffStats additions={model.totalAdditions} deletions={model.totalDeletions} pill />
+            <span aria-hidden className="text-hairline-strong">·</span>
+            <span
+              data-testid="reviewed-files-bar"
+              className="inline-flex items-center gap-1 text-muted-foreground"
             >
-              {allCollapsed ? <ChevronsUpDown aria-hidden /> : <ChevronsDownUp aria-hidden />}
-              {allCollapsed ? "Expand all" : "Collapse all"}
-            </Button>
-          )}
-          <Segmented<CombinedDiffLayoutMode>
-            aria-label="Combined diff layout"
-            value={mode}
-            onChange={setMode}
-            className="h-6 rounded-full border border-hairline text-2xs"
-            options={[
-              {
-                value: "unified",
-                "aria-label": "Unified",
-                title: "Unified diff",
-                label: (
-                  <span className="inline-flex items-center gap-1">
-                    <Rows2 aria-hidden className="size-3" />
-                    Unified
-                  </span>
-                ),
-              },
-              {
-                value: "split",
-                "aria-label": "Split",
-                title: "Split diff",
-                label: (
-                  <span className="inline-flex items-center gap-1">
-                    <Columns2 aria-hidden className="size-3" />
-                    Split
-                  </span>
-                ),
-              },
-            ]}
-          />
-        </div>
-      </div>
-
-      {/* Reviewed files progress bar */}
-      <ReviewedFilesBar
-        progress={reviewed.progress}
-        onMarkAll={reviewed.markAll}
-        onResetAll={reviewed.clear}
-        filter={effectiveFilter}
-        onFilterChange={setReviewedFilter}
-      />
-
-      {/* Crisp file-jump strip for multi-file review */}
-      {visibleFiles.length > 1 && (
-        <nav
-          aria-label="Changed files"
-          data-testid="combined-diff-file-list"
-          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-hairline bg-well/25 px-3 py-1.5 scrollbar-thin"
-        >
-          {visibleFiles.map((file, idx) => {
-            const isActive = idx === activeIndex;
-            const statusMeta = STATUS_LETTER[file.status];
-            const status = reviewed.getStatus(file.path, file.contentHash);
-            return (
-              <button
-                key={file.anchorId}
-                type="button"
-                aria-current={isActive ? "true" : undefined}
-                onClick={() => jumpToFile(idx)}
-                title={file.path}
+              <CheckCircle2
+                aria-hidden
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                  isActive
-                    ? "border-accent/50 bg-accent/12 font-medium text-foreground"
-                    : status.reviewed
-                      ? "border-hairline bg-card/60 text-muted-foreground hover:border-hairline-strong hover:text-foreground"
-                      : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                  "size-3 shrink-0",
+                  !reducedMotion && "transition-colors duration-150",
+                  reviewed.progress.totalCount > 0 && reviewed.progress.reviewedCount === reviewed.progress.totalCount
+                    ? "text-add"
+                    : "text-faint",
                 )}
+              />
+              <span className="shrink-0 font-medium tabular-nums text-foreground">
+                {reviewed.progress.reviewedCount} / {reviewed.progress.totalCount} reviewed
+              </span>
+            </span>
+            {reviewed.progress.staleCount > 0 && (
+              <span
+                data-testid="reviewed-stale-summary"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/30 bg-warning/12 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-warning"
+                title="Files edited after being marked reviewed were automatically reset"
               >
-                <span
+                <RotateCcw aria-hidden className="size-2.5 shrink-0" />
+                {reviewed.progress.staleCount} stale
+              </span>
+            )}
+          </div>
+
+          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
+            {reviewed.progress.totalCount > 0 && (
+              <div
+                role="group"
+                aria-label="Filter reviewed files"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-hairline bg-well p-0.5 text-2xs"
+              >
+                <button
+                  type="button"
+                  data-testid="reviewed-filter-all"
+                  aria-pressed={effectiveFilter === "all"}
+                  onClick={() => setReviewedFilter("all")}
                   className={cn(
-                    "font-semibold",
-                    file.status === "added"
-                      ? "text-add"
-                      : file.status === "deleted"
-                        ? "text-destructive"
-                        : file.status === "renamed"
-                          ? "text-info"
-                          : "text-warning",
+                    "rounded-full px-2 py-0.5 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    !reducedMotion && "transition-colors",
+                    effectiveFilter === "all"
+                      ? "bg-card text-foreground shadow-button"
+                      : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {statusMeta.letter}
-                </span>
-                <span className="max-w-44 truncate">{fileName(file.path)}</span>
-                {status.reviewed && <CheckCircle2 aria-hidden className="size-3 text-add" />}
-              </button>
-            );
-          })}
-        </nav>
-      )}
+                  All
+                </button>
+                <button
+                  type="button"
+                  data-testid="reviewed-filter-unreviewed"
+                  aria-pressed={effectiveFilter === "unreviewed"}
+                  onClick={() => setReviewedFilter(effectiveFilter === "unreviewed" ? "all" : "unreviewed")}
+                  className={cn(
+                    "rounded-full px-2 py-0.5 font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    !reducedMotion && "transition-colors",
+                    effectiveFilter === "unreviewed"
+                      ? "bg-card text-foreground shadow-button"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Unreviewed ({Math.max(0, reviewed.progress.totalCount - reviewed.progress.reviewedCount)})
+                </button>
+                {reviewed.progress.staleCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="reviewed-filter-stale"
+                    aria-pressed={effectiveFilter === "stale"}
+                    onClick={() => setReviewedFilter(effectiveFilter === "stale" ? "all" : "stale")}
+                    className={cn(
+                      "rounded-full px-2 py-0.5 font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                      !reducedMotion && "transition-colors",
+                      effectiveFilter === "stale"
+                        ? "bg-warning/15 text-warning shadow-button"
+                        : "text-warning/85 hover:text-warning",
+                    )}
+                  >
+                    Stale ({reviewed.progress.staleCount})
+                  </button>
+                )}
+              </div>
+            )}
+
+            {visibleFiles.length > 1 && (
+              <Button
+                size="xs"
+                variant={showFileJump ? "secondary" : "ghost"}
+                data-testid="combined-jump-toggle"
+                aria-expanded={showFileJump}
+                title="Jump to file (j/k)"
+                onClick={() => setShowFileJump((prev) => !prev)}
+              >
+                <List aria-hidden className="size-3" />
+                <span className="hidden @[480px]:inline">Jump</span>
+              </Button>
+            )}
+
+            {visibleFiles.length > 1 && (
+              <Button
+                size="xs"
+                variant="ghost"
+                data-testid="combined-toggle-all"
+                title={allCollapsed ? "Expand all files" : "Collapse all files"}
+                onClick={handleToggleAllCollapse}
+              >
+                {allCollapsed ? <ChevronsUpDown aria-hidden /> : <ChevronsDownUp aria-hidden />}
+                <span>{allCollapsed ? "Expand all" : "Collapse all"}</span>
+              </Button>
+            )}
+
+            {reviewed.progress.totalCount > 0 &&
+              reviewed.progress.reviewedCount < reviewed.progress.totalCount && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="combined-mark-all-reviewed"
+                  className="hidden @[560px]:inline-flex"
+                  onClick={handleMarkAllReviewed}
+                >
+                  Mark all
+                </Button>
+              )}
+
+            {(reviewed.progress.reviewedCount > 0 || reviewed.progress.staleCount > 0) && (
+              <Button
+                size="xs"
+                variant="ghost"
+                data-testid="combined-reset-reviewed"
+                className="hidden @[560px]:inline-flex"
+                onClick={handleResetAllReviewed}
+              >
+                Reset
+              </Button>
+            )}
+
+            <Segmented<CombinedDiffLayoutMode>
+              aria-label="Combined diff layout"
+              value={mode}
+              onChange={setMode}
+              className="h-6 rounded-full border border-hairline text-2xs"
+              options={[
+                {
+                  value: "unified",
+                  "aria-label": "Unified",
+                  title: "Unified diff",
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <Rows2 aria-hidden className="size-3" />
+                      <span className="hidden @[440px]:inline">Unified</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "split",
+                  "aria-label": "Split",
+                  title: "Split diff",
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <Columns2 aria-hidden className="size-3" />
+                      <span className="hidden @[440px]:inline">Split</span>
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        </div>
+
+        {/* Subtle 2px progress accent line integrated into the header bottom edge */}
+        {reviewed.progress.totalCount > 0 && (
+          <div
+            role="progressbar"
+            aria-label="Reviewed files progress"
+            aria-valuemin={0}
+            aria-valuemax={reviewed.progress.totalCount}
+            aria-valuenow={reviewed.progress.reviewedCount}
+            className="h-0.5 w-full bg-well"
+          >
+            <div
+              className={cn(
+                "h-full",
+                !reducedMotion && "transition-[width,background-color] duration-200",
+                reviewed.progress.reviewedCount === reviewed.progress.totalCount ? "bg-add" : "bg-accent",
+              )}
+              style={{ width: `${reviewed.progress.percent}%` }}
+            />
+          </div>
+        )}
+
+        {/* On-demand collapsible file-jump strip */}
+        {showFileJump && visibleFiles.length > 1 && (
+          <nav
+            aria-label="Changed files"
+            data-testid="combined-diff-file-list"
+            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-hairline bg-well/25 px-3 py-1.5 scrollbar-thin"
+          >
+            {visibleFiles.map((file, idx) => {
+              const isActive = idx === activeIndex;
+              const statusMeta = STATUS_LETTER[file.status];
+              const status = reviewed.getStatus(file.path, file.contentHash);
+              return (
+                <button
+                  key={file.anchorId}
+                  type="button"
+                  aria-current={isActive ? "true" : undefined}
+                  onClick={() => jumpToFile(idx)}
+                  title={file.path}
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    isActive
+                      ? "border-accent/50 bg-accent/12 font-medium text-foreground"
+                      : status.reviewed
+                        ? "border-hairline bg-card/60 text-muted-foreground hover:border-hairline-strong hover:text-foreground"
+                        : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "font-semibold",
+                      file.status === "added"
+                        ? "text-add"
+                        : file.status === "deleted"
+                          ? "text-destructive"
+                          : file.status === "renamed"
+                            ? "text-info"
+                            : "text-warning",
+                    )}
+                  >
+                    {statusMeta.letter}
+                  </span>
+                  <span className="max-w-44 truncate">{fileName(file.path)}</span>
+                  {status.reviewed && <CheckCircle2 aria-hidden className="size-3 text-add" />}
+                </button>
+              );
+            })}
+          </nav>
+        )}
+      </div>
 
       {sendNotice && (
         <div
@@ -491,7 +683,7 @@ export function CombinedDiffView({
                 onToggleCollapse={() =>
                   setCollapsed((prev) => ({ ...prev, [file.path]: !prev[file.path] }))
                 }
-                onToggleReviewed={() => reviewed.toggleReviewed(file.path, file.contentHash)}
+                onToggleReviewed={() => handleToggleFileReviewed(file.path, file.contentHash)}
                 onAddComment={(input) => {
                   commentApi.addComment(input);
                   rangeSelection.clearSelection();

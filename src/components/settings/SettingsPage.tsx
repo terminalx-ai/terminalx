@@ -33,6 +33,7 @@ import {
   Monitor,
   Network,
   Palette,
+  PanelLeft,
   Plug,
   Plus,
   Return,
@@ -47,9 +48,11 @@ import {
 } from "@/icons";
 import type { LucideIcon } from "lucide-react";
 import { OrgMark } from "@/components/layout/OrgMark";
+import { WindowControls } from "@/components/layout/WindowControls";
+import { isMac } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { hasEscapeOverlay, isEditable, useHotkey } from "@/lib/hotkeys";
+import { isEditable, useHotkey } from "@/lib/hotkeys";
 import { useSessionStore } from "@/lib/sessions";
 import { userFileKeys } from "@/lib/settingSources";
 import {
@@ -309,13 +312,14 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const [organizationId, setOrganizationId] = useState<string | undefined>(undefined);
   const [organizationPage, setOrganizationPage] = useState<OrganizationPage | null>(null);
 
-  const modalRef = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [narrowNavOpen, setNarrowNavOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const [selectionRequest, setSelectionRequest] = useState(0);
@@ -455,12 +459,19 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     }
   }, [section, project?.path, openRequest]);
 
+  const hasChildOverlay = useCallback(
+    () =>
+      Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
+        .some((element) => element !== dialogRef.current && element !== resultsRef.current),
+    [],
+  );
+
   useEffect(() => {
     const root = content.current;
     if (!root) return;
     root.scrollTop = 0;
     if (!target) {
-      if (!hasEscapeOverlay(resultsRef.current)) headingRef.current?.focus({ preventScroll: true });
+      if (!hasChildOverlay()) headingRef.current?.focus({ preventScroll: true });
       return;
     }
     let markedRow: HTMLElement | null = null;
@@ -479,7 +490,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
       }
       if (visible.closest("[hidden]")) return false;
       visible.scrollIntoView?.({ block: "start" });
-      if (!hasEscapeOverlay()) { visible.tabIndex = -1; visible.focus({ preventScroll: true }); }
+      if (!hasChildOverlay()) { visible.tabIndex = -1; visible.focus({ preventScroll: true }); }
       return true;
     };
     if (reveal()) return;
@@ -504,18 +515,56 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     inputRef.current?.select();
   }, [searchOpen]);
 
+  // Focus the dialog on mount and restore focus to the element that opened Settings when it unmounts.
   useEffect(() => {
-    if (hasEscapeOverlay(resultsRef.current)) return;
-    const modal = modalRef.current;
-    if (modal && !modal.contains(document.activeElement)) modal.focus({ preventScroll: true });
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!hasChildOverlay()) {
+      const dialog = dialogRef.current;
+      if (dialog && !dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
+    }
+    return () => {
+      if (previouslyFocused && previouslyFocused.isConnected) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
+    };
   }, []);
 
+  const trapDialogTab = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab" || hasChildOverlay()) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const focusables = [...dialog.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    )].filter((el) => {
+      if (el.closest("[hidden], [aria-hidden='true'], [inert]")) return false;
+      if (typeof getComputedStyle === "function" && getComputedStyle(el).display === "none") return false;
+      return true;
+    });
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (event.shiftKey) {
+      if (!active || active === first || !dialog.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !dialog.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  }, [hasChildOverlay]);
+
   useHotkey("escape", (event) => {
-    if (hasEscapeOverlay(resultsRef.current)) return false;
+    if (hasChildOverlay()) return false;
     const eventTarget = event.target;
     const isReadOnlyField = (eventTarget instanceof HTMLInputElement || eventTarget instanceof HTMLTextAreaElement) && eventTarget.readOnly;
-    const insideModal = eventTarget instanceof Node && !!modalRef.current?.contains(eventTarget);
+    const insideModal = eventTarget instanceof Node && !!dialogRef.current?.contains(eventTarget);
     if (insideModal && eventTarget !== inputRef.current && isEditable(eventTarget) && !isReadOnlyField) return false;
+    if (narrowNavOpen) {
+      setNarrowNavOpen(false);
+      return;
+    }
     if (query) {
       changeQuery("");
       inputRef.current?.focus();
@@ -529,7 +578,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   }, { global: true, priority: 25 });
 
   useHotkey("mod+f", () => {
-    if (hasEscapeOverlay(resultsRef.current)) return false;
+    if (hasChildOverlay()) return false;
     openSearch();
   }, { global: true });
 
@@ -547,6 +596,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     setTarget(to.row ?? null);
     changeQuery("");
     setSearchOpen(false);
+    setNarrowNavOpen(false);
     setSelectionRequest((request) => request + 1);
   };
 
@@ -570,6 +620,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     setTarget(null);
     changeQuery("");
     setSearchOpen(false);
+    setNarrowNavOpen(false);
     setSelectionRequest((request) => request + 1);
   };
 
@@ -619,15 +670,60 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
       <main
         aria-label="Settings"
         onClick={(event) => { if (event.target === event.currentTarget) close(); }}
-        className="fixed inset-0 z-(--z-dialog-overlay) flex items-center justify-center bg-black/45 p-4 sm:p-7"
+        className={cn(
+          "fixed inset-0 z-(--z-dialog-overlay) flex items-center justify-center bg-black/45 p-4 sm:p-7",
+          !isMac && "pt-10 sm:pt-11",
+        )}
       >
+        {!isMac && (
+          <div
+            data-tauri-drag-region="deep"
+            className="pointer-events-none fixed inset-x-0 top-0 z-10 flex h-(--titlebar-h) items-center justify-end [&_[data-testid='window-controls']]:pointer-events-auto"
+          >
+            <WindowControls />
+          </div>
+        )}
         <div
-          ref={modalRef}
+          ref={dialogRef}
           tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Settings"
           data-testid="settings-modal"
-          className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 overflow-hidden rounded-[24px] bg-background text-foreground outline-none shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]"
+          onKeyDown={trapDialogTab}
+          className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 flex-col overflow-hidden rounded-[24px] bg-background text-foreground outline-none shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)] min-[720px]:flex-row"
         >
-          <aside className="flex h-full min-h-0 w-[224px] shrink-0 flex-col border-r border-hairline bg-chrome/95">
+          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-chrome/95 px-3 pr-12 min-[720px]:hidden">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Toggle settings navigation"
+              aria-expanded={narrowNavOpen}
+              onClick={() => setNarrowNavOpen((open) => !open)}
+              className="text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            >
+              <PanelLeft />
+            </Button>
+            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+              {activePrimarySpec.label}
+            </span>
+          </div>
+          {narrowNavOpen && (
+            <div
+              aria-hidden
+              onClick={() => setNarrowNavOpen(false)}
+              className="absolute inset-0 z-20 bg-black/35 min-[720px]:hidden"
+            />
+          )}
+          <aside
+            className={cn(
+              "h-full min-h-0 w-[224px] shrink-0 flex-col border-r border-hairline bg-chrome/95",
+              narrowNavOpen
+                ? "absolute inset-y-0 left-0 z-30 flex shadow-elevated min-[720px]:static min-[720px]:shadow-none"
+                : "hidden min-[720px]:flex",
+            )}
+          >
             <nav aria-label="Settings sections" className="flex min-h-0 flex-1 flex-col">
               {/* Search is always in view, on every tab: the shortcut is a quicker way in, never the only one. */}
               <div className="shrink-0 px-3 pt-4">
@@ -783,19 +879,20 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
             </nav>
           </aside>
 
+          <button
+            type="button"
+            aria-label="Close Settings"
+            aria-keyshortcuts="Escape"
+            onClick={close}
+            className="absolute right-3 top-2 z-20 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 min-[720px]:right-5 min-[720px]:top-5"
+          >
+            <X aria-hidden className="size-4" />
+          </button>
+
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-            <button
-              type="button"
-              aria-label="Close Settings"
-              aria-keyshortcuts="Escape"
-              onClick={close}
-              className="absolute right-5 top-5 z-10 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              <X aria-hidden className="size-4" />
-            </button>
 
             {(searchOpen || searching) && (
-              <div className="mx-auto w-full max-w-[44rem] shrink-0 px-10 pr-16 pt-6">
+              <div className="mx-auto w-full max-w-[44rem] shrink-0 px-5 pt-4 min-[720px]:px-10 min-[720px]:pr-16 min-[720px]:pt-6">
                 <div className="flex h-9 items-center gap-2 rounded-full border border-border-subtle bg-surface-subtle px-3.5 transition-colors hover:border-border-control focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/20">
                   <Search className="size-3.5 shrink-0 text-faint" />
                   <input
@@ -854,10 +951,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 )}
                 aria-labelledby={searching ? "settings-results-title" : "settings-section-title"}
               >
-                <div className="mx-auto w-full max-w-[44rem] px-10 pt-3 empty:hidden"><SettingsFileError /></div>
+                <div className="mx-auto w-full max-w-[44rem] px-5 pt-3 empty:hidden min-[720px]:px-10"><SettingsFileError /></div>
 
                 {searching && (
-                  <div className="mx-auto w-full max-w-[44rem] px-10 pb-8 pt-4">
+                  <div className="mx-auto w-full max-w-[44rem] px-5 pb-8 pt-4 min-[720px]:px-10">
                     <h2 id="settings-results-title" className="break-words text-xl font-semibold tracking-tight">Results for “{query.trim()}”</h2>
                     {results.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{settingsSearchSummary(results)} · ↑↓ to move · ↵ opens the setting · esc clears</p>}
                     <div ref={resultsRef} id="settings-search-results" role="grid" aria-label="Settings search results" className="mt-3">
@@ -935,7 +1032,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
                 <div
                   hidden={searching}
-                  className={cn("mx-auto w-full px-10 pb-12 pt-9", !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]")}
+                  className={cn("mx-auto w-full px-5 pb-10 pt-5 min-[720px]:px-10 min-[720px]:pb-12 min-[720px]:pt-9", !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]")}
                 >
                   <div className={cn(
                     "flex flex-wrap items-start justify-between gap-3 pr-8",

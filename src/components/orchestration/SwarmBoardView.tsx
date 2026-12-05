@@ -1347,7 +1347,7 @@ export function SwarmBoardView({
       data-testid="swarm-board-view"
       data-expanded={isExpanded ? "true" : "false"}
       className={cn(
-        "flex h-full min-h-0 flex-col bg-background text-foreground",
+        "@container flex h-full min-h-0 flex-col bg-background text-foreground",
         isExpanded && "fixed inset-3 z-(--z-dialog) overflow-hidden rounded-2xl border border-hairline shadow-elevated",
         className,
       )}
@@ -1397,6 +1397,28 @@ export function SwarmBoardView({
         <nav
           role="tablist"
           aria-label="Swarm views"
+          aria-orientation="horizontal"
+          onKeyDown={(event) => {
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+            const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+            const currentTab = (event.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+            const at = currentTab ? tabs.indexOf(currentTab) : -1;
+            if (at < 0) return;
+            const nextIdx =
+              event.key === "ArrowRight"
+                ? (at + 1) % tabs.length
+                : event.key === "ArrowLeft"
+                  ? (at - 1 + tabs.length) % tabs.length
+                  : event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? tabs.length - 1
+                      : null;
+            if (nextIdx === null) return;
+            event.preventDefault();
+            tabs[nextIdx]?.focus();
+            tabs[nextIdx]?.click();
+          }}
           className="mx-auto flex max-w-[760px] items-center gap-5 overflow-x-auto px-4 scrollbar-none"
         >
           {(
@@ -1415,10 +1437,11 @@ export function SwarmBoardView({
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 data-testid={`swarm-tab-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "relative inline-flex h-8 shrink-0 items-center gap-1.5 border-b-2 text-xs font-medium transition-colors",
+                  "relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-t-md border-b-2 px-1 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                   active
                     ? "border-foreground text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
@@ -2625,7 +2648,7 @@ export function SwarmBoardView({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 @[520px]:grid-cols-3">
                   <input
                     type="text"
                     required

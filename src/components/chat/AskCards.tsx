@@ -1,13 +1,32 @@
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { bindingText, joinKeycaps } from "@/lib/shortcuts";
-import { Check, CircleAlert, Clock, Eye, EyeOff, Globe, MessageCircleQuestion, Monitor, RotateCcw, ShieldAlert, SquareTerminal, Users, X } from "@/icons";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  CircleAlert,
+  Clock,
+  Eye,
+  EyeOff,
+  Globe,
+  Monitor,
+  QuestionCircle,
+  Return,
+  RotateCcw,
+  ShieldAlert,
+  SquareTerminal,
+  Users,
+  X,
+} from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/tooltip";
 import { revealInOwnScroller } from "@/lib/shellScroll";
 import { hasEscapeOverlay, inTerminal, isEditable, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
 import { usePromptTextProps } from "@/lib/autocorrect";
-import { askAgentNote, questionAnswers, questionsLabel, toggleQuestionChoice, type PendingAsk, type QuestionChoices, type WorkItem } from "@/lib/transcript";
+import { askAgentNote, questionAnswers, toggleQuestionChoice, type PendingAsk, type QuestionChoices, type WorkItem } from "@/lib/transcript";
 import { approvalFiles, rawPatch } from "@/lib/approvalDiff";
 import { ApprovalDiff, Counts } from "./ApprovalDiff";
 import type { Question, ScreenPrompt } from "@/types/events";
@@ -499,10 +518,11 @@ export function AnsweredAskRow({
 }
 
 /**
- * AskUserQuestion as a tabbed, keyboard-driven form. Choices are kept by position
- * (question index → the indices of its chosen options), so a label holding ", ",
- * or two equal labels or questions, stay distinct. Only Answer turns them into
- * the agent's format: keyed by question text, labels joined with ", ".
+ * AskUserQuestion as a calm, multi-step keyboard-driven card. Choices are kept
+ * by position (question index → the indices of its chosen options), so a label
+ * holding ", ", or two equal labels or questions, stay distinct. Only Answer
+ * turns them into the agent's format: keyed by question text, labels joined
+ * with ", ".
  */
 export function QuestionCard({
   ask,
@@ -523,15 +543,17 @@ export function QuestionCard({
   blockedReason?: string | null;
   /** At the start of the action bar, such as stopping the session. */
   aside?: ReactNode;
-  /** Whether keyboard shortcuts (1–9, 0, ←/→, ⇧⌘⌫) are active on this card. */
+  /** Whether keyboard shortcuts (1–9, 0, ←/→, Enter, ⇧⌘⌫) are active on this card. */
   takesKeys?: boolean;
   /** External send failure message, if tracked by parent. */
   sendError?: string | null;
 }) {
   const blocked = !!blockedReason;
   const questions = ask.questions ?? [];
-  /** Currently active question tab index. */
+  /** Currently active question index. */
   const [activeTab, setActiveTab] = useState(0);
+  /** Whether the card body is collapsed into a compact header bar to peek at the transcript behind it. */
+  const [collapsed, setCollapsed] = useState(false);
   /** Per question index, the chosen option indices, in the order they were picked. */
   const [chosen, setChosen] = useState<QuestionChoices>({});
   /** Per question index, the typed answer. */
@@ -543,18 +565,32 @@ export function QuestionCard({
   const [retrying, setRetrying] = useState(false);
 
   const textProps = usePromptTextProps();
-  const ref = useRef<HTMLFormElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const freeInputRef = useRef<HTMLInputElement>(null);
 
   const clampedTab = questions.length > 0 ? Math.min(activeTab, questions.length - 1) : 0;
   const activeQuestion = questions[clampedTab];
+  const hasMultiple = questions.length > 1;
+  const hasNext = hasMultiple && clampedTab < questions.length - 1;
   const disabled = !!busy || blocked || retrying;
   const cancelHint = bindingText("mod+shift+backspace");
 
+  const answeredCount = useMemo(
+    () =>
+      questions.reduce(
+        (count, _, qi) => count + ((chosen[qi]?.length ?? 0) > 0 || !!free[qi]?.trim() ? 1 : 0),
+        0,
+      ),
+    [questions, chosen, free],
+  );
+  const activeAnswered = (chosen[clampedTab]?.length ?? 0) > 0 || !!free[clampedTab]?.trim();
+  const activeHeader = activeQuestion?.header?.trim() || null;
+
   useEffect(() => {
-    const first = ref.current?.querySelector<HTMLElement>("button[data-choice]");
-    if (first && !typingElsewhere(ref.current)) first.focus({ preventScroll: true });
-    if (first) revealInOwnScroller(first);
+    const card = cardRef.current;
+    if (!card) return;
+    if (!typingElsewhere(card)) card.focus({ preventScroll: true });
+    revealInOwnScroller(card);
   }, []);
 
   const toggle = useCallback(
@@ -588,7 +624,19 @@ export function QuestionCard({
     void dispatchAnswers(questionAnswers(questions, chosen, free));
   }, [disabled, dispatchAnswers, questions, chosen, free]);
 
-  // Keyboard shortcuts: ←/→ switch question tabs, 1–9 pick options, 0 focuses Other, ⇧⌘⌫ cancels agent.
+  const advanceOrSubmit = useCallback(() => {
+    if (disabled) return;
+    if (hasNext) {
+      setActiveTab((t) => Math.min(t + 1, questions.length - 1));
+      if (document.activeElement === freeInputRef.current) {
+        cardRef.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    submit();
+  }, [disabled, hasNext, questions.length, submit]);
+
+  // Keyboard shortcuts: ←/→ switch questions, 1–9 pick options (or N+1 focuses Other), 0 focuses Other, Enter advances/submits, ⇧⌘⌫ cancels agent.
   useEffect(() => {
     if (!takesKeys || disabled || !activeQuestion) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -603,176 +651,305 @@ export function QuestionCard({
       }
       if (target && (isEditable(target) || target.closest(".editor-pane"))) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (questions.length > 1 && event.key === "ArrowLeft") {
+      if (hasMultiple && event.key === "ArrowLeft") {
         event.preventDefault();
         setActiveTab((t) => (t - 1 + questions.length) % questions.length);
         return;
       }
-      if (questions.length > 1 && event.key === "ArrowRight") {
+      if (hasMultiple && event.key === "ArrowRight") {
         event.preventDefault();
         setActiveTab((t) => (t + 1) % questions.length);
         return;
       }
+      if (collapsed) return;
       if (/^[1-9]$/.test(event.key)) {
         const idx = Number(event.key) - 1;
         if (idx < activeQuestion.options.length) {
           event.preventDefault();
           toggle(clampedTab, idx, activeQuestion.multiSelect);
+        } else if (activeQuestion.freeText && idx === activeQuestion.options.length) {
+          event.preventDefault();
+          freeInputRef.current?.focus();
         }
         return;
       }
       if (event.key === "0" && activeQuestion.freeText) {
         event.preventDefault();
         freeInputRef.current?.focus();
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey) {
+        if (typingElsewhere(cardRef.current)) return;
+        if (target && target.closest("button, a")) return;
+        event.preventDefault();
+        advanceOrSubmit();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [takesKeys, disabled, activeQuestion, questions.length, clampedTab, toggle, onCancel]);
+  }, [takesKeys, disabled, activeQuestion, hasMultiple, questions.length, collapsed, clampedTab, toggle, onCancel, advanceOrSubmit]);
 
   const showError = failedAnswers !== null || !!sendError;
   const picked = chosen[clampedTab] ?? [];
   const secret = activeQuestion ? isSecretQuestion(activeQuestion) : false;
+  const otherValue = free[clampedTab] ?? "";
+  const hasOtherValue = otherValue.trim().length > 0;
 
   return (
     <form
-      ref={ref}
       onSubmit={(e) => {
         e.preventDefault();
         if (disabled) return;
-        submit();
+        advanceOrSubmit();
       }}
     >
-      <AskShell
-        icon={<MessageCircleQuestion className="size-3.5" />}
-        label={questionsLabel(questions.length)}
-        tone="info"
-        aside={
-          aside ??
-          (onCancel ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              type="button"
-              disabled={busy}
-              onClick={onCancel}
-              className="text-muted-foreground"
-              data-testid="question-cancel-agent"
-            >
-              Cancel agent
-              {takesKeys && <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-2xs text-current">{cancelHint}</Kbd>}
-            </Button>
-          ) : null)
-        }
-        note={blocked ? blockedReason : null}
-        actions={
-          <>
-            <Button size="sm" variant="ghost" type="button" disabled={disabled} title={blockedReason ?? undefined} onClick={() => void dispatchAnswers({})} className="text-muted-foreground">
-              Skip
-            </Button>
-            <Button size="sm" variant={blocked ? "outline" : "accent"} type="submit" disabled={disabled} title={blockedReason ?? undefined} className={cn(blocked && "text-muted-foreground")}>
-              Answer {!blocked && <EnterKey />}
-            </Button>
-          </>
-        }
+      <div
+        ref={cardRef}
+        tabIndex={-1}
+        data-ask-card
+        data-toast-avoid=""
+        data-collapsed={collapsed ? "true" : "false"}
+        className="animate-fade-in overflow-hidden rounded-2xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
-        <div className="space-y-3">
-          {questions.length > 1 && (
-            <div className="flex min-w-0 flex-wrap items-center gap-1 border-b border-hairline pb-2.5" role="tablist" aria-label="Questions">
-              {questions.map((q, qi) => {
-                const answered = (chosen[qi]?.length ?? 0) > 0 || !!free[qi]?.trim();
-                const selected = qi === clampedTab;
-                return (
-                  <button
-                    key={qi}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setActiveTab(qi)}
-                    data-testid={`question-tab-${qi}`}
-                    className={cn(
-                      "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                      selected
-                        ? "bg-accent/15 text-foreground"
-                        : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                    )}
-                  >
-                    {answered && <Check className="size-3 shrink-0 text-add" aria-hidden />}
-                    <span className="max-w-36 truncate">{q.header?.trim() || `Question ${qi + 1}`}</span>
-                  </button>
-                );
-              })}
-              <span className="ml-auto shrink-0 text-2xs text-faint">← → to switch</span>
-            </div>
+        <div
+          className={cn(
+            "flex items-start gap-3 px-4 pt-3.5",
+            collapsed ? "pb-3.5" : "pb-2",
           )}
+          data-testid="question-header"
+        >
+          <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center text-muted-foreground" aria-hidden>
+            <QuestionCircle className="size-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            {activeQuestion && (
+              <>
+                <div
+                  className={cn(
+                    "break-words text-sm font-medium leading-snug text-foreground",
+                    collapsed && "truncate",
+                  )}
+                  data-testid="question-prompt"
+                >
+                  <LinkedText text={activeQuestion.question} />
+                </div>
+                {!collapsed && (activeQuestion.multiSelect || (hasMultiple && activeHeader)) && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {activeQuestion.multiSelect && (
+                      <span
+                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                        data-testid="question-multi-select"
+                      >
+                        Multi-select
+                      </span>
+                    )}
+                    {hasMultiple && activeHeader && !activeQuestion.multiSelect && (
+                      <span
+                        className="inline-flex items-center rounded-md bg-veil-raised px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                        data-testid="question-header-chip"
+                      >
+                        {activeHeader}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
 
-          {activeQuestion && (
-            <div key={clampedTab} className="min-w-0">
-              <div className="break-words text-sm font-medium leading-snug text-foreground"><LinkedText text={activeQuestion.question} /></div>
-              {activeQuestion.multiSelect && <div className="mt-0.5 text-xs text-faint">Choose any that apply</div>}
-              <div className="mt-3 flex flex-col gap-1.5">
+          <div className="flex shrink-0 items-center gap-0.5 pl-2">
+            {hasMultiple && (
+              <div
+                className="mr-0.5 inline-flex items-center gap-0.5"
+                role="group"
+                aria-label="Question navigation"
+              >
+                <button
+                  type="button"
+                  aria-label="Previous question"
+                  data-testid="question-prev"
+                  disabled={clampedTab <= 0}
+                  onClick={() => setActiveTab((t) => Math.max(0, t - 1))}
+                  title="Previous question (←)"
+                  className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-35 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  <ArrowLeft className="size-3.5" />
+                </button>
+                <span
+                  data-testid="question-stepper"
+                  title={`${activeHeader ? `${activeHeader} · ` : ""}${answeredCount} of ${questions.length} answered`}
+                  aria-label={`Question ${clampedTab + 1} of ${questions.length}${activeHeader ? `: ${activeHeader}` : ""}, ${answeredCount} answered`}
+                  className="inline-flex items-center gap-1 px-1 text-xs font-medium tabular-nums text-muted-foreground select-none"
+                >
+                  <span>{clampedTab + 1}/{questions.length}</span>
+                  {activeAnswered && (
+                    <span
+                      className="size-1.5 rounded-full bg-accent"
+                      aria-hidden
+                      data-testid="question-step-answered"
+                    />
+                  )}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Next question"
+                  data-testid="question-next"
+                  disabled={clampedTab >= questions.length - 1}
+                  onClick={() => setActiveTab((t) => Math.min(questions.length - 1, t + 1))}
+                  title="Next question (→)"
+                  className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-35 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  <ArrowRight className="size-3.5" />
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              aria-label={collapsed ? "Expand question" : "Collapse question"}
+              aria-expanded={!collapsed}
+              data-testid="question-collapse"
+              title={collapsed ? "Expand question" : "Collapse question"}
+              onClick={() => setCollapsed((c) => !c)}
+              className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              {collapsed ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+            </button>
+            {onCancel && (
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Cancel agent"
+                data-testid="question-cancel-agent"
+                title={takesKeys ? `Cancel agent (${cancelHint})` : "Cancel agent"}
+                onClick={onCancel}
+                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {!collapsed && (
+          <div className="px-1.5 pb-1" data-testid="question-body">
+            {activeQuestion && (
+              <div key={clampedTab} className="flex flex-col gap-0.5">
                 {activeQuestion.options.map((o, oi) => {
                   const on = picked.includes(oi);
                   return (
                     <div
                       key={oi}
-                      onClick={() => toggle(clampedTab, oi, activeQuestion.multiSelect)}
+                      data-question-option={oi}
+                      data-selected={on ? "true" : "false"}
+                      onClick={() => {
+                        toggle(clampedTab, oi, activeQuestion.multiSelect);
+                        cardRef.current?.focus({ preventScroll: true });
+                      }}
                       className={cn(
-                        "group flex min-w-0 items-start gap-3 rounded-control border px-3 py-2.5 text-left transition-colors",
+                        "group flex min-w-0 items-start gap-3 rounded-xl px-2.5 py-2 text-left transition-colors",
                         disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
-                        on ? "border-accent/50 bg-accent/[0.07]" : "border-border-subtle hover:border-border-control hover:bg-surface-hover",
+                        on
+                          ? "bg-accent/12 text-foreground ring-1 ring-inset ring-accent/30"
+                          : "hover:bg-surface-hover",
                       )}
                     >
-                      {/* The choice itself: a radio, or a checkbox where several may be picked. Links in the text stay outside it. */}
+                      {/* The choice control itself: links inside label/description stay outside this button. */}
                       <button
                         type="button"
                         data-choice
                         disabled={disabled}
                         aria-label={o.label}
                         aria-pressed={on}
-                        onClick={(event) => { event.stopPropagation(); toggle(clampedTab, oi, activeQuestion.multiSelect); }}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggle(clampedTab, oi, activeQuestion.multiSelect);
+                        }}
                         className={cn(
-                          "mt-0.5 flex size-4 shrink-0 items-center justify-center border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                          activeQuestion.multiSelect ? "rounded-[4px]" : "rounded-full",
-                          on ? "border-accent bg-accent" : "border-muted-foreground/50 group-hover:border-muted-foreground",
+                          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-2xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                          on
+                            ? "bg-accent text-accent-foreground"
+                            : "bg-veil-raised text-muted-foreground group-hover:bg-veil-strong group-hover:text-foreground",
                         )}
                       >
-                        {on && (activeQuestion.multiSelect ? <Check className="size-3 text-accent-foreground" strokeWidth={3} /> : <span className="size-1.5 rounded-full bg-accent-foreground" />)}
+                        <span aria-hidden>{oi + 1}</span>
                       </button>
                       <span className="min-w-0 flex-1 break-words">
-                        <span className="block text-xs font-medium leading-5 text-foreground"><LinkedText text={o.label} /></span>
-                        {o.description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground"><LinkedText text={o.description} /></span>}
+                        <span className="block text-sm leading-snug text-foreground">
+                          <LinkedText text={o.label} />
+                        </span>
+                        {o.description && (
+                          <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                            <LinkedText text={o.description} />
+                          </span>
+                        )}
                       </span>
-                      {oi < 9 && takesKeys && !blocked && (
-                        <Kbd className="mt-0.5 h-4 min-w-4 shrink-0 px-1 text-2xs text-faint">{oi + 1}</Kbd>
-                      )}
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "mt-0.5 flex size-4 shrink-0 items-center justify-center text-accent transition-opacity",
+                          on ? "opacity-100" : "opacity-0",
+                        )}
+                      >
+                        {activeQuestion.multiSelect ? (
+                          <Check className="size-3.5" strokeWidth={2.5} />
+                        ) : (
+                          <span className="size-2 rounded-full bg-accent" />
+                        )}
+                      </span>
                     </div>
                   );
                 })}
+
                 {activeQuestion.freeText && (
-                  <div className="mt-1 flex items-center gap-2 rounded-lg border border-hairline bg-well px-2.5 focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/40">
-                    {takesKeys && !blocked && <Kbd className="h-4 min-w-4 shrink-0 px-1 text-2xs text-faint">0</Kbd>}
+                  <div
+                    data-question-other
+                    onClick={() => {
+                      if (!disabled) freeInputRef.current?.focus();
+                    }}
+                    className={cn(
+                      "group flex items-center gap-3 rounded-xl px-2.5 py-2 transition-colors",
+                      disabled ? "cursor-not-allowed opacity-60" : "cursor-text",
+                      hasOtherValue
+                        ? "bg-accent/12 ring-1 ring-inset ring-accent/30"
+                        : "hover:bg-surface-hover focus-within:bg-surface-hover focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/40",
+                    )}
+                  >
+                    <span
+                      aria-hidden
+                      data-testid="question-other-number"
+                      className={cn(
+                        "flex size-5 shrink-0 items-center justify-center rounded-md text-2xs font-medium tabular-nums transition-colors",
+                        hasOtherValue
+                          ? "bg-accent text-accent-foreground"
+                          : "bg-veil-raised text-muted-foreground group-hover:bg-veil-strong group-hover:text-foreground",
+                      )}
+                    >
+                      {activeQuestion.options.length + 1}
+                    </span>
                     <input
                       ref={freeInputRef}
                       {...(secret ? { spellCheck: false, autoComplete: "off" } : textProps)}
                       type={secret && !revealed[clampedTab] ? "password" : "text"}
                       disabled={disabled}
                       aria-label={`Custom answer for: ${activeQuestion.question}`}
-                      value={free[clampedTab] ?? ""}
+                      value={otherValue}
                       onChange={(e) => {
                         setFailedAnswers(null);
                         setFree((f) => ({ ...f, [clampedTab]: e.target.value }));
                       }}
-                      placeholder={secret ? "Other… (masked)" : "Or type your own answer"}
-                      className="h-9 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-60"
+                      placeholder={secret ? "Other… (masked)" : "Other (write your answer)"}
+                      className="h-5 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-60"
                     />
                     {secret && (
                       <button
                         type="button"
                         disabled={disabled}
                         aria-label={revealed[clampedTab] ? "Hide secret answer" : "Show secret answer"}
-                        onClick={() => setRevealed((r) => ({ ...r, [clampedTab]: !r[clampedTab] }))}
-                        className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRevealed((r) => ({ ...r, [clampedTab]: !r[clampedTab] }));
+                        }}
+                        className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
                         data-testid="secret-toggle"
                       >
                         {revealed[clampedTab] ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
@@ -781,28 +958,70 @@ export function QuestionCard({
                   </div>
                 )}
               </div>
-            </div>
-          )}
+            )}
 
-          {showError && (
-            <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" data-testid="question-send-error">
-              <CircleAlert className="size-3.5 shrink-0" />
-              <span className="min-w-0 flex-1">{sendError || "Couldn't send your answers. Try again."}</span>
-              <Button
-                size="xs"
-                variant="outline"
-                type="button"
-                disabled={disabled}
-                onClick={() => void dispatchAnswers(failedAnswers ?? questionAnswers(questions, chosen, free))}
-                data-testid="question-retry"
+            {showError && (
+              <div
+                role="alert"
+                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                data-testid="question-send-error"
               >
-                <RotateCcw className="size-3" />
-                Retry
-              </Button>
+                <CircleAlert className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1">{sendError || "Couldn't send your answers. Try again."}</span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => void dispatchAnswers(failedAnswers ?? questionAnswers(questions, chosen, free))}
+                  data-testid="question-retry"
+                >
+                  <RotateCcw className="size-3" />
+                  Retry
+                </Button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 px-2.5 pb-2.5 pt-2.5">
+              {aside && <div className="mr-auto flex items-center gap-1.5">{aside}</div>}
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2" data-ask-actions>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  type="button"
+                  disabled={disabled}
+                  title={blockedReason ?? undefined}
+                  onClick={() => void dispatchAnswers({})}
+                  className="text-muted-foreground"
+                >
+                  Skip
+                </Button>
+                <Button
+                  size="sm"
+                  variant={blocked ? "outline" : "accent"}
+                  type="submit"
+                  disabled={disabled}
+                  title={blockedReason ?? undefined}
+                  data-testid="question-primary-action"
+                  className={cn("rounded-full px-3.5", blocked && "text-muted-foreground")}
+                >
+                  {hasNext ? "Continue" : "Answer"}
+                  {!blocked && <Return className="size-3 opacity-80" aria-hidden />}
+                </Button>
+              </div>
             </div>
-          )}
-        </div>
-      </AskShell>
+
+            {blocked && (
+              <p
+                className="border-t border-border-subtle px-2.5 py-2 text-xs text-muted-foreground"
+                data-testid="answer-blocked"
+              >
+                {blockedReason}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </form>
   );
 }

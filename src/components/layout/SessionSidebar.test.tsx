@@ -1664,6 +1664,54 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     expect(list2.scrollTop).toBe(180);
     resetSavedSidebarScrollTop();
   });
+
+  it("shows subtle live working/waiting/error dots by default while keeping idle rows clean", async () => {
+    const now = new Date().toISOString();
+    const working = session("w1", "/repos/web", now, {
+      title: "Active task",
+      branch: "feat/active",
+      cwd: "/repos/web/.worktrees/active",
+      tabs: [{ id: "w1-tab", title: "Active task", harness: "claude", model: "", permissionMode: "auto", status: "in_progress", created: now, modified: now }],
+    });
+    const waiting = session("wait1", "/repos/web", now, {
+      title: "Waiting task",
+      branch: "feat/waiting",
+      cwd: "/repos/web/.worktrees/waiting",
+      tabs: [{ id: "wait1-tab", title: "Waiting task", harness: "claude", model: "", permissionMode: "auto", status: "waiting", created: now, modified: now }],
+    });
+    const idle = session("i1", "/repos/web", now, {
+      title: "Quiet idle task",
+      branch: "feat/idle",
+      cwd: "/repos/web/.worktrees/idle",
+      tabs: [{ id: "i1-tab", title: "Quiet idle task", harness: "claude", model: "", permissionMode: "auto", status: "idle", created: now, modified: now }],
+    });
+    await boot([working, waiting, idle]);
+    mount();
+    const list = screen.getByTestId("conversation-list");
+    const workingDot = list.querySelector('[data-row-sessions~="w1"] [data-testid="live-row-status"]');
+    const waitingDot = list.querySelector('[data-row-sessions~="wait1"] [data-testid="live-row-status"]');
+    const idleDot = list.querySelector('[data-row-sessions~="i1"] [data-testid="live-row-status"]');
+    expect(workingDot?.getAttribute("data-live-status")).toBe("working");
+    expect(waitingDot?.getAttribute("data-live-status")).toBe("waiting");
+    expect(idleDot).toBeNull();
+  });
+
+  it("extracts Windows backslash basenames in View -> Advanced -> Filters -> Project", async () => {
+    const now = new Date().toISOString();
+    prefs.setPrefs({ sidebarProject: "C:\\Users\\dev\\code\\win-repo" });
+    try {
+      await boot([session("s1", "/repos/web", now, { branch: "main" })]);
+      mount();
+      fireEvent.click(screen.getByTestId("sidebar-filter"));
+      fireEvent.click(await screen.findByTestId("view-advanced-toggle"));
+      fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Filters/ }), { key: "ArrowRight" });
+      const projectTrigger = await screen.findByRole("menuitem", { name: /^Project/ });
+      expect(projectTrigger.textContent).toContain("win-repo");
+      expect(projectTrigger.textContent).not.toContain("C:\\Users\\dev");
+    } finally {
+      prefs.setPrefs({ sidebarProject: null });
+    }
+  });
 });
 
 describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", () => {
