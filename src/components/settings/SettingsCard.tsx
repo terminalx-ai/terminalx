@@ -11,9 +11,9 @@ export const SETTINGS_CARD_TITLE_CLASS = "mb-2 text-xs font-medium text-foregrou
  */
 export const SETTINGS_CARD_CONTAINER_CLASS =
   "divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40 "
-  + "[&_[data-setting-id].group\\/setting>div]:border-b-0 "
-  + "[&_[data-setting-id].group\\/setting>div]:px-4 "
-  + "[&_[data-setting-id].group\\/setting>div]:py-3.5";
+  + "[&_[data-setting-id]>.border-hairline-strong]:border-b-0 "
+  + "[&_[data-setting-id]>.border-hairline-strong]:px-4 "
+  + "[&_[data-setting-id]>.border-hairline-strong]:py-3.5";
 
 /** Standard row padding and alignment inside a SettingsCardGroup. */
 export const SETTINGS_CARD_ROW_CLASS = "flex items-center justify-between gap-4 px-4 py-3.5";

@@ -65,7 +65,7 @@ import {
 } from "./settingsRegistry";
 import { settingsSectionRenderers } from "./sectionRenderers";
 import { SettingsHeaderSlotProvider } from "./settingsHeaderActions";
-import { projectPageForRow, projectPages, type ProjectPage } from "./RepositoriesTab";
+import { PROJECT_PAGES, projectPageForRow, projectPages, type ProjectPage } from "./RepositoriesTab";
 import { ACTIONS_SUBTITLE } from "./RepositoryActionsPage";
 import {
   ORGANIZATION_PAGES,
@@ -412,6 +412,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
       return projectPages(project).some((entry) => entry.page === wanted) ? wanted : "general";
     })()
     : "general";
+  const pageLabel = PROJECT_PAGES.find((entry) => entry.page === page)!.label;
 
   useEffect(() => {
     setPrimaryTab(initial.primaryTab);
@@ -889,7 +890,9 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       </div>
                     ) : section === "repositories" && project ? (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">{project.name}</h2>
+                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                          {page === "general" ? project.name : pageLabel}
+                        </h2>
                         <ProjectPageSubtitle project={project} page={page} id="settings-section-subtitle" />
                       </div>
                     ) : organization ? (

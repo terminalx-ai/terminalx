@@ -105,10 +105,10 @@ describe("registry navigation", () => {
     expect(screen.getByRole("radiogroup", { name: "Delete merged workspaces of Two" })).toBeTruthy();
     expect(screen.queryByLabelText("Archive script")).toBeNull();
     fireEvent.click(projectPages("Two").getByRole("button", { name: "Scripts" }));
-    expect(screen.getByRole("heading", { name: "Two", level: 2 })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Scripts", level: 2 })).toBeTruthy();
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
     expect(document.querySelector("[data-setting-highlight]")).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Two", level: 2 }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Scripts", level: 2 }));
     fireEvent.change(await screen.findByLabelText("Archive script"), { target: { value: "docker compose down" } });
     fireEvent.blur(screen.getByLabelText("Archive script"));
     await screen.findByText("Archive script saved.");
@@ -198,7 +198,7 @@ it("opens a repository row that names no repository on the first listed one, and
 it("opens a repository row that names no repository on the one already open", () => {
   const view = render(<SettingsPage initialTab="repositories.mergedCleanup" initialProjectPath="/repos/two" onBack={vi.fn()} />);
   view.rerender(<SettingsPage initialTab="repositories.scripts" openRequest={1} onBack={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "Two", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Scripts", level: 2 })).toBeTruthy();
   expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
   expect(view.container.querySelector('[data-setting-id="repositories.scripts"]')?.getAttribute("data-setting-instance")).toBe("/repos/two");
 });
