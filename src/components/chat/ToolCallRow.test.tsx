@@ -280,3 +280,75 @@ it("toggles long inline diffs between folded and all lines in DiffBlock and Unif
   expect(screen.getByTestId("diff-block").querySelectorAll("[data-diff-line]")).toHaveLength(20);
   expect(unifiedToggle.textContent).toBe("Show fewer lines");
 });
+
+it("keeps grouped shell command rows clean without passing commands through fileName()", () => {
+  const calls: ToolCall[] = [
+    { callId: "sh-1", name: "Bash", toolType: "shell", input: { command: "find src -name '*.test.*' 2>/dev/null | wc -l" }, seq: 1, result: { text: "42", isError: false } },
+    { callId: "sh-2", name: "Bash", toolType: "shell", input: { command: 'grep -rn "foo/bar|PATHS|externalUrls|EXTERNAL" src | head -60' }, seq: 2, result: { text: "hit", isError: false } },
+    { callId: "sh-3", name: "Bash", toolType: "shell", input: { command: "git status --short" }, seq: 3, result: { text: "", isError: false } },
+    { callId: "sh-4", name: "Bash", toolType: "shell", input: { command: "pnpm lint:type-scale" }, seq: 4, result: { text: "ok", isError: false } },
+  ];
+  render(<ToolGroupRow name="Bash" calls={calls} cwd="/repo" />);
+  const group = screen.getByTestId("tool-group-row");
+  expect(group.textContent).toBe("Ran 4 commands");
+  expect(group.textContent).not.toContain("null");
+  expect(group.textContent).not.toContain("PATHS");
+});
+
+it("humanizes Codex and ACP tool verbs and swarm kill/read_board/post_message rows cleanly", () => {
+  expect(toolVerb("commandExecution", false)).toBe("Running");
+  expect(toolVerb("commandExecution", true)).toBe("Ran");
+  expect(toolVerb("exec_command", true)).toBe("Ran");
+  expect(toolVerb("fileChange", true)).toBe("Edited");
+  expect(toolVerb("execute", true)).toBe("Ran");
+  expect(toolVerb("read", true)).toBe("Read");
+  expect(toolVerb("edit", true)).toBe("Edited");
+
+  render(
+    <>
+      <ToolCallRow
+        call={{
+          callId: "k1",
+          name: "mcp__terminalx__manage_swarm",
+          toolType: "other",
+          seq: 1,
+          input: { action: "kill", name: "hip4-markets" },
+          result: { text: JSON.stringify({ ok: true }), isError: false },
+        }}
+      />
+      <ToolCallRow
+        call={{
+          callId: "r1",
+          name: "read_board",
+          toolType: "other",
+          seq: 2,
+          input: { since: 191 },
+          result: {
+            text: JSON.stringify({
+              messages: [
+                { seq: 192, agent: "a", text: "hi" },
+                { seq: 197, agent: "b", text: "done" },
+              ],
+            }),
+            isError: false,
+          },
+        }}
+      />
+      <ToolCallRow
+        call={{
+          callId: "p1",
+          name: "post_message",
+          toolType: "other",
+          seq: 3,
+          input: { text: "@verifier Ready" },
+          result: { text: JSON.stringify({ seq: 198 }), isError: false },
+        }}
+      />
+    </>,
+  );
+
+  expect(screen.getByTestId("swarm-manage-tool-card").textContent).toContain("Killed worker");
+  expect(screen.getByTestId("swarm-manage-tool-card").textContent).toContain("@hip4-markets");
+  expect(screen.getByTestId("swarm-read-tool-card").textContent).toContain("2 messages (#192–#197)");
+  expect(screen.getByTestId("swarm-post-tool-card").textContent).toContain("#198");
+});

@@ -11,7 +11,7 @@ import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
-import { compactionStatus, type Delivery, type Turn, type WorkItem } from "@/lib/transcript";
+import { compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { MessageTime } from "./MessageTime";
 import { dividerLabel } from "@/lib/turnDivider";
@@ -196,6 +196,20 @@ function TurnBody({
   }, [turn]);
   const streamText = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "text" && s.text) : []), [stream]);
   const streamThinking = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "thinking" && s.text && !s.done) : []), [stream]);
+  const knownCallIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of work) {
+      if (item.kind === "tool") ids.add(item.call.callId);
+      else if (item.kind === "tool_group") {
+        for (const call of item.calls) ids.add(call.callId);
+      }
+    }
+    return ids;
+  }, [work]);
+  const effectiveStreamingTool =
+    streamingTool && !(streamingTool.toolId && knownCallIds.has(streamingTool.toolId))
+      ? streamingTool
+      : undefined;
   const isClearCommand = turn.completed?.status === "ok" && turn.prompt?.text.trim() === "/clear";
   const turnDurationMs = effectiveTurnDurationMs(turn);
   const hasCompletedDuration =
@@ -205,8 +219,13 @@ function TurnBody({
     turnDurationMs != null &&
     turnDurationMs >= 1000;
   const hasFoldableWork = toolItems.some(inFoldSummary);
-  const liveFoldable = prefs.foldToolCalls && turn.live && (hasFoldableWork || !!streamingTool || streamThinking.length > 0);
-  const foldable = Boolean(prefs.foldToolCalls && !turn.live && (hasAnswer || turn.completed) && (hasFoldableWork || (hasAnswer && hasCompletedDuration)));
+  const hasToolOrSubagentWork = work.some((w) => w.kind === "tool" || w.kind === "tool_group" || w.kind === "subagent");
+  const liveFoldable = prefs.foldToolCalls && turn.live && (hasFoldableWork || !!effectiveStreamingTool || streamThinking.length > 0);
+  const foldable = Boolean(
+    prefs.foldToolCalls &&
+      !turn.live &&
+      (hasFoldableWork || ((hasAnswer || turn.completed) && hasCompletedDuration)),
+  );
   const turnSwarmHref = useMemo(() => swarmHrefOfTurn(turn), [turn]);
   const assistantHasSwarmLink = useMemo(() => {
     if (!turnSwarmHref) return false;
@@ -243,13 +262,17 @@ function TurnBody({
     }
     return { count: progressKeys.length, latestKey: progressKeys.at(-1) ?? null };
   }, [work]);
-  const row = (w: WorkItem) => {
+  const isVisibleWorkItem = (w: WorkItem): boolean => {
     if (w.kind === "tool" && w.call.name === "TodoWrite" && todoState.latestKey && w.key !== todoState.latestKey) {
-      return null;
+      return false;
     }
     if (w.kind === "tool" && isProgressUpdateTool(w.call.name) && progressState.latestKey && w.key !== progressState.latestKey) {
-      return null;
+      return false;
     }
+    return true;
+  };
+  const renderWorkItem = (w: WorkItem, compact = false) => {
+    if (!isVisibleWorkItem(w)) return null;
     const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
       ? { ...w, text: stripSycophanticOpener(w.text) }
       : w;
@@ -267,26 +290,28 @@ function TurnBody({
         onSendAgain={onSendAgain}
         agent={agent}
         webLinksOnly={webLinksOnly}
+        compactReasoning={compact}
       />
     );
   };
+  const row = (w: WorkItem) => renderWorkItem(w, false);
 
   const streamingThinkingNodes = streamThinking.map((s) => (
-    <div key={`${s.ref.messageId}:${s.ref.index}`} className="mb-3 space-y-1 text-xs text-muted-foreground" data-testid="streaming-thinking">
-      <div className="inline-flex items-center gap-1.5 text-muted-foreground">
-        <Brain className="size-3.5 shrink-0 text-thinking animate-pulse-soft" aria-hidden />
-        <span>Thinking<ThinkingElapsed since={workingSince} /></span>
-      </div>
-      <div className="line-clamp-3 border-l border-border-subtle pl-3 whitespace-pre-wrap leading-relaxed italic text-thinking/85"><LinkedText text={s.text.slice(-600)} context={linkContext} /></div>
-    </div>
+    <StreamingThinkingRow
+      key={`${s.ref.messageId}:${s.ref.index}`}
+      text={s.text}
+      since={workingSince}
+      linkContext={linkContext}
+      defaultOpen={!prefs.foldToolCalls}
+    />
   ));
 
-  const streamingToolNode = streamingTool ? (() => {
-    const rawPreview = previewFromPartialJson(streamingTool.partialJson);
-    const { verb, preview } = humanizeStreamingTool(streamingTool.toolName, rawPreview, streamingTool.partialJson);
+  const streamingToolNode = effectiveStreamingTool ? (() => {
+    const rawPreview = previewFromPartialJson(effectiveStreamingTool.partialJson);
+    const { verb, preview } = humanizeStreamingTool(effectiveStreamingTool.toolName, rawPreview, effectiveStreamingTool.partialJson);
     return (
-      <div className="mb-1.5 flex items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-xs" data-testid="streaming-tool">
-        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+      <div className="mb-1 flex items-center gap-2 rounded-control -mx-2 px-2 py-1 text-xs" data-testid="streaming-tool">
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
         <span className="shrink-0 font-medium text-warning">{verb}</span>
         {preview && (
           <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
@@ -297,13 +322,39 @@ function TurnBody({
     );
   })() : null;
 
+  const renderTimelineSteps = (items: WorkItem[], trailingStreamTool?: ReactNode) => {
+    const visible = items.filter(isVisibleWorkItem);
+    const segments = segmentTimelineWork(visible);
+    const lastSeg = segments[segments.length - 1];
+    const attachStreamToLastGroup = Boolean(trailingStreamTool && lastSeg?.kind === "activity_group");
+    return (
+      <>
+        {segments.map((segment, index) => {
+          if (segment.kind === "item") {
+            return renderWorkItem(segment.item, true);
+          }
+          const withStream = attachStreamToLastGroup && index === segments.length - 1 ? effectiveStreamingTool : undefined;
+          const label = summarizeActivityGroup(segment.items, withStream);
+          return (
+            <ActivityGroupRow key={`ag:${segment.key}`} name={`ag:${segment.key}`} label={label}>
+              {segment.items.map((item) => renderWorkItem(item, true))}
+              {attachStreamToLastGroup && index === segments.length - 1 ? trailingStreamTool : null}
+            </ActivityGroupRow>
+          );
+        })}
+        {!attachStreamToLastGroup ? trailingStreamTool : null}
+      </>
+    );
+  };
+
   const openSwarmLinkNode = turnSwarmHref && !assistantHasSwarmLink ? (
     <div className="mb-2 text-sm" data-testid="turn-open-swarm">
       <ChatLink href={turnSwarmHref} context={linkContext}>Open Swarm</ChatLink>
     </div>
   ) : null;
 
-  const isLiveActivelyWorking = working || hasRunningTool || !!streamingTool || streamThinking.length > 0;
+  const isLiveActivelyWorking = working || hasRunningTool || !!effectiveStreamingTool || streamThinking.length > 0;
+  const isLiveThinkingOnly = !hasToolOrSubagentWork && !effectiveStreamingTool && streamThinking.length > 0;
 
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
@@ -326,20 +377,26 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className={cn(
-              "mb-2 max-w-full items-center gap-1.5 rounded-lg text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-              expanded ? "flex w-full bg-raised/70 px-2.5 py-1.5" : "inline-flex -mx-2 px-2 py-1",
-            )}
+            className="mb-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             data-testid="turn-fold"
           >
             {isLiveActivelyWorking ? (
-              <>
-                <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />
-                <span className="min-w-0 truncate tabular-nums">
-                  Working<Elapsed since={workingSince} />
-                </span>
-                <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
-              </>
+              isLiveThinkingOnly ? (
+                <>
+                  <span className="min-w-0 truncate tabular-nums">
+                    Thinking<ThinkingElapsed since={workingSince} />
+                  </span>
+                  <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
+                </>
+              ) : (
+                <>
+                  <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />
+                  <span className="min-w-0 truncate tabular-nums">
+                    Working<Elapsed since={workingSince} />
+                  </span>
+                  <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
+                </>
+              )
             ) : (
               <>
                 <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
@@ -349,10 +406,9 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="ml-2 mt-1.5 space-y-0.5 border-l border-border-subtle/70 pl-3.5" data-testid="turn-fold-body">
-                {liveInnerSteps.map(row)}
+              <div className="mb-2 ml-1.5 space-y-1 pl-2" data-testid="turn-fold-body">
+                {renderTimelineSteps(liveInnerSteps, streamingToolNode)}
                 {streamingThinkingNodes}
-                {streamingToolNode}
               </div>
               {liveTrailing.map(row)}
             </>
@@ -370,10 +426,7 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className={cn(
-              "mb-2 max-w-full items-center gap-1.5 rounded-lg text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-              expanded ? "flex w-full bg-raised/70 px-2.5 py-1.5" : "inline-flex -mx-2 px-2 py-1",
-            )}
+            className="mb-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             data-testid="turn-fold"
           >
             <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
@@ -381,9 +434,9 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="mb-3 ml-2 mt-1.5 space-y-0.5 border-l border-border-subtle/70 pl-3.5" data-testid="turn-fold-body">
+              <div className="mb-3 ml-1.5 space-y-1 pl-2" data-testid="turn-fold-body">
                 {foldedSteps.length > 0 ? (
-                  foldedSteps.map(row)
+                  renderTimelineSteps(foldedSteps)
                 ) : (
                   <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
                 )}
@@ -420,7 +473,7 @@ function TurnBody({
         );
       })}
 
-      {working && !liveFoldable && !streamText.length && !streamThinking.length && !streamingTool && (
+      {working && !liveFoldable && !streamText.length && !streamThinking.length && !effectiveStreamingTool && (
         <div role="status" className="mb-3.5 inline-flex items-center gap-2 text-xs text-warning" data-testid="working-line">
           <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
           <span>Working<Elapsed since={workingSince} /></span>
@@ -845,13 +898,13 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false, compactReasoning = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean; compactReasoning?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
       return <div className="mb-3.5"><div {...section}><Markdown text={item.text} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>{!webLinksOnly && linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}</div>;
     case "reasoning":
-      return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} />;
+      return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} compact={compactReasoning} />;
     case "tool":
       return <ToolCallRow call={item.call} cwd={cwd} sessionId={sessionId} tabId={tabId} todoUpdateCount={todoUpdateCount} progressUpdateCount={progressUpdateCount} linkContext={linkContext} />;
     case "tool_group":
@@ -1361,13 +1414,299 @@ function CompactionRow({ item, linkContext }: { item: Extract<WorkItem, { kind: 
   );
 }
 
-function ReasoningRow({ name, text, durationMs, linkContext }: { name: string; text: string; durationMs?: number; linkContext?: { sessionId: string; cwd: string } }) {
+type TimelineSegment =
+  | { kind: "activity_group"; key: string; items: WorkItem[] }
+  | { kind: "item"; item: WorkItem };
+
+function isActivityStep(item: WorkItem): boolean {
+  return item.kind === "tool" || item.kind === "tool_group" || item.kind === "subagent";
+}
+
+/**
+ * Partition folded timeline steps into collapsible activity groups (consecutive tool/subagent
+ * runs, bridging intermediate thoughts between tools) while keeping leading/trailing thoughts
+ * and prose at the top level of the expanded turn timeline.
+ */
+export function segmentTimelineWork(items: WorkItem[]): TimelineSegment[] {
+  const segments: TimelineSegment[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const item = items[i];
+    if (!isActivityStep(item)) {
+      segments.push({ kind: "item", item });
+      i++;
+      continue;
+    }
+    const group: WorkItem[] = [item];
+    let j = i + 1;
+    while (j < items.length) {
+      const next = items[j];
+      if (isActivityStep(next)) {
+        group.push(next);
+        j++;
+        continue;
+      }
+      if (next.kind === "reasoning") {
+        let lookahead = j + 1;
+        while (lookahead < items.length && items[lookahead].kind === "reasoning") lookahead++;
+        if (lookahead < items.length && isActivityStep(items[lookahead])) {
+          while (j < lookahead) {
+            group.push(items[j]);
+            j++;
+          }
+          continue;
+        }
+      }
+      break;
+    }
+    segments.push({ kind: "activity_group", key: group[0].key, items: group });
+    i = j;
+  }
+  return segments;
+}
+
+const EDIT_TOOL_NAMES = new Set(["Edit", "Write", "MultiEdit", "apply_patch", "NotebookEdit", "fileChange", "edit"]);
+const SHELL_TOOL_NAMES = new Set(["Bash", "shell", "BashOutput", "commandExecution", "exec_command", "execute"]);
+const EXPLORE_TOOL_NAMES = new Set([
+  "Read",
+  "read",
+  "Glob",
+  "Grep",
+  "search",
+  "LS",
+  "WebSearch",
+  "web_search",
+  "webSearch",
+  "WebFetch",
+  "fetch",
+  "ToolSearch",
+  "tool_search",
+  "mcp__terminalx__workspace_diff",
+  "mcp__terminalx__terminal_output",
+  "mcp__terminalx__diff_comments",
+]);
+const SUBAGENT_TOOL_NAMES = new Set(["Task", "Agent", "spawn_agent"]);
+
+function collectEditPaths(call: ToolCall, targetSet: Set<string>) {
+  if (call.edits?.length) {
+    for (const edit of call.edits) {
+      if (edit.path) targetSet.add(edit.path);
+    }
+    return;
+  }
+  const input = call.input && typeof call.input === "object" ? (call.input as Record<string, unknown>) : null;
+  if (Array.isArray(input?.paths)) {
+    for (const p of input.paths) {
+      if (typeof p === "string" && p.trim()) targetSet.add(p.trim());
+    }
+  }
+  const path =
+    typeof input?.file_path === "string"
+      ? input.file_path
+      : typeof input?.path === "string"
+        ? input.path
+        : typeof input?.notebook_path === "string"
+          ? input.notebook_path
+          : "";
+  if (path.trim()) targetSet.add(path.trim());
+}
+
+/**
+ * Produce a calm human summary for a nested activity group
+ * (e.g. "Explored, edited file", "Explored", "Edited 2 files", "Ran commands", "Coordinated swarm").
+ */
+export function summarizeActivityGroup(items: WorkItem[], streamingTool?: StreamBlock): string {
+  let exploreCount = 0;
+  let editCount = 0;
+  let commandCount = 0;
+  let swarmActionCount = 0;
+  let readBoardCount = 0;
+  let subagentCount = 0;
+  let otherCount = 0;
+  const editedPaths = new Set<string>();
+
+  const classifyTool = (call: ToolCall) => {
+    const swarmTool = swarmMcpToolName(call.name);
+    if (swarmTool) {
+      if (swarmTool === "read_board") readBoardCount++;
+      else swarmActionCount++;
+      return;
+    }
+    if (call.toolType === "file_edit" || call.toolType === "file_write" || EDIT_TOOL_NAMES.has(call.name)) {
+      editCount++;
+      collectEditPaths(call, editedPaths);
+      return;
+    }
+    if (call.toolType === "shell" || SHELL_TOOL_NAMES.has(call.name)) {
+      commandCount++;
+      return;
+    }
+    if (
+      call.toolType === "file_read" ||
+      call.toolType === "search" ||
+      call.toolType === "web" ||
+      EXPLORE_TOOL_NAMES.has(call.name)
+    ) {
+      exploreCount++;
+      return;
+    }
+    if (call.toolType === "subagent_spawn" || SUBAGENT_TOOL_NAMES.has(call.name)) {
+      subagentCount++;
+      return;
+    }
+    otherCount++;
+  };
+
+  for (const item of items) {
+    if (item.kind === "tool") classifyTool(item.call);
+    else if (item.kind === "tool_group") {
+      for (const call of item.calls) classifyTool(call);
+    } else if (item.kind === "subagent") {
+      subagentCount++;
+    }
+  }
+
+  if (streamingTool?.toolName) {
+    const name = streamingTool.toolName;
+    const swarmTool = swarmMcpToolName(name);
+    if (swarmTool) {
+      if (swarmTool === "read_board") readBoardCount++;
+      else swarmActionCount++;
+    } else if (EDIT_TOOL_NAMES.has(name)) {
+      editCount++;
+    } else if (SHELL_TOOL_NAMES.has(name)) {
+      commandCount++;
+    } else if (EXPLORE_TOOL_NAMES.has(name)) {
+      exploreCount++;
+    } else if (SUBAGENT_TOOL_NAMES.has(name)) {
+      subagentCount++;
+    } else {
+      otherCount++;
+    }
+  }
+
+  if (readBoardCount > 0 && swarmActionCount === 0) {
+    exploreCount += readBoardCount;
+  }
+
+  const parts: string[] = [];
+  if (exploreCount > 0) parts.push("explored");
+  if (swarmActionCount > 0) parts.push("coordinated swarm");
+  if (editCount > 0) {
+    const fileCount = editedPaths.size || editCount;
+    parts.push(fileCount > 1 ? `edited ${fileCount} files` : "edited file");
+  }
+  if (commandCount > 0) {
+    parts.push(commandCount === 1 ? "ran command" : "ran commands");
+  }
+  if (subagentCount > 0 && parts.length < 2) {
+    parts.push(subagentCount === 1 ? "delegated task" : "delegated tasks");
+  }
+  if (parts.length === 0) {
+    const total = otherCount || items.length;
+    parts.push(total === 1 ? "ran step" : "ran steps");
+  }
+
+  const joined = parts.slice(0, 3).join(", ");
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+}
+
+function ActivityGroupRow({
+  name,
+  label,
+  children,
+}: {
+  name: string;
+  label: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useDisclosure(name, true);
+  return (
+    <div className="min-w-0" data-testid="activity-group">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        data-testid="activity-group-toggle"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <span className="min-w-0 truncate">{label}</span>
+        <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
+      </button>
+      {open && (
+        <div className="ml-2 mt-0.5 space-y-0.5 border-l border-border-subtle/50 pl-2.5" data-testid="activity-group-body">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StreamingThinkingRow({
+  text,
+  since,
+  linkContext,
+  defaultOpen = false,
+}: {
+  text: string;
+  since?: number;
+  linkContext?: { sessionId: string; cwd: string };
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    setOpen(defaultOpen);
+  }, [defaultOpen]);
+  return (
+    <div className="min-w-0" data-testid="streaming-thinking">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <span className="min-w-0 truncate">
+          Thinking<ThinkingElapsed since={since} />
+        </span>
+        <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
+      </button>
+      {open && (
+        <div className="mt-1 mb-2 pl-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground select-text">
+          <LinkedText text={text.slice(-600)} context={linkContext} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReasoningRow({ name, text, durationMs, linkContext, compact = false }: { name: string; text: string; durationMs?: number; linkContext?: { sessionId: string; cwd: string }; compact?: boolean }) {
   const [open, setOpen] = useDisclosure(name);
   const section = useSearchSection(name);
   const first = text.split("\n").find((l) => l.trim()) ?? "";
   const label = durationMs != null && durationMs >= 1000 ? `Thought for ${formatDuration(durationMs)}` : "Thought";
+  if (compact) {
+    return (
+      <div className="min-w-0" data-testid="reasoning-row">
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-label={open ? "Collapse reasoning" : "Expand reasoning"}
+          className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          <span className="shrink-0">{label}</span>
+          <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
+        </button>
+        {open && (
+          <div {...section} className="mt-1 mb-2 pl-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground select-text" data-testid="reasoning-body">
+            <LinkedText text={text} context={linkContext} />
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
-    <div>
+    <div data-testid="reasoning-row">
       <div
         onClick={() => setOpen((o) => !o)}
         className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
@@ -1379,7 +1718,7 @@ function ReasoningRow({ name, text, durationMs, linkContext }: { name: string; t
         {!open && first && <span className="min-w-0 truncate text-xs italic text-muted-foreground"><LinkedText text={first} context={linkContext} /></span>}
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </div>
-      {open && <div {...section} className="ml-6 mb-2 border-l border-border-subtle pl-3 whitespace-pre-wrap text-xs leading-relaxed italic text-thinking/90 select-text"><LinkedText text={text} context={linkContext} /></div>}
+      {open && <div {...section} className="ml-6 mb-2 border-l border-border-subtle pl-3 whitespace-pre-wrap text-xs leading-relaxed italic text-thinking/90 select-text" data-testid="reasoning-body"><LinkedText text={text} context={linkContext} /></div>}
     </div>
   );
 }

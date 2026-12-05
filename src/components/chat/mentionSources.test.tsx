@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LinkedDirsBar, shortFolderPath } from "./LinkedDirsBar";
 import {
@@ -80,21 +80,18 @@ describe("mentionSources and LinkedDirsBar (PRO-213)", () => {
     expect(formatPathMention("/tmp/my output.txt")).toBe('@"/tmp/my output.txt" ');
   });
 
-  it("renders removable linked directory chips and shortens home paths", () => {
+  it("shortens home paths and hides LinkedDirsBar inside the composer", () => {
     expect(shortFolderPath("/Users/alice/code/terminalx-server")).toBe("~/code/terminalx-server");
     const onRemove = vi.fn();
-    render(
+    const { container } = render(
       <LinkedDirsBar
         dirs={["/Users/alice/code/terminalx-server", "/Users/alice/code/shared"]}
         onRemove={onRemove}
       />,
     );
 
-    expect(screen.getByText("Linked ~/code/terminalx-server")).toBeTruthy();
-    expect(screen.getByText("Linked ~/code/shared")).toBeTruthy();
-    expect(screen.getByText("2 linked to this tab")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Remove linked directory ~/code/shared" }));
-    expect(onRemove).toHaveBeenCalledWith("/Users/alice/code/shared");
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByTestId("linked-dirs-bar")).toBeNull();
+    expect(screen.queryByText(/Linked/)).toBeNull();
   });
 });
