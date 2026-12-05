@@ -7,16 +7,45 @@ import type { PastConversation, SessionEntry, TabEntry } from "@/types/session";
  * are the questions the views ask of a tab about that, in one place.
  */
 
+const LEGACY_SWARM_HANDLE_RE = /^@[a-z0-9][a-z0-9_-]*$/i;
+
+export interface SwarmTabFilterContext {
+  /** Whether the session has an active or persisted swarm. */
+  hasSwarm?: boolean;
+  /** Non-coordinator member `tabId`s listed in the session's swarms. */
+  workerTabIds?: ReadonlySet<string> | null;
+  /** Coordinator member `tabId`s listed in the session's swarms (never hidden). */
+  coordinatorTabIds?: ReadonlySet<string> | null;
+}
+
 /**
  * True for a tab live Swarm Mode opened for one of its workers (`@worker-1`,
- * `@verifier`, …). The backend marks such a tab with the worker's handle
- * (`swarmWorker`) when it makes it; a title is never read for this, as the
- * reader may name any tab `@review`. Worker tabs stay in `session.tabs` for
- * the Swarm panel but are left out of the session's tab strip unless the
- * reader has the tab selected or pinned.
+ * `@verifier`, …). The backend marks new worker tabs with `swarmWorker`, and
+ * legacy persisted swarm worker tabs are cross-checked against the session's
+ * swarm `members[].tabId` (`workerTabIds`) plus orphaned pre-0.2.52 `@handle`
+ * worker tabs inside sessions that have a persisted swarm (`hasSwarm`).
+ * Outside persisted swarm sessions, titles are never read so user tabs named
+ * `@review` stay visible. Worker tabs stay in `session.tabs` for the Swarm
+ * panel and are shown in the strip when selected or explicitly pinned.
  */
-export function isSwarmWorkerTab(tab: Pick<TabEntry, "swarmWorker"> | null | undefined): boolean {
-  return !!tab?.swarmWorker?.trim();
+export function isSwarmWorkerTab(
+  tab: (Pick<TabEntry, "swarmWorker"> & { id?: string; title?: string | null }) | null | undefined,
+  context?: ReadonlySet<string> | SwarmTabFilterContext | null,
+): boolean {
+  if (!tab) return false;
+  if (tab.swarmWorker?.trim()) return true;
+  if (!context) return false;
+  if ("has" in context && typeof context.has === "function") {
+    return !!tab.id && context.has(tab.id);
+  }
+  const filter = context as SwarmTabFilterContext;
+  if (tab.id && filter.coordinatorTabIds?.has(tab.id)) return false;
+  if (tab.id && filter.workerTabIds?.has(tab.id)) return true;
+  if (filter.hasSwarm) {
+    const title = tab.title?.trim();
+    if (title && LEGACY_SWARM_HANDLE_RE.test(title)) return true;
+  }
+  return false;
 }
 
 /** No agent is in the tab's terminal: it is a shell. */

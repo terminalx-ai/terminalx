@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, typ
 import { joinKeycaps } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
-import { openRowTab, peerEditor, tabNodeId, tabPanelId, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
+import { openRowTab, peerEditor, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { moveTabToNewPane, moveTabToPane, nextPane } from "@/lib/tabActions";
 import { MAX_PANES, minPaneSize, panesOf, paneSizesOf, saveTabLayout, selectPaneTab, tabKey, withPaneSizes } from "@/lib/tabLayouts";
 import { tabViewIn } from "@/lib/tabFront";
@@ -497,7 +497,7 @@ function SplitPreviewPaneBody({
   );
 }
 
-function SplitSwarmPaneBody({ leaf }: { leaf: PaneLeafNode }) {
+function SplitSwarmPaneBody({ leaf, sessionId }: { leaf: PaneLeafNode; sessionId?: string }) {
   const activeSwarmId = useActiveSwarmId();
   const boundSwarmId = typeof leaf.payload?.swarmId === "string" ? leaf.payload.swarmId : null;
   const effectiveSwarmId = boundSwarmId ?? activeSwarmId;
@@ -508,7 +508,7 @@ function SplitSwarmPaneBody({ leaf }: { leaf: PaneLeafNode }) {
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-chat p-2.5"
     >
       <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading swarm board…</div>}>
-        <LiveSwarmBoard swarmId={effectiveSwarmId} className="min-h-0 flex-1" />
+        <LiveSwarmBoard swarmId={effectiveSwarmId} sessionId={sessionId} className="min-h-0 flex-1" />
       </Suspense>
     </div>
   );
@@ -547,8 +547,9 @@ export function TerminalViewSwitch({ session, tab, onToggle }: { session: Sessio
 export function useWorkspacePaneLayout(session: SessionEntry, selected: SelectedSessionTab | null, strip: boolean, remoteRow?: TabRow | null) {
   const localRow = useTabRow(session);
   const fullRow = remoteRow ?? localRow;
+  const swarmTabFilter = useSessionSwarmTabFilter(session.id, session.tabs);
   const selectedKey = selected ? tabKey(selected.kind, selected.id) : null;
-  const visibleTabs = visibleSessionStripTabs(fullRow.tabs, selectedKey);
+  const visibleTabs = visibleSessionStripTabs(fullRow.tabs, selectedKey, swarmTabFilter);
   const row = visibleTabs.length === fullRow.tabs.length ? fullRow : { ...fullRow, tabs: visibleTabs };
   const keys = row.tabs.map((tab) => tab.key);
   const panes = panesOf(row.layout, keys, selectedKey);
@@ -1001,7 +1002,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                 remote={remote}
               />
             ) : swarmLeaf ? (
-              <SplitSwarmPaneBody leaf={leaf} />
+              <SplitSwarmPaneBody leaf={leaf} sessionId={session.id} />
             ) : leaf.kind === "preview" || leaf.kind === "browser" ? (
               <SplitPreviewPaneBody
                 workspace={row.workspace}

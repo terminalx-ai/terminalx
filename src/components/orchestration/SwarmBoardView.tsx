@@ -317,12 +317,13 @@ function buildSynthesizedTaskDag(
     const nodes: DagNode[] = overview.overview.tasks.map((task) => {
       const primaryOwner = task.owners[0];
       const owner = primaryOwner ? workerMap.get(normalizeHandle(primaryOwner)) : undefined;
+      const reconciled = reconcileOverviewTaskState(task.state, task.owners, workerMap);
       return {
         id: task.id,
         title: task.title,
         description: task.note,
         kind: "task",
-        status: task.state ? statusMap[task.state] : "pending",
+        status: reconciled ? statusMap[reconciled] : "pending",
         dependsOn: [],
         assignedWorker: primaryOwner,
         machineTarget: owner?.machineTarget ?? { kind: "local", hostId: "local" },
@@ -356,6 +357,33 @@ interface UnifiedThread {
   goal?: string;
   status: "waiting" | "blocked" | "running" | "done";
   tasks: UnifiedTask[];
+}
+
+const TERMINAL_WORKER_STATES = new Set<string>(["killed", "stopped", "done", "failed"]);
+
+function hasOnlyTerminalOwners(
+  owners: readonly string[],
+  workerByHandle: ReadonlyMap<string, SwarmWorker>,
+): boolean {
+  const resolved = owners
+    .map((handle) => workerByHandle.get(normalizeHandle(handle)))
+    .filter((worker): worker is SwarmWorker => Boolean(worker));
+  return resolved.length > 0 && resolved.every((worker) => TERMINAL_WORKER_STATES.has(worker.state));
+}
+
+function reconcileOverviewTaskState(
+  rawState: SwarmOverviewTaskState | undefined,
+  owners: readonly string[],
+  workerByHandle: ReadonlyMap<string, SwarmWorker>,
+): SwarmOverviewTaskState | undefined {
+  if (rawState !== "active" && rawState !== "review") return rawState;
+  const resolved = owners
+    .map((handle) => workerByHandle.get(normalizeHandle(handle)))
+    .filter((worker): worker is SwarmWorker => Boolean(worker));
+  if (resolved.length === 0) return rawState;
+  if (resolved.some((worker) => !TERMINAL_WORKER_STATES.has(worker.state))) return rawState;
+  if (resolved.every((worker) => worker.state === "done")) return "done";
+  return "failed";
 }
 
 function planStatusToOverviewState(status: SwarmPlanTask["status"]): SwarmOverviewTaskState {
@@ -693,7 +721,7 @@ export function SwarmBoardView({
         id: t.id,
         title: t.title,
         owners: t.owners,
-        state: t.state,
+        state: reconcileOverviewTaskState(t.state, t.owners, workerByHandle),
         progress: t.progress,
         note: t.note,
       }));
@@ -727,13 +755,16 @@ export function SwarmBoardView({
       return { unifiedTasks: taskList, unifiedThreads: threadsList };
     }
 
-    const planList: UnifiedTask[] = (tasks ?? []).map((t) => ({
-      id: t.id,
-      title: t.title,
-      owners: t.owner ? [t.owner] : [],
-      state: planStatusToOverviewState(t.status),
-      threadId: t.threadId,
-    }));
+    const planList: UnifiedTask[] = (tasks ?? []).map((t) => {
+      const owners = t.owner ? [t.owner] : [];
+      return {
+        id: t.id,
+        title: t.title,
+        owners,
+        state: reconcileOverviewTaskState(planStatusToOverviewState(t.status), owners, workerByHandle),
+        threadId: t.threadId,
+      };
+    });
 
     const threadsList: UnifiedThread[] = state.threads.map((th) => {
       const thTasks = planList.filter((t) => (t.threadId ?? "general") === th.id);
@@ -747,18 +778,21 @@ export function SwarmBoardView({
     });
 
     return { unifiedTasks: planList, unifiedThreads: threadsList };
-  }, [effectiveOverview, tasks, state.threads]);
+  }, [effectiveOverview, tasks, state.threads, workerByHandle]);
 
-  // Running tasks (active, review, blocked, or non-done tasks owned by a working worker)
+  // Running tasks (active, review, blocked, or non-done tasks owned by a working worker).
+  // Never include tasks whose owners are all killed, stopped, failed, or done.
   const runningTasks = useMemo(() => {
-    const active = unifiedTasks.filter(
-      (t) =>
+    const active = unifiedTasks.filter((t) => {
+      if (hasOnlyTerminalOwners(t.owners, workerByHandle)) return false;
+      return (
         t.state === "active" ||
         t.state === "review" ||
         t.state === "blocked" ||
         (t.state !== "done" &&
-          t.owners.some((o) => workerByHandle.get(normalizeHandle(o))?.state === "working")),
-    );
+          t.owners.some((o) => workerByHandle.get(normalizeHandle(o))?.state === "working"))
+      );
+    });
     if (selectedTeamHandle) {
       return active.filter((t) =>
         t.owners.some((o) => normalizeHandle(o) === selectedTeamHandle),

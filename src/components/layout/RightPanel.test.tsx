@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 const {
+  tauriInvoke,
+  tauriListen,
   workStatus,
   gitPanelMounted,
   filesMounted,
@@ -12,6 +14,8 @@ const {
   terminalDockMounted,
   prefsState,
 } = vi.hoisted(() => ({
+  tauriInvoke: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => []),
+  tauriListen: vi.fn(async () => () => {}),
   prefsState: { panelWidth: 360 } as Record<string, unknown>,
   workStatus: vi.fn(),
   gitPanelMounted: vi.fn(),
@@ -22,7 +26,10 @@ const {
   openBrowserPageMock: vi.fn(async () => "page-1"),
   terminalDockMounted: vi.fn(),
 }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriInvoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: tauriListen }));
 vi.mock("@/lib/api", () => ({
+  invoke: tauriInvoke,
   api: { workStatus, reviewRange: vi.fn(() => new Promise(() => {})) },
   gh: { associationsBatch: vi.fn(async () => ({})) },
   errorMessage: String,
@@ -67,13 +74,16 @@ vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
 }));
 const { computerPanel } = vi.hoisted(() => ({ computerPanel: vi.fn() }));
 vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: unknown) => { computerPanel(props); return <div>Computer panel</div>; } }));
-const { setActiveSwarmId } = await import("@/lib/swarmCommand");
+const { resetSwarmSessionCache, setActiveSwarmId } = await import("@/lib/swarmCommand");
 const { rememberPanelTab, resetPanelTabs, showPanelTab } = await import("@/lib/panelTab");
-const { RightPanel } = await import("./RightPanel");
+const { RightPanel, resetRightPanelDockInit } = await import("./RightPanel");
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  tauriInvoke.mockImplementation(async () => []);
   setActiveSwarmId(null);
+  resetSwarmSessionCache();
+  resetRightPanelDockInit();
   resetPanelTabs();
   for (const key of Object.keys(prefsState)) delete prefsState[key];
   prefsState.panelWidth = 360;
@@ -418,4 +428,100 @@ it("never auto-opens Review for cloud sessions or remembered changes tabs, and o
   fireEvent.click(screen.getByTestId("hub-open-changes"));
   expect(screen.getByTestId("panel-core-tab-changes").getAttribute("aria-selected")).toBe("true");
   expect(screen.getByText("Commit changes")).toBeTruthy();
+});
+
+it("resolves a persisted session swarm when opening + -> Swarm while activeSwarmId starts as null", async () => {
+  tauriInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "swarm_list") {
+      return [
+        {
+          swarmId: "swarm-persisted-99",
+          title: "Persisted session swarm",
+          goal: "Audit open issues",
+          rootDir: "/repo",
+          workerCount: 2,
+          activeWorkerCount: 1,
+          messageCount: 3,
+          latestSeq: 3,
+          createdAt: "2026-12-05T09:00:00Z",
+          updatedAt: "2026-12-05T10:00:00Z",
+        },
+      ];
+    }
+    if (cmd === "swarm_get_snapshot" && args?.swarmId === "swarm-persisted-99") {
+      return {
+        swarmId: "swarm-persisted-99",
+        title: "Persisted session swarm",
+        goal: "Audit open issues",
+        rootDir: "/repo",
+        lastReadSeq: 0,
+        createdAt: "2026-12-05T09:00:00Z",
+        updatedAt: "2026-12-05T10:00:00Z",
+        workers: [
+          {
+            id: "m-coord",
+            name: "coordinator",
+            role: "Coordinator",
+            model: "claude-opus-4-6",
+            state: "waiting",
+            ownedSlice: "Coordinate",
+            workspaceMode: "inherit",
+            machineTarget: { kind: "local", hostId: "local" },
+            sessionId: "sess-with-swarm",
+            tabId: "tab-coord",
+            lastPostSeq: 1,
+          },
+          {
+            id: "m-w1",
+            name: "worker-1",
+            role: "Worker",
+            model: "claude-sonnet-4-6",
+            state: "working",
+            ownedSlice: "Slice 1",
+            workspaceMode: "share",
+            machineTarget: { kind: "local", hostId: "local" },
+            sessionId: "sess-with-swarm",
+            tabId: "tab-w1",
+            lastPostSeq: 2,
+          },
+        ],
+        threads: [],
+        tasks: [],
+        messages: [],
+      };
+    }
+    return [];
+  });
+
+  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-with-swarm" />);
+
+  // Open + -> Swarm while global activeSwarmId is still null.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-swarm"));
+
+  await waitFor(() => {
+    expect(screen.getByTestId("mock-live-swarm-board").textContent).toContain("Swarm:swarm-persisted-99");
+  });
+  expect(screen.getByTestId("panel-swarm-active")).toBeTruthy();
+});
+
+it("never auto-expands the legacy bottom dock on session load from stale panelTerminalOpen prefs", async () => {
+  const { setPrefs } = await import("@/lib/prefs");
+  prefsState.panelTerminalOpen = true;
+  prefsState.panelTerminalDock = false;
+
+  const view = render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-stale-dock" />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+  expect(terminalDockMounted).not.toHaveBeenCalled();
+  expect(setPrefs).toHaveBeenCalledWith({ panelTerminalOpen: false });
+  expect(setPrefs).not.toHaveBeenCalledWith({ panelTerminalDock: true });
+
+  // Once settled, an explicit + -> Show bottom terminal dock action still opens it cleanly.
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-stale-dock" />);
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByTestId("hub-toggle-legacy-dock"));
+  expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: true, panelTerminalOpen: true });
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-stale-dock" />);
+  expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
 });

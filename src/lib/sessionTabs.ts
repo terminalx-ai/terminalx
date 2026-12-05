@@ -1,11 +1,12 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { closeEditor, getEditors, isReviewEditor, isTabEditor, setActiveEditor, setLastFocused, useEditors, type AttachmentEditorEntry, type FileEditorEntry, type ReviewEditorEntry, type TabEditorEntry } from "@/lib/editors";
 import { activateBrowserPage, closeBrowserPage, getBrowserState, pagesFor, useBrowser } from "@/lib/browser";
 import { lastRunning, offerCloseUndo } from "@/lib/closeUndo";
 import type { BrowserPage, TabLayout, TabState } from "@/lib/api";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { getSessionStore, openWelcome, removeTab, selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
-import { followedSelection, isSwarmWorkerTab, isTerminalTab, tabLabel, tabPaneId } from "@/lib/tabFront";
+import * as swarmCommand from "@/lib/swarmCommand";
+import { followedSelection, isSwarmWorkerTab, isTerminalTab, tabLabel, tabPaneId, type SwarmTabFilterContext } from "@/lib/tabFront";
 import { closeTerminal, getTerminalState, setActiveTerminal, useTerminals, type SelectedSessionTab, type TerminalPane } from "@/lib/terminal";
 import { NO_LAYOUT, panesOf, selectPaneTab, branchSessionsAsTabs, followedLayout, getTabState, layoutOf, rememberClosed, saveTabLayout, settleLayout, sortByLayout, tabKey, useTabState, workspaceKey, workspaceSessions } from "@/lib/tabLayouts";
 import type { SessionEntry, TabEntry, TabStatus, Workspace } from "@/types/session";
@@ -56,16 +57,77 @@ export function fileTabEntry(file: FileEditorEntry): AttachmentEditorEntry {
 
 export { isSwarmWorkerTab };
 
+const EMPTY_WORKER_TAB_IDS: ReadonlySet<string> = new Set<string>();
+const EMPTY_SWARM_TAB_FILTER: SwarmTabFilterContext = {
+  hasSwarm: false,
+  workerTabIds: EMPTY_WORKER_TAB_IDS,
+  coordinatorTabIds: EMPTY_WORKER_TAB_IDS,
+};
+const noopSwarmSubscribe = () => () => {};
+
+/**
+ * Swarm tab-strip filter context resolved for `sessionId` from persisted swarm
+ * snapshots, hiding both `members[].tabId` workers and orphaned pre-0.2.52
+ * `@handle` worker tabs while keeping coordinator and user tabs visible.
+ */
+export function useSessionSwarmTabFilter(
+  sessionId: string | undefined,
+  tabs: readonly { id: string }[] = [],
+): SwarmTabFilterContext {
+  const canQuerySwarms =
+    Boolean(sessionId) &&
+    typeof swarmCommand.subscribeSessionSwarms === "function" &&
+    typeof swarmCommand.getSessionSwarmInfo === "function" &&
+    typeof swarmCommand.refreshSessionSwarms === "function";
+
+  const tabIdsKey = tabs.length > 1 ? tabs.map((t) => t.id).join("\0") : "";
+
+  const info = useSyncExternalStore(
+    canQuerySwarms ? swarmCommand.subscribeSessionSwarms : noopSwarmSubscribe,
+    () => (canQuerySwarms && sessionId ? swarmCommand.getSessionSwarmInfo(sessionId) : null),
+    () => null,
+  );
+
+  useEffect(() => {
+    if (!canQuerySwarms || !sessionId || !tabIdsKey) return;
+    void swarmCommand.refreshSessionSwarms(sessionId, tabIdsKey.split("\0"));
+  }, [canQuerySwarms, sessionId, tabIdsKey]);
+
+  return useMemo(() => {
+    if (!info) return EMPTY_SWARM_TAB_FILTER;
+    return {
+      hasSwarm: info.swarmId !== null,
+      workerTabIds: info.workerTabIds,
+      coordinatorTabIds: info.coordinatorTabIds,
+    };
+  }, [info]);
+}
+
+/**
+ * Non-coordinator swarm worker `tabId`s resolved for `sessionId` from persisted swarm
+ * snapshots.
+ */
+export function useSessionSwarmWorkerTabIds(
+  sessionId: string | undefined,
+  tabs: readonly { id: string }[] = [],
+): ReadonlySet<string> {
+  return useSessionSwarmTabFilter(sessionId, tabs).workerTabIds ?? EMPTY_WORKER_TAB_IDS;
+}
+
 /**
  * Filter background swarm worker tabs out of the visible session tab strip while keeping
  * all non-worker tabs, the worker tab that is selected, and every worker tab the reader
  * pinned (as "Open tab" in the Swarm panel's Members list does), so one opened there
  * stays in the strip after the reader switches to another tab.
  */
-export function visibleSessionStripTabs(tabs: readonly PeerTab[], selectedKey: string | null): PeerTab[] {
+export function visibleSessionStripTabs(
+  tabs: readonly PeerTab[],
+  selectedKey: string | null,
+  swarmFilter?: ReadonlySet<string> | SwarmTabFilterContext | null,
+): PeerTab[] {
   return tabs.filter((tab) => {
     if (tab.kind !== "agent") return true;
-    if (!isSwarmWorkerTab(tab.tab)) return true;
+    if (!isSwarmWorkerTab(tab.tab, swarmFilter)) return true;
     return tab.pinned || tab.key === selectedKey;
   });
 }

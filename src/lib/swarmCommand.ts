@@ -7,13 +7,17 @@
  * and bootstraps a live swarm session via `createSwarm`.
  */
 
-import { useSyncExternalStore } from "react";
-import type { SwarmMachineTarget } from "@/lib/swarmBoard";
+import { useEffect, useSyncExternalStore } from "react";
+import { normalizeHandle, type SwarmMachineTarget } from "@/lib/swarmBoard";
 import {
   addSwarmWorker,
   createSwarm,
   getSwarmSnapshot,
+  listSwarms,
+  subscribeSwarmBoardEvents,
+  type SwarmMember,
   type SwarmSnapshot,
+  type SwarmSummary,
   type SwarmWorkspaceMode,
 } from "@/lib/swarmClient";
 
@@ -28,6 +32,9 @@ export function getActiveSwarmId(): string | null {
 }
 
 export function setActiveSwarmId(swarmId: string | null): void {
+  if (swarmId === null) {
+    resetSwarmSessionCache();
+  }
   if (activeSwarmId === swarmId) return;
   activeSwarmId = swarmId;
   for (const listener of activeSwarmListeners) {
@@ -46,6 +53,386 @@ export function useActiveSwarmId(): string | null {
   return useSyncExternalStore(subscribeActiveSwarmId, getActiveSwarmId, () => null);
 }
 
+// ---------------------------------------------------------------------------
+// Persisted Session Swarm Resolution & Legacy Worker Tab Index
+// ---------------------------------------------------------------------------
+
+export interface SessionSwarmInfo {
+  /** Active or most-recent swarm bound to this session, if any. */
+  swarmId: string | null;
+  /** Coordinator member `tabId`s across all swarms bound to this session. */
+  coordinatorTabIds: ReadonlySet<string>;
+  /** Non-coordinator member `tabId`s across all swarms bound to this session. */
+  workerTabIds: ReadonlySet<string>;
+}
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
+const EMPTY_SESSION_SWARM_INFO: SessionSwarmInfo = {
+  swarmId: null,
+  coordinatorTabIds: EMPTY_STRING_SET,
+  workerTabIds: EMPTY_STRING_SET,
+};
+const noopSubscribe = () => () => {};
+const MAX_SWARMS_TO_INSPECT = 40;
+
+interface CachedSwarmRecord {
+  signature: string;
+  updatedAt: string;
+  activeWorkerCount: number;
+  snapshot: SwarmSnapshot;
+}
+
+const snapshotCache = new Map<string, CachedSwarmRecord>();
+let sessionInfoBySession = new Map<string, SessionSwarmInfo>();
+let swarmSessionIds = new Map<string, ReadonlySet<string>>();
+let sessionSwarmVersion = 0;
+let hydratedOnce = false;
+let inFlightRefresh: Promise<void> | null = null;
+const sessionSwarmListeners = new Set<() => void>();
+let boardEventUnlisten: (() => void) | null = null;
+let boardEventSubscribing = false;
+
+function notifySessionSwarmListeners(): void {
+  sessionSwarmVersion += 1;
+  for (const listener of sessionSwarmListeners) {
+    listener();
+  }
+}
+
+function membersOfSnapshot(snapshot: SwarmSnapshot): readonly SwarmMember[] {
+  if (Array.isArray(snapshot.workers)) return snapshot.workers;
+  const legacy = (snapshot as unknown as { members?: SwarmMember[] }).members;
+  return Array.isArray(legacy) ? legacy : [];
+}
+
+function isLiveWorkerState(state: string | undefined): boolean {
+  return state === "working" || state === "waiting" || state === "blocked";
+}
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function rebuildSessionSwarmIndex(
+  extraTabMatches?: { sessionId: string; tabIds: ReadonlySet<string> },
+): void {
+  const nextSwarmSessions = new Map<string, Set<string>>();
+  const sessionMatches = new Map<
+    string,
+    {
+      bestActive: { id: string; updatedAt: string } | null;
+      bestAny: { id: string; updatedAt: string } | null;
+      coordinatorTabIds: Set<string>;
+      workerTabIds: Set<string>;
+    }
+  >();
+
+  const ensureEntry = (sid: string) => {
+    let entry = sessionMatches.get(sid);
+    if (!entry) {
+      entry = {
+        bestActive: null,
+        bestAny: null,
+        coordinatorTabIds: new Set<string>(),
+        workerTabIds: new Set<string>(),
+      };
+      sessionMatches.set(sid, entry);
+    }
+    return entry;
+  };
+
+  for (const record of snapshotCache.values()) {
+    const { snapshot, updatedAt, activeWorkerCount } = record;
+    const members = membersOfSnapshot(snapshot);
+    const matchedSessions = new Set<string>();
+
+    const summarySessionId = (snapshot as unknown as { sessionId?: string }).sessionId?.trim();
+    if (summarySessionId) matchedSessions.add(summarySessionId);
+
+    for (const member of members) {
+      const mSid = member.sessionId?.trim();
+      if (mSid) matchedSessions.add(mSid);
+      if (
+        extraTabMatches &&
+        member.tabId &&
+        extraTabMatches.tabIds.has(member.tabId)
+      ) {
+        matchedSessions.add(extraTabMatches.sessionId);
+      }
+    }
+
+    if (matchedSessions.size > 0) {
+      nextSwarmSessions.set(snapshot.swarmId, matchedSessions);
+    }
+
+    const hasActive =
+      activeWorkerCount > 0 ||
+      members.some((m) => normalizeHandle(m.name) !== "coordinator" && isLiveWorkerState(m.state));
+
+    for (const sid of matchedSessions) {
+      const entry = ensureEntry(sid);
+      if (!entry.bestAny || updatedAt.localeCompare(entry.bestAny.updatedAt) > 0) {
+        entry.bestAny = { id: snapshot.swarmId, updatedAt };
+      }
+      if (hasActive && (!entry.bestActive || updatedAt.localeCompare(entry.bestActive.updatedAt) > 0)) {
+        entry.bestActive = { id: snapshot.swarmId, updatedAt };
+      }
+      for (const member of members) {
+        const tid = member.tabId?.trim();
+        if (!tid) continue;
+        const mSid = member.sessionId?.trim();
+        if (mSid && mSid !== sid) continue;
+        if (normalizeHandle(member.name) === "coordinator") {
+          entry.coordinatorTabIds.add(tid);
+        } else {
+          entry.workerTabIds.add(tid);
+        }
+      }
+    }
+  }
+
+  const nextInfo = new Map<string, SessionSwarmInfo>();
+  let changed = false;
+  for (const [sid, entry] of sessionMatches) {
+    const swarmId = entry.bestActive?.id ?? entry.bestAny?.id ?? null;
+    const prev = sessionInfoBySession.get(sid);
+    if (
+      prev &&
+      prev.swarmId === swarmId &&
+      setsEqual(prev.coordinatorTabIds, entry.coordinatorTabIds) &&
+      setsEqual(prev.workerTabIds, entry.workerTabIds)
+    ) {
+      nextInfo.set(sid, prev);
+    } else {
+      nextInfo.set(sid, {
+        swarmId,
+        coordinatorTabIds: entry.coordinatorTabIds,
+        workerTabIds: entry.workerTabIds,
+      });
+      changed = true;
+    }
+  }
+  if (nextInfo.size !== sessionInfoBySession.size) changed = true;
+
+  swarmSessionIds = nextSwarmSessions;
+  sessionInfoBySession = nextInfo;
+  if (changed) notifySessionSwarmListeners();
+}
+
+/** Record a known `SwarmSnapshot` immediately into the session swarm index. */
+export function registerSwarmSnapshot(snapshot: SwarmSnapshot): void {
+  const members = membersOfSnapshot(snapshot);
+  const activeWorkerCount = members.filter((m) => isLiveWorkerState(m.state)).length;
+  const updatedAt = snapshot.updatedAt || snapshot.createdAt || "";
+  const latestSeq = snapshot.messages?.reduce((max, m) => Math.max(max, m.seq), 0) ?? 0;
+  snapshotCache.set(snapshot.swarmId, {
+    signature: `${updatedAt}:${members.length}:${latestSeq}`,
+    updatedAt,
+    activeWorkerCount,
+    snapshot,
+  });
+  rebuildSessionSwarmIndex();
+}
+
+/** Clear cached session swarm metadata (for unit test isolation). */
+export function resetSwarmSessionCache(): void {
+  snapshotCache.clear();
+  sessionInfoBySession = new Map();
+  swarmSessionIds = new Map();
+  hydratedOnce = false;
+  inFlightRefresh = null;
+  if (boardEventUnlisten) {
+    boardEventUnlisten();
+    boardEventUnlisten = null;
+  }
+  boardEventSubscribing = false;
+  notifySessionSwarmListeners();
+}
+
+function ensureBoardEventSubscription(): void {
+  if (boardEventUnlisten || boardEventSubscribing || sessionSwarmListeners.size === 0) return;
+  boardEventSubscribing = true;
+  void subscribeSwarmBoardEvents((event) => {
+    if (event.kind === "swarmCreated" || event.kind === "memberAdded" || event.kind === "memberKilled") {
+      snapshotCache.delete(event.swarmId);
+      void refreshSessionSwarms();
+    }
+  })
+    .then((unlisten) => {
+      boardEventSubscribing = false;
+      if (sessionSwarmListeners.size === 0) {
+        unlisten();
+      } else {
+        boardEventUnlisten = unlisten;
+      }
+    })
+    .catch(() => {
+      boardEventSubscribing = false;
+    });
+}
+
+export function subscribeSessionSwarms(listener: () => void): () => void {
+  sessionSwarmListeners.add(listener);
+  ensureBoardEventSubscription();
+  return () => {
+    sessionSwarmListeners.delete(listener);
+    if (sessionSwarmListeners.size === 0 && boardEventUnlisten) {
+      boardEventUnlisten();
+      boardEventUnlisten = null;
+    }
+  };
+}
+
+export function getSessionSwarmInfo(sessionId: string | undefined): SessionSwarmInfo {
+  if (!sessionId) return EMPTY_SESSION_SWARM_INFO;
+  return sessionInfoBySession.get(sessionId) ?? EMPTY_SESSION_SWARM_INFO;
+}
+
+/**
+ * Resolve the effective swarm ID to display for `sessionId`.
+ * Uses `explicitOrActiveId` when it is not known to belong to a different session;
+ * falls back to the persisted swarm resolved for `sessionId` when `explicitOrActiveId`
+ * is `null` or belongs to another session.
+ */
+export function resolveEffectiveSwarmId(
+  explicitOrActiveId: string | null,
+  sessionId: string | undefined,
+  sessionResolvedId: string | null,
+): string | null {
+  if (!explicitOrActiveId) return sessionResolvedId;
+  if (!sessionId || explicitOrActiveId === sessionResolvedId) return explicitOrActiveId;
+  const boundSessions = swarmSessionIds.get(explicitOrActiveId);
+  if (boundSessions && boundSessions.size > 0 && !boundSessions.has(sessionId)) {
+    return sessionResolvedId;
+  }
+  return explicitOrActiveId;
+}
+
+/**
+ * Refresh persisted swarms from the backend (`swarm_list` + cached `swarm_get_snapshot`)
+ * and update the per-session swarm & legacy worker tab index.
+ */
+export async function refreshSessionSwarms(
+  sessionId?: string,
+  tabIds?: readonly string[],
+): Promise<void> {
+  if (inFlightRefresh) {
+    await inFlightRefresh;
+    if (sessionId && tabIds && tabIds.length > 0 && !sessionInfoBySession.has(sessionId)) {
+      rebuildSessionSwarmIndex({ sessionId, tabIds: new Set(tabIds) });
+    }
+    return;
+  }
+
+  const run = (async () => {
+    try {
+      const summaries = await listSwarms();
+      if (!Array.isArray(summaries)) {
+        hydratedOnce = true;
+        notifySessionSwarmListeners();
+        return;
+      }
+
+      const inspected = summaries.slice(0, MAX_SWARMS_TO_INSPECT);
+      const liveIds = new Set(inspected.map((s) => s.swarmId));
+      for (const cachedId of snapshotCache.keys()) {
+        if (!liveIds.has(cachedId)) snapshotCache.delete(cachedId);
+      }
+
+      await Promise.all(
+        inspected.map(async (summary: SwarmSummary) => {
+          const sig = `${summary.updatedAt}:${summary.workerCount}:${summary.latestSeq}`;
+          const existing = snapshotCache.get(summary.swarmId);
+          if (existing && existing.signature === sig) return;
+          try {
+            const snapshot = await getSwarmSnapshot(summary.swarmId);
+            if (!snapshot || typeof snapshot.swarmId !== "string") return;
+            snapshotCache.set(summary.swarmId, {
+              signature: sig,
+              updatedAt: summary.updatedAt || snapshot.updatedAt || snapshot.createdAt || "",
+              activeWorkerCount: summary.activeWorkerCount ?? 0,
+              snapshot,
+            });
+          } catch {
+            // Skip unreadable/vanished swarm snapshots gracefully.
+          }
+        }),
+      );
+
+      hydratedOnce = true;
+      rebuildSessionSwarmIndex(
+        sessionId && tabIds && tabIds.length > 0
+          ? { sessionId, tabIds: new Set(tabIds) }
+          : undefined,
+      );
+      // Always notify once after hydration so resolving flags settle even when 0 swarms exist.
+      notifySessionSwarmListeners();
+    } catch {
+      hydratedOnce = true;
+      notifySessionSwarmListeners();
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  inFlightRefresh = run;
+  await run;
+}
+
+/**
+ * Subscribe to the persisted swarm info (active/most-recent `swarmId` and non-coordinator
+ * `workerTabIds`) for `sessionId`, triggering a cached backend lookup on mount/session change.
+ */
+export function useSessionSwarmInfo(
+  sessionId: string | undefined,
+  tabIds?: readonly string[],
+): SessionSwarmInfo & { resolving: boolean } {
+  const tabKeySignature = tabIds && tabIds.length > 0 ? tabIds.join("\0") : "";
+  useSyncExternalStore(
+    sessionId ? subscribeSessionSwarms : noopSubscribe,
+    () => (sessionId ? sessionSwarmVersion : 0),
+    () => 0,
+  );
+
+  useEffect(() => {
+    if (!sessionId) return;
+    void refreshSessionSwarms(sessionId, tabKeySignature ? tabKeySignature.split("\0") : undefined);
+  }, [sessionId, tabKeySignature]);
+
+  if (!sessionId) {
+    return { ...EMPTY_SESSION_SWARM_INFO, resolving: false };
+  }
+  const info = getSessionSwarmInfo(sessionId);
+  const resolving = !info.swarmId && (!hydratedOnce || inFlightRefresh !== null);
+  return { ...info, resolving };
+}
+
+/**
+ * Resolve the effective swarm ID for a view given an explicit/global `swarmId` and an optional
+ * `sessionId`. When `explicitSwarmId` is `null` and `sessionId` is provided, automatically
+ * resolves the session's active/most-recent persisted swarm ID.
+ */
+export function useResolvedSwarmId(
+  explicitSwarmId: string | null,
+  sessionId: string | undefined,
+): { swarmId: string | null; resolving: boolean } {
+  const activeSwarmId = useActiveSwarmId();
+  const lookupSessionId = explicitSwarmId ? undefined : sessionId;
+  const sessionInfo = useSessionSwarmInfo(lookupSessionId);
+  if (explicitSwarmId) {
+    return { swarmId: explicitSwarmId, resolving: false };
+  }
+  const resolved = resolveEffectiveSwarmId(activeSwarmId, sessionId, sessionInfo.swarmId);
+  return {
+    swarmId: resolved,
+    resolving: !resolved && Boolean(lookupSessionId) && sessionInfo.resolving,
+  };
+}
+
 /**
  * Consume the one-shot flag set when `/swarm` launches a new swarm so a freshly
  * mounted `RunView` opens directly onto the Swarm Board tab.
@@ -62,6 +449,7 @@ export function consumePendingSwarmOpen(): boolean {
  */
 export function notifySwarmLaunched(snapshot: SwarmSnapshot): void {
   pendingSwarmOpen = true;
+  registerSwarmSnapshot(snapshot);
   setActiveSwarmId(snapshot.swarmId);
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     window.dispatchEvent(new CustomEvent<SwarmSnapshot>(SWARM_LAUNCHED_EVENT, { detail: snapshot }));
