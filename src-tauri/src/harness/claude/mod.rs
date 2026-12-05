@@ -25,14 +25,22 @@ use serde_json::{json, Value};
 /// What `--permission-mode` accepts. No mode at all is the product default
 /// (bypass); anything *unknown* falls back to asking, never to bypassing.
 pub fn normalize_mode(mode: &str) -> &'static str {
-    match mode.trim() {
-        "" => "bypassPermissions",
-        "plan" => "plan",
+    let trimmed = mode.trim();
+    if trimmed.is_empty()
+        || crate::structured_chat::provider::is_bypass_permission_mode(trimmed)
+    {
+        return "bypassPermissions";
+    }
+    if crate::structured_chat::provider::is_accept_edits_permission_mode(trimmed) {
+        return "acceptEdits";
+    }
+    if crate::structured_chat::provider::is_plan_permission_mode(trimmed) {
+        return "plan";
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
         "manual" | "default" | "ask" => "manual",
         "auto" => "auto",
-        "acceptEdits" | "accept_edits" => "acceptEdits",
-        "dontAsk" | "dont_ask" => "dontAsk",
-        "bypassPermissions" | "bypass" => "bypassPermissions",
+        "dontask" | "dont_ask" | "dont-ask" => "dontAsk",
         _ => "manual",
     }
 }

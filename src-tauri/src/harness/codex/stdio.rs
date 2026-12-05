@@ -163,8 +163,16 @@ impl Stdio {
     }
 
     pub(crate) fn validate_mode(mode: &str) -> Result<()> {
-        ensure!(matches!(mode, "plan" | "auto" | "acceptEdits" | "bypassPermissions" | ""),
-            "Experimental Codex stdio does not support Ask every time. Choose plan, auto, or bypass for a new experimental session.");
+        let trimmed = mode.trim();
+        let allowed = trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("auto")
+            || crate::structured_chat::provider::is_plan_permission_mode(trimmed)
+            || crate::structured_chat::provider::is_accept_edits_permission_mode(trimmed)
+            || crate::structured_chat::provider::is_bypass_permission_mode(trimmed);
+        ensure!(
+            allowed,
+            "Experimental Codex stdio does not support Ask every time. Choose plan, auto, or bypass for a new experimental session."
+        );
         Ok(())
     }
 

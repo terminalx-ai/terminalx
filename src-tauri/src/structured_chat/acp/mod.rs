@@ -317,6 +317,18 @@ impl StructuredProvider for AcpStdioDriver {
         Ok(())
     }
 
+    fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()> {
+        let maybe_frame = self
+            .protocol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_permission_mode(mode);
+        if let Some(frame) = maybe_frame {
+            self.child.stdin.write_json(&frame)?;
+        }
+        Ok(())
+    }
+
     fn provider_session_id(&self) -> Option<String> {
         self.protocol
             .lock()
@@ -704,5 +716,417 @@ mod tests {
             envs.get("OPENAI_BASE_URL").map(String::as_str),
             Some("https://openrouter.ai/api/v1")
         );
+    }
+
+    #[test]
+    fn antigravity_bypass_mode_auto_approves_all_variants_and_still_asks_questions() {
+        let bypass_variants = [
+            "bypassPermissions",
+            "bypasspermissions",
+            "bypass",
+            "bypass_permissions",
+            "bypass-permissions",
+            "full-access",
+            "full_access",
+            "full",
+            "yolo",
+        ];
+        for mode in bypass_variants {
+            let mut cfg = sample_cfg(ProviderKind::Antigravity);
+            cfg.permission_mode = Some(mode.into());
+            let mut proto = AcpProtocol::new(&cfg);
+
+            // Command, edit, and MCP tool approvals must all auto-approve with zero UI prompts.
+            for (req_id, kind, title) in [
+                ("req-exec", "execute", "Run cargo test"),
+                ("req-edit", "edit", "Edit src/main.rs"),
+                ("req-mcp", "other", "Call MCP tool"),
+            ] {
+                let res = proto.parse_frame(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": "session/request_permission",
+                        "params": {
+                            "toolCall": {
+                                "toolCallId": format!("call-{req_id}"),
+                                "kind": kind,
+                                "title": title,
+                                "rawInput": { "command": "cargo test" }
+                            },
+                            "options": [
+                                { "optionId": "allow_once_id", "name": "Allow once", "kind": "allow_once" },
+                                { "optionId": "allow_always_id", "name": "Allow always", "kind": "allow_always" },
+                                { "optionId": "reject_once_id", "name": "Reject", "kind": "reject_once" }
+                            ]
+                        }
+                    }),
+                    400,
+                );
+                assert!(
+                    res.events.is_empty(),
+                    "mode {mode} must auto-approve {kind} with zero UI prompts"
+                );
+                assert_eq!(res.outbound_frames.len(), 1);
+                assert_eq!(res.outbound_frames[0]["id"], req_id);
+                assert_eq!(
+                    res.outbound_frames[0]["result"]["outcome"]["outcome"],
+                    "selected"
+                );
+                assert_eq!(
+                    res.outbound_frames[0]["result"]["outcome"]["optionId"],
+                    "allow_once_id"
+                );
+            }
+
+            // `interaction_*` user questions must STILL prompt even in bypass mode.
+            let q_res = proto.parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": "req-interaction",
+                    "method": "session/request_permission",
+                    "params": {
+                        "toolCall": { "toolCallId": "interaction_99", "title": "Pick environment" },
+                        "options": [
+                            { "optionId": "opt_dev", "name": "Dev" },
+                            { "optionId": "opt_prod", "name": "Prod" }
+                        ]
+                    }
+                }),
+                401,
+            );
+            assert!(
+                q_res.outbound_frames.is_empty(),
+                "mode {mode} must never auto-approve interaction_* questions"
+            );
+            assert!(matches!(
+                q_res.events.first(),
+                Some(StructuredEvent::RuntimeRequest { request })
+                    if request.kind == RuntimeRequestKind::Question
+            ));
+
+            // `elicitation/create` user-question forms must STILL prompt even in bypass mode.
+            let form_res = proto.parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": "req-elicit",
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "form",
+                        "message": "Provide a name",
+                        "requestedSchema": {
+                            "properties": {
+                                "q1": { "type": "string", "title": "Project name" }
+                            }
+                        }
+                    }
+                }),
+                402,
+            );
+            assert!(
+                form_res.outbound_frames.is_empty(),
+                "mode {mode} must never auto-approve elicitation/create forms"
+            );
+            assert!(matches!(
+                form_res.events.first(),
+                Some(StructuredEvent::RuntimeRequest { request })
+                    if request.kind == RuntimeRequestKind::Question
+            ));
+        }
+
+        // Accept-edits variants auto-approve edits/reads/writes/searches, but still ask for execute.
+        for mode in [
+            "acceptEdits",
+            "acceptedits",
+            "accept-edits",
+            "accept_edits",
+            "auto-accept-edits",
+            "auto_edit",
+        ] {
+            let mut cfg = sample_cfg(ProviderKind::Antigravity);
+            cfg.permission_mode = Some(mode.into());
+            let mut proto = AcpProtocol::new(&cfg);
+
+            let edit_res = proto.parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": "e1",
+                    "method": "session/request_permission",
+                    "params": {
+                        "toolCall": { "toolCallId": "tc-edit", "kind": "edit", "title": "Edit file" },
+                        "options": [{ "optionId": "allow_1", "kind": "allow_once" }]
+                    }
+                }),
+                410,
+            );
+            assert!(edit_res.events.is_empty(), "mode {mode} must auto-approve edit");
+            assert_eq!(edit_res.outbound_frames.len(), 1);
+
+            let exec_res = proto.parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": "x1",
+                    "method": "session/request_permission",
+                    "params": {
+                        "toolCall": { "toolCallId": "tc-exec", "kind": "execute", "title": "Run shell" },
+                        "options": [{ "optionId": "allow_1", "kind": "allow_once" }]
+                    }
+                }),
+                411,
+            );
+            assert!(exec_res.outbound_frames.is_empty(), "mode {mode} must ask for execute");
+            assert!(matches!(
+                exec_res.events.first(),
+                Some(StructuredEvent::RuntimeRequest { request })
+                    if request.kind == RuntimeRequestKind::Approval
+            ));
+        }
+    }
+
+    #[test]
+    fn antigravity_live_mid_session_permission_mode_toggle() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.permission_mode = Some("manual".into());
+        let mut proto = AcpProtocol::new(&cfg);
+        let _ = proto.build_initialize();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 2,
+                    "agentInfo": { "name": "antigravity-acp", "version": "1.5.17" },
+                    "agentCapabilities": {},
+                    "authMethods": []
+                }
+            }),
+            500,
+        );
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {
+                    "sessionId": "agy-live-1",
+                    "modes": {
+                        "currentModeId": "default",
+                        "availableModes": [{ "id": "default" }, { "id": "auto" }]
+                    }
+                }
+            }),
+            501,
+        );
+
+        let perm_frame = |req_id: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "toolCallId": format!("call-{req_id}"), "kind": "execute", "title": "Run ls" },
+                    "options": [
+                        { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+                        { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+                    ]
+                }
+            })
+        };
+
+        // 1. Starts in manual -> prompts user.
+        let r_manual = proto.parse_frame(&perm_frame("p1"), 502);
+        assert!(r_manual.outbound_frames.is_empty());
+        assert_eq!(r_manual.events.len(), 1);
+
+        // 2. Toggle Bypass ON mid-session -> immediately auto-approves subsequent tool calls!
+        assert!(proto.set_permission_mode("bypassPermissions").is_none());
+        assert_eq!(proto.permission_mode(), Some("bypassPermissions"));
+        let r_bypass = proto.parse_frame(&perm_frame("p2"), 503);
+        assert!(r_bypass.events.is_empty(), "bypass toggle ON must auto-approve with zero prompts");
+        assert_eq!(r_bypass.outbound_frames.len(), 1);
+        assert_eq!(r_bypass.outbound_frames[0]["result"]["outcome"]["optionId"], "allow_once");
+
+        // 3. `interaction_*` question still asks while Bypass is ON.
+        let r_question = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "q-live",
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "toolCallId": "interaction_live", "title": "Continue?" },
+                    "options": [{ "optionId": "yes", "name": "Yes" }]
+                }
+            }),
+            504,
+        );
+        assert!(r_question.outbound_frames.is_empty());
+        assert!(matches!(
+            r_question.events.first(),
+            Some(StructuredEvent::RuntimeRequest { request })
+                if request.kind == RuntimeRequestKind::Question
+        ));
+
+        // 4. Toggle Bypass OFF mid-session -> immediately prompts user again!
+        assert!(proto.set_permission_mode("manual").is_none());
+        let r_off = proto.parse_frame(&perm_frame("p3"), 505);
+        assert!(r_off.outbound_frames.is_empty(), "bypass toggle OFF must prompt again");
+        assert_eq!(r_off.events.len(), 1);
+    }
+
+    #[test]
+    fn permission_option_selection_handles_allow_always_allow_once_and_missing_kind() {
+        use crate::structured_chat::acp::dialect::{
+            encode_request_response, find_permission_option_id, DialectRequest,
+        };
+
+        // 1. Standard options: AllowOnce prefers allow_once, AllowSession prefers allow_always.
+        let standard = vec![
+            json!({ "optionId": "opt_reject", "name": "Reject", "kind": "reject_once" }),
+            json!({ "optionId": "opt_always", "name": "Allow always", "kind": "allow_always" }),
+            json!({ "optionId": "opt_once", "name": "Allow once", "kind": "allow_once" }),
+        ];
+        assert_eq!(
+            find_permission_option_id(&standard, &["allow_once", "allow", "allow_always"]).as_deref(),
+            Some("opt_once")
+        );
+        assert_eq!(
+            find_permission_option_id(&standard, &["allow_always", "allow_once", "allow"]).as_deref(),
+            Some("opt_always")
+        );
+
+        // 2. Only `allow_always` offered -> AllowOnce cleanly falls back to allow_always.
+        let only_always = vec![
+            json!({ "optionId": "opt_always", "name": "Always allow", "kind": "ALLOW_ALWAYS" }),
+            json!({ "optionId": "opt_reject", "name": "Deny", "kind": "reject_once" }),
+        ];
+        assert_eq!(
+            find_permission_option_id(&only_always, &["allow_once", "allow", "allow_always"])
+                .as_deref(),
+            Some("opt_always")
+        );
+
+        // 3. Missing `kind` completely -> falls back to first non-reject/non-deny option!
+        let missing_kind = vec![
+            json!({ "optionId": "deny_btn", "name": "Deny" }),
+            json!({ "optionId": "cancel_btn", "name": "Cancel" }),
+            json!({ "optionId": "proceed_btn", "name": "Proceed" }),
+        ];
+        assert_eq!(
+            find_permission_option_id(&missing_kind, &["allow_once", "allow", "allow_always"])
+                .as_deref(),
+            Some("proceed_btn")
+        );
+
+        // 4. Reject-only options -> NEVER picks a reject option when allowing.
+        let reject_only = vec![
+            json!({ "optionId": "r1", "name": "Reject once", "kind": "reject_once" }),
+            json!({ "optionId": "r2", "name": "Deny", "kind": "deny" }),
+        ];
+        assert_eq!(
+            find_permission_option_id(&reject_only, &["allow_once", "allow", "allow_always"]),
+            None
+        );
+
+        // 5. Encoded JSON-RPC response uses chosen optionId cleanly.
+        let req = DialectRequest::Approval {
+            title: "Allow Bash?".into(),
+            tool_name: "Bash".into(),
+            tool_use_id: Some("call-1".into()),
+            input: json!({}),
+            options: missing_kind,
+            allow_always_warning: None,
+        };
+        let encoded = encode_request_response(json!("req-7"), &req, &RuntimeRequestResolution::AllowOnce);
+        assert_eq!(encoded["result"]["outcome"]["outcome"], "selected");
+        assert_eq!(encoded["result"]["outcome"]["optionId"], "proceed_btn");
+    }
+
+    #[test]
+    fn other_acp_dialects_handle_bypass_permissions_and_live_mode_mapping() {
+        // Generic / Gemini / OpenCode dialects use default AcpDialect permission hooks.
+        for provider in [
+            ProviderKind::Gemini,
+            ProviderKind::OpenCode,
+            ProviderKind::Cursor,
+            ProviderKind::Acp("custom-acp".into()),
+        ] {
+            let mut cfg = sample_cfg(provider.clone());
+            cfg.permission_mode = Some("bypassPermissions".into());
+            let mut proto = AcpProtocol::new(&cfg);
+            let _ = proto.build_initialize();
+            let _ = proto.parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": { "protocolVersion": 2, "agentCapabilities": {}, "authMethods": [] }
+                }),
+                600,
+            );
+            // Server advertises `default` and `yolo`: `bypassPermissions` maps to `yolo`!
+            let open_out = proto.parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {
+                        "sessionId": "ses-1",
+                        "modes": {
+                            "currentModeId": "default",
+                            "availableModes": [{ "id": "default" }, { "id": "yolo" }, { "id": "plan" }]
+                        }
+                    }
+                }),
+                601,
+            );
+            assert!(
+                open_out.outbound_frames.iter().any(|f| {
+                    f["method"] == "session/set_mode" && f["params"]["modeId"] == "yolo"
+                }),
+                "provider {:?} should map bypassPermissions onto advertised yolo mode",
+                provider
+            );
+
+            // Permission request auto-approves cleanly with zero UI prompt.
+            let perm = proto.parse_frame(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": "p-1",
+                    "method": "session/request_permission",
+                    "params": {
+                        "toolCall": { "toolCallId": "c1", "kind": "execute", "title": "Run tool" },
+                        "options": [{ "optionId": "ok", "name": "Allow", "kind": "allow_once" }]
+                    }
+                }),
+                602,
+            );
+            assert!(perm.events.is_empty());
+            assert_eq!(perm.outbound_frames[0]["result"]["outcome"]["optionId"], "ok");
+
+            // Live mid-session toggle to `plan` emits `session/set_mode` -> `plan`.
+            let set_plan = proto
+                .set_permission_mode("plan")
+                .expect("expected session/set_mode for plan");
+            assert_eq!(set_plan["method"], "session/set_mode");
+            assert_eq!(set_plan["params"]["modeId"], "plan");
+        }
+
+        // Grok dialect passes `--always-approve` for `bypassPermissions` and all bypass variants.
+        for mode in [
+            "bypassPermissions",
+            "bypass",
+            "bypass_permissions",
+            "bypass-permissions",
+            "full-access",
+            "yolo",
+        ] {
+            let mut grok_cfg = sample_cfg(ProviderKind::Grok);
+            grok_cfg.permission_mode = Some(mode.into());
+            let args: Vec<String> = build_acp_command(&grok_cfg)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                args.contains(&"--always-approve".to_string()),
+                "Grok must pass --always-approve for mode {mode}, got {args:?}"
+            );
+        }
     }
 }

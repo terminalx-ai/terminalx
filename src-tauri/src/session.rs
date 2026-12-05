@@ -2562,12 +2562,13 @@ impl SessionManager {
             }
             _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
         };
+        let permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
         let (mut env, extra_args) = self.build_structured_stdio_env_and_args(
             &provider,
             &session_id,
             &tab_id,
             &entry.cwd,
-            &tab.permission_mode,
+            &permission_mode,
         );
         if !env.contains_key("PATH") {
             env.insert("PATH".to_string(), crate::binpath::login_path());
@@ -2593,7 +2594,7 @@ impl SessionManager {
             binary: resolved_binary,
             model: (!tab.model.is_empty()).then(|| tab.model.clone()),
             effort: tab.effort.clone(),
-            permission_mode: Some(tab.permission_mode.clone()),
+            permission_mode: Some(permission_mode),
             provider_session_id: tab.provider_session_id.clone(),
             account_key,
             env,
@@ -2649,10 +2650,28 @@ impl SessionManager {
                 let Ok(rt_arc) = mgr.runtime(&entry.id, &tab.id) else {
                     return;
                 };
+                // Re-read the freshest tab entry so a permission-mode toggle
+                // racing with background pre-warm is never clobbered.
+                let fresh_tab = index::get(&entry.id)
+                    .ok()
+                    .and_then(|s| s.tab(&tab.id).cloned())
+                    .unwrap_or_else(|| tab.clone());
                 let (provider, session_key, config, on_event) =
-                    mgr.prepare_structured_stdio_launch(&rt_arc, &entry, &tab);
+                    mgr.prepare_structured_stdio_launch(&rt_arc, &entry, &fresh_tab);
                 match mgr.structured_chat.start_session(config, Some(on_event)) {
                     Ok(info) => {
+                        if let Ok(latest_session) = index::get(&entry.id) {
+                            if let Some(latest_tab) = latest_session.tab(&tab.id) {
+                                let latest_mode = index::permission_mode_or_default(Some(
+                                    &latest_tab.permission_mode,
+                                ));
+                                let _ = mgr.structured_chat.set_permission_mode(
+                                    &entry.id,
+                                    &tab.id,
+                                    &latest_mode,
+                                );
+                            }
+                        }
                         let mut rt = rt_arc.lock().unwrap();
                         if !rt.stopping
                             && !mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire)
@@ -2732,6 +2751,13 @@ impl SessionManager {
         rt.turn_started_at = Some(Instant::now());
         self.set_status(&mut rt, TabStatus::InProgress);
         drop(rt);
+
+        if !needs_start {
+            let mode = index::permission_mode_or_default(Some(&tab.permission_mode));
+            let _ = self
+                .structured_chat
+                .set_permission_mode(&session_id, &tab_id, &mode);
+        }
 
         if let Err(err) = self
             .structured_chat
@@ -7764,6 +7790,7 @@ impl SessionManager {
             return Ok(());
         }
         let mut restart = false;
+        let mut update_structured_mode = false;
         match &mut rt.engine {
             Engine::Cli(p) if live_claude_plan => {
                 // Switch Claude to plan mode live via `/plan` without restarting (PRO-216).
@@ -7788,10 +7815,18 @@ impl SessionManager {
                 self.apply_actions(&mut rt, actions);
             }
             Engine::OpenCode(o) => o.mode = mode.into(),
+            Engine::StructuredStdio(_) | Engine::None => {
+                update_structured_mode = true;
+            }
             _ => {}
         }
         let stop_stdio = stdio && before.permission_mode != after.permission_mode && matches!(rt.engine, Engine::CodexStdio(_));
         drop(rt);
+        if update_structured_mode {
+            if let Err(err) = self.structured_chat.set_permission_mode(session_id, tab_id, mode) {
+                log::warn!("update structured chat permission mode for {session_id}/{tab_id}: {err:#}");
+            }
+        }
         if restart {
             self.restart_for_settings(session_id, tab_id)?;
         }

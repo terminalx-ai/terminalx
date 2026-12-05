@@ -34,6 +34,7 @@ use crate::structured_chat::acp::dialect::{
     PermissionDisposition, SessionLossDisposition,
 };
 use crate::structured_chat::provider::{
+    is_accept_edits_permission_mode, is_bypass_permission_mode, is_plan_permission_mode,
     DiscoveredModel, ProviderKind, StructuredEvent, StructuredSessionConfig,
 };
 use crate::structured_chat::runtime_request::{RuntimeQuestionItem, RuntimeQuestionOption};
@@ -306,11 +307,20 @@ impl AcpDialect for AntigravityDialect {
         advertised_modes: &[String],
     ) -> Option<String> {
         // `agy` rejects `yolo` and `auto_edit` via `session/set_mode`; keep the
-        // session in `default` (or `auto` when advertised) and enforce the user's
-        // permission policy in `permission_auto_disposition`.
-        match desired.trim().to_ascii_lowercase().as_str() {
-            "auto" if advertised_modes.iter().any(|m| m == "auto") => Some("auto".to_string()),
-            _ => Some("default".to_string()),
+        // session in `default` (or `auto`/`plan` when advertised) and enforce the
+        // user's permission policy in `permission_auto_disposition` so live
+        // mid-session bypass toggling works immediately in both directions.
+        let lower = desired.trim().to_ascii_lowercase();
+        if lower == "auto" && advertised_modes.iter().any(|m| m == "auto") {
+            return Some("auto".to_string());
+        }
+        if is_plan_permission_mode(&lower) && advertised_modes.iter().any(|m| m == "plan") {
+            return Some("plan".to_string());
+        }
+        if advertised_modes.is_empty() || advertised_modes.iter().any(|m| m == "default") {
+            Some("default".to_string())
+        } else {
+            None
         }
     }
 
@@ -319,20 +329,23 @@ impl AcpDialect for AntigravityDialect {
         desired_mode: &str,
         params: &Value,
     ) -> PermissionDisposition {
-        // NEVER auto-approve `interaction_*` user questions, even in full-access mode!
+        // NEVER auto-approve `interaction_*` user questions, even in bypass/full-access mode!
         if params["toolCall"]["toolCallId"]
             .as_str()
             .is_some_and(|id| id.starts_with("interaction_"))
         {
             return PermissionDisposition::Ask;
         }
-        let mode = desired_mode.trim().to_ascii_lowercase();
-        if matches!(mode.as_str(), "full-access" | "full_access" | "yolo") {
+        if is_bypass_permission_mode(desired_mode) {
             return PermissionDisposition::AllowOnce;
         }
-        if matches!(mode.as_str(), "auto-accept-edits" | "accept-edits" | "auto_edit") {
-            let kind = params["toolCall"]["kind"].as_str().unwrap_or("");
-            if matches!(kind, "read" | "search" | "edit" | "write") {
+        if is_accept_edits_permission_mode(desired_mode) {
+            let kind = params["toolCall"]["kind"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(kind.as_str(), "read" | "search" | "edit" | "write") {
                 return PermissionDisposition::AllowOnce;
             }
         }
