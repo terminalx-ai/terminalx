@@ -43,12 +43,12 @@ async function app(fixture, viewport = VIEWPORT) {
   return page;
 }
 
-/** The composer on screen, focused, with its mic there. */
+/** The composer on screen, focused, with its mic control mounted. */
 async function composer(page, selector) {
   const field = page.locator(`${selector}:visible`);
   await field.waitFor();
   await field.click();
-  await page.getByRole("button", { name: "Dictate", exact: true }).locator("visible=true").waitFor();
+  await page.locator('[data-testid="composer-options-menu"]:visible, [data-testid="new-session-add-context"]:visible, button[aria-label="Dictate"]:visible').first().waitFor();
   return field;
 }
 

@@ -1,5 +1,6 @@
 import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
+import { isSwarmWorkerTab } from "@/lib/tabFront";
 import { keepMessageTime } from "@/lib/messageActivity";
 import { syncSessionActivity } from "@/lib/idleUpdate";
 import { useSyncExternalStore } from "react";
@@ -356,7 +357,18 @@ export async function refreshSessions() {
 export function upsertSession(s: SessionEntry) {
   if (s.worktreeRemoved) dropEditors((e) => e.sessionId === s.id && isReviewEditor(e));
   const i = state.sessions.findIndex((x) => x.id === s.id);
-  s = keepMessageTime(s, state.sessions[i]);
+  const prev = i >= 0 ? state.sessions[i] : undefined;
+  s = keepMessageTime(s, prev);
+  // Spawning background swarm worker tabs (`@worker-*`) must not steal focus from the active coordinator tab.
+  if (prev && prev.activeTab && s.activeTab && s.activeTab !== prev.activeTab) {
+    const prevActiveStillExists = s.tabs.some((tab) => tab.id === prev.activeTab);
+    const prevActiveTab = prev.tabs.find((tab) => tab.id === prev.activeTab);
+    const nextActiveTab = s.tabs.find((tab) => tab.id === s.activeTab);
+    const isNewlyAddedWorker = !!nextActiveTab && isSwarmWorkerTab(nextActiveTab) && !prev.tabs.some((tab) => tab.id === nextActiveTab.id);
+    if (prevActiveStillExists && !isSwarmWorkerTab(prevActiveTab) && isNewlyAddedWorker) {
+      s = { ...s, activeTab: prev.activeTab };
+    }
+  }
   // Its checkout was just removed: a shell left running there has no directory.
   if (s.worktreeRemoved && i >= 0 && !state.sessions[i].worktreeRemoved) void closeSessionShells(s.id);
   const sessions = i >= 0 ? state.sessions.map((x) => (x.id === s.id ? s : x)) : [...state.sessions, s];

@@ -48,6 +48,7 @@ export function MachineHosting({ name, status, runsAs, busy, onChange }: {
         <span className="text-foreground">Where it listens</span>
         {onChange ? (
           <Segmented
+            packed
             aria-label={`Where ${name} listens`}
             value={status.choice}
             options={OPTIONS}

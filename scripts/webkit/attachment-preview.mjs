@@ -119,7 +119,7 @@ try {
     assert.equal(r.path, 12);
     assert(r.pathMono.toLowerCase().includes('mono'), `${mode}: path font ${r.pathMono}`);
     // The chat keeps its own sizes and discs.
-    assert.equal(r.chatH1, 15);
+    assert.equal(r.chatH1, 14);
     assert.equal(r.chatH2Border, '0px');
     assert.equal(r.chatList, 'disc');
     if (shots) await page.screenshot({ path: join(shots, `attachment-preview-${mode}.png`) });

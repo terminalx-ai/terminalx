@@ -104,8 +104,8 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
   // Choosing where it listens needs `machine/9` and a computer that manages it; without them it is shown only.
   const listenGranted = !!view.granted && view.granted.includes("machine/9") && view.client?.connection.state === "connected" && view.client.connection.authority === "manage";
   return (
-    <div className="grid gap-6" data-testid="machine-page" data-machine={machineId}>
-      <div className="grid gap-5">
+    <div className="grid min-w-0 grid-cols-1 gap-6" data-testid="machine-page" data-machine={machineId}>
+      <div className="grid min-w-0 grid-cols-1 gap-5">
         <Breadcrumb name={machine.name} onBack={onBack} />
         <header className="flex items-center gap-3.5">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-well">

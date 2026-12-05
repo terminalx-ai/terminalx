@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, typ
 import { joinKeycaps } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
-import { openRowTab, peerEditor, tabNodeId, tabPanelId, useTabRow, type PeerTab, type TabRow } from "@/lib/sessionTabs";
+import { openRowTab, peerEditor, tabNodeId, tabPanelId, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { moveTabToNewPane, moveTabToPane, nextPane } from "@/lib/tabActions";
 import { MAX_PANES, minPaneSize, panesOf, paneSizesOf, saveTabLayout, selectPaneTab, tabKey, withPaneSizes } from "@/lib/tabLayouts";
 import { tabViewIn } from "@/lib/tabFront";
@@ -546,9 +546,11 @@ export function TerminalViewSwitch({ session, tab, onToggle }: { session: Sessio
  */
 export function useWorkspacePaneLayout(session: SessionEntry, selected: SelectedSessionTab | null, strip: boolean, remoteRow?: TabRow | null) {
   const localRow = useTabRow(session);
-  const row = remoteRow ?? localRow;
-  const keys = row.tabs.map((tab) => tab.key);
+  const fullRow = remoteRow ?? localRow;
   const selectedKey = selected ? tabKey(selected.kind, selected.id) : null;
+  const visibleTabs = visibleSessionStripTabs(fullRow.tabs, selectedKey);
+  const row = visibleTabs.length === fullRow.tabs.length ? fullRow : { ...fullRow, tabs: visibleTabs };
+  const keys = row.tabs.map((tab) => tab.key);
   const panes = panesOf(row.layout, keys, selectedKey);
   const split = panes.length > 1;
   // Hide the redundant second tab bar when a single active tab is shown and not split.

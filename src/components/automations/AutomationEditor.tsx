@@ -419,10 +419,10 @@ export function AutomationEditor({
           <div className="col-span-2 border-t border-hairline pt-3">
             <div className="mb-2 text-xs font-medium">Trigger</div>
             {/* Four choices outgrow a narrow editor: there they are a list. */}
-            <div className="@max-lg:hidden">
+            <div className="@max-2xl:hidden">
               <Segmented<TriggerKind> aria-label="Automation trigger" value={triggerKind} onChange={setTriggerKind} options={triggerOptions} />
             </div>
-            <select aria-label="Automation trigger" value={triggerKind} onChange={(event) => setTriggerKind(event.target.value as TriggerKind)} className={`${INPUT} hidden @max-lg:block`}>
+            <select aria-label="Automation trigger" value={triggerKind} onChange={(event) => setTriggerKind(event.target.value as TriggerKind)} className={`${INPUT} hidden @max-2xl:block`}>
               {triggerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>
           </div>

@@ -40,7 +40,7 @@
 // its tabs are reached from the session itself.
 //
 //   pnpm build && npx playwright install webkit && pnpm test:webkit-layout
-import { launch, open, openCloudSession, openConversation, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openCloudSession, openComposerPlus, openConversation, report, serve, sidebar, tab } from "./harness.mjs";
 
 const VIEWPORT = { width: 1280, height: 700 };
 const SLACK = 1;
@@ -428,11 +428,9 @@ function toolbarChecks(measured) {
   }
   measured.overlapping = overlapping;
   const names = controls.map((control) => control.name);
-  const hasAttachmentsOrOverflow =
-    (["Attach", "Dictate"].every((name) => names.some((found) => found.startsWith(name))) ||
-      names.some((found) => found.startsWith("More composer actions")));
+  const hasPlusMenu = names.some((found) => found === "Add context and options" || found.startsWith("More composer actions"));
   return {
-    "the toolbar has its controls: model, permission mode, attach, dictate, and Stop or Send": hasAttachmentsOrOverflow && names.some((found) => found.startsWith("Permission mode")) && names.some((found) => found === "Stop" || found === "Send") && controls.length >= 5,
+    "the toolbar has its controls: + options, model, and Stop or Send": hasPlusMenu && names.some((found) => found === "Stop" || found === "Send") && controls.length >= 3,
     "no two controls of the composer toolbar overlap": overlapping.length === 0,
     "every control is inside the toolbar, and the toolbar inside the composer and the window": controls.every((control) => control.left >= toolbar.left - SLACK && control.right <= toolbar.right + SLACK) && !!box && toolbar.left >= box.left - SLACK && toolbar.right <= box.right + SLACK && box.right <= viewport.width + SLACK && toolbar.bottom <= viewport.height + SLACK,
     "every control keeps its icons inside its own box, and is wide enough to press": controls.every((control) => control.iconsInside && control.width >= 20),
@@ -448,7 +446,7 @@ for (const session of [
   await openCloudSession(page, await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle));
   await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
   await page.locator("main [data-composer-toolbar]").waitFor();
-  await page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]').waitFor();
+  await page.locator('main [data-composer-toolbar] [data-testid="composer-options-menu"]').waitFor();
   for (const viewport of [{ width: 1000, height: 520 }, { width: 1280, height: 760 }]) {
     await page.setViewportSize(viewport);
     await painted(page);
@@ -475,7 +473,8 @@ for (const session of [
 
     // The bypass confirmation is modal: its overlay covers the whole window, the Notes drawer included.
     if (session.permissionMode !== "bypassPermissions") {
-      await page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]').click();
+      const plus = await openComposerPlus(page, page.locator("main"));
+      await plus.locator('[data-testid="permission-mode"]').click();
       await page.getByRole("menuitemradio", { name: /Bypass permissions/ }).click();
       const dialog = page.getByRole("dialog");
       const opened = await dialog.waitFor({ timeout: 5_000 }).then(() => true, () => false);
@@ -749,10 +748,12 @@ for (const terminalSwitch of [false, true]) {
 // whole, and that its menu names the mode in full.
 const permissionButton = (page) =>
   page.evaluate(() => {
-    const button = document.querySelector('main [data-composer-toolbar] [data-testid="permission-mode"]');
-    if (!button) return null;
+    const button = document.querySelector('[data-testid="composer-plus-popover"] [data-testid="permission-mode"]');
+    const trigger = document.querySelector('main [data-composer-toolbar] [data-testid="composer-options-menu"]');
+    if (!button || !trigger) return null;
     const rect = button.getBoundingClientRect();
-    const toolbar = button.closest("[data-composer-toolbar]").getBoundingClientRect();
+    const triggerRect = trigger.getBoundingClientRect();
+    const toolbar = trigger.closest("[data-composer-toolbar]").getBoundingClientRect();
     const icon = button.querySelector('[data-testid="permission-mode-icon"]');
     const shield = icon?.getBoundingClientRect();
     const label = button.querySelector('[data-testid="permission-mode-label"]');
@@ -766,7 +767,7 @@ const permissionButton = (page) =>
       name: button.getAttribute("aria-label"),
       label: label?.textContent ?? null,
       whole: !!label && label.scrollWidth <= label.clientWidth + 1 && inside(label.getBoundingClientRect()),
-      inToolbar: rect.left >= toolbar.left - 1 && rect.right <= toolbar.right + 1 && rect.top >= toolbar.top - 1 && rect.bottom <= toolbar.bottom + 1,
+      inToolbar: triggerRect.left >= toolbar.left - 1 && triggerRect.right <= toolbar.right + 1 && triggerRect.top >= toolbar.top - 1 && triggerRect.bottom <= toolbar.bottom + 1,
     };
   });
 
@@ -788,9 +789,10 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   await page.locator('[data-testid="cloud-agent-lease"]').waitFor();
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
   await page.locator("main aside").first().waitFor();
-  const chip = page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]');
-  await chip.waitFor();
   await page.locator('main [data-testid="panel-presence"][data-side="right"][data-state="open"]').waitFor();
+  const plus = await openComposerPlus(page, page.locator("main"));
+  const chip = plus.locator('[data-testid="permission-mode"]');
+  await chip.waitFor();
   let measured = await permissionButton(page);
   await chip.click();
   const picked = page.getByRole("menuitemradio", { checked: true });
@@ -800,6 +802,7 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
     return { label: label?.textContent ?? null, whole: !!label && label.scrollWidth <= label.clientWidth + 1 };
   });
   await page.keyboard.press("Escape");
+  await openComposerPlus(page, page.locator("main"));
   failed += report(
     `permission mode (960x700, side panel open, ${permissionMode})`,
     {
