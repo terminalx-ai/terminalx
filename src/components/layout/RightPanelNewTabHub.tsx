@@ -1,41 +1,65 @@
 /**
- * Onyx Side Panel New Tab Hub & Auxiliary Hub Views.
+ * Onyx Side Panel New Tab Launcher & Auxiliary Views.
  *
  * Provides:
- * - `RightPanelNewTabHub`: calm `+` New Tab launcher opening Swarm, Review (Changes),
- *   Terminal, Files, Browser, Side Question, and Plugins / Customizations in right-panel
- *   pill tabs, plus quick access to active checks, artifacts, ports, computer, and open files.
- * - `RightPanelTerminalTab`: right-panel Terminal launcher & shell status card.
- * - `RightPanelSideQuestionTab`: lightweight ephemeral side-question scratchpad scoped to
- *   the current session without interrupting the active turn.
- * - `RightPanelPluginsTab`: quick-access Customizations (Skills, Plugins, MCP) launcher.
+ * - `RightPanelNewTabHub`: calm vertical `+` launcher matching the side-panel
+ *   search/URL pill, flat borderless action rows, and compact live contextual
+ *   sections (Pull Requests, Subagents, Background Tasks, Modified Files).
+ * - `RightPanelTerminalTab`: first-class right-panel Terminal tab with lazy
+ *   embedded shell view.
+ * - `RightPanelSideQuestionTab`: lightweight ephemeral side-question scratchpad
+ *   scoped to the current session without interrupting the active turn.
+ * - `RightPanelPluginsTab`: quick-access Customizations (Skills, Plugins, MCP)
+ *   launcher.
  */
-import { useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useMemo, useState, type FormEvent } from "react";
 import {
-  ArrowRight,
+  AlertCircle,
   Check,
+  CheckCircle2,
+  ChevronRight,
+  Circle,
+  CircleDot,
   Copy,
+  EllipsisVertical,
   FileCode2,
   FileDiff,
+  FileText,
   FolderTree,
   GitPullRequest,
   Globe,
+  Loader2,
   MessageCircleQuestion,
   Monitor,
   Network,
   Plug,
   Puzzle,
+  RefreshCw,
+  Search,
   Send,
   Sparkles,
   SquareTerminal,
   Trash2,
+  X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/menu";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import type { PanelTab } from "@/lib/panelTab";
+import { dockPanes, useTerminals } from "@/lib/terminal";
+
+const LazyTerminalView = lazy(() =>
+  import("@/components/terminal/TerminalView").then((m) => ({ default: m.TerminalView })),
+);
 
 export type RightPanelHubTabId = "hub" | "terminal" | "side-question" | "plugins";
 
@@ -43,6 +67,46 @@ export interface RightPanelOpenFileSummary {
   id: string;
   name: string;
   rel: string;
+}
+
+export interface RightPanelModifiedFile {
+  path: string;
+  status?: string;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface RightPanelPullRequestSummary {
+  number: number;
+  title?: string;
+  url?: string;
+}
+
+export interface RightPanelBackgroundTask {
+  id: string;
+  label: string;
+  status: "running" | "done" | "error";
+}
+
+/** Normalize a search input that looks like a web or localhost URL. */
+export function normalizeLaunchUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/.*)?$/i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/.*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return null;
+}
+
+function splitFilePath(path: string): { name: string; dir: string } {
+  const normalized = path.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  if (idx === -1) return { name: normalized, dir: "" };
+  return { name: normalized.slice(idx + 1), dir: normalized.slice(0, idx) };
 }
 
 /** Right-panel switchable Subagent tab view opened when inspecting a live swarm worker. */
@@ -114,55 +178,50 @@ export interface RightPanelNewTabHubProps {
   portsCount: number;
   hasComputer: boolean;
   hasTerminals: boolean;
+  showLegacyBottomDock?: boolean;
+  onToggleLegacyBottomDock?: () => void;
+  onRefresh?: () => void;
   openFiles: readonly RightPanelOpenFileSummary[];
+  modifiedFiles?: readonly RightPanelModifiedFile[];
+  pullRequests?: readonly RightPanelPullRequestSummary[];
+  subagents?: readonly SwarmWorker[];
+  backgroundTasks?: readonly RightPanelBackgroundTask[];
   onOpenCoreTab: (tab: PanelTab) => void;
   onOpenHubTab: (tab: Exclude<RightPanelHubTabId, "hub">) => void;
+  onOpenSubagent?: (worker: SwarmWorker) => void;
+  onOpenUrl?: (url: string) => void;
   onFocusFile?: (fileId: string) => void;
+  onOpenModifiedFile?: (path: string) => void;
 }
 
-interface HubTileProps {
+interface LauncherActionRow {
+  id: string;
   testId: string;
-  icon: ReactNode;
-  title: string;
-  description: string;
-  badge?: ReactNode;
+  label: string;
+  keywords: string;
+  icon: typeof FileDiff;
   disabled?: boolean;
-  onClick: () => void;
+  trailingChevron?: boolean;
+  badge?: string | number | null;
+  dot?: "accent" | "destructive";
+  secondary?: boolean;
+  onSelect: () => void;
 }
 
-function HubTile({
-  testId,
-  icon,
-  title,
-  description,
-  badge,
-  disabled = false,
-  onClick,
-}: HubTileProps) {
+const ACTION_ROW_CLASS =
+  "flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
+
+const ITEM_ROW_CLASS =
+  "flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs text-foreground/85 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring/50";
+
+function SectionHeader({ label, count }: { label: string; count: number }) {
   return (
-    <button
-      type="button"
-      data-testid={testId}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn(
-        "group flex flex-col gap-2 rounded-xl border border-hairline bg-card p-3 text-left shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-        disabled
-          ? "cursor-not-allowed opacity-50"
-          : "hover:border-hairline-strong hover:bg-raised/70",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-well/80 text-muted-foreground transition-colors group-hover:text-foreground">
-          {icon}
-        </span>
-        {badge}
-      </div>
-      <div className="space-y-0.5">
-        <div className="text-xs font-semibold text-foreground">{title}</div>
-        <p className="line-clamp-2 text-2xs leading-relaxed text-muted-foreground">{description}</p>
-      </div>
-    </button>
+    <div className="flex items-center gap-1.5 px-2.5 pb-0.5 text-2xs font-medium text-muted-foreground">
+      <span>{label}</span>
+      <span className="rounded bg-veil-raised px-1.5 py-px font-mono text-3xs tabular-nums text-faint">
+        {count}
+      </span>
+    </div>
   );
 }
 
@@ -177,244 +236,606 @@ export function RightPanelNewTabHub({
   portsCount,
   hasComputer,
   hasTerminals,
+  showLegacyBottomDock = false,
+  onToggleLegacyBottomDock,
+  onRefresh,
   openFiles,
+  modifiedFiles = [],
+  pullRequests = [],
+  subagents = [],
+  backgroundTasks = [],
   onOpenCoreTab,
   onOpenHubTab,
+  onOpenSubagent,
+  onOpenUrl,
   onFocusFile,
+  onOpenModifiedFile,
 }: RightPanelNewTabHubProps) {
+  const [query, setQuery] = useState("");
+  const [showAllPrs, setShowAllPrs] = useState(false);
+  const [showAllTasks, setShowAllTasks] = useState(false);
+  const [showAllModified, setShowAllModified] = useState(false);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const launchUrl = useMemo(() => normalizeLaunchUrl(query), [query]);
+
+  const primaryActions = useMemo<LauncherActionRow[]>(
+    () => [
+      {
+        id: "review",
+        testId: "hub-open-changes",
+        label: "Review",
+        keywords: "review changes diff git uncommitted",
+        icon: FileDiff,
+        disabled: !isGit,
+        badge: isGit && changesCount != null && changesCount > 0 ? changesCount : null,
+        onSelect: () => onOpenCoreTab("changes"),
+      },
+      {
+        id: "open-file",
+        testId: "hub-open-files",
+        label: "Open File",
+        keywords: "open file files tree explorer browse",
+        icon: FileText,
+        onSelect: () => onOpenCoreTab("files"),
+      },
+      {
+        id: "terminal",
+        testId: "hub-open-terminal",
+        label: "Terminal",
+        keywords: "terminal shell console command bash zsh",
+        icon: SquareTerminal,
+        onSelect: () => onOpenHubTab("terminal"),
+      },
+      {
+        id: "browser",
+        testId: "hub-open-browser",
+        label: "Browser",
+        keywords: "browser preview web url localhost",
+        icon: Globe,
+        disabled: !hasBrowser,
+        onSelect: () => onOpenCoreTab("browser"),
+      },
+      {
+        id: "side-question",
+        testId: "hub-open-side-question",
+        label: "Side Question",
+        keywords: "side question scratchpad note ask",
+        icon: MessageCircleQuestion,
+        onSelect: () => onOpenHubTab("side-question"),
+      },
+      {
+        id: "swarm",
+        testId: "hub-open-swarm",
+        label: "Swarm",
+        keywords: "swarm hive workers agents board",
+        icon: Network,
+        dot: activeSwarmId ? "accent" : undefined,
+        onSelect: () => onOpenCoreTab("swarm"),
+      },
+      {
+        id: "plugins",
+        testId: "hub-open-plugins",
+        label: "Plugins",
+        keywords: "plugins skills mcp customizations extensions",
+        icon: Puzzle,
+        trailingChevron: true,
+        onSelect: () => onOpenHubTab("plugins"),
+      },
+    ],
+    [isGit, changesCount, hasBrowser, activeSwarmId, onOpenCoreTab, onOpenHubTab],
+  );
+
+  const secondaryActions = useMemo<LauncherActionRow[]>(() => {
+    const items: LauncherActionRow[] = [];
+    if (isGit) {
+      items.push({
+        id: "branch",
+        testId: "hub-open-branch",
+        label: "Checks & Pull Request",
+        keywords: "checks pull request pr branch ci",
+        icon: GitPullRequest,
+        dot: checksFailing ? "destructive" : undefined,
+        secondary: true,
+        onSelect: () => onOpenCoreTab("branch"),
+      });
+    }
+    if (hasArtifacts) {
+      items.push({
+        id: "artifacts",
+        testId: "hub-open-artifacts",
+        label: "Artifacts",
+        keywords: "artifacts templates",
+        icon: Sparkles,
+        secondary: true,
+        onSelect: () => onOpenCoreTab("artifacts"),
+      });
+    }
+    if (hasPorts) {
+      items.push({
+        id: "ports",
+        testId: "hub-open-ports",
+        label: "Forwarded Ports",
+        keywords: "ports preview forward",
+        icon: Plug,
+        badge: portsCount > 0 ? portsCount : null,
+        secondary: true,
+        onSelect: () => onOpenCoreTab("ports"),
+      });
+    }
+    if (hasComputer) {
+      items.push({
+        id: "computer",
+        testId: "hub-open-computer",
+        label: "Computer",
+        keywords: "computer desktop vm screen",
+        icon: Monitor,
+        secondary: true,
+        onSelect: () => onOpenCoreTab("computer"),
+      });
+    }
+    return items;
+  }, [isGit, checksFailing, hasArtifacts, hasPorts, portsCount, hasComputer, onOpenCoreTab]);
+
+  const visibleActions = useMemo(() => {
+    if (!normalizedQuery) return primaryActions;
+    return [...primaryActions, ...secondaryActions].filter(
+      (item) =>
+        item.label.toLowerCase().includes(normalizedQuery) ||
+        item.keywords.includes(normalizedQuery),
+    );
+  }, [normalizedQuery, primaryActions, secondaryActions]);
+
+  const filteredPrs = useMemo(() => {
+    if (!normalizedQuery) return pullRequests;
+    return pullRequests.filter(
+      (pr) =>
+        `#${pr.number}`.includes(normalizedQuery) ||
+        String(pr.number).includes(normalizedQuery) ||
+        (pr.title?.toLowerCase().includes(normalizedQuery) ?? false),
+    );
+  }, [normalizedQuery, pullRequests]);
+
+  const filteredSubagents = useMemo(() => {
+    if (!normalizedQuery) return subagents;
+    return subagents.filter(
+      (worker) =>
+        worker.name.toLowerCase().includes(normalizedQuery) ||
+        (worker.role?.toLowerCase().includes(normalizedQuery) ?? false),
+    );
+  }, [normalizedQuery, subagents]);
+
+  const filteredTasks = useMemo(() => {
+    if (!normalizedQuery) return backgroundTasks;
+    return backgroundTasks.filter((task) => task.label.toLowerCase().includes(normalizedQuery));
+  }, [normalizedQuery, backgroundTasks]);
+
+  const filteredModifiedFiles = useMemo(() => {
+    if (!normalizedQuery) return modifiedFiles;
+    return modifiedFiles.filter((file) => file.path.toLowerCase().includes(normalizedQuery));
+  }, [normalizedQuery, modifiedFiles]);
+
+  const filteredOpenFiles = useMemo(() => {
+    if (!normalizedQuery) return openFiles;
+    return openFiles.filter(
+      (file) =>
+        file.name.toLowerCase().includes(normalizedQuery) ||
+        file.rel.toLowerCase().includes(normalizedQuery),
+    );
+  }, [normalizedQuery, openFiles]);
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (launchUrl && hasBrowser) {
+      if (onOpenUrl) {
+        onOpenUrl(launchUrl);
+      } else {
+        onOpenCoreTab("browser");
+      }
+      setQuery("");
+      return;
+    }
+    const firstAction = visibleActions.find((item) => !item.disabled);
+    if (firstAction) {
+      firstAction.onSelect();
+      return;
+    }
+    if (filteredModifiedFiles[0]) {
+      if (onOpenModifiedFile) onOpenModifiedFile(filteredModifiedFiles[0].path);
+      else onOpenCoreTab("changes");
+      return;
+    }
+    if (filteredOpenFiles[0] && onFocusFile) {
+      onFocusFile(filteredOpenFiles[0].id);
+    }
+  };
+
+  const displayedPrs = showAllPrs || normalizedQuery ? filteredPrs : filteredPrs.slice(0, 4);
+  const displayedTasks = showAllTasks || normalizedQuery ? filteredTasks : filteredTasks.slice(0, 4);
+  const displayedModified =
+    showAllModified || normalizedQuery ? filteredModifiedFiles : filteredModifiedFiles.slice(0, 5);
+
+  const hasMatches =
+    Boolean(launchUrl && hasBrowser) ||
+    visibleActions.length > 0 ||
+    filteredPrs.length > 0 ||
+    filteredSubagents.length > 0 ||
+    filteredTasks.length > 0 ||
+    filteredModifiedFiles.length > 0 ||
+    filteredOpenFiles.length > 0;
+
   return (
     <div
       data-testid="right-panel-new-tab-hub"
-      className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto bg-background p-4 scrollbar-thin"
+      className="flex h-full min-h-0 flex-col gap-3.5 overflow-y-auto bg-background px-3 py-3 scrollbar-thin"
     >
-      <div className="space-y-1">
-        <h2 className="text-sm font-semibold tracking-tight text-foreground">Side Panel Hub</h2>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Open a workbench view in a right-panel tab without leaving your conversation.
-        </p>
-      </div>
+      {/* Top rounded search / URL pill + subtle overflow menu */}
+      <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
+        <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-hairline-strong bg-well/70 px-3 transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/20">
+          <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <input
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search or enter a URL"
+            aria-label="Search or enter a URL"
+            data-testid="hub-search-input"
+            className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-placeholder outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => setQuery("")}
+              className="grid size-4 shrink-0 place-items-center rounded-full text-faint hover:bg-veil-strong hover:text-foreground"
+            >
+              <X aria-hidden className="size-3" />
+            </button>
+          )}
+        </div>
 
-      {/* Primary Surface Tiles */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <HubTile
-          testId="hub-open-swarm"
-          icon={<Network aria-hidden className="size-3.5" />}
-          title="Swarm"
-          description="Live 5-tab Swarm overview, board, members, hive graph, and raw inspector."
-          badge={
-            activeSwarmId ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-2xs font-medium text-accent">
-                <span aria-hidden className="size-1.5 rounded-full bg-accent" />
-                Live
-              </span>
-            ) : undefined
-          }
-          onClick={() => onOpenCoreTab("swarm")}
-        />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-testid="hub-overflow-menu"
+              aria-label="More side panel options"
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <EllipsisVertical className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-48">
+            {onRefresh && (
+              <DropdownMenuItem onSelect={onRefresh}>
+                <RefreshCw className="size-3.5 text-muted-foreground" />
+                Refresh panel
+              </DropdownMenuItem>
+            )}
+            {secondaryActions.length > 0 && onRefresh && <DropdownMenuSeparator />}
+            {secondaryActions.map((item) => {
+              const Icon = item.icon;
+              return (
+                <DropdownMenuItem
+                  key={`menu-${item.id}`}
+                  data-testid={`hub-menu-${item.id}`}
+                  onSelect={item.onSelect}
+                >
+                  <Icon className="size-3.5 text-muted-foreground" />
+                  <span className="flex-1">{item.label}</span>
+                </DropdownMenuItem>
+              );
+            })}
+            {hasTerminals && onToggleLegacyBottomDock && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  data-testid="hub-toggle-legacy-dock"
+                  onSelect={onToggleLegacyBottomDock}
+                >
+                  <SquareTerminal className="size-3.5 text-muted-foreground" />
+                  {showLegacyBottomDock ? "Hide bottom terminal dock" : "Show bottom terminal dock"}
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </form>
 
-        <HubTile
-          testId="hub-open-changes"
-          icon={<FileDiff aria-hidden className="size-3.5" />}
-          title="Review"
-          description={
-            isGit
-              ? "Inspect changed files, unified/split hunks, and inline review comments."
-              : "Git repository required to review branch changes."
-          }
-          disabled={!isGit}
-          badge={
-            isGit && changesCount != null && changesCount > 0 ? (
-              <span className="rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
-                {changesCount}
-              </span>
-            ) : undefined
-          }
-          onClick={() => onOpenCoreTab("changes")}
-        />
+      {/* Quick URL open row when typing a URL */}
+      {launchUrl && hasBrowser && (
+        <button
+          type="button"
+          data-testid="hub-open-url"
+          onClick={() => {
+            if (onOpenUrl) onOpenUrl(launchUrl);
+            else onOpenCoreTab("browser");
+            setQuery("");
+          }}
+          className={cn(ACTION_ROW_CLASS, "bg-veil-raised text-foreground")}
+        >
+          <Globe aria-hidden className="size-3.5 shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 truncate">Open {launchUrl}</span>
+          <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
+        </button>
+      )}
 
-        <HubTile
-          testId="hub-open-terminal"
-          icon={<SquareTerminal aria-hidden className="size-3.5" />}
-          title="Terminal"
-          description="Run commands and inspect shell output alongside your active session."
-          badge={
-            hasTerminals ? (
-              <span className="rounded-full border border-hairline bg-well px-2 py-0.5 text-2xs text-muted-foreground">
-                Shell
-              </span>
-            ) : undefined
-          }
-          onClick={() => onOpenHubTab("terminal")}
-        />
-
-        <HubTile
-          testId="hub-open-files"
-          icon={<FolderTree aria-hidden className="size-3.5" />}
-          title="Files"
-          description="Browse workspace folders, filter files, and open code beside chat."
-          onClick={() => onOpenCoreTab("files")}
-        />
-
-        <HubTile
-          testId="hub-open-browser"
-          icon={<Globe aria-hidden className="size-3.5" />}
-          title="Browser"
-          description={
-            hasBrowser
-              ? "Inspect live preview pages shared with the agent."
-              : "Browser preview is available for local interactive sessions."
-          }
-          disabled={!hasBrowser}
-          onClick={() => onOpenCoreTab("browser")}
-        />
-
-        <HubTile
-          testId="hub-open-side-question"
-          icon={<MessageCircleQuestion aria-hidden className="size-3.5" />}
-          title="Side Question"
-          description="Jot a quick side question or scratchpad note without interrupting the turn."
-          onClick={() => onOpenHubTab("side-question")}
-        />
-
-        <HubTile
-          testId="hub-open-plugins"
-          icon={<Puzzle aria-hidden className="size-3.5" />}
-          title="Plugins & Customizations"
-          description="Jump to installed skills, plugins, and connected MCP servers."
-          onClick={() => onOpenHubTab("plugins")}
-        />
-      </div>
-
-      {/* Additional & Session-Specific Surfaces */}
-      {(isGit || hasArtifacts || hasPorts || hasComputer) && (
-        <section className="space-y-1.5">
-          <h3 className="px-0.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-            More views
-          </h3>
-          <div className="flex flex-col gap-1">
-            {isGit && (
+      {/* Flat vertical borderless action list */}
+      {visibleActions.length > 0 && (
+        <nav aria-label="Side panel actions" className="flex flex-col gap-0.5">
+          {visibleActions.map((item) => {
+            const Icon = item.icon;
+            return (
               <button
+                key={item.id}
                 type="button"
-                data-testid="hub-open-branch"
-                onClick={() => onOpenCoreTab("branch")}
-                className="flex items-center gap-2.5 rounded-xl border border-hairline bg-card/80 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-hairline-strong hover:bg-raised/60"
+                data-testid={item.testId}
+                disabled={item.disabled}
+                onClick={item.onSelect}
+                className={ACTION_ROW_CLASS}
               >
-                <GitPullRequest aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="flex-1 font-medium">Checks &amp; Pull Request</span>
-                {checksFailing && (
-                  <span className="rounded-full border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-2xs font-medium text-destructive">
-                    Failing
-                  </span>
+                <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                {item.dot === "accent" && (
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />
                 )}
-                <ArrowRight aria-hidden className="size-3 text-faint" />
-              </button>
-            )}
-            {hasArtifacts && (
-              <button
-                type="button"
-                data-testid="hub-open-artifacts"
-                onClick={() => onOpenCoreTab("artifacts")}
-                className="flex items-center gap-2.5 rounded-xl border border-hairline bg-card/80 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-hairline-strong hover:bg-raised/60"
-              >
-                <Sparkles aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="flex-1 font-medium">Artifacts</span>
-                <ArrowRight aria-hidden className="size-3 text-faint" />
-              </button>
-            )}
-            {hasPorts && (
-              <button
-                type="button"
-                data-testid="hub-open-ports"
-                onClick={() => onOpenCoreTab("ports")}
-                className="flex items-center gap-2.5 rounded-xl border border-hairline bg-card/80 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-hairline-strong hover:bg-raised/60"
-              >
-                <Plug aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="flex-1 font-medium">Forwarded Ports</span>
-                {portsCount > 0 && (
-                  <span className="rounded-full bg-well px-2 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground">
-                    {portsCount}
-                  </span>
+                {item.dot === "destructive" && (
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
                 )}
-                <ArrowRight aria-hidden className="size-3 text-faint" />
+                {item.badge != null && (
+                  <span className="font-mono text-3xs tabular-nums text-faint">{item.badge}</span>
+                )}
+                {item.trailingChevron && (
+                  <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
+                )}
               </button>
-            )}
-            {hasComputer && (
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Pull Requests */}
+      {filteredPrs.length > 0 && (
+        <section className="flex flex-col gap-0.5" data-testid="hub-section-prs">
+          <SectionHeader label="Pull Requests" count={filteredPrs.length} />
+          {displayedPrs.map((pr) => (
+            <button
+              key={`pr-${pr.number}`}
+              type="button"
+              onClick={() => onOpenCoreTab("branch")}
+              title={pr.title ?? `#${pr.number}`}
+              className={ITEM_ROW_CLASS}
+            >
+              <GitPullRequest aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="shrink-0 font-mono text-2xs text-foreground">#{pr.number}</span>
+              {pr.title && <span className="min-w-0 flex-1 truncate text-muted-foreground">{pr.title}</span>}
+            </button>
+          ))}
+          {!normalizedQuery && filteredPrs.length > 4 && (
+            <button
+              type="button"
+              onClick={() => setShowAllPrs((prev) => !prev)}
+              className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {showAllPrs ? "Show less" : "See all"}
+            </button>
+          )}
+        </section>
+      )}
+
+      {/* Subagents */}
+      {filteredSubagents.length > 0 && (
+        <section className="flex flex-col gap-0.5" data-testid="hub-section-subagents">
+          <SectionHeader label="Subagents" count={filteredSubagents.length} />
+          {filteredSubagents.map((worker) => (
+            <button
+              key={`subagent-${worker.name}`}
+              type="button"
+              onClick={() => (onOpenSubagent ? onOpenSubagent(worker) : onOpenCoreTab("swarm"))}
+              className={ITEM_ROW_CLASS}
+            >
+              {worker.state === "working" ? (
+                <CircleDot aria-hidden className="size-3.5 shrink-0 text-accent" />
+              ) : worker.state === "blocked" ? (
+                <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
+              ) : worker.state === "done" ? (
+                <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              ) : (
+                <Circle aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0 flex-1 truncate">{worker.name}</span>
+            </button>
+          ))}
+        </section>
+      )}
+
+      {/* Background Tasks */}
+      {filteredTasks.length > 0 && (
+        <section className="flex flex-col gap-0.5" data-testid="hub-section-tasks">
+          <SectionHeader label="Background Tasks" count={filteredTasks.length} />
+          {displayedTasks.map((task) => (
+            <button
+              key={task.id}
+              type="button"
+              onClick={() => onOpenHubTab("terminal")}
+              title={task.label}
+              className={ITEM_ROW_CLASS}
+            >
+              {task.status === "running" ? (
+                <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+              ) : task.status === "error" ? (
+                <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
+              ) : (
+                <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0 flex-1 truncate font-mono text-2xs">{task.label}</span>
+            </button>
+          ))}
+          {!normalizedQuery && filteredTasks.length > 4 && (
+            <button
+              type="button"
+              onClick={() => setShowAllTasks((prev) => !prev)}
+              className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {showAllTasks ? "Show less" : "See all"}
+            </button>
+          )}
+        </section>
+      )}
+
+      {/* Modified Files */}
+      {filteredModifiedFiles.length > 0 && (
+        <section className="flex flex-col gap-0.5" data-testid="hub-section-modified-files">
+          <SectionHeader
+            label="Modified Files"
+            count={normalizedQuery ? filteredModifiedFiles.length : (changesCount ?? filteredModifiedFiles.length)}
+          />
+          {displayedModified.map((file) => {
+            const { name, dir } = splitFilePath(file.path);
+            return (
               <button
+                key={`mod-${file.path}`}
                 type="button"
-                data-testid="hub-open-computer"
-                onClick={() => onOpenCoreTab("computer")}
-                className="flex items-center gap-2.5 rounded-xl border border-hairline bg-card/80 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-hairline-strong hover:bg-raised/60"
+                title={file.path}
+                onClick={() =>
+                  onOpenModifiedFile ? onOpenModifiedFile(file.path) : onOpenCoreTab("changes")
+                }
+                className={ITEM_ROW_CLASS}
               >
-                <Monitor aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="flex-1 font-medium">Computer</span>
-                <ArrowRight aria-hidden className="size-3 text-faint" />
+                <FileCode2 aria-hidden className="size-3.5 shrink-0 text-info" />
+                <span className="truncate font-medium text-foreground">{name}</span>
+                {dir && <span className="truncate text-2xs text-faint">{dir}</span>}
               </button>
-            )}
-          </div>
+            );
+          })}
+          {!normalizedQuery && filteredModifiedFiles.length > 5 && (
+            <button
+              type="button"
+              onClick={() => setShowAllModified((prev) => !prev)}
+              className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {showAllModified ? "Show less" : "See all"}
+            </button>
+          )}
         </section>
       )}
 
       {/* Open Code Files Quick Access */}
-      {openFiles.length > 0 && (
-        <section className="space-y-1.5" data-testid="hub-open-files-section">
-          <div className="flex items-center justify-between px-0.5">
-            <h3 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Open files
-            </h3>
-            <span className="font-mono text-2xs tabular-nums text-faint">{openFiles.length}</span>
-          </div>
-          <div className="flex flex-col gap-1">
-            {openFiles.map((file) => (
-              <button
-                key={file.id}
-                type="button"
-                onClick={() => onFocusFile?.(file.id)}
-                title={file.rel}
-                className="flex items-center gap-2 rounded-xl border border-hairline bg-card/80 px-3 py-2 text-left text-xs transition-colors hover:border-hairline-strong hover:bg-raised/60"
-              >
-                <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate font-medium text-foreground">{file.name}</span>
-                <span className="ml-auto truncate font-mono text-2xs text-faint">{file.rel}</span>
-              </button>
-            ))}
-          </div>
+      {filteredOpenFiles.length > 0 && (
+        <section className="flex flex-col gap-0.5" data-testid="hub-open-files-section">
+          <SectionHeader label="Open Files" count={filteredOpenFiles.length} />
+          {filteredOpenFiles.map((file) => (
+            <button
+              key={file.id}
+              type="button"
+              onClick={() => onFocusFile?.(file.id)}
+              title={file.rel}
+              className={ITEM_ROW_CLASS}
+            >
+              <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate font-medium text-foreground">{file.name}</span>
+              <span className="ml-auto truncate font-mono text-2xs text-faint">{file.rel}</span>
+            </button>
+          ))}
         </section>
+      )}
+
+      {!hasMatches && normalizedQuery && (
+        <p className="px-2.5 py-4 text-center text-xs text-muted-foreground">
+          No matching actions or files for &ldquo;{query.trim()}&rdquo;.
+        </p>
       )}
     </div>
   );
 }
 
-/** Right-panel Terminal hub tab bridging workspace shell launch and dock expansion. */
+/** First-class right-panel Terminal tab with embedded shell view. */
 export function RightPanelTerminalTab({
   cwd,
   sessionId,
   canOpenLocalShell,
-  onExpandDock,
   onOpenFiles,
 }: {
   cwd: string;
   sessionId?: string;
   canOpenLocalShell: boolean;
-  onExpandDock: () => void;
+  onExpandDock?: () => void;
   onOpenFiles: () => void;
 }) {
+  const terminals = useTerminals();
   const [busy, setBusy] = useState(false);
+  const [activePaneId, setActivePaneId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const sessionShells = useMemo(
+    () => (sessionId ? dockPanes(sessionId, terminals.panes) : []),
+    [terminals.panes, sessionId],
+  );
+  const currentPane =
+    (activePaneId ? sessionShells.find((pane) => pane.id === activePaneId) : undefined) ??
+    sessionShells.at(-1) ??
+    null;
 
   const handleLaunchShell = () => {
     if (!sessionId || !canOpenLocalShell) {
-      onExpandDock();
+      setNotice("Local shell terminals are available for interactive workspace sessions.");
       return;
     }
     setBusy(true);
     setNotice(null);
-    onExpandDock();
     void import("@/lib/terminal")
       .then((m) => m.openDockTerminal?.(sessionId, cwd))
-      .then(() => setNotice("Opened shell terminal in the panel dock below."))
-      .catch(() => setNotice("Expanded the terminal dock below."))
+      .then((pane) => {
+        if (pane?.id) setActivePaneId(pane.id);
+      })
+      .catch(() => setNotice("Could not start a shell terminal in this workspace."))
       .finally(() => setBusy(false));
   };
+
+  if (currentPane) {
+    return (
+      <div
+        data-testid="panel-hub-terminal"
+        className="flex h-full min-h-0 flex-col bg-terminal"
+      >
+        {sessionShells.length > 1 && (
+          <div className="flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline px-2 scrollbar-thin">
+            {sessionShells.map((pane, idx) => {
+              const selected = pane.id === currentPane.id;
+              return (
+                <button
+                  key={pane.id}
+                  type="button"
+                  onClick={() => setActivePaneId(pane.id)}
+                  className={cn(
+                    "h-6 shrink-0 rounded-md px-2 text-2xs font-medium transition-colors",
+                    selected
+                      ? "bg-veil-strong text-foreground"
+                      : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                  )}
+                >
+                  {pane.title || `Terminal ${idx + 1}`}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="relative min-h-0 flex-1">
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                Loading terminal…
+              </div>
+            }
+          >
+            <LazyTerminalView id={currentPane.id} visible focused shell />
+          </Suspense>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -431,10 +852,10 @@ export function RightPanelTerminalTab({
           <code className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
             {cwd}
           </code>{" "}
-          directly in the side panel dock.
+          right inside this tab.
         </p>
       </div>
-      {notice && <p className="text-2xs text-add">{notice}</p>}
+      {notice && <p className="text-2xs text-muted-foreground">{notice}</p>}
       <div className="flex flex-wrap items-center justify-center gap-2">
         <Button
           size="xs"

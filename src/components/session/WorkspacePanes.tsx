@@ -551,7 +551,9 @@ export function useWorkspacePaneLayout(session: SessionEntry, selected: Selected
   const selectedKey = selected ? tabKey(selected.kind, selected.id) : null;
   const panes = panesOf(row.layout, keys, selectedKey);
   const split = panes.length > 1;
-  return { row, keys, selectedKey, panes, split, showStrip: strip || split };
+  // Hide the redundant second tab bar when a single active tab is shown and not split.
+  const hasMultipleOrUnselectedTabs = keys.length > 1 || (keys.length === 1 && selectedKey !== keys[0]);
+  return { row, keys, selectedKey, panes, split, showStrip: split || (strip && hasMultipleOrUnselectedTabs) };
 }
 
 /**

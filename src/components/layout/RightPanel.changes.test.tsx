@@ -42,20 +42,28 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); localStorage.clear(); vi.clearAllMocks(); });
 
-/** The panel opens on Checks; these are about its Changes tab. */
-const openChanges = () => fireEvent.click(screen.getByRole("button", { name: /^Changes(\s*\d+)?$/ }));
+/** The panel opens with only the active tab; open Review via the + launcher if not already active. */
+const openChanges = () => {
+  const existing = screen.queryByTestId("panel-core-tab-changes");
+  if (existing) {
+    fireEvent.click(existing);
+    return;
+  }
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-changes"));
+};
 
-it("opens on Checks, with Changes a tab of its own that counts the branch's files (PRO-394)", async () => {
+it("opens on Checks, opens Review dynamically via +, and counts the branch's files (PRO-394)", async () => {
   render(<RightPanel cwd={cwd} branch="fix/test" />);
   expect(screen.getByText("Branch overview")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Checks" }).getAttribute("aria-pressed")).toBe("true");
-  // The tab row counts the files in the branch before Changes is opened.
-  expect((await screen.findByTestId("panel-changes-count")).textContent).toBe("2");
+  expect(screen.getByTestId("panel-core-tab-branch").getAttribute("aria-pressed")).toBe("true");
   openChanges();
   expect(screen.queryByText("Branch overview")).toBeNull();
-  expect(screen.getByRole("button", { name: /^Changes(\s*\d+)?$/ }).getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(screen.getByRole("button", { name: "Files" }));
-  fireEvent.click(screen.getByRole("button", { name: "Checks" }));
+  expect(screen.getByTestId("panel-core-tab-changes").getAttribute("aria-pressed")).toBe("true");
+  expect((await screen.findByTestId("panel-changes-count")).textContent).toBe("2");
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  fireEvent.click(screen.getByTestId("panel-core-tab-branch"));
   expect(screen.getByText("Branch overview")).toBeTruthy();
 });
 

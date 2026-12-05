@@ -650,8 +650,9 @@ describe("the same SessionView for local and cloud sessions", () => {
     };
     upsertSession(local);
     const { unmount } = render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
-    // A local header places the chat by project and branch; the sidebar names it.
-    expect((await screen.findByTestId("session-branch")).textContent).toBe("main");
+    // The default calm local header shows project / title with branch metadata on hover.
+    expect((await screen.findByTestId("session-title")).textContent).toBe("Local work");
+    expect(screen.getByTestId("session-title").getAttribute("title")).toContain("main");
     expect(screen.queryByTestId("session-location")).toBeNull();
     // A local tab keeps its cwd for slash commands and @-mentions.
     expect(composer().dataset.cwd).toBe("/Users/me/api");
@@ -2254,7 +2255,7 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
     item.workspace.sharedWith = 2;
     return item;
   };
-  const panelTab = () => screen.queryByRole("button", { name: "Ports", hidden: true });
+  const panelTab = () => screen.queryByTestId("panel-core-tab-ports");
   async function newTabMenu() {
     mouseClick(screen.getByRole("button", { name: "New tab", hidden: true }));
     return screen.findByRole("menu");
@@ -2264,16 +2265,19 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
     return screen.findByRole("menu");
   }
 
-  it("is a tab of the side panel and an entry of the New tab and workspace menus for a manager", async () => {
+  it("opens on demand in the open-tabs-only side panel and appears in the New tab and workspace menus for a manager", async () => {
     await openConnected();
-    expect(panelTab()).toBeTruthy();
+    // Open-tabs-only side panel does not statically mount Ports until requested.
+    expect(panelTab()).toBeNull();
     expect(screen.queryByTestId("panel-ports")).toBeNull();
     const menu = await newTabMenu();
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Ports and previews/ }));
-    // The panel turns to Ports; this runtime has no ports/1, and the panel says so.
+    // The panel opens and selects Ports; this runtime has no ports/1, and the panel says so.
     expect(await screen.findByTestId("panel-ports")).toBeTruthy();
+    expect(panelTab()).toBeTruthy();
     expect(screen.getByTestId("cloud-ports-unsupported")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Files", hidden: true }));
+    fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+    fireEvent.click(screen.getByTestId("hub-open-files"));
     await waitFor(() => expect(screen.queryByTestId("panel-ports")).toBeNull());
     const workspace = await chipMenu();
     fireEvent.click(within(workspace).getByRole("menuitem", { name: /Ports and previews/ }));
@@ -2288,9 +2292,11 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
     await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
     await act(async () => runtime.connectShared({ ...ME, canApprove: true }));
     await screen.findByText("Fix login redirect");
-    await waitFor(() => expect(panelTab()).toBeTruthy());
     const menu = await newTabMenu();
-    expect(within(menu).getByRole("menuitem", { name: /Ports and previews/ })).toBeTruthy();
+    const portsItem = within(menu).getByRole("menuitem", { name: /Ports and previews/ });
+    expect(portsItem).toBeTruthy();
+    fireEvent.click(portsItem);
+    await waitFor(() => expect(panelTab()).toBeTruthy());
   });
 
   it("is left out everywhere for a viewer and a driver who may not approve", async () => {
@@ -2321,7 +2327,8 @@ describe("Ports and previews in a cloud session (PRO-28)", () => {
   // Found in the live run: after a stop and resume the panel came back on Changes, so the closed preview went unseen.
   it("keeps the side panel on Ports when the connection drops and comes back", async () => {
     await openConnected();
-    fireEvent.click(screen.getByRole("button", { name: "Ports", hidden: true }));
+    const menu = await newTabMenu();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Ports and previews/ }));
     expect(await screen.findByTestId("panel-ports")).toBeTruthy();
     await act(async () => runtime.emit({ state: "reconnecting", attempt: 1, reason: "closed", retryInMs: 1000 }));
     const offline = await screen.findByTestId("cloud-panel-offline-ports");

@@ -1,22 +1,23 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  FileCode2,
-  LayoutGrid,
+  FileDiff,
+  FolderTree,
+  GitPullRequest,
+  Globe,
   Maximize2,
+  MessageCircleQuestion,
   Minimize2,
+  Monitor,
+  Network,
+  PanelRightClose,
+  Plug,
   Plus,
-  RefreshCw,
+  Puzzle,
+  Sparkles,
+  SquareTerminal,
   X,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
@@ -30,21 +31,27 @@ import { ComputerPanel } from "@/components/computer/ComputerPanel";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import { useActiveSwarmId } from "@/lib/swarmCommand";
+import { getSwarmSnapshot } from "@/lib/swarmClient";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { openTarget, setActiveTab } from "@/lib/sessions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
-import { api, type PullRequest } from "@/lib/api";
+import { api, gh, type PullRequest } from "@/lib/api";
+import { openBrowserPage } from "@/lib/browser";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
 import { requestUncommittedScope } from "@/lib/onDemandReview";
 import { openFile, setActiveEditor, setPaneCollapsed, useEditors } from "@/lib/editors";
+import { useTerminals } from "@/lib/terminal";
 import {
   RightPanelNewTabHub,
   RightPanelPluginsTab,
   RightPanelSideQuestionTab,
   RightPanelSubagentTab,
   RightPanelTerminalTab,
+  type RightPanelBackgroundTask,
   type RightPanelHubTabId,
+  type RightPanelModifiedFile,
+  type RightPanelPullRequestSummary,
 } from "./RightPanelNewTabHub";
 import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
@@ -91,33 +98,33 @@ export function clampPanelWidth(width: number, viewportWidth?: number, sidebarWi
   return Math.max(min, Math.min(max, Math.round(width)));
 }
 
-const HUB_TAB_LABEL: Record<RightPanelHubTabId, string> = {
-  hub: "New Tab",
-  terminal: "Terminal",
-  "side-question": "Side Question",
-  plugins: "Plugins",
+type OpenableHubTabId = Exclude<RightPanelHubTabId, "hub">;
+
+const HUB_TAB_META: Record<OpenableHubTabId, { label: string; icon: typeof SquareTerminal }> = {
+  terminal: { label: "Terminal", icon: SquareTerminal },
+  "side-question": { label: "Side Question", icon: MessageCircleQuestion },
+  plugins: { label: "Plugins", icon: Puzzle },
 };
 
 type AuxPanelTab = RightPanelHubTabId | `subagent:${string}`;
 
-const TABS: { id: PanelTab; label: string; shortcut?: ShortcutId }[] = [
-  // A session's team templates (PRO-158, 06.04), while the organization has team artifacts.
-  { id: "artifacts", label: "Artifacts" },
-  // Changes (committing and history) and Checks (the pull request, its checks and the branch's next step) are tabs
-  // of their own (PRO-394, design 05.02). Checks keeps the "branch" id, so every link and shortcut to it still lands.
-  { id: "changes", label: "Changes", shortcut: "panel.changes" },
-  { id: "branch", label: "Checks", shortcut: "panel.repository" },
-  { id: "files", label: "Files", shortcut: "panel.files" },
-  { id: "swarm", label: "Swarm" },
-  { id: "browser", label: "Browser" },
-  { id: "ports", label: "Ports" },
-  { id: "computer", label: "Computer" },
+const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: ShortcutId }[] = [
+  { id: "artifacts", label: "Artifacts", icon: Sparkles },
+  { id: "changes", label: "Review", icon: FileDiff, shortcut: "panel.changes" },
+  { id: "branch", label: "Checks", icon: GitPullRequest, shortcut: "panel.repository" },
+  { id: "files", label: "Files", icon: FolderTree, shortcut: "panel.files" },
+  { id: "swarm", label: "Swarm", icon: Network },
+  { id: "browser", label: "Browser", icon: Globe },
+  { id: "ports", label: "Ports", icon: Plug },
+  { id: "computer", label: "Computer", icon: Monitor },
 ];
 
+const TAB_BY_ID = new Map(TABS.map((item) => [item.id, item]));
+
 /**
- * One frame with tabs, not one panel per view. Bodies hide rather than
- * unmount so scroll position and picked files survive the flip, and the
- * `active` prop keeps a hidden body from refetching.
+ * Dynamic open-tabs-only side panel framed as an inset card matching the main
+ * workbench sheet. Bodies hide rather than unmount so scroll position and
+ * picked files survive tab switches, and `active` keeps hidden views idle.
  */
 export const RightPanel = memo(function RightPanel({
   cwd,
@@ -151,6 +158,7 @@ export const RightPanel = memo(function RightPanel({
   computer = false,
   browser = false,
   dock,
+  showLegacyBottomDock: showLegacyBottomDockProp = false,
 }: {
   cwd: string;
   isGit?: boolean;
@@ -190,37 +198,149 @@ export const RightPanel = memo(function RightPanel({
   ports?: () => ReactNode;
   /** Ports forwarded to this Mac now, shown on the tab ("Ports 3", 14.11); none shown at 0. */
   portsCount?: number;
-  /** A local session's panel: shells in its folder, docked below the tabs. */
+  /** A local session's panel: shells in its folder, available via the Terminal tab or opt-in bottom dock. */
   terminals?: boolean;
   /** A local session's panel: the Computer tab, a desktop to watch and that agents can use. */
   computer?: boolean;
   /** A local session's panel: the Browser tab, the workspace's pages beside the chat, shared with the agent. */
   browser?: boolean;
-  /** Terminals that are not this computer's, docked below the tabs instead (a machine session's, PRO-347). */
+  /** Terminals that are not this computer's, docked below the tabs when the legacy bottom dock is shown (PRO-347). */
   dock?: ReactNode;
+  /** Opt-in visibility toggle for the legacy bottom terminal dock (default false). */
+  showLegacyBottomDock?: boolean;
 }) {
   const prefs = usePrefs();
   const activeSwarmId = useActiveSwarmId();
   const editorsState = useEditors();
-  const [openHubTabs, setOpenHubTabs] = useState<RightPanelHubTabId[]>([]);
+  const terminalsState = useTerminals();
+
+  const [openHubTabs, setOpenHubTabs] = useState<OpenableHubTabId[]>([]);
   const [openSubagents, setOpenSubagents] = useState<SwarmWorker[]>([]);
   const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(null);
   const [maximized, setMaximized] = useState(false);
+  const [showLegacyBottomDock, setShowLegacyBottomDock] = useState(showLegacyBottomDockProp);
+  const [modifiedFiles, setModifiedFiles] = useState<RightPanelModifiedFile[]>([]);
+  const [linkedPrs, setLinkedPrs] = useState<RightPanelPullRequestSummary[]>([]);
+  const [swarmWorkers, setSwarmWorkers] = useState<SwarmWorker[]>([]);
+
+  // A session's panel reopens on the tab it last showed (PRO-130), after a switch to another session or a relaunch.
+  // Null until a tab is picked: the first one depends on the Git source, which a cloud session learns after drawing.
+  const [choice, setChoice] = useState<{ sessionId: string | undefined; tab: PanelTab | null }>(() => ({
+    sessionId,
+    tab: takePanelTab() ?? (sessionId ? rememberedPanelTab(sessionId) : null),
+  }));
+  const picked = choice.sessionId === sessionId ? choice.tab : sessionId ? rememberedPanelTab(sessionId) : null;
+  const current = useRef(sessionId);
+  current.current = sessionId;
+
+  const [focusPr, setFocusPr] = useState(0);
+  useEffect(
+    () =>
+      sessionId
+        ? onPrLinksChanged((changed) => {
+            if (changed === sessionId) setFocusPr((n) => n + 1);
+          })
+        : undefined,
+    [sessionId],
+  );
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [status, setStatus] = useState<WorkStatus | null>(null);
+  const fallback: PanelTab = isGit ? "changes" : "files";
+  const branchPicture = !gitSource?.cloud;
+  const selectedTab: PanelTab = picked ?? (branchPicture ? "branch" : "changes");
+  const { status: account } = useAccount();
+  const privacy = useDataPrivacy();
+  const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
+  const hasLocalArtifacts = !!sessionId && !gitSource?.cloud && !readOnlyReason;
+  const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
+
+  const isCoreTabAvailable = useCallback(
+    (candidate: PanelTab): boolean => {
+      if (candidate === "swarm") return true;
+      if (candidate === "artifacts") return hasArtifactsTab;
+      if (candidate === "ports") return !!ports;
+      if (candidate === "computer") return computer;
+      if (candidate === "browser") return browser && !!sessionId;
+      return isGit || candidate === "files";
+    },
+    [hasArtifactsTab, ports, computer, browser, sessionId, isGit],
+  );
+
+  const tab: PanelTab = isCoreTabAvailable(selectedTab) ? selectedTab : fallback;
+
+  // Dynamic open-tabs-only state: starts with ONLY the active initial tab.
+  const [openCoreTabs, setOpenCoreTabs] = useState<PanelTab[]>(() => [tab]);
+
+  // Keep openCoreTabs synchronized when availability changes or a new core tab is activated.
+  const visibleOpenCoreTabs = useMemo(
+    () => openCoreTabs.filter((id) => isCoreTabAvailable(id)),
+    [openCoreTabs, isCoreTabAvailable],
+  );
+
+  useEffect(() => {
+    if (activeAuxTab !== null) return;
+    setOpenCoreTabs((prev) => {
+      const filtered = prev.filter((id) => isCoreTabAvailable(id));
+      if (filtered.includes(tab)) {
+        return filtered.length === prev.length ? prev : filtered;
+      }
+      return [...filtered, tab];
+    });
+  }, [tab, activeAuxTab, isCoreTabAvailable]);
 
   const openCoreTab = useCallback((nextTab: PanelTab) => {
+    setOpenCoreTabs((prev) => (prev.includes(nextTab) ? prev : [...prev, nextTab]));
     setActiveAuxTab(null);
     setChoice({ sessionId: current.current, tab: nextTab });
   }, []);
 
   const openHubTab = useCallback((hubTab: RightPanelHubTabId) => {
+    if (hubTab === "hub") {
+      setActiveAuxTab("hub");
+      return;
+    }
     setOpenHubTabs((prev) => (prev.includes(hubTab) ? prev : [...prev, hubTab]));
     setActiveAuxTab(hubTab);
   }, []);
 
-  const closeHubTab = useCallback((hubTab: RightPanelHubTabId) => {
-    setOpenHubTabs((prev) => prev.filter((item) => item !== hubTab));
-    setActiveAuxTab((cur) => (cur === hubTab ? null : cur));
-  }, []);
+  const closeCoreTab = useCallback(
+    (closing: PanelTab) => {
+      const remainingCore = visibleOpenCoreTabs.filter((item) => item !== closing);
+      setOpenCoreTabs(remainingCore);
+      if (activeAuxTab === null && tab === closing) {
+        const nextCore = remainingCore.at(-1);
+        if (nextCore) {
+          setChoice({ sessionId: current.current, tab: nextCore });
+        } else if (openHubTabs.length > 0) {
+          setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
+        } else if (openSubagents.length > 0) {
+          setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
+        } else {
+          setActiveAuxTab("hub");
+        }
+      }
+    },
+    [visibleOpenCoreTabs, activeAuxTab, tab, openHubTabs, openSubagents],
+  );
+
+  const closeHubTab = useCallback(
+    (hubTab: OpenableHubTabId) => {
+      const remainingHub = openHubTabs.filter((item) => item !== hubTab);
+      setOpenHubTabs(remainingHub);
+      if (activeAuxTab === hubTab) {
+        if (remainingHub.length > 0) {
+          setActiveAuxTab(remainingHub[remainingHub.length - 1]);
+        } else if (visibleOpenCoreTabs.length > 0) {
+          setActiveAuxTab(null);
+        } else if (openSubagents.length > 0) {
+          setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
+        } else {
+          setActiveAuxTab("hub");
+        }
+      }
+    },
+    [openHubTabs, activeAuxTab, visibleOpenCoreTabs, openSubagents],
+  );
 
   const openSubagentTab = useCallback((worker: SwarmWorker) => {
     setOpenSubagents((prev) => {
@@ -233,10 +353,24 @@ export const RightPanel = memo(function RightPanel({
     setActiveAuxTab(`subagent:${worker.name}`);
   }, []);
 
-  const closeSubagentTab = useCallback((workerName: string) => {
-    setOpenSubagents((prev) => prev.filter((item) => item.name !== workerName));
-    setActiveAuxTab((cur) => (cur === `subagent:${workerName}` ? null : cur));
-  }, []);
+  const closeSubagentTab = useCallback(
+    (workerName: string) => {
+      const remainingSub = openSubagents.filter((item) => item.name !== workerName);
+      setOpenSubagents(remainingSub);
+      if (activeAuxTab === `subagent:${workerName}`) {
+        if (remainingSub.length > 0) {
+          setActiveAuxTab(`subagent:${remainingSub[remainingSub.length - 1].name}`);
+        } else if (visibleOpenCoreTabs.length > 0) {
+          setActiveAuxTab(null);
+        } else if (openHubTabs.length > 0) {
+          setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
+        } else {
+          setActiveAuxTab("hub");
+        }
+      }
+    },
+    [openSubagents, activeAuxTab, visibleOpenCoreTabs, openHubTabs],
+  );
 
   const focusWorkerSession = useCallback(
     (worker: SwarmWorker) => {
@@ -259,24 +393,19 @@ export const RightPanel = memo(function RightPanel({
     },
     [openSubagentTab, focusWorkerSession],
   );
-  // A session's panel reopens on the tab it last showed (PRO-130), after a switch to another session or a relaunch.
-  // Null until a tab is picked: the first one depends on the Git source, which a cloud session learns after drawing.
-  // The panel stays mounted from one session to the next, so the pick is kept with the session it was made in.
-  const [choice, setChoice] = useState<{ sessionId: string | undefined; tab: PanelTab | null }>(() => ({
-    sessionId,
-    tab: takePanelTab() ?? (sessionId ? rememberedPanelTab(sessionId) : null),
-  }));
-  const picked = choice.sessionId === sessionId ? choice.tab : sessionId ? rememberedPanelTab(sessionId) : null;
-  const current = useRef(sessionId);
-  current.current = sessionId;
-  const setTab = useCallback((tab: PanelTab) => {
-    setActiveAuxTab(null);
-    setChoice({ sessionId: current.current, tab });
-  }, []);
+
+  const setTab = useCallback(
+    (next: PanelTab) => {
+      openCoreTab(next);
+    },
+    [openCoreTab],
+  );
+
   useEffect(() => {
     if (sessionId && picked) rememberPanelTab(sessionId, picked);
   }, [sessionId, picked]);
-  // A menu elsewhere asked for a tab (the session's "Ports and previews").
+
+  // A menu elsewhere asked for a tab (the session's "Ports and previews", "Changes", "Swarm", etc.).
   useEffect(
     () =>
       onPanelTab((asked) => {
@@ -285,59 +414,87 @@ export const RightPanel = memo(function RightPanel({
       }),
     [setTab],
   );
-  const [focusPr, setFocusPr] = useState(0);
-  // A pull request just linked to this session (PRO-294): scroll to it in the Branch tab.
-  useEffect(() => sessionId ? onPrLinksChanged((changed) => { if (changed === sessionId) setFocusPr((n) => n + 1); }) : undefined, [sessionId]);
-  const [refreshTick, setRefreshTick] = useState(0);
-  const [status, setStatus] = useState<WorkStatus | null>(null);
-  const fallback: PanelTab = isGit ? "changes" : "files";
-  // The branch picture reads this computer's checkout; a cloud workspace's Branch tab is its pull request alone, and its panel opens on Changes.
-  const branchPicture = !gitSource?.cloud;
-  const selectedTab: PanelTab = picked ?? (branchPicture ? "branch" : "changes");
-  const { status: account } = useAccount();
-  const privacy = useDataPrivacy();
-  const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
-  const hasLocalArtifacts = !!sessionId && !gitSource?.cloud && !readOnlyReason;
-  const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
-  const tab: PanelTab =
-    selectedTab === "swarm"
-      ? "swarm"
-      : selectedTab === "artifacts"
-      ? hasArtifactsTab
-        ? "artifacts"
-        : fallback
-      : selectedTab === "ports"
-      ? ports
-        ? "ports"
-        : fallback
-      : selectedTab === "computer"
-        ? computer
-          ? "computer"
-          : fallback
-        : selectedTab === "browser"
-          ? browser && sessionId
-            ? "browser"
-            : fallback
-        : isGit
-          ? selectedTab
-          : "files";
+
   const dragging = useRef<{ x: number; w: number } | null>(null);
-  // What the tab row says of the tabs not shown: Checks' red dot, the number of files in Changes (PRO-394).
   const checksMark = useChecksMark(sessionId);
   const changesSource = isGit ? (gitSource ?? localGitSource(cwd)) : null;
   const changesCount = useChangesCount(changesSource?.key);
+
   useEffect(() => {
-    // A cloud workspace's Changes view counts itself once read; a local branch is counted here, after each turn.
-    if (!changesSource || changesSource.cloud) return;
+    if (!changesSource || changesSource.cloud) {
+      setModifiedFiles([]);
+      return;
+    }
     let cancelled = false;
     const id = window.setTimeout(() => {
-      changesSource.reviewRange(null, false)
+      changesSource
+        .reviewRange(null, false)
         .then((range) => changesSource.changesBetween(range.base, range.head, false))
-        .then((files) => { if (!cancelled) noteChangesCount(changesSource.key, files.length); })
-        .catch(() => { /* The count is left unsaid; the Changes view says what went wrong. */ });
+        .then((files) => {
+          if (cancelled) return;
+          noteChangesCount(changesSource.key, files.length);
+          setModifiedFiles(
+            files.map((file) => ({
+              path: file.path,
+              status: file.status,
+              additions: file.additions,
+              deletions: file.deletions,
+            })),
+          );
+        })
+        .catch(() => {
+          /* The count is left unsaid; the Changes view says what went wrong. */
+        });
     }, 400);
-    return () => { cancelled = true; window.clearTimeout(id); };
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
   }, [changesSource, refreshTick, statusKey]);
+
+  // Refresh live PR links and swarm workers lazily when the + launcher is open.
+  useEffect(() => {
+    if (activeAuxTab !== "hub" || !isGit || !sessionId || gitSource?.cloud) return;
+    if (typeof gh?.associationsBatch !== "function") return;
+    let cancelled = false;
+    void gh
+      .associationsBatch([sessionId])
+      .then((bySession) => {
+        if (cancelled) return;
+        const rows = bySession?.[sessionId] ?? [];
+        setLinkedPrs(
+          rows.map((row) => ({
+            number: row.number,
+            title: row.head,
+            url: row.url,
+          })),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setLinkedPrs([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAuxTab, isGit, sessionId, gitSource?.cloud, focusPr, refreshTick]);
+
+  useEffect(() => {
+    if (activeAuxTab !== "hub" || !activeSwarmId) {
+      if (!activeSwarmId) setSwarmWorkers([]);
+      return;
+    }
+    let cancelled = false;
+    void getSwarmSnapshot(activeSwarmId)
+      .then((snapshot) => {
+        if (!cancelled) setSwarmWorkers(snapshot.workers ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setSwarmWorkers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAuxTab, activeSwarmId, refreshTick]);
 
   useEffect(() => {
     if (!isGit || (branch !== undefined && !labelMode)) return;
@@ -352,11 +509,24 @@ export const RightPanel = memo(function RightPanel({
 
   // Git paths are relative to the selected repository, which can differ from the Files root.
   const [gitWorkspace, gitRepository] = gitSource?.cloud ? gitSource.key.split("|") : [];
-  const fileBase = fileSource?.key === gitWorkspace ? "" : gitWorkspace && fileSource?.key.startsWith(`${gitWorkspace}/`) ? fileSource.key.slice(gitWorkspace.length + 1) : null;
+  const fileBase =
+    fileSource?.key === gitWorkspace
+      ? ""
+      : gitWorkspace && fileSource?.key.startsWith(`${gitWorkspace}/`)
+        ? fileSource.key.slice(gitWorkspace.length + 1)
+        : null;
   const repository = gitRepository === "." ? "" : gitRepository;
 
   const resolvedBranch = branch === undefined ? (status?.branch ?? null) : branch;
-  const targetLabel = !isGit ? "Folder" : tab === "changes" && labelMode === "base" ? null : labelMode === "base" ? `base: ${status?.defaultBranch ?? "default"}` : labelMode === "branch" ? (resolvedBranch ?? "current branch") : null;
+  const targetLabel = !isGit
+    ? "Folder"
+    : tab === "changes" && labelMode === "base"
+      ? null
+      : labelMode === "base"
+        ? `base: ${status?.defaultBranch ?? "default"}`
+        : labelMode === "branch"
+          ? (resolvedBranch ?? "current branch")
+          : null;
 
   useShortcut("panel.changes", () => setTab("changes"));
   useShortcut("panel.repository", () => setTab("branch"));
@@ -401,22 +571,24 @@ export const RightPanel = memo(function RightPanel({
     dragging.current = null;
     document.documentElement.style.setProperty("--panel-w", `${clampPanelWidth(prefs.panelWidth)}px`);
   }, [prefs.panelWidth]);
-  const onResizeKeyDown = useCallback((e: React.KeyboardEvent) => {
-    const step = e.shiftKey ? KEY_STEP_LARGE : KEY_STEP;
-    const { min, max } = panelBounds();
-    const current = clampPanelWidth(prefs.panelWidth);
-    let next: number | null = null;
-    // Right panel's handle is on its left edge: ArrowLeft widens, ArrowRight narrows.
-    if (e.key === "ArrowLeft") next = clampPanelWidth(current + step);
-    else if (e.key === "ArrowRight") next = clampPanelWidth(current - step);
-    else if (e.key === "Home") next = min;
-    else if (e.key === "End") next = max;
-    else if (e.key === "Enter") next = clampPanelWidth(PANEL_DEFAULT);
-    if (next === null) return;
-    e.preventDefault();
-    document.documentElement.style.setProperty("--panel-w", `${next}px`);
-    setPrefs({ panelWidth: next });
-  }, [prefs.panelWidth]);
+  const onResizeKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      const step = e.shiftKey ? KEY_STEP_LARGE : KEY_STEP;
+      const { min, max } = panelBounds();
+      const cur = clampPanelWidth(prefs.panelWidth);
+      let next: number | null = null;
+      if (e.key === "ArrowLeft") next = clampPanelWidth(cur + step);
+      else if (e.key === "ArrowRight") next = clampPanelWidth(cur - step);
+      else if (e.key === "Home") next = min;
+      else if (e.key === "End") next = max;
+      else if (e.key === "Enter") next = clampPanelWidth(PANEL_DEFAULT);
+      if (next === null) return;
+      e.preventDefault();
+      document.documentElement.style.setProperty("--panel-w", `${next}px`);
+      setPrefs({ panelWidth: next });
+    },
+    [prefs.panelWidth],
+  );
 
   const editorScopeId = sessionId ?? `checkout:${cwd}`;
   const openCodeFiles = useMemo(
@@ -427,23 +599,23 @@ export const RightPanel = memo(function RightPanel({
     [editorsState.editors, editorScopeId],
   );
 
-  const visibleCoreTabs = useMemo(
-    () =>
-      TABS.filter((t) =>
-        t.id === "swarm"
-          ? true
-          : t.id === "artifacts"
-            ? hasArtifactsTab
-            : t.id === "ports"
-              ? !!ports
-              : t.id === "computer"
-                ? computer
-                : t.id === "browser"
-                  ? browser && !!sessionId
-                  : isGit || t.id === "files",
-      ),
-    [hasArtifactsTab, ports, computer, browser, sessionId, isGit],
-  );
+  const hubSubagents = useMemo(() => {
+    const byName = new Map<string, SwarmWorker>();
+    for (const worker of swarmWorkers) byName.set(worker.name, worker);
+    for (const worker of openSubagents) byName.set(worker.name, worker);
+    return [...byName.values()];
+  }, [swarmWorkers, openSubagents]);
+
+  const backgroundTasks = useMemo<RightPanelBackgroundTask[]>(() => {
+    if (!sessionId) return [];
+    return terminalsState.panes
+      .filter((pane) => pane.sessionId === sessionId && !pane.hidden)
+      .map((pane, idx) => ({
+        id: pane.id,
+        label: pane.title?.trim() || `Shell ${idx + 1}`,
+        status: !pane.exited ? "running" : pane.exitCode && pane.exitCode !== 0 ? "error" : "done",
+      }));
+  }, [terminalsState.panes, sessionId]);
 
   const activeSubagent = useMemo(() => {
     if (!activeAuxTab || !activeAuxTab.startsWith("subagent:")) return null;
@@ -451,7 +623,17 @@ export const RightPanel = memo(function RightPanel({
     return openSubagents.find((worker) => worker.name === targetName) ?? null;
   }, [activeAuxTab, openSubagents]);
 
-  const effectiveCoreTab = activeAuxTab === null ? tab : null;
+  const effectiveCoreTab = activeAuxTab === null && visibleOpenCoreTabs.includes(tab) ? tab : null;
+
+  const handleOpenUrlFromHub = useCallback(
+    (url: string) => {
+      if (browser && sessionId) {
+        void openBrowserPage(cwd, url).catch(() => {});
+        openCoreTab("browser");
+      }
+    },
+    [browser, sessionId, cwd, openCoreTab],
+  );
 
   useEffect(() => {
     const sync = () => {
@@ -469,8 +651,9 @@ export const RightPanel = memo(function RightPanel({
     <aside
       data-right-panel=""
       data-maximized={maximized ? "true" : "false"}
-      className="relative flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline bg-card/40"
+      className="relative flex h-full w-(--panel-w) shrink-0 flex-col bg-frame pl-(--card-gap,8px)"
     >
+      {/* Resize handle nestled cleanly in the 8px gap between main sheet and right panel */}
       <div
         role="separator"
         tabIndex={0}
@@ -488,85 +671,110 @@ export const RightPanel = memo(function RightPanel({
           setMaximized(false);
           setPrefs({ panelWidth: clampPanelWidth(PANEL_DEFAULT) });
         }}
-        className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-1 focus-visible:ring-ring"
+        className="absolute left-0 top-0 z-10 h-full w-2 cursor-col-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-1 focus-visible:ring-ring"
         data-testid="right-panel-resize"
       />
+
+      {/* Top tab strip aligned flush with the main header row */}
       <div
         data-tauri-drag-region="deep"
-        className="flex h-(--titlebar-h) shrink-0 items-center gap-1 border-b border-hairline bg-card/85 px-2"
+        className="flex h-(--titlebar-h) shrink-0 items-center gap-1 pr-2"
       >
         <div
           role="tablist"
           aria-label="Panel views"
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-thin"
         >
-          {visibleCoreTabs.map((t) => {
-            const active = effectiveCoreTab === t.id;
+          {visibleOpenCoreTabs.map((id) => {
+            const meta = TAB_BY_ID.get(id);
+            if (!meta) return null;
+            const Icon = meta.icon;
+            const active = effectiveCoreTab === id;
             return (
-              <WithTooltip
-                key={t.id}
-                label={t.id === "branch" && checksMark === "failed" ? "Checks · failing" : t.label}
-                shortcut={t.shortcut}
+              <span
+                key={id}
+                className={cn(
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-1 rounded-md pl-2 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-veil-strong text-foreground"
+                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                )}
               >
+                <WithTooltip
+                  label={id === "branch" && checksMark === "failed" ? "Checks · failing" : meta.label}
+                  shortcut={meta.shortcut}
+                >
+                  <button
+                    type="button"
+                    data-testid={`panel-core-tab-${id}`}
+                    onClick={() => openCoreTab(id)}
+                    aria-pressed={active}
+                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap outline-none focus-visible:underline"
+                  >
+                    <Icon aria-hidden className="size-3.5 shrink-0" />
+                    <span>{meta.label}</span>
+                    {id === "swarm" && activeSwarmId && (
+                      <span
+                        className="inline-block size-1.5 rounded-full bg-accent"
+                        role="img"
+                        aria-label="active swarm"
+                        data-testid="panel-swarm-active"
+                      />
+                    )}
+                    {id === "ports" && portsCount > 0 && (
+                      <span
+                        className="font-normal tabular-nums text-faint"
+                        data-testid="panel-ports-count"
+                      >
+                        {portsCount}
+                      </span>
+                    )}
+                    {id === "changes" && changesCount != null && changesCount > 0 && (
+                      <span
+                        className="font-mono text-2xs tabular-nums text-faint"
+                        data-testid="panel-changes-count"
+                      >
+                        {changesCount}
+                      </span>
+                    )}
+                    {id === "branch" && checksMark === "failed" && (
+                      <span
+                        className="inline-block size-1.5 rounded-full bg-destructive"
+                        role="img"
+                        aria-label="failing"
+                        data-testid="panel-checks-failing"
+                      />
+                    )}
+                  </button>
+                </WithTooltip>
                 <button
                   type="button"
-                  onClick={() => openCoreTab(t.id)}
-                  aria-pressed={active}
+                  data-testid={`panel-core-tab-close-${id}`}
+                  aria-label={`Close ${meta.label} tab`}
+                  onClick={() => closeCoreTab(id)}
                   className={cn(
-                    "flex h-7 shrink-0 items-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                    active
-                      ? "border-hairline bg-raised text-foreground shadow-surface"
-                      : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                    "grid size-4 place-items-center rounded text-faint transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100",
+                    active ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover/tab:opacity-100",
                   )}
                 >
-                  {t.label}
-                  {t.id === "swarm" && activeSwarmId && (
-                    <span
-                      className="ml-1.5 inline-block size-1.5 rounded-full bg-accent"
-                      role="img"
-                      aria-label="active swarm"
-                      data-testid="panel-swarm-active"
-                    />
-                  )}
-                  {t.id === "ports" && portsCount > 0 && (
-                    <span
-                      className="ml-1 font-normal tabular-nums text-faint"
-                      data-testid="panel-ports-count"
-                    >
-                      {portsCount}
-                    </span>
-                  )}
-                  {t.id === "changes" && changesCount != null && changesCount > 0 && (
-                    <span
-                      className="ml-1 font-mono text-xs tabular-nums text-faint"
-                      data-testid="panel-changes-count"
-                    >
-                      {changesCount}
-                    </span>
-                  )}
-                  {t.id === "branch" && checksMark === "failed" && (
-                    <span
-                      className="ml-1.5 inline-block size-1.5 rounded-full bg-destructive"
-                      role="img"
-                      aria-label="failing"
-                      data-testid="panel-checks-failing"
-                    />
-                  )}
+                  <X aria-hidden className="size-2.5" />
                 </button>
-              </WithTooltip>
+              </span>
             );
           })}
 
           {openHubTabs.map((hubId) => {
+            const meta = HUB_TAB_META[hubId];
+            const Icon = meta.icon;
             const active = activeAuxTab === hubId;
             return (
               <span
                 key={`hub-${hubId}`}
                 className={cn(
-                  "inline-flex h-7 shrink-0 items-center gap-0.5 rounded-full border pl-2.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-1 rounded-md pl-2 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
                   active
-                    ? "border-hairline bg-raised text-foreground shadow-surface"
-                    : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                    ? "bg-veil-strong text-foreground"
+                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >
                 <button
@@ -574,16 +782,20 @@ export const RightPanel = memo(function RightPanel({
                   data-testid={`panel-hub-tab-${hubId}`}
                   aria-pressed={active}
                   onClick={() => setActiveAuxTab(hubId)}
-                  className="outline-none focus-visible:underline"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap outline-none focus-visible:underline"
                 >
-                  {HUB_TAB_LABEL[hubId]}
+                  <Icon aria-hidden className="size-3.5 shrink-0" />
+                  <span>{meta.label}</span>
                 </button>
                 <button
                   type="button"
                   data-testid={`panel-hub-tab-close-${hubId}`}
-                  aria-label={`Close ${HUB_TAB_LABEL[hubId]} tab`}
+                  aria-label={`Close ${meta.label} tab`}
                   onClick={() => closeHubTab(hubId)}
-                  className="grid size-4 place-items-center rounded-full text-faint transition-colors hover:bg-veil-strong hover:text-foreground"
+                  className={cn(
+                    "grid size-4 place-items-center rounded text-faint transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100",
+                    active ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover/tab:opacity-100",
+                  )}
                 >
                   <X aria-hidden className="size-2.5" />
                 </button>
@@ -598,10 +810,10 @@ export const RightPanel = memo(function RightPanel({
               <span
                 key={key}
                 className={cn(
-                  "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border pl-2.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-1 rounded-md pl-2 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
                   active
-                    ? "border-accent/40 bg-accent/12 text-foreground shadow-surface"
-                    : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                    ? "bg-veil-strong text-foreground"
+                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >
                 <button
@@ -609,7 +821,7 @@ export const RightPanel = memo(function RightPanel({
                   data-testid={`panel-subagent-tab-${worker.name}`}
                   aria-pressed={active}
                   onClick={() => setActiveAuxTab(key)}
-                  className="inline-flex items-center gap-1 outline-none focus-visible:underline"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap outline-none focus-visible:underline"
                 >
                   <span
                     aria-hidden
@@ -631,31 +843,32 @@ export const RightPanel = memo(function RightPanel({
                   data-testid={`panel-subagent-tab-close-${worker.name}`}
                   aria-label={`Close @${worker.name} tab`}
                   onClick={() => closeSubagentTab(worker.name)}
-                  className="grid size-4 place-items-center rounded-full text-faint transition-colors hover:bg-veil-strong hover:text-foreground"
+                  className={cn(
+                    "grid size-4 place-items-center rounded text-faint transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100",
+                    active ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover/tab:opacity-100",
+                  )}
                 >
                   <X aria-hidden className="size-2.5" />
                 </button>
               </span>
             );
           })}
-        </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          {targetLabel && (
-            <span className="max-w-28 truncate px-1 font-mono text-2xs text-faint" title={targetLabel}>
-              {targetLabel}
-            </span>
-          )}
-          <WithTooltip label="New tab hub">
+          {/* Inline + New Tab launcher button right after open tabs */}
+          <WithTooltip label="New tab">
             <Button
               variant="ghost"
               size="icon-xs"
               data-testid="right-panel-new-tab"
               aria-label="New panel tab"
               aria-pressed={activeAuxTab === "hub"}
+              className={cn(
+                "shrink-0 rounded-md text-muted-foreground hover:text-foreground",
+                activeAuxTab === "hub" && "bg-veil-strong text-foreground",
+              )}
               onClick={() => {
-                if (activeAuxTab === "hub") {
-                  closeHubTab("hub");
+                if (activeAuxTab === "hub" && visibleOpenCoreTabs.length > 0) {
+                  setActiveAuxTab(null);
                 } else {
                   openHubTab("hub");
                 }
@@ -664,88 +877,14 @@ export const RightPanel = memo(function RightPanel({
               <Plus />
             </Button>
           </WithTooltip>
+        </div>
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                data-testid="right-panel-overview-switcher"
-                aria-label="Panel tabs overview"
-                title="Switch panel tab"
-              >
-                <LayoutGrid />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-52">
-              <DropdownMenuLabel>Panel views</DropdownMenuLabel>
-              {visibleCoreTabs.map((t) => (
-                <DropdownMenuItem
-                  key={`overview-${t.id}`}
-                  data-testid={`right-panel-overview-item-${t.id}`}
-                  onSelect={() => openCoreTab(t.id)}
-                >
-                  <span className="flex-1">{t.label}</span>
-                  {effectiveCoreTab === t.id && (
-                    <span className="text-2xs font-medium text-accent">Active</span>
-                  )}
-                </DropdownMenuItem>
-              ))}
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Open in tab</DropdownMenuLabel>
-              <DropdownMenuItem onSelect={() => openHubTab("hub")}>New Tab Hub</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => openHubTab("terminal")}>Terminal</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => openHubTab("side-question")}>
-                Side Question
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => openHubTab("plugins")}>
-                Plugins &amp; Customizations
-              </DropdownMenuItem>
-              {openSubagents.length > 0 && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuLabel>Subagents</DropdownMenuLabel>
-                  {openSubagents.map((worker) => (
-                    <DropdownMenuItem
-                      key={`overview-subagent-${worker.name}`}
-                      onSelect={() => setActiveAuxTab(`subagent:${worker.name}`)}
-                    >
-                      @{worker.name}
-                    </DropdownMenuItem>
-                  ))}
-                </>
-              )}
-              {openCodeFiles.length > 0 && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuLabel>Open files</DropdownMenuLabel>
-                  {openCodeFiles.slice(0, 6).map((file) => (
-                    <DropdownMenuItem
-                      key={`overview-file-${file.id}`}
-                      onSelect={() => {
-                        setPaneCollapsed(editorScopeId, false);
-                        setActiveEditor(editorScopeId, file.id);
-                      }}
-                    >
-                      <FileCode2 className="size-3.5 text-muted-foreground" />
-                      <span className="truncate">{file.name}</span>
-                    </DropdownMenuItem>
-                  ))}
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <WithTooltip label="Refresh">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Refresh"
-              onClick={() => setRefreshTick((t) => t + 1)}
-            >
-              <RefreshCw />
-            </Button>
-          </WithTooltip>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {targetLabel && (
+            <span className="max-w-28 truncate px-1 font-mono text-2xs text-faint" title={targetLabel}>
+              {targetLabel}
+            </span>
+          )}
 
           <WithTooltip label={maximized ? "Restore panel width" : "Maximize panel"}>
             <Button
@@ -754,6 +893,7 @@ export const RightPanel = memo(function RightPanel({
               data-testid="right-panel-maximize"
               aria-label={maximized ? "Restore panel width" : "Maximize panel"}
               aria-pressed={maximized}
+              className="text-muted-foreground hover:text-foreground"
               onClick={() => setMaximized((prev) => !prev)}
             >
               {maximized ? <Minimize2 /> : <Maximize2 />}
@@ -766,183 +906,218 @@ export const RightPanel = memo(function RightPanel({
               size="icon-xs"
               data-testid="right-panel-close"
               aria-label="Close panel"
+              className="text-muted-foreground hover:text-foreground"
               onClick={() => setPrefs({ panelOpen: false })}
             >
-              <X />
+              <PanelRightClose />
             </Button>
           </WithTooltip>
 
           <WindowControls />
         </div>
       </div>
-      {repositories && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2 py-1">
-          <select
-            aria-label="Repository"
-            value={repositories.selected ?? ""}
-            onChange={(event) => repositories.onSelect(event.target.value || null)}
-            className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-2xs outline-none focus:border-ring"
-          >
-            {!repositories.selected && <option value="">Choose a repository…</option>}
-            {repositories.list.map((repo) => (
-              <option key={repo} value={repo}>
-                {repo}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-      {!isGit && gitNote && (
-        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" role="note" data-testid="panel-no-repository">
-          {gitNote}
-        </p>
-      )}
-      {readOnlyReason && (
-        <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" data-testid="panel-read-only">
-          {readOnlyReason}
-        </p>
-      )}
-      <div className="min-h-0 flex-1">
-        {activeAuxTab === "hub" && (
-          <RightPanelNewTabHub
-            isGit={isGit}
-            changesCount={changesCount}
-            checksFailing={checksMark === "failed"}
-            activeSwarmId={activeSwarmId}
-            hasArtifacts={hasArtifactsTab}
-            hasBrowser={browser && !!sessionId}
-            hasPorts={!!ports}
-            portsCount={portsCount}
-            hasComputer={computer}
-            hasTerminals={Boolean(terminals || dock)}
-            openFiles={openCodeFiles}
-            onOpenCoreTab={(next) => {
-              closeHubTab("hub");
-              openCoreTab(next);
-            }}
-            onOpenHubTab={(next) => {
-              closeHubTab("hub");
-              openHubTab(next);
-            }}
-            onFocusFile={(fileId) => {
-              setPaneCollapsed(editorScopeId, false);
-              setActiveEditor(editorScopeId, fileId);
-            }}
-          />
-        )}
-        {activeAuxTab === "terminal" && (
-          <RightPanelTerminalTab
-            cwd={cwd}
-            sessionId={sessionId}
-            canOpenLocalShell={Boolean(terminals && sessionId)}
-            onExpandDock={() => setPrefs({ panelTerminalOpen: true })}
-            onOpenFiles={() => openCoreTab("files")}
-          />
-        )}
-        {activeAuxTab === "side-question" && (
-          <RightPanelSideQuestionTab cwd={cwd} mentionTabId={mentionTabId} />
-        )}
-        {activeAuxTab === "plugins" && <RightPanelPluginsTab />}
-        {activeSubagent && (
-          <RightPanelSubagentTab
-            worker={activeSubagent}
-            onFocusTab={() => focusWorkerSession(activeSubagent)}
-            onOpenSwarm={() => openCoreTab("swarm")}
-          />
-        )}
-        {isGit && (
-          <>
-            <div className={cn("h-full", effectiveCoreTab !== "branch" && "hidden")}>
-              <BranchTab
-                key={`${sessionId ?? ""}:${refreshTick}`}
-                focusPr={focusPr}
-                branch={branchPicture ? { cwd, active: effectiveCoreTab === "branch", version, sessionId, from } : null}
-                pr={{
-                  sessionId,
-                  onFixErrors,
-                  fixBusy,
-                  cwd,
-                  source: gitSource,
-                  branch: resolvedBranch,
-                  active: effectiveCoreTab === "branch",
-                  busy: live,
-                  machineWorkspace,
-                  onSettle:
-                    settleSessionId && workspace
-                      ? () => openWorkspaceRemove({ projectPath: workspace.projectPath, path: cwd, name: workspace.name, mode: "settle", sessionId: settleSessionId })
-                      : undefined,
-                  workspace: workspace
-                    ? {
-                        projectPath: workspace.projectPath,
-                        onDelete: () => openWorkspaceDelete(workspace.projectPath, cwd, workspace.name),
-                      }
-                    : undefined,
-                }}
-              />
-            </div>
-            <div className={cn("h-full", effectiveCoreTab !== "changes" && "hidden")}>
-              <ChangesPanel
-                reviewTabId={readOnlyReason ? null : mentionTabId}
-                sessionId={sessionId}
-                key={refreshTick}
-                cwd={cwd}
-                source={gitSource}
-                openFileAction={fileSource && fileBase !== null && repository !== undefined ? (path) => {
-                  const relative = pathInFileRoot(fileBase, repository ? `${repository}/${path}` : path);
-                  return relative ? () => openFile(sessionId ?? `checkout:${cwd}`, cwd, relative, undefined, cwd, fileSource.key) : undefined;
-                } : undefined}
-                events={events}
-                version={version}
-                baseRef={baseRef}
-                active={effectiveCoreTab === "changes"}
-                live={live}
-                workingTree={workingTree}
-              />
-            </div>
-          </>
-        )}
-        {/* Local session artifacts (PRO-245) or organization templates when no local session. */}
-        {effectiveCoreTab === "artifacts" && hasLocalArtifacts && sessionId && (
-          <LocalArtifactsTab key={`${sessionId}:${refreshTick}`} sessionId={sessionId} cwd={cwd} tabId={mentionTabId ?? null} active />
-        )}
-        {effectiveCoreTab === "artifacts" && !hasLocalArtifacts && artifactsOrg && <ArtifactsTab orgId={artifactsOrg} tabId={mentionTabId ?? null} />}
-        {/* Only while shown: it reads the workspace's ports on a timer. */}
-        {ports && effectiveCoreTab === "ports" && (
-          <div className="flex h-full flex-col" data-testid="panel-ports">
-            {ports()}
+
+      {/* Inset-sheet card body matching the main workbench surface */}
+      <div
+        data-right-panel-sheet=""
+        className="mb-(--card-gap,8px) mr-(--card-gap,8px) flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--card-radius,12px)] bg-background shadow-[var(--shadow-sheet,inset_0_0_0_0.5px_var(--card-edge,var(--border)))]"
+      >
+        {repositories && (
+          <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2 py-1">
+            <select
+              aria-label="Repository"
+              value={repositories.selected ?? ""}
+              onChange={(event) => repositories.onSelect(event.target.value || null)}
+              className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-2xs outline-none focus:border-ring"
+            >
+              {!repositories.selected && <option value="">Choose a repository…</option>}
+              {repositories.list.map((repo) => (
+                <option key={repo} value={repo}>
+                  {repo}
+                </option>
+              ))}
+            </select>
           </div>
         )}
-        {/* Only while shown: it holds a live connection to the desktop. */}
-        {computer && effectiveCoreTab === "computer" && <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />}
-        {/* Only while shown: it streams the page. */}
-        {browser && sessionId && effectiveCoreTab === "browser" && <BrowserPanel sessionId={sessionId} cwd={cwd} active />}
-        {/* First-class live Swarm Board tab (PRO-624). */}
-        {effectiveCoreTab === "swarm" && (
-          <div className="h-full" data-testid="panel-swarm">
-            <LiveSwarmBoard
-              key={`${activeSwarmId ?? "none"}:${refreshTick}`}
-              swarmId={activeSwarmId}
-              onSelectWorker={handleSelectSwarmWorker}
-              className="h-full rounded-none border-0"
+        {!isGit && gitNote && (
+          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" role="note" data-testid="panel-no-repository">
+            {gitNote}
+          </p>
+        )}
+        {readOnlyReason && (
+          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" data-testid="panel-read-only">
+            {readOnlyReason}
+          </p>
+        )}
+        <div className="min-h-0 flex-1">
+          {activeAuxTab === "hub" && (
+            <RightPanelNewTabHub
+              isGit={isGit}
+              changesCount={changesCount}
+              checksFailing={checksMark === "failed"}
+              activeSwarmId={activeSwarmId}
+              hasArtifacts={hasArtifactsTab}
+              hasBrowser={browser && !!sessionId}
+              hasPorts={!!ports}
+              portsCount={portsCount}
+              hasComputer={computer}
+              hasTerminals={Boolean(terminals || dock)}
+              showLegacyBottomDock={showLegacyBottomDock}
+              onToggleLegacyBottomDock={() => setShowLegacyBottomDock((prev) => !prev)}
+              onRefresh={() => setRefreshTick((t) => t + 1)}
+              openFiles={openCodeFiles}
+              modifiedFiles={modifiedFiles}
+              pullRequests={linkedPrs}
+              subagents={hubSubagents}
+              backgroundTasks={backgroundTasks}
+              onOpenCoreTab={(next) => openCoreTab(next)}
+              onOpenHubTab={(next) => openHubTab(next)}
+              onOpenSubagent={(worker) => openSubagentTab(worker)}
+              onOpenUrl={handleOpenUrlFromHub}
+              onFocusFile={(fileId) => {
+                setPaneCollapsed(editorScopeId, false);
+                setActiveEditor(editorScopeId, fileId);
+              }}
+              onOpenModifiedFile={() => openCoreTab("changes")}
+            />
+          )}
+          {activeAuxTab === "terminal" && (
+            <RightPanelTerminalTab
+              cwd={cwd}
+              sessionId={sessionId}
+              canOpenLocalShell={Boolean(terminals && sessionId)}
+              onExpandDock={() => {
+                setShowLegacyBottomDock(true);
+                setPrefs({ panelTerminalOpen: true });
+              }}
+              onOpenFiles={() => openCoreTab("files")}
+            />
+          )}
+          {activeAuxTab === "side-question" && (
+            <RightPanelSideQuestionTab cwd={cwd} mentionTabId={mentionTabId} />
+          )}
+          {activeAuxTab === "plugins" && <RightPanelPluginsTab />}
+          {activeSubagent && (
+            <RightPanelSubagentTab
+              worker={activeSubagent}
+              onFocusTab={() => focusWorkerSession(activeSubagent)}
+              onOpenSwarm={() => openCoreTab("swarm")}
+            />
+          )}
+          {isGit && (
+            <>
+              <div className={cn("h-full", effectiveCoreTab !== "branch" && "hidden")}>
+                <BranchTab
+                  key={`${sessionId ?? ""}:${refreshTick}`}
+                  focusPr={focusPr}
+                  branch={branchPicture ? { cwd, active: effectiveCoreTab === "branch", version, sessionId, from } : null}
+                  pr={{
+                    sessionId,
+                    onFixErrors,
+                    fixBusy,
+                    cwd,
+                    source: gitSource,
+                    branch: resolvedBranch,
+                    active: effectiveCoreTab === "branch",
+                    busy: live,
+                    machineWorkspace,
+                    onSettle:
+                      settleSessionId && workspace
+                        ? () =>
+                            openWorkspaceRemove({
+                              projectPath: workspace.projectPath,
+                              path: cwd,
+                              name: workspace.name,
+                              mode: "settle",
+                              sessionId: settleSessionId,
+                            })
+                        : undefined,
+                    workspace: workspace
+                      ? {
+                          projectPath: workspace.projectPath,
+                          onDelete: () => openWorkspaceDelete(workspace.projectPath, cwd, workspace.name),
+                        }
+                      : undefined,
+                  }}
+                />
+              </div>
+              <div className={cn("h-full", effectiveCoreTab !== "changes" && "hidden")}>
+                <ChangesPanel
+                  reviewTabId={readOnlyReason ? null : mentionTabId}
+                  sessionId={sessionId}
+                  key={refreshTick}
+                  cwd={cwd}
+                  source={gitSource}
+                  openFileAction={
+                    fileSource && fileBase !== null && repository !== undefined
+                      ? (path) => {
+                          const relative = pathInFileRoot(fileBase, repository ? `${repository}/${path}` : path);
+                          return relative
+                            ? () => openFile(sessionId ?? `checkout:${cwd}`, cwd, relative, undefined, cwd, fileSource.key)
+                            : undefined;
+                        }
+                      : undefined
+                  }
+                  events={events}
+                  version={version}
+                  baseRef={baseRef}
+                  active={effectiveCoreTab === "changes"}
+                  live={live}
+                  workingTree={workingTree}
+                />
+              </div>
+            </>
+          )}
+          {/* Local session artifacts (PRO-245) or organization templates when no local session. */}
+          {effectiveCoreTab === "artifacts" && hasLocalArtifacts && sessionId && (
+            <LocalArtifactsTab key={`${sessionId}:${refreshTick}`} sessionId={sessionId} cwd={cwd} tabId={mentionTabId ?? null} active />
+          )}
+          {effectiveCoreTab === "artifacts" && !hasLocalArtifacts && artifactsOrg && (
+            <ArtifactsTab orgId={artifactsOrg} tabId={mentionTabId ?? null} />
+          )}
+          {/* Only while shown: it reads the workspace's ports on a timer. */}
+          {ports && effectiveCoreTab === "ports" && (
+            <div className="flex h-full flex-col" data-testid="panel-ports">
+              {ports()}
+            </div>
+          )}
+          {/* Only while shown: it holds a live connection to the desktop. */}
+          {computer && effectiveCoreTab === "computer" && (
+            <ComputerPanel active context={sessionId && computerTab ? { sessionId, ...computerTab } : undefined} />
+          )}
+          {/* Only while shown: it streams the page. */}
+          {browser && sessionId && effectiveCoreTab === "browser" && (
+            <BrowserPanel sessionId={sessionId} cwd={cwd} active />
+          )}
+          {/* First-class live Swarm Board tab (PRO-624). */}
+          {effectiveCoreTab === "swarm" && (
+            <div className="h-full" data-testid="panel-swarm">
+              <LiveSwarmBoard
+                key={`${activeSwarmId ?? "none"}:${refreshTick}`}
+                swarmId={activeSwarmId}
+                onSelectWorker={handleSelectSwarmWorker}
+                className="h-full rounded-none border-0"
+              />
+            </div>
+          )}
+          <div className={cn("h-full", effectiveCoreTab !== "files" && "hidden")}>
+            <FileTree
+              key={refreshTick}
+              sessionId={sessionId ?? `checkout:${cwd}`}
+              root={cwd}
+              isGit={isGit}
+              rootName={rootName}
+              active={effectiveCoreTab === "files"}
+              mentionTabId={mentionTabId}
+              statusKey={statusKey}
+              source={fileSource}
             />
           </div>
-        )}
-        <div className={cn("h-full", effectiveCoreTab !== "files" && "hidden")}>
-          <FileTree
-            key={refreshTick}
-            sessionId={sessionId ?? `checkout:${cwd}`}
-            root={cwd}
-            isGit={isGit}
-            rootName={rootName}
-            active={effectiveCoreTab === "files"}
-            mentionTabId={mentionTabId}
-            statusKey={statusKey}
-            source={fileSource}
-          />
         </div>
+        {/* Legacy bottom terminal dock hidden by default; opt-in via + launcher overflow menu. */}
+        {showLegacyBottomDock && terminals && sessionId && <TerminalDock sessionId={sessionId} cwd={cwd} />}
+        {showLegacyBottomDock && dock}
       </div>
-      {terminals && sessionId && <TerminalDock sessionId={sessionId} cwd={cwd} />}
-      {dock}
     </aside>
   );
 });
