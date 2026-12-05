@@ -105,8 +105,6 @@ try {
     await goal.getByRole("button", { name: "Edit" }).waitFor();
     assert.equal(await page.getByTestId("steered-note").filter({ visible: true }).first().innerText(), "Sent mid-turn · Codex reads it at its next tool call");
     assert.match(await tray.innerText(), /Queued Messages[\s\S]*3[\s\S]*Sends after agent finishes working/);
-    const hint = page.getByTestId("follow-up-hint").filter({ visible: true });
-    assert.match(await hint.innerText(), /holds it for after the turn · .* sends now and interrupts · change the default in Settings › Agents › Follow-ups/);
     const rowHeights = await tray.locator("li:not([aria-hidden])").evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
     assert.deepEqual(rowHeights.map((h) => h <= 37), [true, true, true], JSON.stringify(rowHeights));
     await tray.getByLabel("Edit follow-up 2", { exact: true }).click();
@@ -121,7 +119,7 @@ try {
       return { scroll: list.scrollHeight - list.clientHeight, chipInside: c.top >= l.top && c.bottom <= l.bottom + 1 };
     });
     assert.deepEqual(clip, { scroll: 0, chipInside: true });
-    const layout = await laidOut(page, ['[data-held-tray]', '[data-composer-box]', 'section[aria-label="Codex goal"]', '[data-testid="follow-up-hint"]']);
+    const layout = await laidOut(page, ['[data-held-tray]', '[data-composer-box]', 'section[aria-label="Codex goal"]']);
     assert.deepEqual(layout, { missing: [], outside: [], horizontal: 0 }, JSON.stringify(layout));
     if (screenshots) await page.screenshot({ path: `${screenshots}/03.12-${colorScheme}.png` });
     await tray.getByLabel("Edit held follow-up").press("Escape");

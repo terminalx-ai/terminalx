@@ -330,8 +330,8 @@ const HEADER_CHIP_YIELDS = "h-5 min-w-[24px] shrink-[1000] flex-wrap content-sta
 const HEADER_CHIP_ICON = "my-1 size-3 shrink-0";
 const HEADER_CHIP_LABEL = "min-w-[2ch] grow basis-0";
 const HEADER_PROJECT_YIELDS = "min-w-0 shrink-[40]";
-const HEADER_TIGHT = "@max-[360px]/session-header:hidden";
-const HEADER_TIGHT_BUTTONS = "@max-[360px]/session-header:[&_button:has(>svg:only-child)]:w-8";
+const HEADER_TIGHT = "@max-[430px]/session-header:hidden";
+const HEADER_TIGHT_BUTTONS = "@max-[430px]/session-header:[&_button:has(>svg:only-child)]:w-8";
 
 /** GitHub's mark (the Octicons `mark-github` outline, MIT), since the icon set carries no brand marks. */
 function GithubMark({ className }: { className?: string }) {
@@ -891,7 +891,7 @@ export const SessionView = memo(function SessionView({
             <div className="flex min-w-0 flex-1 items-center gap-1 text-sm" data-testid="session-compact-leading">{chrome?.leading}</div>
           ) : (
           /* A cloud header in a narrow window gives way in order (see HEADER_CHIP_YIELDS), and clips rather than run under the buttons on the right. */
-          <div className={cn("flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm", cloud && "overflow-hidden @max-[360px]/session-header:gap-0.5 @max-[360px]/session-header:px-0 @max-[360px]/session-header:[&>*]:ml-0")} data-testid="session-breadcrumb">
+          <div className={cn("flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm", cloud && "overflow-hidden @max-[430px]/session-header:gap-0.5 @max-[430px]/session-header:px-0 @max-[430px]/session-header:[&>*]:ml-0")} data-testid="session-breadcrumb">
             {/* Where the project lives, first: hidden in the calm local header, kept for legacy/cloud modes. */}
             {!calmLocalHeader && identityPath && githubIdentity && <ProjectHome identity={githubIdentity} onRefresh={() => void refreshGithubIdentity(identityPath)} />}
             {/* A machine session names its machine first, with how it is reached (21.08); the sidebar names its project. */}

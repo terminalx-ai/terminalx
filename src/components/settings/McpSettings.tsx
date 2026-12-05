@@ -130,7 +130,7 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
     </div>
     <div className="@container overflow-x-auto rounded-lg border border-hairline">
       <table className="w-full table-fixed text-left text-xs" aria-label="Installed MCP servers">
-        <colgroup><col className="w-[30%]" /><col className="w-[12%]" /><col className="w-[16%]" /><col /><col className="w-10" /></colgroup>
+        <colgroup><col className="w-[28%]" /><col className="w-[15%]" /><col className="w-[16%]" /><col /><col className="w-10" /></colgroup>
         <thead className="border-b border-hairline"><tr>
           <th className={`h-8 px-3 ${kicker}`}>Server</th><th className={`h-8 px-2 ${kicker}`}>Auth</th><th className={`h-8 px-2 ${kicker}`}>Agents</th><th className={`h-8 px-2 ${kicker}`}>Status</th><th className="h-8"><span className="sr-only">Actions</span></th>
         </tr></thead>
