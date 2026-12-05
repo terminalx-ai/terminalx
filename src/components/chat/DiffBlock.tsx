@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
 import { LinkedText } from "./LinkedText";
 import { diffLines, patchLines, type DiffLine } from "@/lib/diff";
@@ -28,20 +28,31 @@ export function DiffBlock({
   resultText?: string;
   maxLines?: number;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const lines = useMemo(() => removedFirst(diffLines(oldText, newText)), [oldText, newText]);
   const quoted = useMemo(() => (kind !== "create" && resultText ? snippetStart(resultText, newText) : null), [kind, resultText, newText]);
   // A new file starts at its first line; any other edit only where its own result says.
   const start = kind === "create" ? 1 : quoted;
-  const shown = lines.slice(0, maxLines);
-  const hidden = lines.length - shown.length;
+  const foldable = lines.length > maxLines;
+  const shown = foldable && !showAll ? lines.slice(0, maxLines) : lines;
   return (
     <div className="overflow-hidden rounded-md border border-hairline bg-well" data-testid="diff-block">
       <div className="overflow-x-auto scrollbar-thin font-mono text-xs leading-[1.45]">
         {shown.map((l, i) => (
           <DiffRow key={i} line={start == null ? l : { ...l, oldNo: l.oldNo == null ? undefined : l.oldNo + start - 1, newNo: l.newNo == null ? undefined : l.newNo + start - 1 }} numbered={start != null} />
         ))}
-        {hidden > 0 && <div className="px-2.5 py-1 text-xs text-faint">… {hidden} more lines</div>}
       </div>
+      {foldable && (
+        <button
+          type="button"
+          aria-expanded={showAll}
+          onClick={() => setShowAll((v) => !v)}
+          data-testid="diff-toggle-lines"
+          className="w-full border-t border-hairline px-2.5 py-1 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        >
+          {showAll ? "Show fewer lines" : `Show all ${lines.length} lines`}
+        </button>
+      )}
     </div>
   );
 }
@@ -137,15 +148,27 @@ export function unifiedRows(unified: string): DiffLine[] {
 
 /** A diff the harness already produced in unified form. */
 export function UnifiedBlock({ unified, maxLines = 60 }: { path: string; unified: string; kind?: string; cwd?: string; maxLines?: number }) {
+  const [showAll, setShowAll] = useState(false);
   const lines = useMemo(() => unifiedRows(unified), [unified]);
   const numbered = /^@@ /m.test(unified);
-  const shown = lines.slice(0, maxLines);
+  const foldable = lines.length > maxLines;
+  const shown = foldable && !showAll ? lines.slice(0, maxLines) : lines;
   return (
     <div className="overflow-hidden rounded-md border border-hairline bg-well" data-testid="diff-block">
       <div className="overflow-x-auto scrollbar-thin font-mono text-xs leading-[1.45]">
         {shown.map((l, i) => <DiffRow key={i} line={l} numbered={numbered} />)}
-        {lines.length > shown.length && <div className="px-2.5 py-1 text-xs text-faint">… {lines.length - shown.length} more lines</div>}
       </div>
+      {foldable && (
+        <button
+          type="button"
+          aria-expanded={showAll}
+          onClick={() => setShowAll((v) => !v)}
+          data-testid="diff-toggle-lines"
+          className="w-full border-t border-hairline px-2.5 py-1 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        >
+          {showAll ? "Show fewer lines" : `Show all ${lines.length} lines`}
+        </button>
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ToolCallRow } from "./ToolCallRow";
+import { ToolCallRow, ToolGroupRow } from "./ToolCallRow";
 import type { ToolCall, Turn } from "@/lib/transcript";
 import { TurnChanges } from "./TurnChanges";
 import { turnFileChanges } from "@/lib/turnChanges";
@@ -63,7 +63,7 @@ it("counts and displays increment/decrement statements and Markdown separators a
 
 // PRO-378: what each kind of row says after its target.
 import { cleanShellCommandLabel, commitLine, exitCodeOf, gitStep, humanizeStreamingTool, readLineCount, searchCounts, stepDuration, toolVerb } from "./ToolCallRow";
-import { removedFirst, snippetStart, unifiedRows } from "./DiffBlock";
+import { DiffBlock, UnifiedBlock, removedFirst, snippetStart, unifiedRows } from "./DiffBlock";
 import { fireEvent } from "@testing-library/react";
 
 it("names git steps and reads a commit's hash and message", () => {
@@ -186,4 +186,62 @@ it("humanizes MCP tool verbs and streaming tool previews", () => {
     verb: "Spawning worker",
     preview: "",
   });
+});
+
+it("does not render a disabled Expand button on non-expandable whole-file Read rows", () => {
+  const call: ToolCall = {
+    callId: "r-whole",
+    name: "Read",
+    toolType: "file_read",
+    input: { file_path: "/repo/src/index.ts" },
+    seq: 5,
+    result: { text: "1→export const ok = true;\n", isError: false },
+  };
+  render(<ToolCallRow call={call} cwd="/repo" />);
+  expect(screen.queryByRole("button", { name: /Expand/i })).toBeNull();
+  expect(screen.getByTestId("tool-row").textContent).toContain("Read");
+  expect(screen.getByTestId("tool-row").textContent).toContain("src/index.ts");
+});
+
+it("shows +N more and a full-names title on ToolGroupRow when more than 4 files are grouped", () => {
+  const files = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"];
+  const calls: ToolCall[] = files.map((file, i) => ({
+    callId: `read-${i}`,
+    name: "Read",
+    toolType: "file_read",
+    input: { file_path: `/repo/${file}` },
+    seq: i + 1,
+    result: { text: "ok", isError: false },
+  }));
+  render(<ToolGroupRow name="Read" calls={calls} cwd="/repo" />);
+  const group = screen.getByTestId("tool-group-row");
+  expect(group.textContent).toContain("a.ts, b.ts, c.ts, d.ts +2 more");
+  const targetSpan = group.querySelector("[title='a.ts, b.ts, c.ts, d.ts, e.ts, f.ts']");
+  expect(targetSpan).toBeTruthy();
+});
+
+it("toggles long inline diffs between folded and all lines in DiffBlock and UnifiedBlock", () => {
+  const oldLines = Array.from({ length: 50 }, (_, i) => `old ${i}`).join("\n");
+  const newLines = Array.from({ length: 50 }, (_, i) => `new ${i}`).join("\n");
+  const { unmount } = render(<DiffBlock path="a.ts" oldText={oldLines} newText={newLines} maxLines={10} />);
+  expect(screen.getByTestId("diff-block").querySelectorAll("[data-diff-line]")).toHaveLength(10);
+  const toggle = screen.getByTestId("diff-toggle-lines");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.textContent).toBe("Show all 100 lines");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(toggle.textContent).toBe("Show fewer lines");
+  expect(screen.getByTestId("diff-block").querySelectorAll("[data-diff-line]")).toHaveLength(100);
+  fireEvent.click(toggle);
+  expect(screen.getByTestId("diff-block").querySelectorAll("[data-diff-line]")).toHaveLength(10);
+  unmount();
+
+  const unified = "@@ -1,1 +1,20 @@\n" + Array.from({ length: 20 }, (_, i) => `+added ${i}`).join("\n");
+  render(<UnifiedBlock path="b.ts" unified={unified} maxLines={5} />);
+  expect(screen.getByTestId("diff-block").querySelectorAll("[data-diff-line]")).toHaveLength(5);
+  const unifiedToggle = screen.getByTestId("diff-toggle-lines");
+  expect(unifiedToggle.textContent).toBe("Show all 20 lines");
+  fireEvent.click(unifiedToggle);
+  expect(screen.getByTestId("diff-block").querySelectorAll("[data-diff-line]")).toHaveLength(20);
+  expect(unifiedToggle.textContent).toBe("Show fewer lines");
 });

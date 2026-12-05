@@ -172,6 +172,8 @@ const STANDARD_ACTIONS = [
   { id: "session.focusOtherPane", label: "Focus next pane", group: "Session", keys: ["mod+alt+]"] },
   // PRO-232: expand or collapse every folded turn and tool call in the open chat (17.04).
   { id: "session.expandAllToolCalls", label: "Expand all tool calls", group: "Session", keys: ["mod+alt+o"] },
+  { id: "chat.previousPrompt", label: "Previous prompt", group: "Session", keys: ["alt+shift+up"], scope: "context" },
+  { id: "chat.nextPrompt", label: "Next prompt", group: "Session", keys: ["alt+shift+down"], scope: "context" },
   // PRO-232: copy concise markdown transcript of the active chat tab (03.27).
   { id: "session.copyConciseTranscript", label: "Copy concise transcript", group: "Session", keys: ["mod+alt+c"] },
   // ⌘\ is the design's (PRO-381); Ctrl+\ is the shell's quit key elsewhere, so it is macOS's alone.

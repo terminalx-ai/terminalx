@@ -16,7 +16,7 @@ import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { useConversationView } from "@/lib/conversationView";
 import { clearComposerSendError, composerSendScope, finishComposerSend, hasArrived, returnToDraft, useComposerSend } from "@/lib/composerSends";
-import { getDraft, setDraft, useDraft } from "@/lib/drafts";
+import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
 import { showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
 import { hasEscapeOverlay, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
@@ -1062,6 +1062,22 @@ export function TabView({
       composer?.setSelectionRange(composer.value.length, composer.value.length);
     });
   }, [tab.id]);
+  const editPrompt = useCallback((promptText: string) => {
+    const put = () => {
+      setDraft(tab.id, promptText);
+      notifyDraftInjected(tab.id);
+      focusDraftEnd();
+    };
+    const current = getDraft(tab.id).trim();
+    if (!current || current === promptText.trim()) return put();
+    showError("Edit & resend puts that prompt in the composer, which holds a message you haven't sent", undefined, {
+      title: "Replace your current draft?",
+      key: `prompt-edit:${tab.id}`,
+      tone: "warning",
+      copy: false,
+      actions: [{ label: "Replace the draft", primary: true, run: put }],
+    });
+  }, [tab.id, focusDraftEnd]);
   const chatAgent = useMemo(() => ({ id: tab.harness, name: agentLabel }), [tab.harness, agentLabel]);
   const steer = useCallback(async () => {
     const text = getDraft(tab.id).trim();
@@ -1457,6 +1473,7 @@ export function TabView({
       agent={chatAgent}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
+      onEditPrompt={!readOnly && backend.caps.write && !gate?.blocked ? editPrompt : undefined}
       footer={
         <>
         {local && localVmTasks ? <LocalVmTasksWithDraft key={JSON.stringify([session.id, tab.id, conversation])} session={session} tab={tab} conversation={conversation} active={active} readOnly={readOnly} /> : null}

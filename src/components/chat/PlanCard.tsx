@@ -204,9 +204,9 @@ export function PlanCard({
         data-plan-card
         data-toast-avoid=""
         data-testid="plan-card-empty"
-        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
-        <div className="flex min-w-0 items-center gap-2.5 px-4 py-2.5" data-testid="ask-header">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5" data-testid="ask-header">
           <span className="tx-status-pill tx-pill-waiting shrink-0 text-2xs uppercase tracking-wide">
             <ListChecks className="size-3" />
             Proposed plan
@@ -249,21 +249,21 @@ export function PlanCard({
           approvePrimary();
         }
       }}
-      className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2.5" data-testid="ask-header">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-2.5" data-testid="ask-header">
         <span className="tx-status-pill tx-pill-working shrink-0 text-2xs uppercase tracking-wide">
           <ListChecks className="size-3" />
           Proposed plan
         </span>
         {savedName && (
-          <span className="inline-flex min-w-0 items-center gap-1 truncate text-xs text-faint" data-testid="plan-saved-label">
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1 truncate text-xs text-faint" title={`Saved as ${savedName}`} data-testid="plan-saved-label">
             <FileText className="size-3 shrink-0" />
             <span className="truncate">Saved as {savedName} · @-mention it later</span>
           </span>
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {meta && <span className="min-w-0 shrink truncate text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
+        <div className="ml-auto flex min-w-0 shrink-0 items-center gap-1.5">
+          {meta && <span className="min-w-0 max-w-44 shrink truncate text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
           <Button
             size="xs"
             variant="ghost"
@@ -379,7 +379,7 @@ export function ReadOnlyPlanCard({
 
   return (
     <div className="my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="readonly-plan-card">
-      <div className="flex items-center gap-2 border-b border-border-subtle px-3.5 py-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-subtle px-3.5 py-2">
         <ListChecks className="size-3.5 shrink-0 text-info" />
         <span className="text-xs font-medium text-foreground">{label}</span>
         {codexPlan && total > 0 && (

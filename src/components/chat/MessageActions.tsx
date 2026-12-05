@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { Bookmark, Check, Copy, Loader2, Shrink, Square, Undo2, Unmute } from "@/icons";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Bookmark, Check, Copy, Link2, Loader2, Pencil, Shrink, Square, Undo2, Unmute } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -62,15 +63,51 @@ export function formatRelativePromptTime(ts?: string, now = Date.now()): string 
   return time.short;
 }
 
+/** Hash fragment pointing to a specific turn in the current chat (`#turn=<key>`). */
+export function turnAnchorHash(turnKey: string): string {
+  return `#turn=${encodeURIComponent(turnKey)}`;
+}
+
+/** Extract the turn key from a `#turn=<key>` hash (or full URL containing one), or null. */
+export function parseTurnAnchorHash(hashOrUrl: string): string | null {
+  const idx = hashOrUrl.indexOf("#");
+  const fragment = idx >= 0 ? hashOrUrl.slice(idx + 1) : hashOrUrl;
+  const match = /^turn=([^&]+)$/.exec(fragment.trim());
+  if (!match) return null;
+  try {
+    const decoded = decodeURIComponent(match[1]);
+    return decoded.trim() ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Build a copyable turn reference link using the current location when available. */
+export function buildTurnLink(turnKey: string, href?: string): string {
+  const hash = turnAnchorHash(turnKey);
+  const raw = href ?? (typeof window !== "undefined" ? window.location.href : "");
+  if (!raw || raw.startsWith("about:")) return hash;
+  try {
+    const url = new URL(raw);
+    if (url.origin === "null") return hash;
+    url.hash = hash;
+    return url.toString();
+  } catch {
+    return hash;
+  }
+}
+
 /**
  * Hover actions for a user's prompt bubble (PRO-232, screen 03.06): quiet relative
- * timestamp, Copy exact markdown, Undo to this point (checkpoint rewind), Read aloud,
- * and Save as snippet.
+ * timestamp, Copy exact markdown, Copy link to turn, Edit & resend in composer,
+ * Undo to this point (checkpoint rewind), Read aloud, and Save as snippet.
  */
 export function PromptHoverActions({
   text,
   ts,
+  turnKey,
   speechKey,
+  onEditPrompt,
   onUndo,
   undoLabel = "Undo to this point",
   onSaveSnippet,
@@ -78,23 +115,31 @@ export function PromptHoverActions({
 }: {
   text: string;
   ts?: string;
+  turnKey?: string;
   speechKey?: string;
+  onEditPrompt?: (text: string) => void;
   onUndo?: () => void;
   undoLabel?: string;
   onSaveSnippet?: (text: string) => void;
   align?: "start" | "end";
 }) {
   const [copied, setCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const status = useReadingAloudStatus(speechKey ?? "");
   useEffect(() => {
     if (!copied) return;
     const id = window.setTimeout(() => setCopied(false), 1500);
     return () => window.clearTimeout(id);
   }, [copied]);
+  useEffect(() => {
+    if (!linkCopied) return;
+    const id = window.setTimeout(() => setLinkCopied(false), 1500);
+    return () => window.clearTimeout(id);
+  }, [linkCopied]);
 
   if (!text.trim()) return null;
   const relativeTime = formatRelativePromptTime(ts);
-  const active = copied || status !== "idle";
+  const active = copied || linkCopied || status !== "idle";
   const btn = "flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
 
   return (
@@ -120,29 +165,32 @@ export function PromptHoverActions({
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       </button>
+      {turnKey && (
+        <button
+          type="button"
+          aria-label="Copy link to turn"
+          title={linkCopied ? "Link copied" : "Copy link to turn"}
+          data-testid="prompt-copy-link"
+          onClick={() => void copyText(buildTurnLink(turnKey)).then(() => setLinkCopied(true))}
+          className={btn}
+        >
+          {linkCopied ? <Check className="size-3.5" /> : <Link2 className="size-3.5" />}
+        </button>
+      )}
+      {onEditPrompt && (
+        <button
+          type="button"
+          aria-label="Edit & resend"
+          title="Edit & resend"
+          data-testid="prompt-edit-resend"
+          onClick={() => onEditPrompt(text)}
+          className={btn}
+        >
+          <Pencil className="size-3.5" />
+        </button>
+      )}
       {onUndo && (
-        <span className="group/undo relative inline-flex">
-          <button
-            type="button"
-            aria-label={undoLabel}
-            title={undoLabel}
-            data-testid="prompt-undo"
-            onClick={onUndo}
-            className={btn}
-          >
-            <Undo2 className="size-3.5" />
-          </button>
-          <span
-            role="tooltip"
-            data-testid="prompt-undo-tooltip"
-            className={cn(
-              "pointer-events-none absolute top-full z-(--z-tooltip) mt-1.5 whitespace-nowrap rounded-full border border-border-control bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground opacity-0 shadow-elevated transition-opacity duration-150 group-hover/undo:opacity-100 group-focus-within/undo:opacity-100",
-              align === "end" ? "right-0" : "left-0",
-            )}
-          >
-            {undoLabel}
-          </span>
-        </span>
+        <UndoActionButton label={undoLabel} onClick={onUndo} align={align} className={btn} />
       )}
       {speechKey && <ReadAloudButton speechKey={speechKey} text={text} className={btn} subject="prompt" />}
       {onSaveSnippet && (
@@ -158,6 +206,107 @@ export function PromptHoverActions({
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * Portal-clamped Undo button tooltip: escapes scroll-container clipping and
+ * auto-flips between top and bottom placement so it never clips under the top
+ * header or behind the floating composer.
+ */
+function UndoActionButton({
+  label,
+  onClick,
+  align,
+  className,
+}: {
+  label: string;
+  onClick: () => void;
+  align: "start" | "end";
+  className: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number; placement: "top" | "bottom" } | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const tooltipRef = useRef<HTMLSpanElement>(null);
+  const tooltipId = useId();
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    const update = () => {
+      const btn = buttonRef.current;
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const tipRect = tooltipRef.current?.getBoundingClientRect();
+      const tipW = tipRect && tipRect.width > 0 ? tipRect.width : Math.max(96, label.length * 7 + 20);
+      const tipH = tipRect && tipRect.height > 0 ? tipRect.height : 26;
+      const margin = 8;
+      const gap = 6;
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+
+      const fitsAbove = rect.top - gap - tipH >= margin;
+      const fitsBelow = rect.bottom + gap + tipH <= vh - margin;
+      const placement: "top" | "bottom" = fitsAbove || !fitsBelow ? "top" : "bottom";
+      const rawTop = placement === "top" ? rect.top - gap - tipH : rect.bottom + gap;
+      const top = Math.max(margin, Math.min(vh - tipH - margin, rawTop));
+
+      const rawLeft = align === "end" ? rect.right - tipW : rect.left;
+      const left = Math.max(margin, Math.min(vw - tipW - margin, rawLeft));
+      setPos({ top, left, placement });
+    };
+    update();
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+    };
+  }, [open, align, label]);
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-label={label}
+        aria-describedby={open ? tooltipId : undefined}
+        data-testid="prompt-undo"
+        onClick={onClick}
+        onMouseEnter={() => setOpen(true)}
+        onMouseLeave={() => setOpen(false)}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && open) {
+            event.stopPropagation();
+            setOpen(false);
+          }
+        }}
+        className={className}
+      >
+        <Undo2 className="size-3.5" />
+      </button>
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <span
+            ref={tooltipRef}
+            id={tooltipId}
+            role="tooltip"
+            data-testid="prompt-undo-tooltip"
+            data-placement={pos?.placement ?? "top"}
+            style={pos ? { top: pos.top, left: pos.left } : { top: -9999, left: -9999 }}
+            className="pointer-events-none fixed z-(--z-tooltip) whitespace-nowrap rounded-full border border-border-control bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-elevated animate-fade-in"
+          >
+            {label}
+          </span>,
+          document.body,
+        )}
+    </>
   );
 }
 

@@ -15,25 +15,39 @@ export function BashOutputCard({ call, defaultOpen, linkContext }: ToolCardProps
   const failed = !!call.result?.isError;
   const hasBody = !!call.result?.text?.trim();
 
+  const headerContent = (
+    <>
+      {!done ? (
+        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+      ) : failed ? (
+        <CircleAlert className="size-4 shrink-0 text-destructive" />
+      ) : (
+        <Terminal className="size-4 shrink-0 text-add" />
+      )}
+      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+        {done ? "Read shell output" : "Reading shell output"}
+      </span>
+      {bashId && <span className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{bashId}</span>}
+      {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />}
+    </>
+  );
+
   return (
-    <div className="group/tool" data-testid="bash-output-card">
-      <div
-        onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
-      >
-        {!done ? (
-          <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
-          <CircleAlert className="size-4 shrink-0 text-destructive" />
-        ) : (
-          <Terminal className="size-4 shrink-0 text-add" />
-        )}
-        <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
-          {done ? "Read shell output" : "Reading shell output"}
-        </span>
-        {bashId && <span className="rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{bashId}</span>}
-        {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />}
-      </div>
+    <div className="group/tool min-w-0" data-testid="bash-output-card">
+      {hasBody ? (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          {headerContent}
+        </button>
+      ) : (
+        <div className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm">
+          {headerContent}
+        </div>
+      )}
       {open && hasBody && (
         <pre className={cn("mb-1 ml-6 mr-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs whitespace-pre-wrap select-text", failed && "text-destructive")}>
           <LinkedText text={call.result!.text.slice(0, 12000)} context={linkContext} />
@@ -53,30 +67,44 @@ export function SkillCard({ call, defaultOpen, linkContext }: ToolCardProps) {
   const failed = !!call.result?.isError;
   const hasBody = !!call.result?.text?.trim();
 
-  return (
-    <div className="group/tool" data-testid="skill-card">
-      <div
-        onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
-      >
-        {!done ? (
-          <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
-          <CircleAlert className="size-4 shrink-0 text-destructive" />
-        ) : (
-          <Sparkles className="size-4 shrink-0 text-thinking" />
-        )}
-        <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
-          {done ? "Ran skill" : "Running skill"}
+  const headerContent = (
+    <>
+      {!done ? (
+        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+      ) : failed ? (
+        <CircleAlert className="size-4 shrink-0 text-destructive" />
+      ) : (
+        <Sparkles className="size-4 shrink-0 text-thinking" />
+      )}
+      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+        {done ? "Ran skill" : "Running skill"}
+      </span>
+      {skillName && (
+        <span className="shrink-0 rounded bg-well px-1.5 py-0.5 font-mono text-xs text-foreground/90">
+          /{skillName.replace(/^\//, "")}
         </span>
-        {skillName && (
-          <span className="rounded bg-well px-1.5 py-0.5 font-mono text-xs text-foreground/90">
-            /{skillName.replace(/^\//, "")}
-          </span>
-        )}
-        {args && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{args}</span>}
-        {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />}
-      </div>
+      )}
+      {args && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{args}</span>}
+      {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />}
+    </>
+  );
+
+  return (
+    <div className="group/tool min-w-0" data-testid="skill-card">
+      {hasBody ? (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          {headerContent}
+        </button>
+      ) : (
+        <div className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm">
+          {headerContent}
+        </div>
+      )}
       {open && hasBody && (
         <pre className={cn("mb-1 ml-6 mr-1 max-h-60 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs whitespace-pre-wrap select-text", failed && "text-destructive")}>
           <LinkedText text={call.result!.text.slice(0, 8000)} context={linkContext} />
@@ -96,7 +124,7 @@ export function ScheduleWakeupCard({ call }: ToolCardProps) {
   const failed = !!call.result?.isError;
 
   return (
-    <div className="my-1.5 flex items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs" data-testid="schedule-wakeup-card">
+    <div className="my-1.5 flex min-w-0 items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs" data-testid="schedule-wakeup-card">
       {!done ? (
         <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
       ) : failed ? (
@@ -169,39 +197,48 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
   const { verb, target } = humanizeToolSearchQuery(query, done);
   const hasBody = !!query || !!call.result?.text?.trim();
 
+  const iconAndVerb = (
+    <>
+      {!done ? (
+        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+      ) : failed ? (
+        <CircleAlert className="size-4 shrink-0 text-destructive" />
+      ) : (
+        <Puzzle className="size-4 shrink-0 text-muted-foreground" />
+      )}
+      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+        {verb}
+      </span>
+    </>
+  );
+
   return (
-    <div className="group/tool" data-testid="tool-search-card">
+    <div className="group/tool min-w-0" data-testid="tool-search-card">
       <div
         onClick={() => {
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          "flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
-        <button
-          type="button"
-          disabled={!hasBody}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (hasBody) setOpen((o) => !o);
-          }}
-          aria-expanded={hasBody ? open : undefined}
-          aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
-          className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          {!done ? (
-            <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-          ) : failed ? (
-            <CircleAlert className="size-4 shrink-0 text-destructive" />
-          ) : (
-            <Puzzle className="size-4 shrink-0 text-muted-foreground" />
-          )}
-          <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
-            {verb}
-          </span>
-        </button>
+        {hasBody ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setOpen((o) => !o);
+            }}
+            aria-expanded={open}
+            aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
+            className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            {iconAndVerb}
+          </button>
+        ) : (
+          <span className="flex shrink-0 items-center gap-2">{iconAndVerb}</span>
+        )}
         {target && (
           <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={target}>
             {target}
@@ -249,28 +286,42 @@ export function SendMessageCard({ call, defaultOpen, linkContext }: ToolCardProp
   const preview = summary || body.split("\n")[0] || "";
   const hasBody = !!body || !!call.result?.text?.trim();
 
+  const headerContent = (
+    <>
+      {!done ? (
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+      ) : failed ? (
+        <CircleAlert className="size-3.5 shrink-0 text-destructive" />
+      ) : (
+        <Send className="size-3.5 shrink-0 text-info" />
+      )}
+      <span className="shrink-0 font-medium text-foreground">{done ? "Sent message" : "Sending message"}</span>
+      {recipient && (
+        <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-2xs text-foreground/90">
+          to {recipient}
+        </span>
+      )}
+      {preview && <span className="min-w-0 flex-1 truncate text-muted-foreground" title={preview}>{preview}</span>}
+      {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", !preview && "ml-auto", open && "rotate-90")} />}
+    </>
+  );
+
   return (
     <div className="my-1.5 overflow-hidden rounded-control border border-border-subtle bg-surface-subtle" data-testid="send-message-card">
-      <div
-        onClick={() => { if (hasBody) setOpen((o) => !o); }}
-        className={cn("flex items-center gap-2 px-3 py-1.5 text-xs transition-colors", hasBody && "cursor-pointer hover:bg-surface-hover")}
-      >
-        {!done ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-        ) : failed ? (
-          <CircleAlert className="size-3.5 shrink-0 text-destructive" />
-        ) : (
-          <Send className="size-3.5 shrink-0 text-info" />
-        )}
-        <span className="shrink-0 font-medium text-foreground">{done ? "Sent message" : "Sending message"}</span>
-        {recipient && (
-          <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-2xs text-foreground/90">
-            to {recipient}
-          </span>
-        )}
-        {preview && <span className="min-w-0 flex-1 truncate text-muted-foreground" title={preview}>{preview}</span>}
-        {hasBody && <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", !preview && "ml-auto", open && "rotate-90")} />}
-      </div>
+      {hasBody ? (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        >
+          {headerContent}
+        </button>
+      ) : (
+        <div className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-xs">
+          {headerContent}
+        </div>
+      )}
       {open && hasBody && (
         <div className="border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
           {body && <p className="whitespace-pre-wrap break-words"><LinkedText text={body} context={linkContext} /></p>}
