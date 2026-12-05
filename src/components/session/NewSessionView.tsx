@@ -43,9 +43,13 @@ import {
   createOptimisticSessionId,
   createOptimisticTabId,
   getOptimisticSessionHost,
+  peekOptimisticRollback,
   subscribeOptimisticRollback,
   takeOptimisticRollback,
+  type OptimisticRollback,
+  type RollbackContext,
 } from "@/lib/optimisticSession";
+import { getDraft, setDraft } from "@/lib/drafts";
 import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient } from "@/lib/cloudModels";
@@ -68,7 +72,7 @@ import { cn } from "@/lib/cn";
 import { ORCHESTRATE_TITLE, orchestratePrompt, useOrchestrateOffered } from "@/lib/orchestrateStart";
 import { showRunView } from "@/lib/orchestration";
 import { WithTooltip } from "@/components/ui/tooltip";
-import type { WorkStatus } from "@/types/session";
+import type { SessionEntry, WorkStatus } from "@/types/session";
 import { cloudPlacementError, cloudStartError, quoteText, useCloudDraft, useCloudIdleOptions, useCloudProjectChoices } from "./CloudNewSession";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
 import { IdleSuspendSelect } from "@/components/cloud/IdleSuspendSelect";
@@ -191,13 +195,8 @@ export function NewSessionView({
   }, [modal, text]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mounted = useRef(true);
   useEffect(() => {
-    mounted.current = true;
     preloadChatChunks();
-    return () => {
-      mounted.current = false;
-    };
   }, []);
   /** The organization whose running limit refused the last cloud start, to offer stopping a workspace. */
   const [limitOrg, setLimitOrg] = useState<string | null>(null);
@@ -263,6 +262,8 @@ export function NewSessionView({
   useEffect(() => { if (store.startFromRequest) openStartFrom("prs"); }, [store.startFromRequest]);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [caret, setCaret] = useState(0);
+  /** An Orchestrate start that failed and came back: the next Create orchestrates again unless its chip is removed. */
+  const [orchestrateAgain, setOrchestrateAgain] = useState(false);
 
   const preset = store.newSessionPreset;
   // The rail is what the reader last pointed at, so it beats the project they
@@ -400,6 +401,7 @@ export function NewSessionView({
     setCheckoutBranch(null);
     setPullRequest(null);
     setIssueSource(null);
+    setOrchestrateAgain(false);
   }, [project?.path, !!cloud, projectless]); // eslint-disable-line react-hooks/exhaustive-deps
   // A branch or pull request of this Mac's checkout means nothing on a machine; an issue goes along.
   useEffect(() => {
@@ -458,22 +460,54 @@ export function NewSessionView({
   const keymap = useKeymap();
   const sendKeys = keymap["composer.send"][0];
   const attach = useAttachments({ textareaRef: ref, draft: text, onDraftChange: setText });
-  // Restore draft, attachments, and inline error if an optimistic session creation rolled back.
+  // A start that failed after the form was left comes back to this form only when it is the
+  // same project (or the same kind of chat), and never over another draft.
+  const rollbackContext: RollbackContext | null = projectless ? { kind: "chat", quick }
+    : machine || cloud || !project ? null
+    : { kind: "project", projectPath: project.path };
+  const rollbackKey = !rollbackContext ? null : rollbackContext.kind === "project" ? `project:${rollbackContext.projectPath}` : `chat:${rollbackContext.quick}`;
+  const draftEmpty = !text.trim() && attach.images.length + attach.files.length === 0 && !issue && !pullRequest && !checkoutBranch && !quickCwd && !orchestrateAgain;
+  const restoreRollback = useRef<() => void>(() => {});
+  restoreRollback.current = () => {
+    if (!rollbackContext) return;
+    if (!draftEmpty) {
+      const waiting = peekOptimisticRollback(rollbackContext);
+      if (waiting) setError(`${waiting.error} The prompt that did not start comes back here once this box is empty.`);
+      return;
+    }
+    const rolled = takeOptimisticRollback(rollbackContext);
+    if (!rolled) return;
+    setText(rolled.text);
+    setError(rolled.error);
+    const restoreInputs: FileInput[] = [
+      ...rolled.images.map((img) => ({ name: img.name ?? "image.png", data: img.data, mediaType: img.mediaType })),
+      ...rolled.files,
+    ];
+    if (restoreInputs.length) void attach.addInputs(restoreInputs).catch(() => {});
+    if (projectless) {
+      setQuickCwd(rolled.quickCwd ?? null);
+      return;
+    }
+    if (rolled.useWorktree !== undefined) setUseWorktree(rolled.useWorktree);
+    if (rolled.pullRequest) {
+      setIssue(null);
+      setCheckoutBranch(null);
+      setUseWorktree(true);
+      setPullRequest(rolled.pullRequest);
+    } else if (rolled.issue) {
+      pickIssue(rolled.issue);
+    }
+    if (rolled.checkoutBranch) {
+      setCheckoutBranch(rolled.checkoutBranch);
+      setUseWorktree(true);
+    }
+    if (rolled.pipeline) pipelineLaunch.change(rolled.pipeline);
+    setOrchestrateAgain(!!rolled.orchestrate);
+  };
+  useEffect(() => subscribeOptimisticRollback(() => restoreRollback.current()), []);
   useEffect(() => {
-    const restore = () => {
-      const rolled = takeOptimisticRollback();
-      if (!rolled) return;
-      setText(rolled.text);
-      setError(rolled.error);
-      const restoreInputs: FileInput[] = [
-        ...rolled.images.map((img) => ({ name: img.name ?? "image.png", data: img.data, mediaType: img.mediaType })),
-        ...rolled.files,
-      ];
-      if (restoreInputs.length) void attach.addInputs(restoreInputs).catch(() => {});
-    };
-    restore();
-    return subscribeOptimisticRollback(restore);
-  }, [attach.addInputs]); // eslint-disable-line react-hooks/exhaustive-deps
+    restoreRollback.current();
+  }, [rollbackKey, draftEmpty]);
   // Refused chips are never sent, and alone make no prompt.
   const hasImages = attach.images.length + attach.files.length > 0;
 
@@ -731,54 +765,35 @@ export function NewSessionView({
       attach.clear();
       setQuickCwd(null);
       setError(null);
+      // Everything the form held goes back to a chat form if the start fails (the folder too).
+      const rollBack = (error: string) => {
+        dropOptimisticTabLog(optId, optTabId);
+        optimisticHost.rollback(optId, { text: promptText, error, images, files, projectPath: null, quick, modal, quickCwd: chosenQuickCwd });
+      };
+      let s: SessionEntry;
       try {
         const checked = await readiness.refreshAgent(harness.id);
         const blocked = checked && readinessBlock(harness.name, checked);
         if (blocked) {
-          dropOptimisticTabLog(optId, optTabId);
-          optimisticHost.rollback(optId, {
-            text: promptText,
-            error: blocked,
-            images,
-            files,
-            projectPath: null,
-            quick,
-            modal,
-          });
-          if (mounted.current) {
-            setText(promptText);
-            setError(blocked);
-          }
+          rollBack(blocked);
           return;
         }
-        const s = await (quick ? createQuickChat : createChat)({
+        s = await (quick ? createQuickChat : createChat)({
           title,
           cwd: chosenQuickCwd,
           ...(sectionId ? { sectionId } : {}),
           tab: { harness: harness.id, model: modelId, effort, permissionMode: mode },
           ...onAccount,
         });
-        reconcileOptimisticTabLog(optId, optTabId, s.id, s.tabs[0].id);
-        optimisticHost.reconcile(optId, s);
-        if (files.length) onCreated?.(s.id, s.tabs[0].id, promptText, images, files);
-        else onCreated?.(s.id, s.tabs[0].id, promptText, images);
       } catch (e) {
-        const message = errorMessage(e);
-        dropOptimisticTabLog(optId, optTabId);
-        optimisticHost.rollback(optId, {
-          text: promptText,
-          error: message,
-          images,
-          files,
-          projectPath: null,
-          quick,
-          modal,
-        });
-        if (mounted.current) {
-          setText(promptText);
-          setError(message);
-        }
+        rollBack(errorMessage(e));
+        return;
       }
+      // The chat exists from here: it is never rolled back.
+      reconcileOptimisticTabLog(optId, optTabId, s.id, s.tabs[0].id);
+      optimisticHost.reconcile(optId, s);
+      if (files.length) onCreated?.(s.id, s.tabs[0].id, promptText, images, files);
+      else onCreated?.(s.id, s.tabs[0].id, promptText, images);
       return;
     }
 
@@ -807,7 +822,7 @@ export function NewSessionView({
     if (machine) return createOnMachine();
     if (cloud) return createCloud();
     if (!project || !harness || !canSend) return;
-    const orchestrate = orchestrateAsked && orchestrateShown;
+    const orchestrate = (orchestrateAsked || orchestrateAgain) && orchestrateShown;
     if (dictation.dictating) await stopDictation();
     const promptText = text;
     // The backend names an untitled session itself, so an image-only prompt
@@ -836,14 +851,14 @@ export function NewSessionView({
       const previewPrompt = pickedPr
         ? [promptText.trim(), `Continue work on pull request #${pickedPr.number}: ${pickedPr.title}\n${pickedPr.url}`].filter(Boolean).join("\n\n")
         : promptText;
-      showFirstMessage(optId, optTabId, {
+      const preview = {
         requestId,
         text: previewPrompt,
-        images: images.map(({ mediaType, data, name }) => ({ url: `data:${mediaType};base64,${data}`, name })),
-        files: files.map(({ name }) => ({ name })),
+        images: images.map(({ mediaType, data, name }: ImageInput) => ({ url: `data:${mediaType};base64,${data}`, name })),
+        files: files.map(({ name }: FileInput) => ({ name })),
         startedAt: Date.now(),
-        error: null,
-      });
+      };
+      showFirstMessage(optId, optTabId, { ...preview, error: null });
       optimisticHost.begin({
         id: optId,
         kind: "project",
@@ -874,32 +889,43 @@ export function NewSessionView({
       });
       setText("");
       setIssue(null);
+      setPullRequest(null);
+      setCheckoutBranch(null);
+      setOrchestrateAgain(false);
       attach.clear();
       setError(null);
+      const projectPath = project.path;
+      // Everything the form held goes back to this project's form if the start fails before the session exists.
+      const rollBack = (error: string) => {
+        dropOptimisticTabLog(optId, optTabId);
+        const rollback: OptimisticRollback = {
+          text: promptText,
+          error,
+          images,
+          files,
+          projectPath,
+          quick: false,
+          modal,
+          issue: pickedIssue,
+          pullRequest: pickedPr,
+          checkoutBranch: chosenCheckoutBranch,
+          useWorktree,
+          orchestrate,
+          pipeline: pipelineChoice,
+        };
+        optimisticHost.rollback(optId, rollback);
+      };
+      let s: SessionEntry;
       try {
         const checked = await readiness.refreshAgent(harness.id);
         const blocked = checked && readinessBlock(harness.name, checked);
         if (blocked) {
-          dropOptimisticTabLog(optId, optTabId);
-          optimisticHost.rollback(optId, {
-            text: promptText,
-            error: blocked,
-            images,
-            files,
-            projectPath: project.path,
-            quick: false,
-            modal,
-          });
-          if (mounted.current) {
-            setText(promptText);
-            setIssue(pickedIssue);
-            setError(blocked);
-          }
+          rollBack(blocked);
           return;
         }
-        const s = await api.createSession({
+        s = await api.createSession({
           ...(sectionId ? { sectionId } : {}),
-          projectPath: project.path,
+          projectPath,
           title,
           useWorktree: chosenPresetCwd ? false : useWorktree,
           onMain: !chosenPresetCwd && !useWorktree,
@@ -912,39 +938,43 @@ export function NewSessionView({
           ...onAccount,
           ...(orchestrate ? { orchestrate: true } : {}),
         });
-        let first = previewPrompt;
+      } catch (e) {
+        rollBack(errorMessage(e));
+        return;
+      }
+      // The session and its worktree exist from here. A later failure is never rolled back, or the
+      // session would be left on the backend with nothing in the window showing it: it opens with
+      // the first message marked unsent and the prompt back in its composer.
+      const tabId = s.tabs[0].id;
+      let first = previewPrompt;
+      let stage: "issue" | "pipeline" = "issue";
+      try {
         if (pickedIssue) {
           const ref = { provider: pickedIssue.provider, id: pickedIssue.id, identifier: pickedIssue.identifier, title: pickedIssue.title, url: pickedIssue.url };
           const [, about] = await Promise.all([
             linkSessionIssue(s.id, ref).catch((cause) => console.error("the new session was not linked to its issue", cause)),
-            issuePromptWithComments(project.path, pickedIssue),
+            issuePromptWithComments(projectPath, pickedIssue),
           ]);
           first = [promptText.trim(), about].filter(Boolean).join("\n\n");
         }
-        const launched = await preparePipelineLaunch(s.id, s.tabs[0].id, first, pipelineChoice);
+        stage = "pipeline";
+        const launched = await preparePipelineLaunch(s.id, tabId, first, pipelineChoice);
         const prompt = orchestrate ? orchestratePrompt(launched) : launched;
-        reconcileOptimisticTabLog(optId, optTabId, s.id, s.tabs[0].id);
+        reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
         optimisticHost.reconcile(optId, s);
         if (orchestrate) showRunView(s.id, true);
-        if (files.length) onCreated?.(s.id, s.tabs[0].id, prompt, images, files);
-        else onCreated?.(s.id, s.tabs[0].id, prompt, images);
+        if (files.length) onCreated?.(s.id, tabId, prompt, images, files);
+        else onCreated?.(s.id, tabId, prompt, images);
       } catch (e) {
-        const message = errorMessage(e);
-        dropOptimisticTabLog(optId, optTabId);
-        optimisticHost.rollback(optId, {
-          text: promptText,
-          error: message,
-          images,
-          files,
-          projectPath: project.path,
-          quick: false,
-          modal,
-        });
-        if (mounted.current) {
-          setText(promptText);
-          setIssue(pickedIssue);
-          setError(message);
-        }
+        const reason = errorMessage(e).replace(/[.\s]+$/, "");
+        const message = stage === "pipeline"
+          ? `Automation did not start: ${reason}. The message is back in the composer: send it to go on without automation.`
+          : `${reason}. The message is back in the composer.`;
+        reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
+        optimisticHost.reconcile(optId, s);
+        showFirstMessage(s.id, tabId, { ...preview, text: first, error: message });
+        const typed = getDraft(tabId).trim();
+        setDraft(tabId, typed ? `${first}\n\n${typed}` : first);
       }
       return;
     }
@@ -1264,7 +1294,19 @@ export function NewSessionView({
               />}
               {/* StartFromPicker stays mounted without adding visible tray clutter; shows a removable badge only once something is picked. */}
               {localGit && project && (
-                <div className={cn("flex min-w-0 items-center", picked && "ml-auto")}>
+                <div className={cn("flex min-w-0 items-center gap-1.5", (picked || (orchestrateAgain && orchestrateShown)) && "ml-auto")}>
+                  {orchestrateAgain && orchestrateShown && (
+                    // An Orchestrate start that failed came back: Create orchestrates again until this is removed.
+                    <div className="flex h-7 shrink-0 items-center rounded-md bg-info/10 text-xs text-info" data-testid="picked-orchestrate" title={ORCHESTRATE_TITLE}>
+                      <span className="flex h-full items-center gap-1.5 pl-2 pr-1">
+                        <Zap className="size-[13px] shrink-0" aria-hidden />
+                        Orchestrate
+                      </span>
+                      <button type="button" aria-label="Remove Orchestrate" disabled={busy} onClick={() => setOrchestrateAgain(false)} className="flex h-full shrink-0 items-center rounded-r-md pl-1 pr-1.5 hover:bg-info/10">
+                        <X className="size-3" aria-hidden />
+                      </button>
+                    </div>
+                  )}
                   <StartFromPicker
                     projectPath={project.path}
                     defaultBranch={preset?.fromBranch ?? repoDefaultBase ?? "main"}

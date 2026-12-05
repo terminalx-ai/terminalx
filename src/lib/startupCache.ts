@@ -115,6 +115,24 @@ export function storeMcpStatus(cwd: string, harness: string, snapshot: McpStatus
   mcpStatusCache.put(mcpKey(cwd, harness), snapshot);
 }
 
+const mcpInvalidationListeners = new Set<() => void>();
+
+/**
+ * MCP servers changed in Settings: every cached status is out of date. Views
+ * showing one keep it on screen and ask again (`subscribeMcpStatusInvalidation`).
+ */
+export function invalidateMcpStatus(): void {
+  mcpStatusCache.clear();
+  for (const listener of [...mcpInvalidationListeners]) listener();
+}
+
+export function subscribeMcpStatusInvalidation(listener: () => void): () => void {
+  mcpInvalidationListeners.add(listener);
+  return () => {
+    mcpInvalidationListeners.delete(listener);
+  };
+}
+
 export function fetchMcpStatus(
   cwd: string,
   harness: string,

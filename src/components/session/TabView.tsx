@@ -91,7 +91,7 @@ import { AccountGoneNotice, AccountSwitchNote, tabAccountId, useAccountSwitch } 
 import { agentAccounts, supportsHeadlessSignIn, waitForSignIn, type AgentAccountLoginStarted } from "@/lib/agentAccounts";
 import type { InlineSignInPhase, InlineSignInState } from "./InlineSignInAction";
 import { MentionPeopleContext, useMentionPeople } from "@/components/chat/useMentionPeople";
-import { isOptimisticSessionId } from "@/lib/optimisticSession";
+import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
 import { cloudSessionKey, parseCloudWorkspaceKey } from "@/types/target";
 import { markMentionsRead, useMentionMarked } from "@/lib/mentionMarks";
 
@@ -1507,7 +1507,7 @@ export function TabView({
           tabId={tab.id}
           canSteer={canSteer}
           onSteer={steer}
-          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-3xl px-6"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked} busy={live}
+          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-3xl px-6"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={live}
             onEditingChange={setEditingHeldIndex}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
           composerProps={{
@@ -1556,27 +1556,27 @@ export function TabView({
             onStop: interrupts && !unanswered ? () => interrupt() : () => stop("chat"),
             stopMode: !interrupts ? "stop" : unanswered ? "force" : "interrupt",
             onSetModel: (m) => {
-              if (gate && !gate.mayConfigure) return;
+              if ((gate && !gate.mayConfigure) || optimistic) return;
               if (recovery) { void retry(m, "chat"); return; }
               // Not patched in here: the tab's model is what the agent is running, and the
               // session's own update says when that has changed or is still on its way (#404).
               void backend.setModel(tab.id, m).catch((e) => setError(local ? safeError(e) : commandError(e)));
             },
             onSetEffort: (e) => {
-              if (gate && !gate.mayConfigure) return;
+              if ((gate && !gate.mayConfigure) || optimistic) return;
               void backend.setEffort(tab.id, e).catch((err) => setError(local ? safeError(err) : commandError(err)));
             },
             onSetMode: (m) => {
-              if (gate && !gate.mayConfigure) return;
+              if ((gate && !gate.mayConfigure) || optimistic) return;
               // Not patched in here either: the tab's mode is the one the agent is in (#417).
               void backend.setPermissionMode(tab.id, m).catch((e) => setError(local ? safeError(e) : commandError(e)));
             },
             onCycleMode: local && tab.harness === "claude" && backend.cyclePermissionMode ? () => {
-              if (gate && !gate.mayConfigure) return;
+              if ((gate && !gate.mayConfigure) || optimistic) return;
               void backend.cyclePermissionMode!(tab.id).catch((e) => setError(safeError(e)));
             } : undefined,
             onSetFastMode: local && tab.harness === "claude" && backend.setFastMode ? (enabled) => {
-              if (gate && !gate.mayConfigure) return;
+              if ((gate && !gate.mayConfigure) || optimistic) return;
               void backend.setFastMode!(tab.id, enabled).catch((e) => setError(safeError(e)));
             } : undefined,
             onDismissFastModeNotice: local && backend.dismissFastModeNotice ? () => {
@@ -1592,7 +1592,8 @@ export function TabView({
             contextMax: contextMaxForUsage(tab.harness, transcript, tab.contextMax ?? undefined),
             handoffs,
             disabled: !!gate?.blocked,
-            settingsLockedReason: gate && !gate.mayConfigure ? SETTINGS_LOCKED_REASON : null,
+            // Until the backend answers, the tab's agent, model, effort and mode are the ones Create asked for.
+            settingsLockedReason: gate && !gate.mayConfigure ? SETTINGS_LOCKED_REASON : optimistic ? SESSION_STARTING_REASON : null,
             modelLockedReason: handLock.model,
             modeLockedReason: handLock.mode,
             settingsNote: settingsNotice === "ignored" ? SETTINGS_IGNORED_REASON : settingsNotice === "pending" ? SETTINGS_WITH_NEXT_MESSAGE : byHandNote,

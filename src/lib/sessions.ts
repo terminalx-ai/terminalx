@@ -16,6 +16,7 @@ import { bootTabLayouts } from "@/lib/tabLayouts";
 import { isCompactWindow } from "@/lib/appWindow";
 import { listenForChatWindowDrafts } from "@/lib/chatWindowHandoff";
 import { scheduleIdle } from "@/lib/idle";
+import { clearDrafts, getDraft, setDraft } from "@/lib/drafts";
 import {
   isOptimisticSessionId,
   registerOptimisticSessionHost,
@@ -394,6 +395,33 @@ export function upsertSession(s: SessionEntry) {
 }
 
 /**
+ * What was typed in a starting session's composers moves to the real tabs, so
+ * nothing typed while the backend was creating the session is lost. A real tab
+ * that already has a draft keeps it, with the typed text after it.
+ */
+function moveOptimisticDrafts(optimistic: SessionEntry | undefined, realSession: SessionEntry) {
+  if (!optimistic) return;
+  optimistic.tabs.forEach((tab, index) => {
+    const typed = getDraft(tab.id);
+    const real = realSession.tabs[index]?.id;
+    if (!typed || !real || real === tab.id) return;
+    const existing = getDraft(real);
+    setDraft(real, existing ? `${existing.trimEnd()}\n\n${typed}` : typed);
+  });
+  const ids = new Set(optimistic.tabs.map((tab) => tab.id));
+  clearDrafts((tabId) => ids.has(tabId));
+}
+
+/** The starting session's composer text, cleared from its tabs. */
+function takeOptimisticDrafts(optimistic: SessionEntry | undefined): string {
+  if (!optimistic) return "";
+  const ids = new Set(optimistic.tabs.map((tab) => tab.id));
+  const typed = optimistic.tabs.map((tab) => getDraft(tab.id).trim()).filter(Boolean).join("\n\n");
+  clearDrafts((tabId) => ids.has(tabId));
+  return typed;
+}
+
+/**
  * Synchronously insert and select an optimistic session so Home / New Session
  * transitions to Chat in <16ms without waiting on backend `create_session`.
  */
@@ -425,6 +453,7 @@ export function beginOptimisticSession(session: SessionEntry) {
 export function reconcileOptimisticSession(optimisticId: string, realSession: SessionEntry) {
   optimisticOrigins.delete(optimisticId);
   registerReconciledSessionKey(realSession.id, optimisticId);
+  moveOptimisticDrafts(state.sessions.find((x) => x.id === optimisticId), realSession);
   const existingReal = state.sessions.find((x) => x.id === realSession.id);
   const merged = keepMessageTime(realSession, existingReal);
   const withoutDuplicate = state.sessions.filter((x) => x.id !== optimisticId && x.id !== realSession.id);
@@ -453,7 +482,9 @@ export function reconcileOptimisticSession(optimisticId: string, realSession: Se
 export function rollbackOptimisticSession(optimisticId: string, rollback?: OptimisticRollback) {
   const origin = optimisticOrigins.get(optimisticId);
   optimisticOrigins.delete(optimisticId);
-  if (rollback) saveOptimisticRollback(rollback);
+  // Anything typed into the starting session's composer goes back with the first prompt.
+  const typed = takeOptimisticDrafts(state.sessions.find((x) => x.id === optimisticId));
+  if (rollback) saveOptimisticRollback(typed ? { ...rollback, text: [rollback.text.trimEnd(), typed].filter(Boolean).join("\n\n") } : rollback);
   const stillSelected = state.selectedSessionId === optimisticId;
   const remaining = state.sessions.filter((x) => x.id !== optimisticId);
   if (stillSelected) {

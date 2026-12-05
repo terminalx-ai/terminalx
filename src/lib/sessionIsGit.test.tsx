@@ -75,6 +75,34 @@ describe("whether a session's folder is a repository", () => {
     expect(shown()).toBe("false");
   });
 
+  it("draws the last answer at once and asks again, so a folder the agent ran git init in gets Git panels", async () => {
+    const first = render(<Probe session={quick("/Users/me/notes")} />);
+    await waitFor(() => expect(asked()).toEqual(["/Users/me/notes"]));
+    expect(shown()).toBe("false");
+    first.unmount();
+    // The agent made the folder a repository since the last look.
+    const before = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: { cwd?: string } = {}) =>
+      command === "work_status" && args.cwd === "/Users/me/notes" ? { isRepo: true, dirty: false, branch: "main", ahead: 0, behind: 0 } : before(command, args));
+    render(<Probe session={quick("/Users/me/notes")} />);
+    // Stale while it revalidates: the cached "not a repository" shows first, never a guess.
+    expect(shown()).toBe("false");
+    await waitFor(() => expect(shown()).toBe("true"));
+    expect(asked()).toEqual(["/Users/me/notes", "/Users/me/notes"]);
+    await waitFor(() => expect(gitSurface).toHaveBeenCalledWith("/Users/me/notes"));
+  });
+
+  it("keeps the last answer when a re-check fails", async () => {
+    const first = render(<Probe session={quick("/repos/api")} />);
+    await waitFor(() => expect(shown()).toBe("true"));
+    first.unmount();
+    mocks.invoke.mockRejectedValueOnce(new Error("Folder is unavailable"));
+    render(<Probe session={quick("/repos/api")} />);
+    expect(shown()).toBe("true");
+    await waitFor(() => expect(asked()).toEqual(["/repos/api", "/repos/api"]));
+    expect(shown()).toBe("true");
+  });
+
   it("is the project's own kind for a project session, as it always was", () => {
     const view = render(<Probe session={ofProject("/repos/api")} />);
     expect(shown()).toBe("true");
