@@ -9,6 +9,7 @@ pub mod federation;
 pub mod remote_auth;
 pub mod ssh_askpass;
 pub mod ssh_config;
+pub mod tunnel;
 
 #[cfg(feature = "desktop")]
 pub mod commands;
