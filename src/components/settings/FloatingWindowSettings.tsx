@@ -166,12 +166,12 @@ export function QuickChatSettings() {
     <section aria-label="Quick chats" className="mt-4" data-testid="quick-chat-settings">
       <h3 className="mb-2 text-xs font-medium text-foreground">Quick chats</h3>
       <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
-        <div className="px-4 [&>.group\/setting>div]:border-b-0 [&>.group\/setting>div]:py-3.5">
+        <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
           <RegisteredSetting setting="general.floatingOnTop"
             control={<Switch checked={status?.alwaysOnTop ?? true} disabled={!status} onCheckedChange={(value) => save({ alwaysOnTop: value })} />}
           />
         </div>
-        <div className="px-4 [&>.group\/setting>div]:border-b-0 [&>.group\/setting>div]:py-3.5">
+        <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
           <RegisteredSetting setting="general.quickChatRetention"
             stacked
             control={<Segmented value={String(days)} options={options.map((option) => ({ value: option.id, label: option.label }))} onChange={(value) => save({ retentionDays: Number(value) })} />}

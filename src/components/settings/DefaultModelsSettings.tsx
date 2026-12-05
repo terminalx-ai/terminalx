@@ -472,7 +472,7 @@ export function DefaultModelsSettings() {
       <section aria-label="Review Model">
         <h3 className="mb-2 text-xs font-medium text-foreground">Review Model</h3>
         <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
-          <div className="px-4 [&>.group\/setting>div]:border-b-0 [&>.group\/setting>div]:py-3.5">
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
             <RegisteredSetting
               setting="defaultModels.reviewModel"
               control={
@@ -557,7 +557,7 @@ export function DefaultModelsSettings() {
       <section aria-label="Agent Defaults">
         <h3 className="mb-2 text-xs font-medium text-foreground">Agent Defaults</h3>
         <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
-          <div className="px-4 [&>.group\/setting>div]:border-b-0 [&>.group\/setting>div]:py-3.5">
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
             <RegisteredSetting
               setting="defaultModels.claudeOutputStyle"
               control={
@@ -592,7 +592,7 @@ export function DefaultModelsSettings() {
             />
           </div>
 
-          <div className="px-4 [&>.group\/setting>div]:border-b-0 [&>.group\/setting>div]:py-3.5">
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
             <RegisteredSetting
               setting="defaultModels.codexPersonality"
               control={

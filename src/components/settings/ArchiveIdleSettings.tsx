@@ -47,7 +47,7 @@ export function ArchiveIdleSettings() {
 
   return (
     <div
-      className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_.group\/setting>div]:border-b-0 [&_.group\/setting>div]:py-3.5"
+      className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_[data-setting-id]>div]:border-b-0 [&_[data-setting-id]>div]:py-3.5"
       data-testid="archive-idle-settings"
     >
       <RegisteredSetting setting="agents.archiveIdle"

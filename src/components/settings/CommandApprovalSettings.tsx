@@ -31,7 +31,7 @@ export function CommandApprovalSettings() {
   };
 
   return (
-    <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_.group\/setting>div]:border-b-0 [&_.group\/setting>div]:py-3.5">
+    <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_[data-setting-id]>div]:border-b-0 [&_[data-setting-id]>div]:py-3.5">
       <RegisteredSetting setting="agents.readOnlyCommands"
         control={<Switch aria-label="Allow read-only commands in Ask mode" checked={enabled ?? false} disabled={enabled === null || saving} onCheckedChange={(next) => void change(next)} />}
       />
