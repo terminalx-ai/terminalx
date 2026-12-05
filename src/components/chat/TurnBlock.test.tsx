@@ -169,7 +169,7 @@ describe("a finished turn with tool calls folded", () => {
       expect(text.indexOf("held for the next turn")).toBeLessThan(text.indexOf("use the staging config"));
       expect(text.indexOf("use the staging config")).toBeLessThan(text.indexOf("Switched to staging."));
       // Folded, the tool calls are behind the summary line and the reader's words are not.
-      expect(screen.queryByText("make build") === null).toBe(foldToolCalls);
+      expect(screen.queryByText("run build") === null).toBe(foldToolCalls);
       cleanup();
     }
   });
@@ -363,7 +363,7 @@ describe("a settled turn's header and footer", () => {
     // Clicking expands the turn's tool/thinking steps above the final reply.
     fireEvent.click(header);
     expect(header.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByTestId("turn-fold-body").textContent).toContain("make build");
+    expect(screen.getByTestId("turn-fold-body").textContent).toContain("run build");
     fireEvent.click(header);
     expect(header.getAttribute("aria-expanded")).toBe("false");
 
@@ -508,7 +508,7 @@ describe("a turn's order and its failure", () => {
     expect(inside.indexOf("Thought for 9s")).toBeLessThan(inside.indexOf("Ran"));
     expect(inside).not.toContain("Done, all pass.");
     const all = container.textContent ?? "";
-    expect(all.indexOf("bun test")).toBeLessThan(all.indexOf("Done, all pass."));
+    expect(all.indexOf("run tests")).toBeLessThan(all.indexOf("Done, all pass."));
   });
 
   it("shows one error card with its time, Retry and Retry in a new chat", () => {
@@ -631,8 +631,9 @@ describe("a turn's order and its failure", () => {
     expect(fold.getAttribute("aria-expanded")).toBe("true");
     const body = screen.getByTestId("turn-fold-body");
     expect(body.textContent).toContain("Loaded swarm tools");
-    expect(body.textContent).toContain("ls -la");
+    expect(body.textContent).toContain("list directory");
     expect(body.textContent).not.toContain("/Users/developer/code/project");
+    expect(body.textContent).not.toContain("ls -la");
     expect(body.textContent).toContain("Spawning worker");
     expect(body.textContent).toContain("Loading swarm tools");
   });

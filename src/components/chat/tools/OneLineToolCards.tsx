@@ -18,13 +18,13 @@ export function BashOutputCard({ call, defaultOpen, linkContext }: ToolCardProps
   const headerContent = (
     <>
       {!done ? (
-        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
       ) : failed ? (
-        <CircleAlert className="size-4 shrink-0 text-destructive" />
+        <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
-        <Terminal className="size-4 shrink-0 text-add" />
+        <Terminal className="size-3.5 shrink-0 text-faint" />
       )}
-      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
         {done ? "Read shell output" : "Reading shell output"}
       </span>
       {bashId && <span className="min-w-0 truncate rounded bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">{bashId}</span>}
@@ -39,17 +39,17 @@ export function BashOutputCard({ call, defaultOpen, linkContext }: ToolCardProps
           type="button"
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
-          className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {headerContent}
         </button>
       ) : (
-        <div className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm">
+        <div className="flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs">
           {headerContent}
         </div>
       )}
       {open && hasBody && (
-        <pre className={cn("mb-1 ml-6 mr-1 max-h-72 overflow-auto scrollbar-thin rounded-md bg-well px-2.5 py-2 font-mono text-xs whitespace-pre-wrap select-text", failed && "text-destructive")}>
+        <pre className={cn("mb-1 ml-3 mr-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl border border-hairline bg-well/60 px-3 py-2 font-mono text-xs whitespace-pre-wrap select-text", failed && "text-destructive")}>
           <LinkedText text={call.result!.text.slice(0, 12000)} context={linkContext} />
         </pre>
       )}
@@ -200,13 +200,13 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
   const iconAndVerb = (
     <>
       {!done ? (
-        <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
       ) : failed ? (
-        <CircleAlert className="size-4 shrink-0 text-destructive" />
+        <CircleAlert className="size-3.5 shrink-0 text-destructive" />
       ) : (
-        <Puzzle className="size-4 shrink-0 text-muted-foreground" />
+        <Puzzle className="size-3.5 shrink-0 text-faint" />
       )}
-      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-foreground/90")}>
+      <span className={cn("shrink-0", !done ? "text-warning" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
         {verb}
       </span>
     </>
@@ -219,7 +219,7 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
           if (hasBody) setOpen((o) => !o);
         }}
         className={cn(
-          "flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-sm transition-colors",
+          "flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
           hasBody && "cursor-pointer hover:bg-surface-hover",
         )}
       >
@@ -232,12 +232,12 @@ export function ToolSearchCard({ call, defaultOpen, linkContext }: ToolCardProps
             }}
             aria-expanded={open}
             aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
-            className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             {iconAndVerb}
           </button>
         ) : (
-          <span className="flex shrink-0 items-center gap-2">{iconAndVerb}</span>
+          <span className="flex shrink-0 items-center gap-1.5">{iconAndVerb}</span>
         )}
         {target && (
           <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={target}>
