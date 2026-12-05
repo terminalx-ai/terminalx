@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 const { AddMachineDialog } = await import("./AddMachineDialog");
-const { INSTALL_COMMAND, PAIR_COMMAND } = await import("./HeadlessServerTab");
+const { INSTALL_COMMAND, LOGIN_COMMAND, PAIR_COMMAND } = await import("./HeadlessServerTab");
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -57,14 +57,19 @@ describe("Add a machine: Headless server (screen 21.06)", () => {
     const { dialog } = openHeadless();
     expect(within(dialog).getByRole("tab", { name: "Headless server" }).getAttribute("aria-selected")).toBe("true");
     expect(within(dialog).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["On your account", "Pairing code", "Headless server"]);
-    expect(within(dialog).getByText(/^A server runs TerminalX without a window\. This computer connects to it directly, on this network or over Tailscale, so its TCP port 6768 must be reachable from here\.$/)).toBeTruthy();
+    expect(within(dialog).getByText(/^A server runs TerminalX without a window\. This computer reaches it through the TerminalX relay by default \(Relay-only mode — no inbound TCP port 6768 needed unless you choose Direct\/LAN or Tailscale hosting\)\.$/)).toBeTruthy();
 
     const steps = within(within(dialog).getByTestId("headless-server").querySelector("ol")!).getAllByRole("listitem");
-    expect(steps.map((step) => step.querySelector(".font-medium")?.textContent)).toEqual(["Install TerminalX on the server", "Create a pairing code there", "Paste the code here"]);
+    expect(steps.map((step) => step.querySelector(".font-medium")?.textContent)).toEqual(["Install TerminalX on the server", "Sign in and create a pairing code there", "Paste the code here"]);
     expect(within(steps[0]).getByText(INSTALL_COMMAND).tagName).toBe("CODE");
     expect(INSTALL_COMMAND).toBe("curl -fsSL https://terminalx.ai/install.sh | sh");
     expect(within(steps[0]).getByText("Linux x64 and arm64, and macOS. Installs a user service that starts at boot.")).toBeTruthy();
+    expect(LOGIN_COMMAND).toBe("terminalx-serve login");
+    expect(within(steps[1]).getByText(LOGIN_COMMAND).tagName).toBe("CODE");
     expect(within(steps[1]).getByText(PAIR_COMMAND).tagName).toBe("CODE");
+    const step2Codes = [...steps[1].querySelectorAll("code")].map((el) => el.textContent);
+    expect(step2Codes).toEqual([LOGIN_COMMAND, PAIR_COMMAND]);
+    expect(within(steps[1]).getByText("Run login first for Relay-only mode (default). Skip it only if you choose Direct/LAN or Tailscale hosting during pair.")).toBeTruthy();
     expect(field(dialog).placeholder).toBe("txm2.…");
 
     // The server's own values are placeholders; the asking line names this Mac by its real name.
@@ -90,13 +95,16 @@ describe("Add a machine: Headless server (screen 21.06)", () => {
     expect(mocks.invoke.mock.calls.map(([command]) => command).filter((command) => command !== "machines_account_list")).toEqual(["machine_name"]);
   });
 
-  it("copies the install and pair commands", async () => {
+  it("copies the install, login, and pair commands", async () => {
     const { dialog } = openHeadless();
     fireEvent.click(within(dialog).getByRole("button", { name: "Copy install command" }));
     expect(await within(dialog).findByRole("button", { name: "install command copied" })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy login command" }));
+    await within(dialog).findByRole("button", { name: "login command copied" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Copy pair command" }));
     await within(dialog).findByRole("button", { name: "pair command copied" });
     expect(mocks.invoke).toHaveBeenCalledWith("copy_text", { text: INSTALL_COMMAND });
+    expect(mocks.invoke).toHaveBeenCalledWith("copy_text", { text: LOGIN_COMMAND });
     expect(mocks.invoke).toHaveBeenCalledWith("copy_text", { text: PAIR_COMMAND });
   });
 

@@ -11,6 +11,7 @@ import { osLabel, soft } from "./machineText";
 import { failureCopy, type MachinePairing } from "./useMachinePairing";
 
 export const INSTALL_COMMAND = "curl -fsSL https://terminalx.ai/install.sh | sh";
+export const LOGIN_COMMAND = "terminalx-serve login";
 export const PAIR_COMMAND = "terminalx-serve pair";
 /** The transcript's shell prompt (21.06). The server's own user and host are not known here, so it names neither. */
 export const SERVER_PROMPT = "you@server";
@@ -120,7 +121,7 @@ function OnTheServer({ pairing, thisMac }: { pairing: MachinePairing; thisMac: s
   );
 }
 
-/** Screen 21.06: install TerminalX on a server, make a code there with `terminalx-serve pair`, paste it, Continue. */
+/** Screen 21.06: install TerminalX on a server, sign in (`terminalx-serve login`), make a code there with `terminalx-serve pair`, paste it, Continue. */
 export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: MachinePairing; onClose: () => void; onDone: () => void }) {
   const { code, step, inspected, remaining, changeCode, ask } = pairing;
   const thisMac = useThisMacName();
@@ -134,14 +135,16 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
     <>
       <div className="grid grid-cols-[minmax(0,1fr)_330px] gap-5 px-5 pb-5 pt-4 max-[799px]:grid-cols-1" data-testid="headless-server">
         <div className="grid min-w-0 content-start gap-4">
-          <p className={soft}>A server runs TerminalX without a window. {ThisComputer} connects to it directly, on this network or over Tailscale, so its TCP port 6768 must be reachable from here.</p>
+          <p className={soft}>A server runs TerminalX without a window. {ThisComputer} reaches it through the TerminalX relay by default (Relay-only mode — no inbound TCP port 6768 needed unless you choose Direct/LAN or Tailscale hosting).</p>
           <ol className="grid gap-4">
             <StepRow n={1} title="Install TerminalX on the server">
               <CommandBox command={INSTALL_COMMAND} label="install command" />
               <p className="text-xs leading-[18px] text-faint">Linux x64 and arm64, and macOS. Installs a user service that starts at boot.</p>
             </StepRow>
-            <StepRow n={2} title="Create a pairing code there">
+            <StepRow n={2} title="Sign in and create a pairing code there">
+              <CommandBox command={LOGIN_COMMAND} label="login command" />
               <CommandBox command={PAIR_COMMAND} label="pair command" />
+              <p className="text-xs leading-[18px] text-faint">Run login first for Relay-only mode (default). Skip it only if you choose Direct/LAN or Tailscale hosting during pair.</p>
             </StepRow>
             <StepRow n={3} title="Paste the code here" titleFor="headless-code">
               <input
