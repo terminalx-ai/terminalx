@@ -1053,6 +1053,11 @@ fn quote_issue_body(body: &str) -> String {
     )
 }
 
+/// The run's prompt for an issue (GitHub or Linear): the saved prompt with
+/// `{{number}}`, `{{identifier}}`, `{{title}}`, `{{body}}` (or its Linear name
+/// `{{description}}`), `{{labels}}` and `{{url}}` filled in. The tokens the
+/// editor offers for each source are listed in
+/// `src/lib/automationPromptTokens.json`; a test holds the two together.
 pub fn issue_prompt(template: &str, issue: &crate::issues::Issue) -> String {
     let labels = issue
         .labels
@@ -1061,6 +1066,7 @@ pub fn issue_prompt(template: &str, issue: &crate::issues::Issue) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let number = issue.number.to_string();
+    let identifier = quote_untrusted_field("identifier", &issue.identifier);
     let title = quote_untrusted_field("title", &issue.title);
     let body = quote_issue_body(issue.body.as_deref().unwrap_or_default());
     let labels_quoted = quote_untrusted_field("labels", &labels);
@@ -1081,8 +1087,9 @@ pub fn issue_prompt(template: &str, issue: &crate::issues::Issue) -> String {
         let token = &after_open[..end];
         match token {
             "number" => out.push_str(&number),
+            "identifier" => out.push_str(&identifier),
             "title" => out.push_str(&title),
-            "body" => out.push_str(&body),
+            "body" | "description" => out.push_str(&body),
             "labels" => out.push_str(&labels_quoted),
             "url" => out.push_str(&url),
             _ => {
@@ -2507,6 +2514,40 @@ mod tests {
             next_run_after(&schedule, at("2026-09-02T11:42:01Z")).unwrap(),
             at("2026-09-02T11:45:00Z")
         );
+    }
+
+    /// The editor validates cron expressions and names their weekdays from its own reading of the grammar
+    /// (`src/lib/automationSchedule.ts`); its test reads the same table, so the two agree case for case.
+    #[test]
+    fn five_field_cron_cases_match_the_editor() {
+        use cron::TimeUnitSpec;
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../src/lib/fixtures/cronExpressions.json")).unwrap();
+        let cases = table["cases"].as_array().unwrap();
+        assert!(cases.len() > 40);
+        for case in cases {
+            let expression = case["expression"].as_str().unwrap();
+            let schedule = AutomationSchedule {
+                kind: ScheduleKind::Cron,
+                preset: None,
+                cron: Some(expression.into()),
+                hour: None,
+                minute: None,
+                weekdays: Vec::new(),
+                timezone: "UTC".into(),
+                dtstart: "2026-09-01T00:00:00Z".into(),
+                unknown: BTreeMap::new(),
+            };
+            let parsed = cron_of(&schedule);
+            assert_eq!(parsed.is_ok(), case["valid"].as_bool().unwrap(), "{expression:?}: {:?}", parsed.err());
+            let Ok(parsed) = parsed else { continue };
+            let values = |field: &str| case.get(field).map(|list| serde_json::from_value::<Vec<u32>>(list.clone()).unwrap());
+            if let Some(minutes) = values("minutes") {
+                assert_eq!(parsed.minutes().iter().collect::<Vec<_>>(), minutes, "{expression:?} minutes");
+            }
+            if let Some(weekdays) = values("weekdays") {
+                assert_eq!(parsed.days_of_week().iter().collect::<Vec<_>>(), weekdays, "{expression:?} weekdays");
+            }
+        }
     }
 
     #[test]

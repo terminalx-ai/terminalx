@@ -21,7 +21,8 @@ import {
   BoundedNumberInput,
 } from "@/components/automations/automationFormStyles";
 import { automationsApi, errorMessage, issues as issuesApi, type Issue } from "@/lib/api";
-import { describeSchedule, isValidFiveFieldCron, isValidTimezone, supportedTimezones } from "@/lib/automationSchedule";
+import { describeCronWeekdays, describeSchedule, isValidFiveFieldCron, isValidTimezone, supportedTimezones } from "@/lib/automationSchedule";
+import promptTokens from "@/lib/automationPromptTokens.json";
 import { createAutomation, updateAutomation } from "@/lib/automations";
 import { confirmInApp } from "@/lib/confirm";
 import { BYPASS_MODE, DEFAULT_AUTOMATION_MODE, bypassEffect, useModels } from "@/lib/models";
@@ -78,10 +79,14 @@ export interface AutomationEditorPrefill {
   label?: string;
 }
 
+/**
+ * The variables each source's runs fill in, from the list the backend's prompt renderers are tested against
+ * (`every_prompt_token_the_editor_offers_is_filled_by_its_source`), so the editor never offers one a run leaves as typed.
+ */
 const PROMPT_TOKENS: Record<Exclude<TriggerKind, "schedule">, string[]> = {
-  issues: ["{{number}}", "{{title}}", "{{body}}", "{{labels}}", "{{url}}"],
-  linear: ["{{identifier}}", "{{title}}", "{{description}}", "{{labels}}", "{{url}}"],
-  pullRequests: ["{{number}}", "{{title}}", "{{head}}", "{{base}}", "{{url}}"],
+  issues: promptTokens.issues.map((name) => `{{${name}}}`),
+  linear: promptTokens.linear.map((name) => `{{${name}}}`),
+  pullRequests: promptTokens.pullRequests.map((name) => `{{${name}}}`),
 };
 
 function defaultIssueTrigger(repo = "", query = "label:raccoon state:open"): AutomationIssueTrigger {
@@ -383,6 +388,7 @@ export function AutomationEditor({
   };
 
   const cronValid = polled || input.schedule.kind !== "cron" || isValidFiveFieldCron(input.schedule.cron);
+  const cronWeekdays = input.schedule.kind === "cron" ? describeCronWeekdays(input.schedule.cron) : null;
   const timezoneValid = polled || isValidTimezone(input.schedule.timezone);
   const dtstartValid = polled || Number.isFinite(new Date(input.schedule.dtstart).getTime());
 
@@ -806,10 +812,16 @@ export function AutomationEditor({
                             placeholder="*/5 * * * *"
                           />
                         </label>
-                        {!cronValid && (
+                        {!cronValid ? (
                           <span className="text-2xs font-normal text-destructive">
-                            Enter 5 space-separated fields: minute (0–59), hour (0–23), day (1–31), month (1–12), weekday (0–7).
+                            Enter 5 space-separated fields: minute (0–59), hour (0–23), day (1–31), month (1–12 or JAN–DEC), weekday (1–7 with Sunday = 1, or SUN–SAT).
                           </span>
+                        ) : (
+                          cronWeekdays && (
+                            <span className="text-2xs font-normal text-faint">
+                              Runs only on {cronWeekdays}. Weekday numbers count from Sunday = 1 to Saturday = 7.
+                            </span>
+                          )
                         )}
                       </div>
                     )}

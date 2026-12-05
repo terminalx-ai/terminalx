@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { describeSchedule, isValidFiveFieldCron, isValidTimezone, supportedTimezones } from "@/lib/automationSchedule";
+import { describeCronWeekdays, describeSchedule, isValidFiveFieldCron, isValidTimezone, parseFiveFieldCron, supportedTimezones } from "@/lib/automationSchedule";
+import cronCases from "@/lib/fixtures/cronExpressions.json";
 import type { AutomationSchedule } from "@/types/automations";
+
+interface CronCase {
+  expression: string;
+  valid: boolean;
+  minutes?: number[];
+  weekdays?: number[];
+}
 
 function schedule(patch: Partial<AutomationSchedule>): AutomationSchedule {
   return {
@@ -26,13 +34,34 @@ describe("describeSchedule", () => {
 });
 
 describe("cron and timezone validation", () => {
-  it("accepts valid five-field cron expressions and rejects malformed ones", () => {
-    for (const valid of ["*/5 * * * *", "0 9 * * 1-5", "30 14 1,15 * *", "0 0 * JAN MON", "15 */2 * * 0"]) {
-      expect(isValidFiveFieldCron(valid), valid).toBe(true);
-    }
-    for (const invalid of ["", "* * *", "* * * * * *", "60 9 * * *", "0 24 * * *", "0 9 32 * *", "0 9 * 13 *", "0 9 * * 8", "10-5 * * * *", "bad cron expr here !"]) {
-      expect(isValidFiveFieldCron(invalid), invalid).toBe(false);
-    }
+  // The same table the Rust test `five_field_cron_cases_match_the_editor` runs through the scheduler's parser.
+  it.each(cronCases.cases)("reads $expression as the scheduler does", (entry: CronCase) => {
+    const parsed = parseFiveFieldCron(entry.expression);
+    expect(isValidFiveFieldCron(entry.expression)).toBe(entry.valid);
+    expect(parsed !== null).toBe(entry.valid);
+    if (entry.minutes) expect(parsed?.[0]).toEqual(entry.minutes);
+    if (entry.weekdays) expect(parsed?.[4]).toEqual(entry.weekdays);
+  });
+
+  it("accepts a step on any list element, not only the last", () => {
+    expect(isValidFiveFieldCron("0-10/2,30 * * * *")).toBe(true);
+    expect(isValidFiveFieldCron("*/15,7 9-17/4 * * *")).toBe(true);
+  });
+
+  it("rejects weekday 0, which the scheduler does not count as a day", () => {
+    expect(isValidFiveFieldCron("0 9 * * 0")).toBe(false);
+    expect(isValidFiveFieldCron("0 9 * * 1")).toBe(true);
+  });
+
+  it("names the days a weekday field means, counting Sunday as 1", () => {
+    expect(describeCronWeekdays("0 9 * * 1-5")).toBe("Sun–Thu");
+    expect(describeCronWeekdays("0 9 * * 2-6")).toBe("Mon–Fri");
+    expect(describeCronWeekdays("0 9 * * MON-FRI")).toBe("Mon–Fri");
+    expect(describeCronWeekdays("0 9 * * 1,7")).toBe("Sun, Sat");
+    expect(describeCronWeekdays("0 9 * * 2,3,5-7")).toBe("Mon, Tue, Thu–Sat");
+    expect(describeCronWeekdays("0 9 * * *")).toBeNull();
+    expect(describeCronWeekdays("0 9 * * ?")).toBeNull();
+    expect(describeCronWeekdays("0 9 * * 0")).toBeNull();
   });
 
   it("validates IANA timezones and exposes supported options", () => {

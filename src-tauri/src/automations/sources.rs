@@ -1507,7 +1507,8 @@ fn one_line(value: &str) -> String {
 /// `{{number}}`, `{{title}}`, `{{url}}`, `{{head}}`, `{{base}}`,
 /// `{{author}}` and `{{event}}` filled in, and the event under it. Every
 /// detail the pull request's author chose (title, branch names, login) is
-/// quoted as untrusted data.
+/// quoted as untrusted data. The editor offers these tokens from
+/// `src/lib/automationPromptTokens.json`; a test holds the two together.
 pub fn pull_request_prompt(template: &str, repo: &str, pr: &PullRequest, event: &PullRequestEvent) -> String {
     let filled = template
         .replace("{{number}}", &pr.number.to_string())

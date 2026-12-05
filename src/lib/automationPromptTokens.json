@@ -1,0 +1,5 @@
+{
+  "issues": ["number", "title", "body", "labels", "url"],
+  "linear": ["identifier", "title", "description", "labels", "url"],
+  "pullRequests": ["number", "title", "head", "base", "url", "author", "event"]
+}

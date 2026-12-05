@@ -896,6 +896,32 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(screen.getByText("#10")).toBeTruthy();
   });
 
+  it("validates cron as the scheduler reads it and spells out the days a weekday field means", async () => {
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    await screen.findByRole("heading", { name: "New automation" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Cron days" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Check build" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Cron" }));
+    const cronInput = screen.getByRole("textbox", { name: "Five-field cron expression" });
+    const create = () => screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement;
+
+    // Weekday 0 is not a day to the scheduler (Sunday is 1), so the editor refuses it and says how weekdays count.
+    fireEvent.change(cronInput, { target: { value: "0 9 * * 0" } });
+    expect(create().disabled).toBe(true);
+    expect(screen.getByText(/weekday \(1–7 with Sunday = 1, or SUN–SAT\)/)).toBeTruthy();
+
+    // The days a numeric weekday field means are spelled out.
+    fireEvent.change(cronInput, { target: { value: "0 9 * * 1-5" } });
+    expect(create().disabled).toBe(false);
+    expect(screen.getByText(/Runs only on Sun–Thu\./)).toBeTruthy();
+
+    // A step on an element before the end of the list is valid to the scheduler.
+    fireEvent.change(cronInput, { target: { value: "0-10/2,30 * * * *" } });
+    expect(create().disabled).toBe(false);
+    expect(screen.queryByText(/Runs only on/)).toBeNull();
+  });
+
   it("validates 5-field cron & timezone, inserts prompt tokens, supports Cmd/Ctrl+Enter, and guards dirty close", async () => {
     const { confirmInApp } = await import("@/lib/confirm");
     const confirmMock = vi.mocked(confirmInApp);
