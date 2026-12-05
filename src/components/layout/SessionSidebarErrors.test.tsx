@@ -78,10 +78,13 @@ it("says when a row's menu action fails: archive, pin, reveal", async () => {
   const menu = () => render(<TooltipProvider><Toasts /><DropdownMenu open><DropdownMenuTrigger>Menu</DropdownMenuTrigger><DropdownMenuContent>
     <ConversationMenuItems session={session} branch="main" rename={null} />
   </DropdownMenuContent></DropdownMenu></TooltipProvider>);
-  for (const name of [/^Archive/, /^Pin/, new RegExp(`^${fileManager}`)]) {
+  for (const name of [/^Archive/, /^Pin This Conversation/, new RegExp(`^${fileManager}`)]) {
     const view = menu();
-    // Reveal in Finder is under Open in (02.13).
-    if (String(name) === String(new RegExp(`^${fileManager}`))) fireEvent.keyDown(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Open in" }), { key: "ArrowRight" });
+    // Reveal in Finder is under More > Open in.
+    if (String(name) === String(new RegExp(`^${fileManager}`))) {
+      fireEvent.keyDown(within(screen.getByRole("menu")).getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+      fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Open in" }), { key: "ArrowRight" });
+    }
     await act(async () => fireEvent.click(await screen.findByRole("menuitem", { name })));
     view.unmount();
   }

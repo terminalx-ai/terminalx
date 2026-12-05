@@ -230,8 +230,9 @@ export const RightPanel = memo(function RightPanel({
 }) {
   const prefs = usePrefs();
   const activeSwarmId = useActiveSwarmId();
-  const sessionSwarm = useSessionSwarmInfo(sessionId);
-  const effectiveSwarmId = resolveEffectiveSwarmId(activeSwarmId, sessionId, sessionSwarm.swarmId);
+  const localSwarmSessionId = !gitSource && !fileSource ? sessionId : undefined;
+  const sessionSwarm = useSessionSwarmInfo(localSwarmSessionId);
+  const effectiveSwarmId = resolveEffectiveSwarmId(activeSwarmId, localSwarmSessionId, sessionSwarm.swarmId);
   const editorsState = useEditors();
   const terminalsState = useTerminals();
 

@@ -89,7 +89,10 @@ try {
     if (process.env.SCREENSHOTS) await page.screenshot({ path: `${process.env.SCREENSHOTS}/${layout}-${colorScheme}.png` });
 
     await section("Release").getByText("Prepare release notes", { exact: true }).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Move to section", exact: true }).hover();
+    await page.getByRole("menuitem", { name: "More", exact: true }).hover();
+    const moveItem1 = page.getByRole("menuitem", { name: "Move to section", exact: true });
+    await moveItem1.waitFor();
+    await moveItem1.hover();
     await page.getByRole("menuitemradio", { name: /Bugs/ }).click();
     await section("Bugs").getByText("Prepare release notes", { exact: true }).waitFor();
     await menu("Bugs", "Move section up");
@@ -115,7 +118,10 @@ try {
     await section("Refactor").waitFor();
     // A chat can also create its destination section and move there in one action.
     await section("Release").getByText("Fix retry handling", { exact: true }).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Move to section", exact: true }).hover();
+    await page.getByRole("menuitem", { name: "More", exact: true }).hover();
+    const moveItem2 = page.getByRole("menuitem", { name: "Move to section", exact: true });
+    await moveItem2.waitFor();
+    await moveItem2.hover();
     await page.getByRole("menuitem", { name: "New section…", exact: true }).click();
     await page.getByLabel("Section name", { exact: true }).fill("Retries");
     await page.getByRole("button", { name: "Create", exact: true }).click();

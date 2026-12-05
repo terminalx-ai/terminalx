@@ -10,6 +10,7 @@ import { followedSelection, isSwarmWorkerTab, isTerminalTab, tabLabel, tabPaneId
 import { closeTerminal, getTerminalState, setActiveTerminal, useTerminals, type SelectedSessionTab, type TerminalPane } from "@/lib/terminal";
 import { NO_LAYOUT, panesOf, selectPaneTab, branchSessionsAsTabs, followedLayout, getTabState, layoutOf, rememberClosed, saveTabLayout, settleLayout, sortByLayout, tabKey, useTabState, workspaceKey, workspaceSessions } from "@/lib/tabLayouts";
 import type { SessionEntry, TabEntry, TabStatus, Workspace } from "@/types/session";
+import { isLocalKey } from "@/types/target";
 import type { CloudTerminal } from "@/lib/cloudTerminals";
 
 interface PeerBase {
@@ -74,24 +75,25 @@ export function useSessionSwarmTabFilter(
   sessionId: string | undefined,
   tabs: readonly { id: string }[] = [],
 ): SwarmTabFilterContext {
+  const localSessionId = sessionId && isLocalKey(sessionId) ? sessionId : undefined;
   const canQuerySwarms =
-    Boolean(sessionId) &&
+    Boolean(localSessionId) &&
     typeof swarmCommand.subscribeSessionSwarms === "function" &&
     typeof swarmCommand.getSessionSwarmInfo === "function" &&
     typeof swarmCommand.refreshSessionSwarms === "function";
 
-  const tabIdsKey = tabs.length > 1 ? tabs.map((t) => t.id).join("\0") : "";
+  const tabIdsKey = localSessionId && tabs.length > 1 ? tabs.map((t) => t.id).join("\0") : "";
 
   const info = useSyncExternalStore(
     canQuerySwarms ? swarmCommand.subscribeSessionSwarms : noopSwarmSubscribe,
-    () => (canQuerySwarms && sessionId ? swarmCommand.getSessionSwarmInfo(sessionId) : null),
+    () => (canQuerySwarms && localSessionId ? swarmCommand.getSessionSwarmInfo(localSessionId) : null),
     () => null,
   );
 
   useEffect(() => {
-    if (!canQuerySwarms || !sessionId || !tabIdsKey) return;
-    void swarmCommand.refreshSessionSwarms(sessionId, tabIdsKey.split("\0"));
-  }, [canQuerySwarms, sessionId, tabIdsKey]);
+    if (!canQuerySwarms || !localSessionId || !tabIdsKey) return;
+    void swarmCommand.refreshSessionSwarms(localSessionId, tabIdsKey.split("\0"));
+  }, [canQuerySwarms, localSessionId, tabIdsKey]);
 
   return useMemo(() => {
     if (!info) return EMPTY_SWARM_TAB_FILTER;

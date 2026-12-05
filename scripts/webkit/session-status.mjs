@@ -23,12 +23,16 @@ try {
   page.setDefaultTimeout(30_000);
   const rail = await sidebar(page);
   await rail.getByTestId("sidebar-filter").click();
+  await page.getByRole("menuitem", { name: /^Group By/ }).hover();
   await page.getByRole("menuitemradio", { name: "Status", exact: true }).click();
   await rail.getByRole("button", { name: "Backlog 2", exact: true }).waitFor();
   assert.equal(await rail.locator("[data-status-group]").count(), 5);
   await rail.getByRole("button", { name: "Chat 0", exact: true }).hover();
   await rail.getByRole("button", { name: "Menu for Chat 0", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Set status", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "More", exact: true }).hover();
+  const setStatus = page.getByRole("menuitem", { name: "Set status", exact: true });
+  await setStatus.waitFor();
+  await setStatus.hover();
   await page.getByRole("menuitemradio", { name: "In review", exact: true }).click();
   await page.getByRole("menu").waitFor({ state: "hidden" });
   assert.equal(await rail.getByRole("button", { name: "Chat 0", exact: true }).evaluate((row) => document.getElementById(row.getAttribute("aria-describedby"))?.textContent?.split(". ").pop()), "Status: In review");
@@ -36,10 +40,14 @@ try {
   await rail.getByRole("button", { name: "Backlog 1", exact: true }).waitFor();
 
   await rail.getByTestId("sidebar-filter").click();
-  await page.getByRole("menuitemradio", { name: "Created", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Sort By/ }).hover();
+  await page.getByRole("menuitemradio", { name: "Last Prompt", exact: true }).click();
   await rail.getByTestId("sidebar-filter").click();
-  await page.getByRole("menuitem", { name: /^Filter by project/ }).focus();
-  await page.keyboard.press("ArrowRight");
+  await page.getByTestId("view-advanced-toggle").click();
+  await page.getByRole("menuitem", { name: "Filters", exact: true }).hover();
+  const projectFilter = page.getByRole("menuitem", { name: /^Project/ });
+  await projectFilter.waitFor();
+  await projectFilter.hover();
   const search = page.getByRole("textbox", { name: "Search projects" });
   await search.waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Search projects");

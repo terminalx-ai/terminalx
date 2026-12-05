@@ -126,6 +126,7 @@ export interface SessionOverviewMenuProps {
   hasComputer?: boolean;
   hasPorts?: boolean;
   cloudTerminals?: readonly OverviewCloudTerminal[];
+  className?: string;
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -536,6 +537,7 @@ export function SessionOverviewMenu({
   hasComputer = false,
   hasPorts = false,
   cloudTerminals = [],
+  className,
   open: controlledOpen,
   defaultOpen = false,
   onOpenChange,
@@ -1046,6 +1048,7 @@ export function SessionOverviewMenu({
                 : calmHeader
                   ? "text-muted-foreground hover:bg-veil-raised hover:text-foreground"
                   : "text-muted-foreground hover:text-foreground",
+              className,
             )}
           >
             <SquareMenu aria-hidden />

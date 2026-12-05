@@ -76,7 +76,10 @@ try {
         const row = page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Push org events to the desktop/ }).first();
         await row.hover();
         await page.getByRole("button", { name: "Menu for Push org events to the desktop", exact: true }).click();
-        await page.getByRole("menuitem", { name: "Issue and pull request" }).click();
+        await page.getByRole("menuitem", { name: "More", exact: true }).hover();
+        const issueItem = page.getByRole("menuitem", { name: "Issue and pull request" });
+        await issueItem.waitFor();
+        await issueItem.hover();
         await page.getByRole("menuitem", { name: "Link pull request…" }).click();
         const dialog = page.getByRole("dialog", { name: "Link a pull request" });
         await dialog.getByRole("option").first().waitFor();

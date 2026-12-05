@@ -473,8 +473,13 @@ for (const session of [
 
     // The bypass confirmation is modal: its overlay covers the whole window, the Notes drawer included.
     if (session.permissionMode !== "bypassPermissions") {
-      const plus = await openComposerPlus(page, page.locator("main"));
-      await plus.locator('[data-testid="permission-mode"]').click();
+      const inlineMode = page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]');
+      if (await inlineMode.isVisible()) {
+        await inlineMode.click();
+      } else {
+        const plus = await openComposerPlus(page, page.locator("main"));
+        await plus.locator('[data-testid="permission-mode"]').click();
+      }
       await page.getByRole("menuitemradio", { name: /Bypass permissions/ }).click();
       const dialog = page.getByRole("dialog");
       const opened = await dialog.waitFor({ timeout: 5_000 }).then(() => true, () => false);
@@ -748,12 +753,13 @@ for (const terminalSwitch of [false, true]) {
 // whole, and that its menu names the mode in full.
 const permissionButton = (page) =>
   page.evaluate(() => {
-    const button = document.querySelector('[data-testid="composer-plus-popover"] [data-testid="permission-mode"]');
-    const trigger = document.querySelector('main [data-composer-toolbar] [data-testid="composer-options-menu"]');
-    if (!button || !trigger) return null;
+    const inlineButton = document.querySelector('main [data-composer-toolbar] [data-testid="permission-mode"]');
+    const button = inlineButton ?? document.querySelector('[data-testid="composer-plus-popover"] [data-testid="permission-mode"]');
+    const anchor = inlineButton ?? document.querySelector('main [data-composer-toolbar] [data-testid="composer-options-menu"]');
+    if (!button || !anchor) return null;
     const rect = button.getBoundingClientRect();
-    const triggerRect = trigger.getBoundingClientRect();
-    const toolbar = trigger.closest("[data-composer-toolbar]").getBoundingClientRect();
+    const anchorRect = anchor.getBoundingClientRect();
+    const toolbar = anchor.closest("[data-composer-toolbar]").getBoundingClientRect();
     const icon = button.querySelector('[data-testid="permission-mode-icon"]');
     const shield = icon?.getBoundingClientRect();
     const label = button.querySelector('[data-testid="permission-mode-label"]');
@@ -767,7 +773,7 @@ const permissionButton = (page) =>
       name: button.getAttribute("aria-label"),
       label: label?.textContent ?? null,
       whole: !!label && label.scrollWidth <= label.clientWidth + 1 && inside(label.getBoundingClientRect()),
-      inToolbar: triggerRect.left >= toolbar.left - 1 && triggerRect.right <= toolbar.right + 1 && triggerRect.top >= toolbar.top - 1 && triggerRect.bottom <= toolbar.bottom + 1,
+      inToolbar: anchorRect.left >= toolbar.left - 1 && anchorRect.right <= toolbar.right + 1 && anchorRect.top >= toolbar.top - 1 && anchorRect.bottom <= toolbar.bottom + 1,
     };
   });
 

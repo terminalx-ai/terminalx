@@ -39,7 +39,7 @@ try {
       await row.getByRole("button", { name: /^Menu for / }).click();
       await page.getByRole("menu").getByRole("menuitem", { name }).click();
     };
-    await choose(/^Pin/);
+    await choose(/^Pin This Conversation/);
     const alerts = page.locator('[role="alert"][data-error-toast]');
     await alerts.first().waitFor();
     const first = alerts.first();
@@ -48,7 +48,7 @@ try {
     const bodyFont = await first.evaluate((node) => getComputedStyle(node).fontFamily);
 
     await choose(/^Archive/);
-    await choose(/^Pin/);
+    await choose(/^Pin This Conversation/);
     await page.clock.runFor(30_000);
     const count = await alerts.count();
     const layout = await page.evaluate(() => {

@@ -547,7 +547,7 @@ export function TerminalViewSwitch({ session, tab, onToggle }: { session: Sessio
 export function useWorkspacePaneLayout(session: SessionEntry, selected: SelectedSessionTab | null, strip: boolean, remoteRow?: TabRow | null) {
   const localRow = useTabRow(session);
   const fullRow = remoteRow ?? localRow;
-  const swarmTabFilter = useSessionSwarmTabFilter(session.id, session.tabs);
+  const swarmTabFilter = useSessionSwarmTabFilter(remoteRow ? undefined : session.id, session.tabs);
   const selectedKey = selected ? tabKey(selected.kind, selected.id) : null;
   const visibleTabs = visibleSessionStripTabs(fullRow.tabs, selectedKey, swarmTabFilter);
   const row = visibleTabs.length === fullRow.tabs.length ? fullRow : { ...fullRow, tabs: visibleTabs };

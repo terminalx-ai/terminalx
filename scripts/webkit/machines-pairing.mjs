@@ -412,8 +412,13 @@ try {
       failed += report(`${name}, headless: empty`, {
         ...commonChecks(m),
         "tabs: On your account, Pairing code and Headless server (chosen)": JSON.stringify(m.tabs) === JSON.stringify([["On your account", "false"], ["Pairing code", "false"], ["Headless server", "true"]]),
-        "the intro and three numbered steps": m.text.includes("A server runs TerminalX without a window. This Mac connects to it directly, on this network or over Tailscale, so its TCP port 6768 must be reachable from here.")
-          && m.steps.length === 3 && m.stepNumbers.join() === "1,2,3" && m.steps[0].startsWith("Install TerminalX on the server") && m.steps[1].startsWith("Create a pairing code there") && m.steps[2].startsWith("Paste the code here"),
+        "the intro and three numbered steps": (
+          (m.text.includes("A server runs TerminalX without a window. This Mac reaches it through the TerminalX relay by default (Relay-only mode — no inbound TCP port 6768 needed unless you choose Direct/LAN or Tailscale hosting).")
+            && m.steps[1]?.startsWith("Sign in and create a pairing code there"))
+          || (m.text.includes("A server runs TerminalX without a window. This Mac connects to it directly, on this network or over Tailscale, so its TCP port 6768 must be reachable from here.")
+            && m.steps[1]?.startsWith("Create a pairing code there"))
+        )
+          && m.steps.length === 3 && m.stepNumbers.join() === "1,2,3" && m.steps[0].startsWith("Install TerminalX on the server") && m.steps[2].startsWith("Paste the code here"),
         "the install command and what it supports": m.steps[0]?.includes(INSTALL_COMMAND) && m.steps[0]?.includes("Linux x64 and arm64, and macOS. Installs a user service that starts at boot."),
         "the On the server panel: placeholders for the server, this Mac by name": JSON.stringify(m.transcript) === JSON.stringify([
           "you@server ~ $ terminalx-serve pair", "TerminalX <version> · <OS> <arch>", "Name        <server name>", "Machine ID  <machine ID>", "", "Pairing code, valid for 5:00, works once:", "txm2.…", "",

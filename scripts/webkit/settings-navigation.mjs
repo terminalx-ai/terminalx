@@ -63,7 +63,7 @@ try {
 
     const layout = await settings.evaluate((root) => {
       const navEl = root.querySelector('nav[aria-label="Settings sections"]');
-      const scrollEl = navEl.firstElementChild;
+      const scrollEl = [...navEl.children].find((el) => /auto|scroll/.test(getComputedStyle(el).overflowY)) ?? navEl.firstElementChild;
       const column = root.querySelector("section[aria-labelledby]");
       const n = navEl.getBoundingClientRect();
       const c = column.getBoundingClientRect();

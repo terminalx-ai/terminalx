@@ -150,7 +150,7 @@ export function WorkspaceTabStrip({
 
   // A remote session's agents are its runtime's, named as the runtime names them when this computer has none by that id.
   const harnessName = (id: string) => harnesses.find((harness) => harness.id === id)?.name ?? (row.remote ? cloudAgentLabel(id) : undefined);
-  const swarmTabFilter = useSessionSwarmTabFilter(session.id, session.tabs);
+  const swarmTabFilter = useSessionSwarmTabFilter(row.remote ? undefined : session.id, session.tabs);
   const selectedTabKey = selected ? tabKey(selected.kind, selected.id) : null;
   const tabs = visibleSessionStripTabs(row.tabs, selectedTabKey, swarmTabFilter);
   const active = tabs.find((tab) => tab.kind === selected?.kind && tab.id === selected.id) ?? null;

@@ -27,10 +27,11 @@ const drag = async (page, from, to, over) => {
   // Let it detach before the next interaction so a fast CI click is not swallowed.
   await page.waitForTimeout(100);
 };
-// View → Custom order is a checkbox beside Sort by (02.18): on, it wins; off, Updated or Created again.
-const toggle = async (page) => {
+// View → Sort By → Manual Order / Last Updated toggles custom order on and off.
+const setSort = async (page, label) => {
   await page.getByTestId("sidebar-filter").click();
-  await page.getByRole("menuitemcheckbox", { name: "Custom order", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Sort By/ }).hover();
+  await page.getByRole("menuitemradio", { name: label, exact: true }).click();
 };
 // Space on a handle picks it up, and the arrows and Space that follow go to dnd-kit's KeyboardSensor, which adds its
 // keydown listener in a setTimeout of its own (KeyboardSensor.attach, @dnd-kit/core 6.3.1 core.esm.js:1158). A key
@@ -46,7 +47,7 @@ const rows = (page, name) => page.getByRole("group", { name, exact: true }).loca
 try {
   const page = await open(browser, server.url, fixture, { width: 1100, height: 900 }, { extra });
   await sidebar(page);
-  await toggle(page);
+  await setSort(page, "Manual Order");
   const first = page.getByRole("group", { name: "local-0", exact: true });
   await drag(page, first.getByRole("button", { name: "Reorder topic/4", exact: true }), first.getByRole("button", { name: "Reorder topic/0", exact: true }), "Moved topic/4. Position 1 of 3.");
   await page.waitForFunction(() => window.__PW_STUB__.answers.sidebar_order.sessions[0] === "many-s4");
@@ -55,9 +56,9 @@ try {
   await drag(page, page.getByRole("button", { name: "Reorder local-1", exact: true }), page.getByRole("button", { name: "Reorder local-0", exact: true }), "Moved local-1. Position 1 of 2.");
   await page.waitForFunction(() => window.__PW_STUB__.answers.sidebar_order.projects[0] === "/repos/p1");
   assert.deepEqual(await projectNames(page), ["local-1", "local-0"]);
-  await toggle(page);
+  await setSort(page, "Last Updated");
   assert.deepEqual(await rows(page, "local-0"), ["many-s0", "many-s2", "many-s4"]);
-  await toggle(page);
+  await setSort(page, "Manual Order");
   assert.deepEqual(await rows(page, "local-0"), sessionOrder);
 
   // Another window's event, followed by a fresh page reading the persisted snapshot.
@@ -110,7 +111,7 @@ try {
     }
   });
   await flat.getByTestId("sidebar-filter").click();
-  await flat.getByRole("menuitemcheckbox", { name: "Show archived" }).click();
+  await flat.getByRole("menuitemcheckbox", { name: "Archived Only" }).click();
   const archive = flat.getByTestId("archived-sessions");
   await drag(flat, archive.getByRole("button", { name: "Reorder Chat 3", exact: true }), archive.getByRole("button", { name: "Reorder Chat 5", exact: true }), "Moved Chat 3. Position 1 of 2.");
   await flat.waitForFunction(() => document.querySelector('[data-testid="archived-sessions"] [data-row-sessions]')?.getAttribute("data-row-sessions") === "many-s3");

@@ -46,7 +46,7 @@ try {
     const ask = async () => {
       await row.hover();
       await row.getByRole("button", { name: /^Menu for / }).click();
-      await page.getByRole("menu").first().getByRole("menuitem", { name: "Delete session…" }).click();
+      await page.getByRole("menu").first().getByRole("menuitem", { name: "Delete", exact: true }).click();
       const dialog = page.getByRole("alertdialog", { name: 'Delete "Local long session"?' });
       await dialog.waitFor();
       await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
