@@ -51,8 +51,13 @@ try {
   await chats.getByRole("button", { name: /^Plan the login page/ }).click({ button: "right" });
   await page.getByRole("menu").waitFor();
   assert.deepEqual(await menuActions(), actions, "right-click shares the chat's ⋯ actions, including project linking");
-  await page.getByRole("menuitem", { name: "Link to a project" }).click();
-  await page.getByRole("menuitem", { name: "local-0" }).click();
+  await page.getByRole("menuitem", { name: "More", exact: true }).hover();
+  const linkItem = page.getByRole("menuitem", { name: "Link to a project" });
+  await linkItem.waitFor();
+  await linkItem.hover();
+  const localItem = page.getByRole("menuitem", { name: "local-0" });
+  await localItem.waitFor();
+  await localItem.hover();
   await page.getByRole("menuitem", { name: "On a new branch (worktree)" }).click();
 
   const dialog = page.getByRole("dialog", { name: "Link to a Project" });

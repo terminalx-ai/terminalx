@@ -477,19 +477,21 @@ export function Composer({
   });
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [measuredNarrow, setMeasuredNarrow] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(0);
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const measure = () => {
-      const width = el.getBoundingClientRect?.().width ?? el.clientWidth ?? 0;
-      if (width > 0) setMeasuredNarrow(width < 460);
+      // clientWidth stays in CSS layout pixels under documentElement.style.zoom > 1.
+      const width = el.clientWidth || el.getBoundingClientRect?.().width || 0;
+      if (width > 0) setContainerWidth(width);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  const measuredNarrow = containerWidth > 0 && containerWidth < 460;
   const isNarrow = narrowOverride ?? measuredNarrow;
   const lastNonPlanMode = useRef<string>("auto");
   const lastNonBypassMode = useRef<string>(
@@ -1450,8 +1452,11 @@ export function Composer({
     onChoose: (mode) => chooseMode(tab.harness, mode, onSetMode),
   };
   const planShortcut = onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined;
-  // Bypass shows itself on its own toggle; any other mode than the default is shown as a chip.
+  // Bypass shows itself on its own toggle; any other mode than the default is shown as a chip when the toolbar has room,
+  // and folds back into the + menu in narrow composers so controls never overflow the composer box.
   const showModeChip = !bypassActive && pickedMode !== FIRST_RUN_PERMISSION_MODE;
+  const showModeChipInline = showModeChip && !isNarrow;
+  const showTurnTrackInline = showTurnTrackPill && !isNarrow && (!showModeChipInline || containerWidth === 0 || containerWidth >= 580);
   const steerDisabledReason = compacting ? "Steering is unavailable while compacting context" : undefined;
   const toggleBypass = () => {
     if (disabled || modeLock) return;
@@ -1823,7 +1828,7 @@ export function Composer({
             onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
             voiceModeActive={voiceMode.state.enabled}
             voiceBarOpen={voiceMode.open}
-            permissionControl={showModeChip ? undefined : (
+            permissionControl={showModeChipInline ? undefined : (
               <PermissionChip
                 onOpen={setModeMenuOpen}
                 microphone={dictation.available === true}
@@ -2066,7 +2071,7 @@ export function Composer({
           />
           {/* A mode other than the default (Ask every time) stays in view beside Bypass, which marks itself; a click
               opens the mode menu, which leaves the + popover while it is shown here. */}
-          {showModeChip && (
+          {showModeChipInline && (
             <PermissionChip
               onOpen={setModeMenuOpen}
               microphone={dictation.available === true}
@@ -2074,8 +2079,8 @@ export function Composer({
               permissions={permissionChoice}
             />
           )}
-          {/* While a turn runs, what a message sent now does (queue, steer or interrupt) is in view too. */}
-          {showTurnTrackPill && (
+          {/* While a turn runs, what a message sent now does (queue, steer or interrupt) is in view too when it fits. */}
+          {showTurnTrackInline && (
             <TurnTrackChip
               value={activeTurnTrack}
               onChange={setTurnTrack}

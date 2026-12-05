@@ -332,7 +332,7 @@ const HEADER_CHIP_ICON = "my-1 size-3 shrink-0";
 const HEADER_CHIP_LABEL = "min-w-[2ch] grow basis-0";
 const HEADER_PROJECT_YIELDS = "min-w-0 shrink-[40]";
 const HEADER_TIGHT = "@max-[430px]/session-header:hidden";
-const HEADER_TIGHT_BUTTONS = "@max-[430px]/session-header:[&_button:has(>svg:only-child)]:w-8";
+const HEADER_TIGHT_BUTTONS = "@max-[1040px]/session-header:[&_button:has(>svg:only-child)]:w-8";
 
 /** GitHub's mark (the Octicons `mark-github` outline, MIT), since the icon set carries no brand marks. */
 function GithubMark({ className }: { className?: string }) {
@@ -1225,6 +1225,7 @@ export const SessionView = memo(function SessionView({
                 hasComputer={local && !cloud}
                 hasPorts={!!cloud?.ports.offered}
                 cloudTerminals={cloudTerminals}
+                className={cn(cloud && HEADER_TIGHT)}
               />
             )}
             {!compact && (

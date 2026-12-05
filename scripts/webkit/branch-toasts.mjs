@@ -64,7 +64,10 @@ try {
     // Rename branch on the detached branch row.
     const row = page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /^detached at 3f2a91c/ }).first();
     await row.click({ button: "right" });
-    await page.getByRole("menu").getByRole("menuitem", { name: "Rename branch…", exact: true }).click();
+    await page.getByRole("menu").getByRole("menuitem", { name: "More", exact: true }).hover();
+    const renameBranch = page.getByRole("menuitem", { name: "Rename branch…", exact: true });
+    await renameBranch.waitFor();
+    await renameBranch.click();
     const alerts = page.locator('[role="alert"][data-error-toast]');
     const rename = alerts.filter({ hasText: "Check out a branch before renaming" });
     await rename.waitFor();

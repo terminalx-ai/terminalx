@@ -254,8 +254,11 @@ describe("cloud organizations in the sidebar", () => {
     mount();
     expect(screen.getByRole("button", { name: "main, Talk here" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByTestId("view-advanced-toggle"));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Filters" }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Show/ }), { key: "ArrowRight" });
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitemradio", { name: "Needs you" }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: "Needs you" }));
       await Promise.resolve();
     });
     try {

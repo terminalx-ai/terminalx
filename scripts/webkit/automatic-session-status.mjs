@@ -87,6 +87,12 @@ try {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height: 820 }, { extra: `${SIDEBAR_NO_PILLS}\n${extra}`, colorScheme });
     page.setDefaultTimeout(30_000);
     const sidebar = page.getByRole("navigation", { name: "Conversations" });
+    await sidebar.getByRole("button", { name: new RegExp(rows[0].title) }).first().waitFor();
+    // Per-project lists fold beyond 6 sessions behind "Show N More"; expand so all 11 rows are checked.
+    const showMore = sidebar.getByRole("button", { name: /^Show \d+ More$/ }).first();
+    if (await showMore.isVisible().catch(() => false)) {
+      await showMore.click();
+    }
     for (const row of rows) {
       const button = sidebar.getByRole("button", { name: new RegExp(row.title) }).first();
       await button.waitFor().catch(async (error) => { throw new Error(`sidebar: ${await page.locator("body").innerText()}`, { cause: error }); });

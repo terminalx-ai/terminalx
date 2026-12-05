@@ -150,6 +150,7 @@ describe("personal local sections", () => {
     await seed([section("Release"), section("Bugs", ["two"])]);
     const view = mount();
     fireEvent.contextMenu(screen.getByRole("button", { name: /^(No branch, )?Session one$/ }));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
     const trigger = await screen.findByRole("menuitem", { name: "Move to section" });
     fireEvent.keyDown(trigger, { key: "ArrowRight" });
     nextSections = [section("Release", ["one"]), section("Bugs", ["two"])];
@@ -251,6 +252,7 @@ describe("personal local sections", () => {
     expect(within(release).getByTitle("Web · release · Session one")).toBeTruthy();
     expect(within(release).queryByText("Web · release")).toBeNull();
     fireEvent.contextMenu(screen.getByText("Session one"));
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
     fireEvent.keyDown(await screen.findByRole("menuitem", { name: "Open in" }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy branch name" }));
     expect(mocks.copyText).toHaveBeenCalledWith("release");

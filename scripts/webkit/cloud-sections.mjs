@@ -228,6 +228,11 @@ for (const [width, colorScheme] of sectionCases) {
     await page.getByRole("button", { name: "View", exact: true }).click();
     const viewMenu = await settledBox(page.getByRole("menu"));
     await shot("view-menu");
+    await page.getByTestId("view-advanced-toggle").click();
+    await page.getByRole("menuitem", { name: "Filters", exact: true }).hover();
+    const showFilter = page.getByRole("menuitem", { name: /^Show/ });
+    await showFilter.waitFor();
+    await showFilter.hover();
     await page.getByRole("menuitemradio", { name: "Needs you" }).click();
     await page.getByTestId("sidebar-filter-empty").waitFor();
     const pressed = page.getByRole("button", { name: "View: showing Needs you", exact: true });

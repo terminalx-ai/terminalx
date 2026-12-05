@@ -9,6 +9,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { normalizeHandle, type SwarmMachineTarget } from "@/lib/swarmBoard";
+import { isLocalKey } from "@/types/target";
 import {
   addSwarmWorker,
   createSwarm,
@@ -288,7 +289,7 @@ export function subscribeSessionSwarms(listener: () => void): () => void {
 }
 
 export function getSessionSwarmInfo(sessionId: string | undefined): SessionSwarmInfo {
-  if (!sessionId) return EMPTY_SESSION_SWARM_INFO;
+  if (!sessionId || !isLocalKey(sessionId)) return EMPTY_SESSION_SWARM_INFO;
   return sessionInfoBySession.get(sessionId) ?? EMPTY_SESSION_SWARM_INFO;
 }
 
@@ -320,6 +321,7 @@ export async function refreshSessionSwarms(
   sessionId?: string,
   tabIds?: readonly string[],
 ): Promise<void> {
+  if (sessionId !== undefined && !isLocalKey(sessionId)) return;
   if (inFlightRefresh) {
     await inFlightRefresh;
     if (sessionId && tabIds && tabIds.length > 0 && !sessionInfoBySession.has(sessionId)) {
@@ -391,22 +393,23 @@ export function useSessionSwarmInfo(
   sessionId: string | undefined,
   tabIds?: readonly string[],
 ): SessionSwarmInfo & { resolving: boolean } {
-  const tabKeySignature = tabIds && tabIds.length > 0 ? tabIds.join("\0") : "";
+  const localSessionId = sessionId && isLocalKey(sessionId) ? sessionId : undefined;
+  const tabKeySignature = localSessionId && tabIds && tabIds.length > 0 ? tabIds.join("\0") : "";
   useSyncExternalStore(
-    sessionId ? subscribeSessionSwarms : noopSubscribe,
-    () => (sessionId ? sessionSwarmVersion : 0),
+    localSessionId ? subscribeSessionSwarms : noopSubscribe,
+    () => (localSessionId ? sessionSwarmVersion : 0),
     () => 0,
   );
 
   useEffect(() => {
-    if (!sessionId) return;
-    void refreshSessionSwarms(sessionId, tabKeySignature ? tabKeySignature.split("\0") : undefined);
-  }, [sessionId, tabKeySignature]);
+    if (!localSessionId) return;
+    void refreshSessionSwarms(localSessionId, tabKeySignature ? tabKeySignature.split("\0") : undefined);
+  }, [localSessionId, tabKeySignature]);
 
-  if (!sessionId) {
+  if (!localSessionId) {
     return { ...EMPTY_SESSION_SWARM_INFO, resolving: false };
   }
-  const info = getSessionSwarmInfo(sessionId);
+  const info = getSessionSwarmInfo(localSessionId);
   const resolving = !info.swarmId && (!hydratedOnce || inFlightRefresh !== null);
   return { ...info, resolving };
 }

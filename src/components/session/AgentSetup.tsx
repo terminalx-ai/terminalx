@@ -192,7 +192,7 @@ export function AgentSetupNotice({ harness, value, checking, onRefresh, blocking
   if (active || open) return <div className="min-w-0">
     <AgentSetup newSession harness={harness} value={value} checking={checking} onRefresh={onRefresh} />
     {!active && <div className="mt-1 flex justify-end">
-      <Button type="button" size="xs" variant="ghost" aria-expanded onClick={() => setOpen(false)}>Hide details</Button>
+      <Button type="button" size="sm" variant="ghost" aria-expanded onClick={() => setOpen(false)}>Hide details</Button>
     </div>}
   </div>;
   const install = state === "missing";
@@ -202,12 +202,12 @@ export function AgentSetupNotice({ harness, value, checking, onRefresh, blocking
   return <div role="note" aria-label={`${harness.name} setup`} data-testid="agent-setup-notice"
     className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-well py-1.5 pl-3 pr-1.5 text-xs">
     <span className="min-w-0 flex-1 text-muted-foreground">{text}</span>
-    {harness.installable && <Button type="button" size="xs" disabled={checking} aria-label={install ? `Install ${harness.name} and sign in` : `Sign in to ${harness.name}`}
+    {harness.installable && <Button type="button" size="sm" disabled={checking} aria-label={install ? `Install ${harness.name} and sign in` : `Sign in to ${harness.name}`}
       onClick={() => void startAgentSetup(harness.id, install ? "install" : "login", { chain: install })}>
       {install && <Download />} {install ? "Install and sign in" : "Sign in"}
     </Button>}
-    <Button type="button" size="xs" variant="ghost" onClick={() => void openExternalWebUrl(harness.installUrl)}>Setup guide</Button>
-    <Button type="button" size="xs" variant="ghost" aria-expanded={false} onClick={() => setOpen(true)}>Details</Button>
+    <Button type="button" size="sm" variant="ghost" onClick={() => void openExternalWebUrl(harness.installUrl)}>Setup guide</Button>
+    <Button type="button" size="sm" variant="ghost" aria-expanded={false} onClick={() => setOpen(true)}>Details</Button>
     {onDismiss && <Button type="button" size="icon-xs" variant="ghost" aria-label={`Dismiss ${harness.name} setup`} onClick={onDismiss}><X /></Button>}
   </div>;
 }

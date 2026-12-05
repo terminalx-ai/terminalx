@@ -50,12 +50,15 @@ export function setUiFont(next: UiFontId) {
   emit();
 }
 
+function subscribeUiFont(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function useUiFont(): UiFontId {
-  return useSyncExternalStore(
-    (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    () => current,
-    () => current,
-  );
+  return useSyncExternalStore(subscribeUiFont, getUiFont, getUiFont);
 }
 
 let following = false;

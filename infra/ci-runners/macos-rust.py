@@ -101,7 +101,7 @@ RUST = EVERYTHING + (
     "scripts/remote-runtime/", "scripts/release/txrelease/", "scripts/install/", "scripts/local-runtime/",
     "scripts/machine-e2e/", "scripts/machine-compat/", "scripts/build-computer-macos.mjs", "scripts/linux-runtime-probe",
     "packages/portable/src/",
-    "src/lib/fixtures/", "src/lib/__fixtures__/", "src/lib/mediaTypes.json", "src/lib/repo.ts",
+    "src/lib/automationPromptTokens.json", "src/lib/fixtures/", "src/lib/__fixtures__/", "src/lib/mediaTypes.json", "src/lib/repo.ts",
     "src/lib/reservedAttachmentNames.json", "src/lib/userPreferenceDefaults.json",
     "resources/icon-source/",
     ".github/ISSUE_TEMPLATE/",
