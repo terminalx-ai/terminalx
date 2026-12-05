@@ -8,7 +8,7 @@
 // Set REVIEW_TAB_SHOTS to a directory to also save screenshots.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openRightPanelTab, report, serve } from "./harness.mjs";
 
 const shots = process.env.REVIEW_TAB_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -105,8 +105,8 @@ try {
     const shot = async (name) => { if (shots) await page.screenshot({ path: join(shots, `review-tab-${name}-${mode}.png`) }); };
     await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /make-slugify|Local long session/ }).first().click();
 
-    // Changes: opening a file must leave the panel there, on its scope.
-    await page.getByRole("button", { name: /^Changes(\s*\d+)?$/ }).click();
+    // Changes (Review tab): opening a file must leave the panel there, on its scope.
+    await openRightPanelTab(page, "changes");
     const scope = page.getByRole("button", { name: "Changes scope", exact: true });
     await page.getByText("slug.js", { exact: true }).first().click();
     const stack = page.getByTestId("review-stack").filter({ visible: true });
@@ -114,7 +114,7 @@ try {
     await stack.locator(".cm-content").first().waitFor();
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const panel = {
-      changesSelected: (await page.getByRole("button", { name: /^Changes(\s*\d+)?$/ }).getAttribute("aria-pressed")) === "true",
+      changesSelected: (await page.getByTestId("panel-core-tab-changes").getAttribute("aria-pressed")) === "true",
       // PRO-393: the scope is a button naming the scope it shows, not a select.
       scope: (await scope.innerText()).trim(),
       noTurnError: (await page.getByText("No turn snapshots are available").count()) === 0,

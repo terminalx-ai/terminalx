@@ -194,7 +194,17 @@ const fixture = (ports) => `(() => {
 })();`;
 
 const scrollsSideways = (page) => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-const portsTab = (page) => page.locator("main aside button").filter({ hasText: /^Ports/ });
+const portsTab = (page) => page.getByTestId("panel-core-tab-ports");
+async function openPortsTab(page) {
+  if (await portsTab(page).isVisible().catch(() => false)) {
+    await portsTab(page).click();
+    return;
+  }
+  await page.getByTestId("right-panel-new-tab").click();
+  await page.getByTestId("hub-overflow-menu").click();
+  await page.getByTestId("hub-menu-ports").click();
+  await portsTab(page).waitFor();
+}
 const rowStates = (scope) =>
   scope.locator('[data-testid="cloud-port"]').evaluateAll((rows) =>
     rows.map((row) => ({
@@ -261,13 +271,14 @@ for (const colorScheme of ["light", "dark"]) {
 
   // ---- 21.08: the header's chip and the panel's "Ports 1".
   {
+    await openPortsTab(page);
     await page.waitForTimeout(150);
     await shoot(page, `21.08-header-${colorScheme}`);
     const m = await page.evaluate(() => {
       const header = document.querySelector("main header");
       const chip = header?.querySelector('[data-testid="port-forward-chip"]');
       const toggle = header?.querySelector('button[aria-label="Toggle panel"]');
-      const tab = [...document.querySelectorAll("main aside button")].find((b) => /^Ports/.test(b.textContent ?? ""));
+      const tab = document.querySelector('[data-testid="panel-core-tab-ports"]');
       return {
         chip: chip?.textContent ?? null,
         chipBeforeToggle: !!chip && !!toggle && chip.getBoundingClientRect().right <= toggle.getBoundingClientRect().left + 1,
@@ -305,7 +316,7 @@ for (const colorScheme of ["light", "dark"]) {
   // ---- 14.11: the Ports tab, with an expired forward.
   {
     await page.evaluate(() => window.__PW_PORTS__.close(8787));
-    await portsTab(page).click();
+    await openPortsTab(page);
     const tab = page.locator('main [data-testid="panel-ports"]');
     await tab.locator('[data-testid="cloud-port"]').first().waitFor();
     await tab.locator('[data-port="8787"][data-state="expired"]').waitFor({ timeout: 5_000 }).catch(() => undefined);

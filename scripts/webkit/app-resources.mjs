@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, openConversation, serve } from "./harness.mjs";
+import { launch, openConversation, serve, STATUS_BAR_SCRIPT } from "./harness.mjs";
 
 const stub = await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8");
 const shots = process.env.APP_RESOURCES_SHOTS;
@@ -63,6 +63,7 @@ function setup({ theme, mode }) {
     sendTerminal("\x1b[H" + lines.join("\r\n"));
   };
   Object.assign(answers, {
+    experimental_settings: { nativeCodex: false, experimentalChatTerminalHandoff: true },
     status_bar_settings: { visible: true, usage: false, resources: true, percent: "used", usageMode: "detailed", usageRefreshMinutes: 1 },
     status_usage_snapshot: { windows: [] },
     status_resource_overview: { agentCount: 2, orphanCount: 0, rssBytes: sample.totalRssBytes, pressure: 0.2 },
@@ -94,7 +95,7 @@ try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       page.setDefaultTimeout(10_000);
       page.on("pageerror", (error) => console.error(error.message));
-      await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1, localSession: true };\n${stub}\n(${setup})(${JSON.stringify({ theme, mode })});`);
+      await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1, localSession: true };\n${stub}\n${STATUS_BAR_SCRIPT}\n(${setup})(${JSON.stringify({ theme, mode })});`);
       await page.goto(server.url);
       await openConversation(page, "claude tab");
       await page.locator("[data-chat-scroller]").waitFor();

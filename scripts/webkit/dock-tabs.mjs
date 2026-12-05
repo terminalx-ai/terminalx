@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { launch, open, openConversation, report, serve, showLegacyBottomDock } from "./harness.mjs";
 
 const shots = process.env.DOCK_TABS_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
@@ -78,6 +78,7 @@ async function check(browser, url, colorScheme) {
   page.on("pageerror", (error) => errors.push(error.message));
   await openConversation(page, "Local long session");
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-mode")), colorScheme, `the app follows the ${colorScheme} appearance`);
+  await showLegacyBottomDock(page);
   let dock = page.getByTestId("panel-terminal");
   await dock.getByTestId("setup-empty").waitFor();
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -103,6 +104,7 @@ async function check(browser, url, colorScheme) {
   page = await open(browser, url, { cloud: false, localProjects: 1, localSession: true }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ withRun: true })})`, colorScheme });
   page.on("pageerror", (error) => errors.push(error.message));
   await openConversation(page, "Local long session");
+  await showLegacyBottomDock(page);
   dock = page.getByTestId("panel-terminal");
   await dock.getByTestId("terminal-header").waitFor();
   const sessionId = await page.evaluate(() => window.__PW_STUB__.answers.list_sessions[0].id);

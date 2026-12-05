@@ -3,7 +3,7 @@
 // Real app notices and command approvals; native OS banners are recorded by the bridge.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { launch, open, openConversation, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openComposerPlus, openConversation, serve, sidebar, tab } from "./harness.mjs";
 
 const title = "TerminalX — Codex needs attention";
 const extra = `
@@ -97,7 +97,7 @@ try {
       assert.deepEqual(await page.evaluate(() => window.__NATIVE_NOTICES__), [], "the focused app used in-app toasts");
       // The other, hidden tab still has a pending approval. It must not defer these.
       await notices(page).first().click();
-      await tab(page, "Chat 0").waitFor();
+      await page.locator('main header [data-testid="session-title"]').filter({ hasText: "Chat 0" }).waitFor();
       console.log(`ok ${label}: command and actions clear, focus and pointer/keyboard answers work, notices retained`);
       await page.close();
   }
@@ -225,7 +225,8 @@ try {
       await raise(page);
       assert.equal(await notices(page).count(), 4);
     }
-    await page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]:visible').focus();
+    const plus = await openComposerPlus(page, page.locator('main [role="tabpanel"]:not([aria-hidden="true"])').first());
+    await plus.locator('[data-testid="permission-mode"]').focus();
     await page.keyboard.press("Enter");
     await page.getByRole("menuitemradio", { name: /Bypass permissions/ }).focus();
     await page.keyboard.press("Enter");

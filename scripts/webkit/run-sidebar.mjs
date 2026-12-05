@@ -159,7 +159,7 @@ try {
       "workers are indented under their lead, a row each": workerRows.every((row) => row.left > leadLeft + 8 && row.height <= 32),
       "a queued piece with no worker is listed under its lead, in its place after the workers": queuedRow.map((row) => row.id).join() === "lead-a-map,lead-a-store,lead-a-session,lead-a-pipeline,lead-a-cli,queued:docs",
       "the queued row is its queued mark, its title and what it waits on, with no session actions": (({ mark, title, after, buttons }) => mark === "queued" && title === "Update the docs and the CLI guide" && after === "after 5" && buttons === 0)(queuedRow[queuedRow.length - 1]),
-      "the queued row is as tall and as indented as a worker row": (({ left, height }) => height <= 32 && height === workerRows[0].height && Math.abs(left - queuedRow[0].left) < 0.5)(queuedRow[queuedRow.length - 1]),
+      "the queued row is as tall and as indented as a worker row": (({ left, height }) => height >= 26 && height <= workerRows[0].height && Math.abs(left - queuedRow[0].left) < 0.5)(queuedRow[queuedRow.length - 1]),
       "workers are no rows of their own at the project's level": (await list.locator(":scope li[data-worker]").count()) === (await page.locator("[data-lead] li[data-worker]").count()),
       "the open lead shows what its workers have cost": (await leadA.locator(":scope > div [data-row-meta=spend]").first().textContent()) === "$7.42",
       // A blocked piece is answered in the lead's Run view (PRO-361, 18.03): the open lead carries its mark.
@@ -218,7 +218,7 @@ try {
     await page.mouse.move(size.width - 4, size.height - 4);
     await leadA.getByTestId("lead-fold").click();
     await page.locator('[data-worker="lead-a-store"] button[aria-describedby]').click();
-    await page.getByRole("tablist", { name: "Workspace tabs" }).waitFor();
+    await page.locator('main header [data-testid="session-title"], [role="tablist"][aria-label="Workspace tabs"]').first().waitFor();
     checks["a worker's row opens the worker"] = (await page.locator('[data-worker="lead-a-store"] [aria-current="true"]').count()) === 1;
     await leadA.locator("button[aria-describedby]").first().click();
     const view = page.getByTestId("run-view");

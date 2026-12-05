@@ -33,7 +33,7 @@
 //   pnpm build && npx playwright install webkit && node scripts/webkit/machine-session.mjs
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, report, serve, showLegacyBottomDock, sidebar } from "./harness.mjs";
 
 const shots = process.env.MACHINE_SESSION_SHOTS || null;
 if (shots) await mkdir(shots, { recursive: true });
@@ -200,6 +200,8 @@ for (const colorScheme of ["light", "dark"]) {
   const header = page.locator("main header");
   await header.getByRole("button", { name: "Create PR", exact: true }).waitFor();
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
+  await page.locator("aside[data-right-panel]").waitFor();
+  await showLegacyBottomDock(page);
   await page.waitForTimeout(250);
   await shoot(page, `21.08-session-${colorScheme}`);
 

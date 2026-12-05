@@ -227,8 +227,8 @@ const measure = (page) =>
 /** The title bar and the row of tabs are each in one piece: nothing over the window controls, nothing off the edge, the row under the title bar. */
 function fits(layout, { sidebarHidden = false } = {}) {
   const lastTab = layout.tabs.at(-1);
-  const shareIndex = layout.actionButtons.findIndex((button) => button.name === "Share session…");
-  const continuation = layout.actionButtons.find((button) => button.name === "Continue in New Session…");
+  const sessionActions = layout.actionButtons.find((button) => button.name === "Session actions");
+  const togglePanel = layout.actionButtons.find((button) => button.name === "Toggle panel");
   return {
     "the header does not overflow the window": !layout.headerOverflows && layout.actions.right <= layout.window + SLACK,
     "the terminal handoff switch is hidden by default (PRO-606)": !layout.terminalIcon,
@@ -251,10 +251,9 @@ function fits(layout, { sidebarHidden = false } = {}) {
     "a tab does not drag the window": layout.tabDrags === false,
     // The crumb gives way to the chips and the actions when the title bar is tight.
     ...(layout.content >= 600 ? { "with room, the title bar names the workspace, by its branch or the conversation's title": layout.named } : {}),
-    "Share and the other actions are at the right edge": layout.actions.right >= layout.header.right - layout.paddingRight - SLACK && shareIndex >= 0,
-    "Continue in New Session is visible and reachable immediately after Share": !!continuation && shareIndex >= 0 && layout.actionButtons[shareIndex + 1] === continuation && continuation.visible && continuation.reachable && continuation.width >= 28 - SLACK,
+    "calm header actions sit at the right edge": layout.actions.right >= layout.header.right - layout.paddingRight - SLACK && !!sessionActions && !!togglePanel && sessionActions.visible && sessionActions.reachable && togglePanel.visible && togglePanel.reachable,
     "the actions do not overlap each other": layout.actionButtons.every((button, index, buttons) => index === 0 || button.left >= buttons[index - 1].right - SLACK),
-    ...(sidebarHidden ? { "the continuation button leaves the window controls' inset clear": !!continuation && continuation.left >= 78 - SLACK } : {}),
+    ...(sidebarHidden ? { "the header actions leave the window controls' inset clear": !!sessionActions && sessionActions.left >= 78 - SLACK } : {}),
   };
 }
 

@@ -126,8 +126,8 @@ try {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await openConversation(page, CHAT);
-    await stripTab(page, CHAT).waitFor();
-    const before = await stripTabs(page);
+    const stripHiddenInitially = (await strip(page).count()) === 0;
+    const chatShownInitially = await chatPanelShown(page);
 
     // Open a changed file: it is a tab beside the chat tab, and the tab on screen.
     await quickOpen(page, "scripts.md");
@@ -179,7 +179,7 @@ try {
     failed += report(
       `file tab (${colorScheme}, 1440 wide)`,
       {
-        "the session starts with its chat tab alone": names(before).join("|") === CHAT,
+        "the session starts with its chat tab alone (strip hidden until a second tab opens)": stripHiddenInitially && chatShownInitially,
         "the file is a tab in the session's tab strip": names(opened).join("|") === `${CHAT}|scripts.md` && file?.key.startsWith("review:") && file?.kind === "File",
         "the chat tab is still in the strip, beside the file tab on one row": !!chat && !!file && chat.width > 40 && file.width > 40 && chat.right <= file.left + 0.5 && file.left - chat.right < 12 && Math.abs(chat.top - file.top) < 0.5,
         "the file tab is the tab on screen, and the chat is not drawn under it": !!file?.selected && !chat?.selected && !chatHiddenBehindFile,
@@ -196,7 +196,7 @@ try {
         "a middle click closes the file tab and leaves the chat tab": names(afterClose).join("|") === `${CHAT}|scripts.md`,
         "no page errors": errors.length === 0,
       },
-      { before, opened, chrome, changed, chatHiddenBehindFile, onChat, chatShown, three, unchanged, dirty, afterClose, errors },
+      { stripHiddenInitially, chatShownInitially, opened, chrome, changed, chatHiddenBehindFile, onChat, chatShown, three, unchanged, dirty, afterClose, errors },
     );
     await page.close();
   }

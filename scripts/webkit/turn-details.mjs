@@ -2,7 +2,7 @@
 // the composer's context and usage popover, in real WebKit, dark and light,
 // at 1440 wide. Run after pnpm build: node scripts/webkit/turn-details.mjs
 // TURN_DETAILS_SHOTS=<dir> saves a screenshot of each.
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { launch, open, openComposerPlus, openConversation, report, serve } from "./harness.mjs";
 
 const shots = process.env.TURN_DETAILS_SHOTS;
 const server = await serve();
@@ -136,8 +136,9 @@ try {
     if (shots) await page.screenshot({ path: `${shots}/turn-menu-${colorScheme}.png` });
     await page.keyboard.press("Escape");
 
-    // The composer's ring with its percentage, and the context and usage popover.
-    const ring = page.getByRole("button", { name: "Context 31% used" });
+    // The composer's ring with its percentage (inside the + options popover), and the context and usage popover.
+    const plus = await openComposerPlus(page);
+    const ring = plus.getByRole("button", { name: "Context 31% used" });
     await ring.waitFor();
     const ringText = await ring.textContent();
     await ring.click();

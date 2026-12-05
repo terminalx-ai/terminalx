@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launch, open, openConversation, serve } from "./harness.mjs";
+import { launch, open, openConversation, serve, showLegacyBottomDock } from "./harness.mjs";
 
 const shots = process.env.TERMINAL_SEARCH_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
@@ -74,6 +74,7 @@ async function check(browser, url, colorScheme) {
   const keys = mac ? { matchCase: "⌥⌘C", addToChat: "⇧⌘L", clear: "⌘K" } : { matchCase: "Ctrl+Alt+C", addToChat: "Ctrl+Shift+L", clear: "Ctrl+K" };
   await openConversation(page, "Local long session");
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-mode")), colorScheme, `the app follows the ${colorScheme} appearance`);
+  await showLegacyBottomDock(page);
   const dock = page.getByTestId("panel-terminal");
   await dock.locator(".xterm-screen").waitFor();
   await page.waitForFunction(() => window.__TERMINAL_SIZE__);
@@ -219,6 +220,8 @@ async function check(browser, url, colorScheme) {
   await full.getByRole("button", { name: "Move to dock" }).focus();
   assert(await full.getByRole("button", { name: "Move to dock" }).evaluate((el) => document.activeElement === el), "the header exposes Move to dock to keyboard navigation");
   await page.keyboard.press("Enter");
+  await page.locator("aside[data-right-panel]").waitFor();
+  await showLegacyBottomDock(page);
   await dock.locator(".xterm").waitFor();
   assert(await dock.locator(".xterm").evaluate((el) => el === window.__MOVED_XTERM__), "same xterm moved back to dock");
   assert.deepEqual(await page.evaluate(() => window.__TERMINAL_CHECKS__), { attached: 1, spawned: 0, killed: 0, interrupted: 0, inputs: [] }, "moves never restart or reattach the PTY; search keys do not reach it");

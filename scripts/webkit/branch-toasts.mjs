@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openRightPanelTab, report, serve, sidebar, tab } from "./harness.mjs";
 
 const shots = process.env.BRANCH_TOASTS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -59,7 +59,7 @@ try {
     await page.getByRole("tablist", { name: "Workspace tabs" }).waitFor();
     await tab(page, "gemini tab").click();
     const header = page.locator("main header").first();
-    await header.getByText("detached at 3f2a91c").waitFor();
+    await header.getByTestId("session-title").filter({ hasText: "Show the diff inside edit approvals" }).waitFor();
 
     // Rename branch on the detached branch row.
     const row = page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /^detached at 3f2a91c/ }).first();
@@ -73,7 +73,7 @@ try {
     const dialog = await page.getByRole("dialog").count();
 
     // A comparison branch that is gone.
-    await page.getByRole("button", { name: /^Changes\s*\d*$/ }).click();
+    await openRightPanelTab(page, "changes");
     const target = page.getByRole("button", { name: "Comparison target", exact: true });
     await target.filter({ hasText: "vs main" }).waitFor();
     await target.click();
@@ -112,7 +112,7 @@ try {
     const switchClosed = (await failedSwitch.count()) === 0;
 
     await rename.getByRole("button", { name: "Create a branch here" }).click();
-    await header.getByText("raccoon/show-diff-inside-edit-approvals").waitFor();
+    await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /^raccoon\/show-diff-inside-edit-approvals/ }).first().waitFor();
     const branchHere = await page.evaluate(() => window.__branchHere);
     const renameClosed = (await rename.count()) === 0;
     if (shots) await page.screenshot({ path: join(shots, `branch-created-${colorScheme}.png`) });
@@ -127,7 +127,7 @@ try {
       "each toast has its tone's edge, inside the window, not overlapping, clipping nothing": layout.tones.join() === "warning,error" && layout.edges[0] !== layout.edges[1] && layout.inView && !layout.overlap && !layout.clipped,
       "Copy error copies git's error": typeof copied === "string" && copied.includes("fatal: Needed a single revision"),
       "Choose another branch focuses the comparison target and closes the toast": focused === "Branch to compare against" && switchClosed,
-      "Create a branch here makes the branch in this checkout and the header names it": branchHere.length === 1 && branchHere[0].cwd.endsWith("/.raccoon/worktrees/approval-diff") && branchHere[0].name === "Show the diff inside edit approvals" && renameClosed,
+      "Create a branch here makes the branch in this checkout and the sidebar row names it": branchHere.length === 1 && branchHere[0].cwd.endsWith("/.raccoon/worktrees/approval-diff") && branchHere[0].name === "Show the diff inside edit approvals" && renameClosed,
       "no browser errors": errors.length === 0,
     }, { renameText, renameButtons, switchText, switchButtons, lineText, lineFont, layout, copied, focused, branchHere, errors });
     await page.close();
