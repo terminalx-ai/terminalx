@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.argv[2];
 if (shots) await mkdir(shots, { recursive: true });
@@ -95,11 +95,8 @@ function setup({ mode, state, environmentInfo = false }) {
 }
 
 async function openScripts(page) {
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: /^Projects \d+$/ }).click();
-  const repositories = page.getByRole("group", { name: "Projects", exact: true });
-  await repositories.getByRole("button", { name: "terminalx-server", exact: true }).click();
-  await page.getByRole("group", { name: "terminalx-server settings", exact: true }).getByRole("button", { name: "Scripts", exact: true }).click();
+  const { settings } = await openSettingsSection(page, "terminalx-server", { group: "Projects" });
+  await settings.getByRole("group", { name: "terminalx-server settings", exact: true }).getByRole("button", { name: "Scripts", exact: true }).click();
   await page.getByLabel("Setup script", { exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelectorAll("[data-script-line]").length >= 1);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -132,6 +129,7 @@ try {
     page.setDefaultTimeout(30_000);
     await sidebar(page);
     await openScripts(page);
+    await page.locator("details", { hasText: "Advanced Settings" }).locator("summary").click();
     const text = await page.getByRole("main", { name: "Settings" }).innerText();
     const measured = await layout(page);
     failed += report(`${mode} committed`, {
@@ -184,6 +182,7 @@ try {
     page.setDefaultTimeout(30_000);
     await sidebar(page);
     await openScripts(page);
+    await page.locator("details", { hasText: "Advanced Settings" }).locator("summary").click();
     await page.getByLabel("Archive script", { exact: true }).fill("docker compose down --volumes");
     await page.getByLabel("Archive timeout").selectOption("10");
     await page.getByText("Archive script saved.").waitFor();
@@ -300,8 +299,7 @@ try {
     const setupHelp = (await info.locator("li").count()) === 3;
     await page.keyboard.press("Escape");
     await info.waitFor({ state: "hidden" });
-    const settings = page.getByRole("navigation", { name: "Settings sections" });
-    await settings.getByRole("button", { name: "Account", exact: true }).click();
+    const { settings } = await openSettingsSection(page, "Account");
     await page.getByTestId("account-organization-settings").getByRole("button", { name: "Open", exact: true }).click();
     await settings.getByRole("group", { name: "Demo settings", exact: true }).getByRole("button", { name: "Environment", exact: true }).click();
     const template = page.getByRole("form", { name: "Environment template" });

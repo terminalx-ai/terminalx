@@ -28,7 +28,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve } from "./harness.mjs";
 
 const output = fileURLToPath(new URL("./output/", import.meta.url));
 const shots = process.env.MACHINES_SHOTS ?? join(output, "machines-pairing");
@@ -260,10 +260,8 @@ try {
         "the dialog goes when the request ends": (await page.getByRole("dialog").count()) === 0,
       });
 
-      // Settings → Machines, with a code made.
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
-      const settings = page.getByRole("main", { name: "Settings", exact: true });
-      await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Machines", exact: true }).click();
+      // Settings → Application → Machines & SSH, with a code made.
+      const { settings } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
       await settings.getByTestId("machines-settings").waitFor();
       await settings.getByRole("button", { name: "Create pairing code" }).click();
       await settings.getByTestId("machine-pairing-code").waitFor();

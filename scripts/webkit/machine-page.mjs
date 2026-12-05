@@ -42,7 +42,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve, sidebar } from "./harness.mjs";
 
 const output = fileURLToPath(new URL("./output/", import.meta.url));
 const shots = process.env.MACHINES_SHOTS ?? join(output, "machine-page");
@@ -228,9 +228,7 @@ const viewport = { width: 1440, height: 900 };
 const shot = (page, id) => page.screenshot({ path: join(shots, `${id}-design-dark.png`) });
 
 async function openPage(page, name) {
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const main = page.getByRole("main", { name: "Settings", exact: true });
-  await main.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Machines", exact: true }).click();
+  const { settings: main } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
   await main.getByTestId("machines-settings").waitFor();
   const card = main.locator('[data-testid="paired-machine"]', { hasText: name });
   await card.hover();

@@ -13,16 +13,15 @@
 //   closes it; Left Option and a Right Option combination never do.
 //
 //   pnpm build && npx playwright install webkit && pnpm test:webkit-layout
-import { launch, open, openConversation, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openComposerPlus, openConversation, openSettingsSection, report, serve, sidebar, tab } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
 let failed = 0;
 
 const openShortcuts = async (page) => {
-  // The gear at the end of the account row (PRO-49): icon-only, named for assistive technology.
-  await (await sidebar(page)).getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Keyboard shortcuts", exact: true }).click();
+  await sidebar(page);
+  await openSettingsSection(page, "Shortcuts");
   await page.locator('[data-testid="shortcuts-tab"]').waitFor();
 };
 
@@ -129,7 +128,7 @@ const fits = (layout) => ({
   await page.keyboard.press("Meta+Alt+Shift+V");
   await page.getByTestId("shortcut-editor").getByRole("button", { name: "Save", exact: true }).click();
   const shown = await page.locator('[data-shortcut="app.toggleSidebar"] button[data-binding]').textContent();
-  await page.getByRole("button", { name: "Back to app", exact: true }).click(); // Settings leaves by its one Back.
+  await page.getByRole("button", { name: "Close Settings", exact: true }).click(); // Settings closes via Close button.
   await sidebar(page);
   // Since #847 the sidebar slides out (320 ms) and stays on screen until it has, so
   // wait out the motion: longer than a slide before saying the old keys did nothing,
@@ -164,8 +163,12 @@ const fits = (layout) => ({
   await tab(page, "gemini tab").click();
   const composer = page.locator('[role="tabpanel"]:not([aria-hidden="true"]) textarea[data-composer]');
   await composer.waitFor();
+  const activePanel = page.locator('[role="tabpanel"]:not([aria-hidden="true"])');
+  const plusMenu = await openComposerPlus(page, activePanel);
+  await plusMenu.getByRole("button", { name: /^Dictate/ }).waitFor();
+  await page.keyboard.press("Escape");
+  await plusMenu.waitFor({ state: "hidden" });
   await composer.click();
-  await page.locator('[role="tabpanel"]:not([aria-hidden="true"])').getByRole("button", { name: "Dictate", exact: true }).waitFor();
 
   await page.keyboard.down("AltLeft");
   await page.waitForTimeout(500);
@@ -247,7 +250,7 @@ const fits = (layout) => ({
   await page.keyboard.press("Meta+Shift+9");
   await page.getByTestId("shortcut-editor").getByRole("button", { name: "Save", exact: true }).click();
   const updated = await binding.textContent();
-  await page.getByRole("button", { name: "Back to app", exact: true }).click();
+  await page.getByRole("button", { name: "Close Settings", exact: true }).click();
   await sidebar(page);
 
   await page.keyboard.press("Control+3");

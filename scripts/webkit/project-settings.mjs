@@ -5,7 +5,7 @@
 // PROJECT_SETTINGS_SHOTS saves review captures. Synthetic fixtures only.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve } from "./harness.mjs";
 
 const shots = process.env.PROJECT_SETTINGS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -55,13 +55,10 @@ try {
     });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const settings = page.getByRole("main", { name: "Settings", exact: true });
-    const nav = settings.getByRole("navigation", { name: "Settings sections" });
-    await nav.getByRole("button", { name: /^Projects \d+$/ }).click();
-    await nav.getByRole("button", { name: "terminalx", exact: true }).click();
-    const pages = nav.getByRole("group", { name: "terminalx settings" });
+    const { settings } = await openSettingsSection(page, "terminalx", { group: "Projects" });
+    const pages = settings.getByRole("group", { name: "terminalx settings" });
     await pages.waitFor();
+    await settings.locator("details", { hasText: "Advanced Settings" }).locator("summary").click();
     const crumb = settings.getByRole("navigation", { name: "Breadcrumb" });
     await settings.getByText("2 ignored files match").or(settings.getByText("3 ignored files match")).first().waitFor();
     await settings.getByText("terminalx-ai/terminalx", { exact: false }).waitFor();
@@ -81,9 +78,9 @@ try {
       const column = root.querySelector("section[aria-labelledby]");
       const sizes = [...column.querySelectorAll("h3, h4")].filter((h) => h.offsetParent).map((h) => getComputedStyle(h).fontSize);
       return { titleSize: getComputedStyle(title).fontSize, titleText: title.textContent, sectionSizes: [...new Set(sizes)],
-        crumbClear: crumb.right <= open.left, overflow: column.scrollWidth > column.clientWidth + 1 || root.scrollWidth > root.clientWidth + 1 };
+        crumbClear: crumb.right <= open.left || crumb.bottom <= open.top, overflow: column.scrollWidth > column.clientWidth + 1 || root.scrollWidth > root.clientWidth + 1 };
     });
-    checks["one page title, 20px"] = layout.titleSize === "20px" && layout.titleText === "General";
+    checks["one page title, 22px"] = layout.titleSize === "22px" && layout.titleText === "General";
     checks["section titles are all 14px"] = JSON.stringify(layout.sectionSizes) === JSON.stringify(["14px"]);
     checks["breadcrumb and Open button do not overlap"] = layout.crumbClear;
     checks["nothing scrolls sideways"] = !layout.overflow;
@@ -114,6 +111,7 @@ try {
     await settings.getByRole("button", { name: /^Project · shared/ }).click();
     await settings.getByLabel(/^Contents of/).getByText('"branchPrefix"').waitFor();
     checks["a file opens read-only, line-numbered"] = (await settings.getByLabel(/^Contents of/).textContent()).includes("committed · 4 keys");
+    await settings.locator("details", { hasText: "Advanced Settings" }).locator("summary").click();
     await settings.getByRole("button", { name: "More ways to open .terminalx/settings.json" }).click();
     const menu = page.getByRole("menu");
     await menu.waitFor();

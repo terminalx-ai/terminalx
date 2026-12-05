@@ -17,7 +17,7 @@
 //   scrolls as a whole, so the buttons are reached by scrolling, never cut off.
 //
 //   pnpm build && npx playwright install webkit && node scripts/webkit/dialog-lists.mjs [screenshot-dir]
-import { launch, open, report, serve, sidebar, FOCUS_NEXT } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve, sidebar, FOCUS_NEXT } from "./harness.mjs";
 
 const shots = process.argv[2];
 const server = await serve();
@@ -158,8 +158,7 @@ for (const size of windows) {
     const page = await open(browser, server.url, { cloud: true, localProjects: 3 }, { width: 1360, height: 860 });
     const rail = await sidebar(page);
     await page.evaluate(stub, counts);
-    await rail.getByRole("button", { name: "Settings", exact: true }).click();
-    await page.getByRole("button", { name: "Storage", exact: true }).click();
+    await openSettingsSection(page, "Application", { subTab: "Storage" });
     await page.getByRole("button", { name: "Select all removable" }).waitFor();
     await page.setViewportSize({ width: size.width, height: size.height });
     // Tailwind sizes are in rem, so this enlarges text and spacing as a larger text size would.

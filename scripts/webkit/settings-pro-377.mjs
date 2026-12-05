@@ -14,7 +14,7 @@
 // A picture of each page is written to $PRO_377_SHOTS (default /tmp).
 //
 //   pnpm build && node scripts/webkit/settings-pro-377.mjs
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.PRO_377_SHOTS ?? "/tmp";
 const caps = { images: true, steer: false, permissionModes: true, effort: true, slashCommands: true, atMentions: true, fork: true, resume: true };
@@ -51,8 +51,12 @@ const smallText = (page) => page.evaluate(() => {
     // The pages only: the menu's group titles are 11px by its own design (09.02, PRO-374).
     if (!rect.width || !rect.height || getComputedStyle(element).visibility === "hidden" || element.closest('[aria-hidden=true], .sr-only, option, nav[aria-label="Settings sections"]')) continue;
     const size = parseFloat(getComputedStyle(element).fontSize);
-    // Markdown style option hints and preview footnote use the shared --type-2xs (10.5px) token (PRO-168, PRO-176).
-    const minSize = element.closest('[data-setting-id="appearance.markdownStyle"]') ? 10.5 : 12;
+    // Markdown style option hints and preview footnote use 10.5px; Badges legend kicker uses --type-2xs (11.5px).
+    const minSize = element.closest('[data-setting-id="appearance.markdownStyle"]')
+      ? 10.5
+      : element.closest('section[aria-label="Badges"] > h3')
+        ? 11.5
+        : 12;
     if (size < minSize) small.push(`${size}px "${text.slice(0, 40)}"`);
   }
   return small;
@@ -71,13 +75,16 @@ try {
     const go = async (name) => { await nav.getByRole("button", { name, exact: true }).click(); await page.waitForTimeout(300); };
 
     await go("Appearance");
-    await settings.getByLabel("Mode", { exact: true }).waitFor();
+    await settings.getByRole("radiogroup", { name: "Theme mode" }).waitFor();
+    await settings.getByTestId("appearance-advanced-settings").locator("summary").click();
+    await settings.getByRole("radiogroup", { name: "Mode", exact: true }).waitFor();
     await page.screenshot({ path: `${shots}/pro-377-appearance-${scheme}.png` });
     const appearance = await page.evaluate(() => {
       const ids = [...document.querySelectorAll("[data-setting-id]")].map((row) => row.dataset.settingId);
       const theme = document.querySelector('[data-setting-id="appearance.theme"]');
       const mode = document.querySelector('[data-setting-id="appearance.mode"]');
-      return { ids, themeButtons: theme ? [...theme.querySelectorAll("button")].filter((b) => !b.getAttribute("role")).length : -1, modeText: mode?.textContent ?? "", select: mode?.querySelector("select")?.value ?? null, text: document.querySelector('main[aria-label="Settings"]').textContent };
+      const activeMode = mode?.querySelector('[role="radio"][aria-checked="true"]')?.textContent ?? null;
+      return { ids, themeButtons: theme ? [...theme.querySelectorAll("button")].filter((b) => !b.getAttribute("role")).length : -1, modeText: mode?.textContent ?? "", activeMode, text: document.querySelector('main[aria-label="Settings"]').textContent };
     });
     failed += report(`Appearance (${scheme})`, {
       "the design's rows only": JSON.stringify(appearance.ids) === JSON.stringify([
@@ -95,7 +102,7 @@ try {
         "appearance.markdownStyle",
         "appearance.colourLineCounts",
       ]),
-      "Mode is a select": appearance.select === "system",
+      "Mode cards default to System": /^System/.test(appearance.activeMode ?? ""),
       "Mode says its keys": /switches light and dark/.test(appearance.modeText),
       "the Theme row has no menu": appearance.themeButtons === 0,
       "Ember is dark only": appearance.text.includes("Emberdark only"),
@@ -129,7 +136,7 @@ try {
     const general = await page.evaluate(() => [...document.querySelectorAll("[data-setting-id]")].map((row) => row.dataset.settingId));
     failed += report(`General (${scheme})`, { "has the rows Appearance gave up": ["general.textSize", "general.transcriptLayout", "general.customOrder", "general.tabBar", "general.statusBar", "general.usageRefresh"].every((id) => general.includes(id)) }, general);
 
-    await go("Keyboard shortcuts");
+    await go("Shortcuts");
     await page.locator('[data-testid="shortcuts-tab"]').waitFor();
     await page.screenshot({ path: `${shots}/pro-377-shortcuts-${scheme}.png` });
     const shortcuts = await page.evaluate(() => {
@@ -161,7 +168,8 @@ try {
     }, shortcuts);
     failed += report(`Shortcuts text (${scheme})`, { "nothing below 12px": (await smallText(page)).length === 0 }, await smallText(page));
 
-    await go("Agents");
+    await openSettingsSection(page, "Models", { subTab: "Agents" });
+    await page.waitForTimeout(300);
     await page.getByText("2.3.41 · up to date").waitFor();
     await page.screenshot({ path: `${shots}/pro-377-agents-claude-${scheme}.png` });
     const claudeText = await settings.textContent();

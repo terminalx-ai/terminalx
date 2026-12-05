@@ -19,7 +19,7 @@
 // tab from the title bar's strip (the chat-first sidebar, #484).
 //
 //   pnpm build && npx playwright install webkit && node scripts/webkit/worktree-cleanup.mjs [screenshot-dir]
-import { launch, open, openConversation, report, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openConversation, openSettingsSection, report, serve, sidebar, tab } from "./harness.mjs";
 
 const shots = process.argv[2];
 const server = await serve();
@@ -94,8 +94,7 @@ for (const width of shots ? [960, 720] : [720]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 3 }, { width, height: 720 });
   const rail = await sidebar(page);
   await page.evaluate(stub);
-  await rail.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Storage", exact: true }).click();
+  await openSettingsSection(page, "Application", { subTab: "Storage" });
   await page.getByRole("button", { name: "Clean up worktrees…" }).click();
   const dialog = page.getByRole("dialog", { name: "Clean up worktrees" });
   await dialog.getByText("quiet-amber-fox", { exact: true }).waitFor();
@@ -149,8 +148,7 @@ for (const width of shots ? [1100, 760] : [760]) {
   await page.locator('[role="tabpanel"]:not([aria-hidden="true"]) [data-composer-box]').waitFor();
   await page.evaluate(stub);
   await page.evaluate(() => { window.__PW_CLEANUP__.hold = true; });
-  await rail.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Storage", exact: true }).click();
+  await openSettingsSection(page, "Application", { subTab: "Storage" });
   await page.getByRole("button", { name: "Clean up worktrees…" }).click();
   const dialog = page.getByRole("dialog", { name: "Clean up worktrees" });
   await dialog.getByText("2.4 GB").waitFor();
@@ -187,7 +185,7 @@ for (const width of shots ? [1100, 760] : [760]) {
   // Hidden: the run carries on, and the corner shows it without covering what a message is sent with.
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Back to app" }).first().click();
+  await page.getByRole("button", { name: "Close Settings", exact: true }).click();
   const indicator = page.getByRole("region", { name: "Worktree clean-up" });
   await indicator.waitFor();
   const composer = page.locator('[role="tabpanel"]:not([aria-hidden="true"]) [data-composer-box]');

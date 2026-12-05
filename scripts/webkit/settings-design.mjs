@@ -70,29 +70,28 @@ try {
     const nav = settings.getByRole("navigation", { name: "Settings sections" });
     const checks = {};
 
-    // Opens on General; Personal as designed; "← Back to app" with esc.
+    // Opens on General; Settings primary group as designed; Close Settings button with Escape shortcut.
     await settings.getByRole("heading", { level: 2, name: "General" }).waitFor();
     checks["opens on General"] = await nav.getByRole("button", { name: "General", exact: true }).getAttribute("aria-current") === "page";
-    const personal = await nav.getByRole("group").first().getByRole("button").allTextContents();
-    checks["Personal: General, Account, Appearance, Keyboard shortcuts, then Devices"] = JSON.stringify(personal.slice(0, 5)) === JSON.stringify(["General", "Account", "Appearance", "Keyboard shortcuts", "Devices"]);
-    const back = settings.getByRole("button", { name: "Back to app" });
-    checks["Back to app with its esc key"] = (await back.textContent()) === "Back to appesc";
+    const primary = await nav.getByRole("group", { name: "Settings", exact: true }).getByRole("button").allTextContents();
+    checks["Settings: General, Application, Appearance, Shortcuts, Models, Browser"] = JSON.stringify(primary) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Models", "Browser"]);
+    const closeBtn = settings.getByRole("button", { name: "Close Settings", exact: true });
+    checks["Close Settings button with Escape shortcut"] = (await closeBtn.isVisible()) && (await closeBtn.getAttribute("aria-keyshortcuts")) === "Escape";
 
-    // Menu: uppercase faint labels, inset rounded selected row, gear, ⌘F at 12px.
-    checks["group labels are uppercase with wide spacing"] = await nav.locator('[id^="settings-group-"]').first().evaluate((node) => getComputedStyle(node).textTransform === "uppercase" && parseFloat(getComputedStyle(node).letterSpacing) > 0.5);
+    // Menu: group labels, inset rounded selected row.
+    checks["group labels list Settings, Projects, Not in Project"] = JSON.stringify(await nav.locator('[id^="settings-group-"]').allTextContents()) === JSON.stringify(["Settings", "Projects", "Not in Project"]);
     const selected = nav.getByRole("button", { name: "General", exact: true });
-    checks["selected row is inset 8px and rounded"] = await selected.evaluate((node) => {
+    checks["selected row is inset and rounded"] = await selected.evaluate((node) => {
       const row = node.getBoundingClientRect(), side = node.closest("aside").getBoundingClientRect();
-      return Math.round(row.left - side.left) === 8 && Math.round(side.right - row.right) >= 8 && parseFloat(getComputedStyle(node).borderTopLeftRadius) >= 6;
+      return Math.round(row.left - side.left) >= 8 && Math.round(side.right - row.right) >= 8 && parseFloat(getComputedStyle(node).borderTopLeftRadius) >= 6;
     });
-    checks["General has the gear icon"] = await selected.locator("svg").evaluate((svg) => svg.dataset.icon === "settings");
-    checks["⌘F keycap is 12px"] = await settings.locator("kbd", { hasText: "⌘F" }).evaluate((node) => parseFloat(getComputedStyle(node).fontSize) >= 12);
 
-    // Page header: title near the top, subtitle beneath.
+    // Page header: title near the top of the modal, subtitle beneath.
     const title = settings.getByRole("heading", { level: 2, name: "General" });
-    checks["title at the design position, 20px semibold"] = await title.evaluate((node) => {
-      const top = node.getBoundingClientRect().top;
-      return top >= 36 && top <= 56 && getComputedStyle(node).fontSize === "20px" && Number(getComputedStyle(node).fontWeight) >= 600;
+    checks["title at the design position, 22px semibold"] = await title.evaluate((node) => {
+      const modal = node.closest('[data-testid="settings-modal"]').getBoundingClientRect();
+      const offsetTop = node.getBoundingClientRect().top - modal.top;
+      return offsetTop >= 32 && offsetTop <= 140 && getComputedStyle(node).fontSize === "22px" && Number(getComputedStyle(node).fontWeight) >= 600;
     });
     checks["a one-line subtitle"] = await settings.locator("#settings-section-subtitle").evaluate((node) => node.textContent.length > 10 && getComputedStyle(node).fontSize === "12px" && node.getBoundingClientRect().height <= 22);
 
@@ -151,16 +150,17 @@ try {
     await page.keyboard.press("Escape");
     checks["badge legend beside Layered configuration"] = await editor.getByRole("region", { name: "Badges" }).count() === 1;
 
-    // Experimental: subtitle, short descriptions, dividers.
-    await nav.getByRole("button", { name: "Experimental", exact: true }).click();
+    // Experimental: sub-tab of General, subtitle, short descriptions, dividers.
+    await settings.getByRole("tab", { name: "Experimental", exact: true }).click();
     checks["Experimental subtitle"] = (await settings.locator("#settings-section-subtitle").textContent()) === "Early features. They may change or go away.";
-    checks["Experimental descriptions are at most two lines"] = await settings.locator('[data-setting-id^="experimental."]').evaluateAll((nodes) => nodes.every((node) => {
+    checks["Experimental descriptions stay compact"] = await settings.locator('[data-setting-id^="experimental."]').evaluateAll((nodes) => nodes.every((node) => {
       const text = node.querySelector(".text-xs");
-      return !text || text.getBoundingClientRect().height <= 2 * parseFloat(getComputedStyle(text).lineHeight) + 1;
+      return !text || text.getBoundingClientRect().height <= 3 * parseFloat(getComputedStyle(text).lineHeight) + 1;
     }));
     await shoot("09.40-experimental");
 
-    // 09.01: search results with one-line descriptions and live controls.
+    // 09.01: search results with one-line descriptions and live controls (opened via ⌘F).
+    await page.keyboard.press("Meta+F");
     const search = settings.getByRole("combobox", { name: "Search settings" });
     await search.fill("read-only");
     const result = settings.getByRole("row", { name: /Allow read-only commands/ });

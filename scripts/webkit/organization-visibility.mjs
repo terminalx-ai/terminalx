@@ -12,7 +12,7 @@
 // Not checked since the chat-first sidebar (#484): the One-mode header
 // fitting 960 px; One mode now chooses its organization from the header's
 // menu ("Organization in sidebar"), a submenu.
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve, sidebar } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -34,15 +34,13 @@ try {
   const asking = page.getByRole("alertdialog", { name: "Hide Demo?" });
   const prefs = () => page.evaluate(() => window.__PW_STUB__.settingsFile.preferences);
   const openOrganizations = async () => {
-    await (await sidebar(page)).getByRole("button", { name: "Settings", exact: true }).click();
-    // PRO-464: Organizations is one row in the menu; All organizations leads what it lists.
-    const nav = page.getByRole("navigation", { name: "Settings sections" });
-    await nav.getByRole("button", { name: /^Organizations \d+$/ }).click();
-    await nav.getByRole("button", { name: "All organizations", exact: true }).click();
-    await page.getByRole("heading", { name: "Organizations", exact: true }).waitFor();
+    const { settings } = await openSettingsSection(page, "Account", { subTab: "Organizations" });
+    await settings.getByRole("button", { name: "All organizations", exact: true }).click();
+    await settings.getByRole("heading", { name: "Organizations", exact: true }).waitFor();
   };
   const closeSettings = async () => {
-    await page.getByRole("button", { name: "Back to app", exact: true }).click(); // Settings leaves by its one Back.
+    await page.getByRole("button", { name: "Close Settings", exact: true }).click();
+    await page.getByRole("main", { name: "Settings", exact: true }).waitFor({ state: "detached" });
     await sidebar(page);
   };
   const shown = (org) => page.getByRole("switch", { name: `Show ${org} in sidebar` }).getAttribute("aria-checked");

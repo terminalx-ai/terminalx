@@ -10,7 +10,7 @@
 //
 //   pnpm build && npx playwright install webkit && node scripts/webkit/settings-stats.mjs
 import { join } from "node:path";
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve } from "./harness.mjs";
 
 const shots = process.env.SETTINGS_STATS_SHOTS;
 
@@ -59,16 +59,13 @@ try {
       const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height: 900 }, { extra: fixture, colorScheme });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      await page.getByRole("button", { name: "Settings", exact: true }).first().click();
-      const settings = page.getByRole("main", { name: "Settings", exact: true });
-      const nav = settings.getByRole("navigation", { name: "Settings sections" });
-      await nav.getByRole("button", { name: "Stats & usage", exact: true }).click();
+      const { settings } = await openSettingsSection(page, "Models", { subTab: "Stats & usage" });
       await settings.getByRole("heading", { name: "Stats & usage", level: 2, exact: true }).waitFor();
       await settings.getByText("Agents spawned", { exact: true }).waitFor();
       await settings.getByText("Usage overview", { exact: true }).waitFor();
       await page.evaluate(() => document.fonts.ready);
       await page.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running"));
-      const personal = await nav.getByRole("group", { name: "Personal" }).getByRole("button").allTextContents();
+      const modelsTabs = await settings.getByRole("tablist", { name: "Models sections" }).getByRole("tab").allTextContents();
       const measured = await settings.locator('section[aria-labelledby="settings-section-title"]').evaluate((column) => {
         const box = column.getBoundingClientRect();
         const page = column.querySelector('[data-search-page="stats"]').getBoundingClientRect();
@@ -87,9 +84,9 @@ try {
       });
       if (shots) await page.screenshot({ path: join(shots, `settings-stats-${colorScheme}-${width}.png`) });
       failed += report(`settings stats & usage ${colorScheme} ${width}`, {
-        "listed in Personal right after Machines": personal.indexOf("Stats & usage") === personal.indexOf("Machines") + 1,
+        "listed in Models right after Default models": modelsTabs.indexOf("Stats & usage") === modelsTabs.indexOf("Default models") + 1,
         "Refresh at the top right, beside the title": measured.refreshRight > measured.pageRight - 40 && measured.refreshTop < measured.titleBottom,
-        "wider than the other pages where the window allows": width < 1200 || measured.pageWidth > 48 * 16 + 1,
+        "wider than the other pages where the window allows": width < 1200 || measured.pageWidth > 44 * 16,
         "activity, then usage limits, then analytics": measured.order.every((top, index) => top >= 0 && (index === 0 || top > measured.order[index - 1])),
         "both accounts' limits, side by side where they fit": (await settings.getByRole("heading", { name: "Usage limits by account" }).count()) === 1
           && (await settings.getByRole("article", { name: "Max · work account" }).count()) === 1 && (await settings.getByRole("article", { name: "Pro · personal account" }).count()) === 1,
