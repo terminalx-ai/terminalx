@@ -1761,6 +1761,10 @@ pub struct SessionManager {
     /// Per-pane `(semantic_screen_fingerprint, last_changed_at)` for stall
     /// detection so ANSI spinner redraws never mask a genuinely stalled turn.
     semantic_screens: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    /// Optional virtual screen contents used by unit-test rigs that exercise
+    /// `watch_tabs` without spawning a real PTY process.
+    #[cfg(test)]
+    test_screens: Arc<Mutex<HashMap<String, String>>>,
     /// Tabs that already attempted an automatic fresh-session fallback after a
     /// corrupted `--resume` crashed on startup (bounded to one retry per tab).
     resume_fallback_tried: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -2333,6 +2337,15 @@ pub fn pty_first(harness: &str) -> Option<CliKind> {
     }
 }
 
+type StructuredEventCallback =
+    Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync>;
+type StructuredLaunchSpec = (
+    crate::structured_chat::provider::ProviderKind,
+    String,
+    crate::structured_chat::provider::StructuredSessionConfig,
+    StructuredEventCallback,
+);
+
 impl SessionManager {
     /// The Codex model list this manager starts tabs against.
     pub fn codex_models(&self) -> Arc<codex::models::Cache> {
@@ -2450,12 +2463,7 @@ impl SessionManager {
         rt_arc: &Arc<Mutex<TabRuntime>>,
         entry: &index::SessionEntry,
         tab: &TabEntry,
-    ) -> (
-        crate::structured_chat::provider::ProviderKind,
-        String,
-        crate::structured_chat::provider::StructuredSessionConfig,
-        Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync>,
-    ) {
+    ) -> StructuredLaunchSpec {
         use crate::structured_chat::provider::{
             ProviderKind, StructuredEvent, StructuredSessionConfig,
         };
@@ -2790,6 +2798,8 @@ impl SessionManager {
             wait_signal: Arc::default(),
             checkpoint_worker: Arc::new(crate::checkpoint_worker::CheckpointWorker::new()),
             semantic_screens: Arc::default(),
+            #[cfg(test)]
+            test_screens: Arc::default(),
             resume_fallback_tried: Arc::default(),
             swarm_host: Arc::new(std::sync::OnceLock::new()),
         };
@@ -2928,6 +2938,12 @@ impl SessionManager {
     /// Observe whether a PTY pane's meaningful (non-spinner, non-ANSI, non-timer)
     /// visible screen text has grown or changed since the last watcher pass.
     fn semantic_output_at(&self, pane: &str, drawn_at: Instant) -> Option<Instant> {
+        #[cfg(test)]
+        let contents = self
+            .terminals
+            .screen(pane, |screen| screen.contents())
+            .or_else(|| self.test_screens.lock().unwrap().get(pane).cloned())?;
+        #[cfg(not(test))]
         let contents = self.terminals.screen(pane, |screen| screen.contents())?;
         let fingerprint = recovery::semantic_screen_fingerprint(&contents);
         let empty_fp = recovery::semantic_screen_fingerprint("");

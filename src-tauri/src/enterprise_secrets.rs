@@ -1885,7 +1885,7 @@ mod tests {
             item_req.url,
             "https://connect.corp.internal:8443/v1/vaults/Prod%20Vault/items/Stripe%20Key"
         );
-        assert_eq!(format!("{item_req:?}").contains("connect_jwt_secret"), false);
+        assert!(!format!("{item_req:?}").contains("connect_jwt_secret"));
         assert_eq!(
             item_req.authorization_header.expose_secret(),
             "Bearer connect_jwt_secret"

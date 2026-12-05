@@ -499,6 +499,12 @@ impl Rig {
         self.drew.set(Some(self.now.get()));
     }
 
+    /// The pane draws meaningful (non-spinner) terminal text, now.
+    fn pane_prints(&self, text: &str) {
+        self.manager.test_screens.lock().unwrap().insert(self.pane.clone(), text.to_string());
+        self.drew.set(Some(self.now.get()));
+    }
+
     /// One pass of the watcher, at the rig's present moment.
     fn tick(&self) {
         self.manager.watch_tabs(PATIENCE, self.now.get(), |pane| {
@@ -1514,6 +1520,7 @@ fn a_long_step_with_live_terminal_output_is_not_a_stall() {
         rig.tick();
     }
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout), "ANSI spinner redraws alone must not mask a stall");
+    drop(rig);
 
     // A fresh turn with real semantic progress (transcript / event activity)
     // stays InProgress well past `PATIENCE.stall`.

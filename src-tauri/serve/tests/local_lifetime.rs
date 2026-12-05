@@ -1487,7 +1487,7 @@ fn history_larger_than_an_ipc_frame_loads_including_a_single_oversized_event() {
     let mut serve = Serve::start(world.command(), &world.data);
     let created = serve.control("sessions.create", json!({"project":world.project,"agent":"claude","prompt":"echo:large-history","useWorktree":false,"onMain":true,"mode":"manual"}));
     let session = created["sessionId"].as_str().unwrap(); let tab = created["tabId"].as_str().unwrap();
-    serve.wait_events(tab,"fixture settled",|events|count(events,"turn_completed")==1);
+    serve.wait_events(tab,"fixture settled",|events|count(events,"turn_completed")==1 && count(events,"turn_checkpoint")==1);
     let client = Client::connect(&world.data).unwrap(); let sessions = Sessions::new(client.clone());
     let baseline = sessions.load_events(session,tab).unwrap();
     let mut event = serde_json::to_value(&baseline[0]).unwrap();

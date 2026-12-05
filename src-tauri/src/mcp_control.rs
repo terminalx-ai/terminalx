@@ -415,7 +415,7 @@ impl ControlService {
         }))
     }
 
-    fn verified_swarm_caller<'a>(params: &'a Value) -> Result<(&'a str, &'a str), ControlError> {
+    fn verified_swarm_caller(params: &Value) -> Result<(&str, &str), ControlError> {
         let session = params
             .get("verifiedCaller")
             .and_then(|c| c.get("session"))

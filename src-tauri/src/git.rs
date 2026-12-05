@@ -1931,9 +1931,10 @@ const WORKTREE_FETCH_CACHE_TTL: std::time::Duration = std::time::Duration::from_
 #[cfg(test)]
 const WORKTREE_FETCH_CACHE_TTL: std::time::Duration = std::time::Duration::ZERO;
 
-static RECENT_BASE_FETCHES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(PathBuf, String, String), std::time::Instant>>,
-> = std::sync::LazyLock::new(Default::default);
+type RecentBaseFetchMap = std::collections::HashMap<(PathBuf, String, String), std::time::Instant>;
+
+static RECENT_BASE_FETCHES: std::sync::LazyLock<std::sync::Mutex<RecentBaseFetchMap>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// Refresh only the default remote-tracking ref, independent of configured
 /// fetch refspecs. Never update a local branch or the project's checkout.

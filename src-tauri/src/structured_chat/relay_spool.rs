@@ -517,6 +517,6 @@ mod tests {
         let finished = hub.finish(&key).expect("finished snapshot");
         assert!(finished.finished);
         assert_eq!(finished.text, snap.text);
-        assert_eq!(hub.snapshot(&key).unwrap().finished, true);
+        assert!(hub.snapshot(&key).unwrap().finished);
     }
 }

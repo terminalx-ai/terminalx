@@ -241,9 +241,9 @@ fn timed_out_readiness_then_delivery_never_publishes_a_startup_warning() {
             rig.append(&record);
             assert!(!rig.delivery_pending(), "{kind:?}: the matching transcript prompt confirms delivery");
             rig.append(&rig.cli().reply("working on it"));
-            for _ in 0..6 {
+            for step in 0..6 {
                 rig.advance(PATIENCE.stall / 2);
-                rig.pane_draws();
+                rig.pane_prints(&format!("working step {step}"));
                 rig.tick();
             }
             assert_eq!(rig.status(), TabStatus::InProgress);
@@ -260,9 +260,9 @@ fn timed_out_readiness_with_only_live_terminal_activity_never_warns() {
     rig.readiness_times_out();
     // Even with hooks and transcript unavailable, terminal activity is
     // enough to withhold a delivery doubt or timeout.
-    for _ in 0..6 {
+    for step in 0..6 {
         rig.advance(PATIENCE.stall / 2);
-        rig.pane_draws();
+        rig.pane_prints(&format!("task output {step}"));
         rig.tick();
     }
     assert_eq!(rig.status(), TabStatus::InProgress);
@@ -292,7 +292,7 @@ fn an_unconfirmed_prompt_gets_one_recoverable_warning_and_late_evidence_clears_i
             "reasoning" => rig.append("{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"Reasoning\",\"id\":\"r\",\"summary_text\":[\"Thinking about the task\"]}}}\n"),
             "terminal" => {
                 rig.advance(MOMENT);
-                rig.pane_draws();
+                rig.pane_prints("running command output");
                 rig.tick();
             }
             _ => unreachable!(),

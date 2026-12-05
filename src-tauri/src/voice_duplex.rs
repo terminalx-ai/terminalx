@@ -846,8 +846,10 @@ pub fn pcm16_rms(samples: &[i16]) -> f32 {
 /// Decodes little-endian signed 16-bit PCM bytes into `i16` samples (ignoring any trailing odd byte).
 pub fn pcm16le_bytes_to_samples(bytes: &[u8]) -> Vec<i16> {
     bytes
-        .chunks_exact(2)
-        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| i16::from_le_bytes(pair))
         .collect()
 }
 
@@ -1320,7 +1322,7 @@ pub fn format_for_speech(input: &str, options: &SpeechFormatOptions) -> Formatte
         let prefix = caps.name("prefix").map(|m| m.as_str()).unwrap_or("");
         let raw_path = caps.name("path").map(|m| m.as_str()).unwrap_or("");
         // Preserve trailing punctuation that isn't part of a path.
-        let trimmed_path = raw_path.trim_end_matches(|c| matches!(c, '.' | ',' | ';' | ')' | ']'));
+        let trimmed_path = raw_path.trim_end_matches(['.', ',', ';', ')', ']']);
         let trailing = &raw_path[trimmed_path.len()..];
         if let Some(short) = summarize_file_path(trimmed_path) {
             replaced_paths += 1;

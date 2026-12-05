@@ -161,7 +161,8 @@ fn cached_binary_version(path: &str) -> Option<String> {
     use std::time::SystemTime;
 
     type Stamp = (Option<SystemTime>, u64);
-    static VERSION_CACHE: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Option<String>)>>> = OnceLock::new();
+    type VersionCache = HashMap<PathBuf, (Stamp, Option<String>)>;
+    static VERSION_CACHE: OnceLock<Mutex<VersionCache>> = OnceLock::new();
     let cache = VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 
     let key = PathBuf::from(path);

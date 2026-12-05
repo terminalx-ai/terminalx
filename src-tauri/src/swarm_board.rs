@@ -552,7 +552,7 @@ pub enum SwarmBoardEvent {
     },
     MemberAdded {
         swarm_id: String,
-        member: SwarmMember,
+        member: Box<SwarmMember>,
     },
     MemberStateChanged {
         swarm_id: String,
@@ -681,9 +681,8 @@ fn scan_mentions_and_channels(text: &str) -> (Vec<String>, Vec<String>) {
     let mut channels = Vec::new();
 
     let mut prev_char: Option<char> = None;
-    let mut iter = text.char_indices().peekable();
 
-    while let Some((idx, ch)) = iter.next() {
+    for (idx, ch) in text.char_indices() {
         if ch == '@' && is_mention_boundary_before(prev_char) {
             let after_at = &text[idx + 1..];
             if let Some(after_hash) = after_at.strip_prefix('#') {
@@ -1786,7 +1785,7 @@ impl SwarmManager {
             Some(&tx),
             SwarmBoardEvent::MemberAdded {
                 swarm_id: swarm_id.to_string(),
-                member: member.clone(),
+                member: Box::new(member.clone()),
             },
         );
 
@@ -4575,7 +4574,7 @@ mod tests {
     fn serde_roundtrip_uses_camel_case_and_kebab_machine_kind() {
         let event = SwarmBoardEvent::MemberAdded {
             swarm_id: "swarm-1".into(),
-            member: SwarmMember {
+            member: Box::new(SwarmMember {
                 id: "m-1".into(),
                 name: "p3-rpc".into(),
                 role: "RPC".into(),
@@ -4605,7 +4604,7 @@ mod tests {
                 active_thread_id: Some("goal".into()),
                 last_post_seq: 3,
                 brief: Some("Build RPC".into()),
-            },
+            }),
         };
 
         let json = serde_json::to_string(&event).unwrap();
