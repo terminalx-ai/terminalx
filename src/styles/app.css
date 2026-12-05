@@ -458,6 +458,10 @@
 .tx-row-actions-host[data-row-selected="true"] {
   --row-scrim: var(--surface-selected);
 }
+/* Glass mode veils --surface-selected; keep the row-action scrim opaque so title glyphs never bleed through icons. */
+html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
+  --row-scrim: color-mix(in oklab, var(--ink-strong) 9%, var(--surface-shell));
+}
 .tx-row-actions-host[data-row-picked="true"] {
   --row-scrim: var(--surface-row-picked);
 }
@@ -465,7 +469,7 @@
   background: linear-gradient(
     to right,
     transparent 0%,
-    var(--row-scrim, var(--surface-row-hover)) 16px,
+    var(--row-scrim, var(--surface-row-hover)) 18px,
     var(--row-scrim, var(--surface-row-hover)) 100%
   );
 }

@@ -1524,12 +1524,15 @@ describe("calm sidebar status pills", () => {
     const defaultList = screen.getByTestId("conversation-list");
     expect(defaultList.querySelectorAll('[data-testid="row-status-pill"]')).toHaveLength(0);
     expect(defaultList.querySelectorAll("[data-session-status]")).toHaveLength(0);
-    // …yet a row that needs you still says so with one quiet dot, a working row a faint one, an idle row none.
+    // …yet a row that needs you still says so with one quiet dot, a working row a calm blue pulse, an idle row none.
     const dotOf = (id: string) => defaultList.querySelector(`[data-row-sessions="${id}"] [data-testid="row-status-dot"]`);
     expect(dotOf("waiting-clean")?.getAttribute("data-status-tone")).toBe("waiting");
     expect(dotOf("waiting-clean")?.className).toContain("bg-warning");
+    expect(dotOf("waiting-clean")?.className).toContain("group-hover/row:opacity-0");
     expect(dotOf("waiting-diff")?.getAttribute("data-status-tone")).toBe("waiting");
     expect(dotOf("working-1")?.getAttribute("data-status-tone")).toBe("working");
+    expect(dotOf("working-1")?.className).toContain("bg-info");
+    expect(dotOf("working-1")?.className).toContain("group-hover/row:opacity-0");
     expect(dotOf("idle-1")).toBeNull();
     unmount();
 
@@ -1663,6 +1666,26 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     const list2 = screen.getByTestId("conversation-list");
     expect(list2.scrollTop).toBe(180);
     resetSavedSidebarScrollTop();
+  });
+
+  it("marks pinned rows with a subtle Pin glyph and hairline separator when the Pinned header is hidden", async () => {
+    const at = new Date().toISOString();
+    await boot([
+      session("p1", "/repos/web", at, { branch: "feat/pinned", title: "Pinned thread", pinned: true }),
+      session("s2", "/repos/web", at, { branch: "main", title: "Regular thread" }),
+    ]);
+
+    const first = mount();
+    const pinnedGroup = screen.getByTestId("pinned-group");
+    expect(pinnedGroup.className).toContain("border-b");
+    expect(within(pinnedGroup).getByLabelText("Pinned")).toBeTruthy();
+    first.unmount();
+
+    // With showPinnedHeader enabled, the Pinned group header carries the pin icon so rows omit the duplicate glyph.
+    mount({ showPinnedHeader: true });
+    const headerGroup = screen.getByTestId("pinned-group");
+    expect(headerGroup.className).not.toContain("border-b");
+    expect(within(headerGroup).queryByLabelText("Pinned")).toBeNull();
   });
 });
 

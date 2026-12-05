@@ -978,7 +978,11 @@ export function PinnedGroup({ sessions, selectedId, showArchived, children }: { 
   if (!sessions.length) return null;
   const ordered = orderConversations(sessions, selectedId, showArchived, sidebarSort, order);
   return (
-    <section aria-label="Pinned" className={showPinnedHeader ? "mb-2" : "mb-1.5"} data-testid="pinned-group">
+    <section
+      aria-label="Pinned"
+      className={showPinnedHeader ? "mb-2" : "mb-2 border-b border-border-subtle/70 pb-1.5"}
+      data-testid="pinned-group"
+    >
       {showPinnedHeader && (
         <GroupHeader icon={<Pin className="size-3.5 text-muted-foreground" />} name="Pinned" count={sessions.length} open={expanded} onToggle={toggle} />
       )}
@@ -2192,7 +2196,7 @@ export function ConversationRow({
               {/* Leading status marks (spinners / dashed idle circles) stay intact behind visibility.showStatusMarks. */}
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
               <span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(session.manualStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
-              {session.pinned && !inPinned && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
+              {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", selected && !worker && "font-medium", earlierTry && "text-muted-foreground")}>{title}</span>
               {worker && <TryMark found={found} />}
               {family && !runLead && <StarterMark />}
@@ -2214,15 +2218,16 @@ export function ConversationRow({
                   data-status-tone={calmMark.tone}
                   className={cn(
                     "size-1.5 shrink-0 rounded-full",
+                    yieldsToRowActions,
                     calmMark.tone === "waiting" && "bg-warning",
                     calmMark.tone === "error" && "bg-destructive",
-                    calmMark.tone === "working" && "bg-muted-foreground/50 motion-safe:animate-pulse",
+                    calmMark.tone === "working" && "bg-info motion-safe:animate-pulse",
                   )}
                 />
               )}
               {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>removed</span>}
               {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>archived</span>}
-              {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
+              {unread && <span role="img" aria-label="Unread" className={cn("size-1.5 shrink-0 rounded-full bg-info", yieldsToRowActions)} />}
               {showPrDecoration && !showJumpBadge && (
                 <span
                   data-testid="row-pr-decoration"
