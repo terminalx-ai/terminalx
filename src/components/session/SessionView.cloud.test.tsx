@@ -1055,10 +1055,14 @@ describe("cloud session actions", () => {
 });
 
 describe("the right panel of a cloud session", () => {
-  it("reads Changes from the runtime's Git, switches repositories, and never calls a local path API", async () => {
+  it("reads Changes from the runtime's Git when Review is opened, switches repositories, and never calls a local path API", async () => {
     await openConnected();
     const picker = (await screen.findByRole("combobox", { name: "Repository" })) as HTMLSelectElement;
     expect([...picker.options].map((option) => option.value)).toEqual(["api", "web"]);
+    // Review / Changes does not auto-open on cloud session connect.
+    expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
+    fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+    fireEvent.click(screen.getByTestId("hub-open-changes"));
     await waitFor(() => expect(runtime.methods("git.status").some((frame) => (frame.params as { repo: string }).repo === "api")).toBe(true));
     expect(await screen.findByText("0 of 1 viewed")).toBeTruthy();
     expect(await screen.findByRole("button", { name: /login\.ts/ })).toBeTruthy();

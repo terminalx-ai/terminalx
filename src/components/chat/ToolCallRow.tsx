@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ArrowUpFromLine, ChevronRight, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, Loader2, Puzzle, Terminal, Users, ListChecks, CircleAlert, ShieldCheck, ShieldX } from "@/icons";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
@@ -397,15 +398,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1">
           {call.edits?.length ? (
-            <div className="space-y-2">
-              {call.edits.map((e, i) =>
-                e.unified && e.oldText == null && e.newText == null ? (
-                  <UnifiedBlock key={i} path={e.path} unified={e.unified} kind={e.kind} cwd={cwd} />
-                ) : (
-                  <DiffBlock key={i} path={e.path} oldText={e.oldText ?? ""} newText={e.newText ?? ""} kind={e.kind} cwd={cwd} resultText={call.result?.text} />
-                ),
-              )}
-            </div>
+            <InlineEditDiffs key={call.callId} edits={call.edits} cwd={cwd} resultText={call.result?.text} />
           ) : null}
           {shell && (
             <pre className="mt-1 max-h-72 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text">
@@ -435,6 +428,47 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
             >
               <span {...outputSection} data-chat-search-tool><LinkedText text={searching ? call.result.text : call.result.text.slice(0, 20000)} context={linkContext} /></span>
             </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Inline edit diffs stay collapsed behind a quiet toggle even when the enclosing tool row is expanded
+ * (including Verbose mode and bulk expand) so large red/green diffs never clutter chat by default.
+ */
+function InlineEditDiffs({
+  edits,
+  cwd,
+  resultText,
+}: {
+  edits: NonNullable<ToolCall["edits"]>;
+  cwd?: string;
+  resultText?: string;
+}) {
+  const [showDiff, setShowDiff] = useState(false);
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={() => setShowDiff((open) => !open)}
+        aria-expanded={showDiff}
+        data-testid="tool-diff-toggle"
+        className="inline-flex items-center gap-1.5 rounded-control px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", showDiff && "rotate-90")} />
+        <span>{showDiff ? "Hide diff" : "Show diff"}</span>
+      </button>
+      {showDiff && (
+        <div className="space-y-2">
+          {edits.map((e, i) =>
+            e.unified && e.oldText == null && e.newText == null ? (
+              <UnifiedBlock key={i} path={e.path} unified={e.unified} kind={e.kind} cwd={cwd} />
+            ) : (
+              <DiffBlock key={i} path={e.path} oldText={e.oldText ?? ""} newText={e.newText ?? ""} kind={e.kind} cwd={cwd} resultText={resultText} />
+            ),
           )}
         </div>
       )}

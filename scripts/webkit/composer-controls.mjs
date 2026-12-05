@@ -126,13 +126,38 @@ try {
         return { box, buttons, options: !!document.querySelector('[aria-label="More options"]'), overflow: document.documentElement.scrollWidth - innerWidth };
       });
       const names = row.buttons.map((b) => b.name);
-      assert.deepEqual(names, ["composer-options-menu", "model-picker", "Send"], `${scheme}: clean 3-control toolbar order ${JSON.stringify(names)}`);
+      const hasVoiceBypass = names.includes("composer-bypass-toggle") || names.includes("composer-mic-button");
+      assert.deepEqual(
+        names,
+        hasVoiceBypass
+          ? ["composer-options-menu", "model-picker", "composer-bypass-toggle", "composer-mic-button", "Send"]
+          : ["composer-options-menu", "model-picker", "Send"],
+        `${scheme}: clean composer toolbar order ${JSON.stringify(names)}`,
+      );
       assert.ok(!row.options, `${scheme}: no legacy More options menu`);
-      const [plusButton, modelChip, sendButton] = row.buttons;
+      const byName = Object.fromEntries(row.buttons.map((b) => [b.name, b]));
+      const plusButton = byName["composer-options-menu"];
+      const modelChip = byName["model-picker"];
+      const sendButton = byName.Send;
       assert.equal(modelChip.text, "Opus 5.5High", `${scheme}: model chip reads 'Opus 5.5 High'`);
       const mid = (row.box.left + row.box.right) / 2;
-      assert.ok(plusButton.rect.right <= modelChip.rect.left + 0.5 && modelChip.rect.right < mid, `${scheme}: + and model chip at the left`);
-      assert.ok(sendButton.rect.left > mid, `${scheme}: circular Send button at the right`);
+      if (hasVoiceBypass) {
+        const bypassButton = byName["composer-bypass-toggle"];
+        const micButton = byName["composer-mic-button"];
+        assert.ok(
+          plusButton.rect.right <= modelChip.rect.left + 0.5
+            && modelChip.rect.right <= bypassButton.rect.left + 0.5
+            && bypassButton.rect.right < mid,
+          `${scheme}: +, model chip, and Bypass toggle at the left`,
+        );
+        assert.ok(
+          micButton.rect.left > mid && micButton.rect.right <= sendButton.rect.left + 0.5,
+          `${scheme}: Mic and circular Send buttons at the right`,
+        );
+      } else {
+        assert.ok(plusButton.rect.right <= modelChip.rect.left + 0.5 && modelChip.rect.right < mid, `${scheme}: + and model chip at the left`);
+        assert.ok(sendButton.rect.left > mid, `${scheme}: circular Send button at the right`);
+      }
       assert.ok(row.buttons.every((b) => inside(b.rect, row.box) && b.rect.height >= 24 && b.hit), `${scheme}: every control inside the composer and clickable ${JSON.stringify(row.buttons)}`);
       assert.ok(row.buttons.every((a, i) => row.buttons.slice(i + 1).every((b) => !overlaps(a.rect, b.rect))), `${scheme}: no two controls overlap`);
       const centre = (b) => b.rect.top + b.rect.height / 2;

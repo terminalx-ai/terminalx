@@ -62,7 +62,7 @@ vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
 const { computerPanel } = vi.hoisted(() => ({ computerPanel: vi.fn() }));
 vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: unknown) => { computerPanel(props); return <div>Computer panel</div>; } }));
 const { setActiveSwarmId } = await import("@/lib/swarmCommand");
-const { resetPanelTabs, showPanelTab } = await import("@/lib/panelTab");
+const { rememberPanelTab, resetPanelTabs, showPanelTab } = await import("@/lib/panelTab");
 const { RightPanel } = await import("./RightPanel");
 afterEach(() => { cleanup(); vi.clearAllMocks(); setActiveSwarmId(null); resetPanelTabs(); });
 
@@ -279,4 +279,33 @@ it("pins + button outside scrollable tablist, clears maximized on resize, preser
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals browser sessionId="session-b" />);
   expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
   expect(screen.queryByTestId("panel-hub-tab-side-question")).toBeNull();
+});
+
+it("never auto-opens Review for cloud sessions or remembered changes tabs, and opens it only on explicit user action", () => {
+  const source = { cloud: true, key: "cloud:w|repo", workStatus } as never;
+  workStatus.mockResolvedValue({ branch: "main" });
+  rememberPanelTab("cloud-session", "changes");
+  const cloudView = render(<RightPanel cwd="/w" branch="main" sessionId="cloud-session" gitSource={source} />);
+  expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
+  expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
+  expect(screen.queryByText("Commit changes")).toBeNull();
+  cloudView.unmount();
+
+  rememberPanelTab("local-session", "changes");
+  const localView = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="local-session" />);
+  expect(screen.getByTestId("panel-core-tab-branch")).toBeTruthy();
+  expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
+  expect(screen.queryByText("Commit changes")).toBeNull();
+
+  // Switching to another session with a remembered changes tab also never auto-opens Review.
+  rememberPanelTab("local-session-2", "changes");
+  localView.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="local-session-2" />);
+  expect(screen.getByTestId("panel-core-tab-branch")).toBeTruthy();
+  expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
+
+  // Explicitly opening Review via + launcher mounts ChangesPanel on demand.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-changes"));
+  expect(screen.getByTestId("panel-core-tab-changes").getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByText("Commit changes")).toBeTruthy();
 });

@@ -53,6 +53,8 @@ it("counts and displays increment/decrement statements and Markdown separators a
   };
   const { container } = render(<ToolCallRow call={call} defaultOpen />);
   expect(container.textContent).toContain("+1 −2");
+  expect(screen.queryByTestId("diff-block")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show diff" }));
   expect(screen.getByText("--counter;")).toBeDefined();
   expect(screen.getByText("++counter;")).toBeDefined();
   expect(screen.getByText("---")).toBeDefined();
@@ -94,13 +96,22 @@ it("says a command's exit status and run time", () => {
   expect(screen.getByTestId("tool-exit").textContent).toBe("exit 0 · 1.4s");
 });
 
-it("leaves a zero side out of an edit's counts, and shows no result box under its diff", () => {
+it("leaves a zero side out of an edit's counts, keeps its diff hidden behind Show diff, and shows no result box", () => {
   const call: ToolCall = { callId: "w", name: "Write", toolType: "file_write", input: { file_path: "/repo/a.ts" }, seq: 1, edits: [{ path: "/repo/a.ts", kind: "create", oldText: "", newText: "a\nb" }], result: { text: "ok", isError: false } };
   render(<ToolCallRow call={call} cwd="/repo" />);
   expect(screen.getByTestId("edit-counts").textContent).toBe("+2");
   fireEvent.click(screen.getByRole("button", { name: /^Expand Wrote/ }));
+  expect(screen.queryByTestId("diff-block")).toBeNull();
+  const toggle = screen.getByTestId("tool-diff-toggle");
+  expect(toggle.textContent).toBe("Show diff");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle);
+  expect(toggle.textContent).toBe("Hide diff");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByTestId("diff-block").textContent).not.toContain("a.ts");
   expect(screen.queryByText("ok")).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.queryByTestId("diff-block")).toBeNull();
 });
 
 it("orders a diff's removed lines before the added ones and numbers it where the file says", () => {
@@ -114,6 +125,8 @@ it("leaves an edit's diff unnumbered when its result quotes no snippet, rather t
   const call: ToolCall = { callId: "e", name: "Edit", toolType: "file_edit", input: { file_path: "/repo/a.ts" }, seq: 1, edits: [{ path: "/repo/a.ts", kind: "update", oldText: "a", newText: "b" }], result: { text: "The file /repo/a.ts has been updated successfully.", isError: false } };
   render(<ToolCallRow call={call} cwd="/repo" />);
   fireEvent.click(screen.getByRole("button", { name: /^Expand Edited/ }));
+  expect(screen.queryByTestId("diff-block")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show diff" }));
   expect([...screen.getByTestId("diff-block").querySelectorAll("[data-diff-line]")].map((row) => row.textContent)).toEqual(["−a", "+b"]);
 });
 

@@ -24,7 +24,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { setPrefs } from "@/lib/prefs";
 
-afterEach(() => { cleanup(); setPrefs({ secondOpinionButton: false }); });
+afterEach(() => { cleanup(); setPrefs({ secondOpinionButton: false, turnChanges: false }); });
 
 const turn = (images: { url: string; name?: string }[]): Turn =>
   ({ key: "t1", prompt: { text: "what is this?", images, ts: "2026-10-03T00:00:00Z", seq: 1 }, work: [], live: false }) as unknown as Turn;
@@ -248,18 +248,25 @@ describe("a compaction", () => {
   });
 });
 
-it("lists the files a finished turn changed, folding the rest, and hides them when turned off", () => {
-  setPrefs({ turnChanges: true, foldToolCalls: false });
+it("hides per-turn file-change chips and inline diffs by default, and shows them on explicit opt-in", () => {
+  setPrefs({ foldToolCalls: false });
   const value = turn([]);
   const edit = (path: string) => ({ kind: "tool", key: path, call: { callId: path, name: "Edit", toolType: "file_edit", input: { file_path: path }, edits: [{ path, kind: "update", oldText: "a", newText: "b\nc" }], result: { text: "" } } });
   value.work = ["/repo/a.css", "/repo/b.html", "/repo/c.ts", "/repo/d.ts"].map(edit) as Turn["work"];
   value.completed = { status: "ok", ts: "2026-10-03T00:00:01Z" };
   const { rerender } = render(<TooltipProvider><TurnBlock turn={value} sessionId="s" cwd="/repo" stream={[]} working={false} /></TooltipProvider>);
+  // Default (turnChanges: false): no per-turn file-diff drawer and no auto-expanded inline DiffBlock even in Verbose mode.
+  expect(screen.queryByTestId("turn-changes")).toBeNull();
+  expect(screen.queryByTestId("diff-block")).toBeNull();
+
+  // Explicit opt-in: enabling turnChanges restores the file chips and "+N more" expansion.
+  act(() => setPrefs({ turnChanges: true }));
+  rerender(<TooltipProvider><TurnBlock turn={{ ...value }} sessionId="s" cwd="/repo" stream={[]} working={false} /></TooltipProvider>);
   const row = screen.getByTestId("turn-changes");
   expect(row.textContent).toBe("a.css+2 −1b.html+2 −1+2 more+4 −2");
   fireEvent.click(screen.getByText("+2 more"));
   expect(screen.getByTestId("turn-changes").textContent).toContain("d.ts");
-  setPrefs({ turnChanges: false });
+  act(() => setPrefs({ turnChanges: false }));
   rerender(<TooltipProvider><TurnBlock turn={{ ...value }} sessionId="s" cwd="/repo" stream={[]} working={false} /></TooltipProvider>);
   expect(screen.queryByTestId("turn-changes")).toBeNull();
 });
