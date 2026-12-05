@@ -7,6 +7,8 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/clipboard";
 import { mcp as mcpApi, type McpServerInfo, type McpServerState, type McpStatusSnapshot } from "@/lib/api";
+import { scheduleIdle } from "@/lib/idle";
+import { fetchMcpStatus, isMcpStatusFresh, peekMcpStatus, storeMcpStatus } from "@/lib/startupCache";
 import { McpServerBadge } from "./mcpIcons";
 
 function formatClock(iso?: string | null): string | null {
@@ -93,7 +95,10 @@ export function McpStatusControl({
   /** Overridable probe fetcher for tests. */
   fetchStatus?: (cwd: string, harness: string, refresh?: boolean) => Promise<McpStatusSnapshot>;
 }) {
-  const [snapshot, setSnapshot] = useState<McpStatusSnapshot | null>(null);
+  const customFetcher = fetchStatus !== mcpApi.status;
+  const [snapshot, setSnapshot] = useState<McpStatusSnapshot | null>(() =>
+    !customFetcher && cwd ? peekMcpStatus(cwd, harness) : null,
+  );
   const [loading, setLoading] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -105,7 +110,8 @@ export function McpStatusControl({
       if (!cwd || (harness !== "claude" && harness !== "codex")) return;
       setLoading(true);
       try {
-        const next = await fetchStatus(cwd, harness, refresh);
+        const next = await fetchMcpStatus(cwd, harness, refresh, fetchStatus);
+        if (!customFetcher) storeMcpStatus(cwd, harness, next);
         setSnapshot(next);
       } catch (error) {
         setSnapshot({
@@ -120,12 +126,23 @@ export function McpStatusControl({
         setLoading(false);
       }
     },
-    [cwd, harness, fetchStatus],
+    [cwd, harness, fetchStatus, customFetcher],
   );
 
   useEffect(() => {
-    void load(false);
-  }, [load]);
+    if (!cwd || (harness !== "claude" && harness !== "codex")) return;
+    if (customFetcher) {
+      void load(false);
+      return;
+    }
+    const cached = peekMcpStatus(cwd, harness);
+    if (cached) setSnapshot(cached);
+    if (isMcpStatusFresh(cwd, harness)) return;
+    // Defer non-critical MCP probe until after first chat paint so it never contends with initial turn boot.
+    return scheduleIdle(() => {
+      void load(false);
+    }, 150);
+  }, [cwd, harness, customFetcher, load]);
 
   useEffect(() => {
     if (!copiedKey) return;
@@ -165,7 +182,13 @@ export function McpStatusControl({
 
   return (
     <>
-      <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+      <Popover
+        open={popoverOpen}
+        onOpenChange={(open) => {
+          setPopoverOpen(open);
+          if (open && !customFetcher && (!snapshot || !isMcpStatusFresh(cwd, harness))) void load(false);
+        }}
+      >
         <WithTooltip label={snapshot ? `MCP servers · ${summary}` : "MCP servers"}>
           <PopoverTrigger asChild>
             <Button

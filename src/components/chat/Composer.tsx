@@ -53,6 +53,8 @@ import { ModelSwitchConfirm, ModelSwitchNotice } from "./ModelSwitch";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { chooseMode } from "@/lib/dialogs";
 import { files as filesApi, type ClaudeSubagent, type FileHit, type FileInput, type ImageInput, type SlashCommand, type TerminalOutputDump } from "@/lib/api";
+import { scheduleIdle } from "@/lib/idle";
+import { fetchClaudeSubagents, isClaudeSubagentsFresh, peekClaudeSubagents } from "@/lib/startupCache";
 import type { TerminalPane } from "@/lib/terminal";
 import type { TabEntry } from "@/types/session";
 import { DictationStatus, useDictationInto, useDictationShortcuts } from "./Dictation";
@@ -436,7 +438,9 @@ export function Composer({
     [givenFiles?.key, cwd],
   );
   const [fileHits, setFileHits] = useState<FileHit[]>([]);
-  const [subagents, setSubagents] = useState<ClaudeSubagent[]>([]);
+  const [subagents, setSubagents] = useState<ClaudeSubagent[]>(() =>
+    cwd && tab.harness === "claude" ? (peekClaudeSubagents(cwd) ?? []) : [],
+  );
   const [terminalMenuExpanded, setTerminalMenuExpanded] = useState(false);
   const peopleList = useMentionPeople(people?.orgId, people?.selfUserId);
   const mentioning = !!people && peopleList.length > 0;
@@ -663,16 +667,31 @@ export function Composer({
     if (token?.kind !== "mention") setTerminalMenuExpanded(false);
   }, [token?.kind, tokenKey]);
 
-  // Discover Claude sub-agents for the `@` menu on Claude tabs only (PRO-213).
+  // Discover Claude sub-agents for the `@` menu on Claude tabs only (PRO-213), cached SWR per repo.
   useEffect(() => {
     if (!mentionExtras || !cwd || tab.harness !== "claude") {
       setSubagents([]);
       return;
     }
+    const cached = peekClaudeSubagents(cwd);
+    if (cached) setSubagents(cached);
+    if (isClaudeSubagentsFresh(cwd)) return;
     let cancelled = false;
-    filesApi.claudeSubagents(cwd).then((found) => !cancelled && setSubagents(found)).catch(() => !cancelled && setSubagents([]));
-    return () => { cancelled = true; };
-  }, [cwd, tab.harness, !!mentionExtras]);
+    const run = () => {
+      fetchClaudeSubagents(cwd)
+        .then((found) => !cancelled && setSubagents(found))
+        .catch(() => !cancelled && !cached && setSubagents([]));
+    };
+    if (token?.kind === "mention") {
+      run();
+      return () => { cancelled = true; };
+    }
+    const cancelIdle = scheduleIdle(run, 150);
+    return () => {
+      cancelled = true;
+      cancelIdle();
+    };
+  }, [cwd, tab.harness, !!mentionExtras, token?.kind === "mention"]);
 
   // File hits follow the query, lightly debounced.
   useEffect(() => {

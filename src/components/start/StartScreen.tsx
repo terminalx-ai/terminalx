@@ -5,6 +5,7 @@ import { onAppResume } from "@/lib/appResume";
 import { cn } from "@/lib/cn";
 import { registerFileDropTarget } from "@/lib/fileDrop";
 import { attachProject, projectStartDialogOpen } from "@/lib/projectStart";
+import { preloadChatChunks } from "@/lib/preloadChunks";
 import { sendHeldFirstMessage } from "@/lib/sessionBackend";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
 
@@ -29,6 +30,10 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
     },
     [],
   );
+
+  useEffect(() => {
+    preloadChatChunks();
+  }, []);
 
   useEffect(
     () =>

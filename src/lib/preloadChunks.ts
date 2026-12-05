@@ -1,0 +1,74 @@
+let started = false;
+let preloadPromise: Promise<void> | null = null;
+let cancelScheduled: (() => void) | null = null;
+
+/**
+ * Eagerly warm the dynamic chunks required to transition from Home / New Session
+ * to an active Chat session so first navigation has 0ms dynamic-import stall.
+ */
+export function preloadChatChunksNow(): Promise<void> {
+  if (preloadPromise) return preloadPromise;
+  started = true;
+  if (cancelScheduled) {
+    cancelScheduled();
+    cancelScheduled = null;
+  }
+  preloadPromise = Promise.allSettled([
+    import("@/components/session/SessionView"),
+    import("@/components/chat/TurnBlock"),
+    import("@/components/layout/RightPanel"),
+    import("@/components/session/NewSessionDialog"),
+  ]).then(() => undefined);
+  return preloadPromise;
+}
+
+/**
+ * Schedule chunk preloading promptly after the first paint on Home / New Session
+ * so cold first-chat submission hits already-warm chunks without competing with
+ * initial frame paint. Safe to call repeatedly; deduplicated once per window.
+ */
+export function preloadChatChunks(): void {
+  if (started || cancelScheduled) return;
+  if (typeof window === "undefined") {
+    void preloadChatChunksNow();
+    return;
+  }
+  let timeoutId: number | null = null;
+  let frameId: number | null = null;
+  const run = () => {
+    cancelScheduled = null;
+    void preloadChatChunksNow();
+  };
+  if (typeof window.requestAnimationFrame === "function") {
+    frameId = window.requestAnimationFrame(() => {
+      frameId = null;
+      timeoutId = window.setTimeout(run, 0);
+    });
+  } else {
+    timeoutId = window.setTimeout(run, 0);
+  }
+  cancelScheduled = () => {
+    if (frameId !== null && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(frameId);
+      frameId = null;
+    }
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+  };
+}
+
+export function areChatChunksPreloaded(): boolean {
+  return started;
+}
+
+/** Tests only. */
+export function resetChunkPreloadForTests(): void {
+  if (cancelScheduled) {
+    cancelScheduled();
+    cancelScheduled = null;
+  }
+  started = false;
+  preloadPromise = null;
+}
