@@ -810,7 +810,7 @@ impl WorkspaceGit {
     }
 
     /// Answer a `git.*` method; `None` for any other.
-    pub(super) fn handle_negotiated(&self, method: &str, params: &Value, url_targets: bool) -> Option<Result<Value, RpcError>> {
+    pub(crate) fn handle_negotiated(&self, method: &str, params: &Value, url_targets: bool) -> Option<Result<Value, RpcError>> {
         let _request = crate::github_process::scope();
         if !url_targets && params.get("url").is_some() && params.get("number").is_none() && matches!(method, "git.prs" | "git.prReady" | "git.prMerge") {
             return Some(Err(RpcError::new("capability_not_granted", "Pull request URL targeting was not negotiated.")));

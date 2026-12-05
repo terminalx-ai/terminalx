@@ -786,6 +786,14 @@ pub(crate) fn static_rpc_response(request: &serde_json::Value, scope: DeviceScop
 
 /// A request's error reply.
 pub(crate) fn error_response(id: &str, error: &anyhow::Error) -> serde_json::Value {
+    if let Some(rpc) = error.downcast_ref::<rpc::PhoneRpcError>() {
+        return serde_json::json!({
+            "id": id,
+            "ok": false,
+            "error": { "code": rpc.0.code, "message": rpc.0.message },
+            "_meta": { "runtimeId": "desktop" }
+        });
+    }
     serde_json::json!({
         "id": id,
         "ok": false,
@@ -852,6 +860,24 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "bots.items",
         // The cloud projects pinned on this Mac (#1469).
         "cloud.pins",
+        // Session files and Git changes inspection (PRO-609): read-only.
+        "fs.list",
+        "fs.read",
+        "fs.stat",
+        "fs.search",
+        "fs.cancel",
+        "git.repositories",
+        "git.status",
+        "git.workingChanges",
+        "git.diff",
+        "git.fileContents",
+        "git.mediaContent",
+        "git.reviewRange",
+        "git.changesBetween",
+        "git.log",
+        "git.branches",
+        "git.branchBase",
+        "git.branchDiffSize",
     ];
     const DRIVER: &[&str] = &[
         // What the phone calls itself (PRO-314).
@@ -893,6 +919,10 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "bots.pause",
         "bots.resume",
         "bots.pauseAll",
+        // Local Git staging and committing in the session's repository (driver only).
+        "git.stage",
+        "git.unstage",
+        "git.commit",
     ];
     VIEWER.contains(&method) || (scope == DeviceScope::Driver && DRIVER.contains(&method))
 }

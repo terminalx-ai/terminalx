@@ -190,6 +190,23 @@ async fn served(slow: Duration) -> Served {
                         tokio::time::sleep(slow).await;
                         return response;
                     }
+                    let method = request["method"].as_str().unwrap_or_default().to_string();
+                    if method == "session.markRead" || method.starts_with("fs.") || method.starts_with("git.") {
+                        let dev = device();
+                        if !allowed_method(dev.scope, &method) {
+                            return static_rpc_response(&request, dev.scope);
+                        }
+                        return rpc::off_runtime(move || {
+                            let id = request_id(&request);
+                            Ok(match rpc::dispatch(&host, &connection, &request, &dev) {
+                                Some(Ok(result)) => rpc::success_response(&id, result),
+                                Some(Err(error)) => error_response(&id, &error),
+                                None => static_rpc_response(&request, dev.scope),
+                            })
+                        })
+                        .await
+                        .unwrap();
+                    }
                     if request["method"] == "slow" {
                         tokio::time::sleep(slow).await;
                     }
@@ -531,4 +548,92 @@ fn invalidations_collapse_and_come_in_a_fixed_order() {
         [json!({ "method": "sync.capabilitiesChanged" }), json!({ "method": "sessions.changed" })]
     );
     assert!(invalidations.take().is_empty());
+}
+
+/// PRO-609: a paired phone opening the Changes / Files modal over an E2EE
+/// WebSocket connection receives real git diffs and directory listings, and
+/// path escapes are rejected with `path_forbidden`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paired_phone_can_browse_files_and_changes_over_e2ee_connection() {
+    let Served { mut phone, server, _home, .. } = served(Duration::ZERO).await;
+    let workspace = tempfile::tempdir().unwrap();
+    let repo_dir = workspace.path().join("checkout");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&output.stderr));
+    };
+    run(&["init", "-b", "main"]);
+    std::fs::write(repo_dir.join("app.ts"), "export const v = 1;\n").unwrap();
+    run(&["add", "-A"]);
+    run(&["commit", "-m", "init"]);
+    std::fs::write(repo_dir.join("app.ts"), "export const v = 2;\n").unwrap();
+    std::fs::write(workspace.path().join("outside.txt"), "nope").unwrap();
+
+    let entry: crate::store::index::SessionEntry = serde_json::from_value(json!({
+        "id": "s-mobile",
+        "projectPath": repo_dir.to_string_lossy(),
+        "cwd": repo_dir.to_string_lossy(),
+        "worktreeName": "auto-rust-cleanup",
+        "branch": "main",
+        "title": "Mobile changes",
+        "created": "2026-01-01T00:00:00Z",
+        "modified": "2026-01-01T00:00:00Z",
+        "tabs": [{ "id": "t-mobile", "harness": "claude", "created": "2026-01-01T00:00:00Z" }],
+    }))
+    .unwrap();
+    crate::store::index::save(&[entry]).unwrap();
+
+    // Exact sequence issued by SessionScreen + SessionChangesModal (no sessionId in fs.*/git.*).
+    phone.request_with("1", "session.markRead", json!({ "sessionId": "s-mobile", "tabId": "t-mobile" })).await;
+    assert_eq!(phone.read().await.unwrap()["ok"], true);
+
+    phone.request_with("2", "git.repositories", json!({ "preferredRepo": "auto-rust-cleanup" })).await;
+    let repos = phone.read().await.unwrap();
+    assert_eq!(repos["ok"], true, "{repos}");
+    assert_eq!(repos["result"]["repositories"][0]["repo"], ".");
+
+    phone.request_with("3", "git.workingChanges", json!({ "repo": "." })).await;
+    let working = phone.read().await.unwrap();
+    assert_eq!(working["ok"], true, "{working}");
+    assert_eq!(working["result"]["files"][0]["path"], "app.ts");
+    let head = working["result"]["head"].as_str().unwrap().to_string();
+
+    phone.request_with("4", "git.fileContents", json!({ "repo": ".", "path": "app.ts", "base": head })).await;
+    let diff = phone.read().await.unwrap();
+    assert_eq!(diff["ok"], true, "{diff}");
+    assert_eq!(diff["result"]["before"], "export const v = 1;\n");
+    assert_eq!(diff["result"]["after"], "export const v = 2;\n");
+
+    phone.request_with("5", "fs.list", json!({ "path": "" })).await;
+    let listing = phone.read().await.unwrap();
+    assert_eq!(listing["ok"], true, "{listing}");
+    assert!(listing["result"]["entries"].as_array().unwrap().iter().any(|e| e["name"] == "app.ts"));
+
+    phone.request_with("6", "fs.read", json!({ "path": "app.ts" })).await;
+    let file = phone.read().await.unwrap();
+    assert_eq!(file["ok"], true, "{file}");
+    assert_eq!(file["result"]["text"], "export const v = 2;\n");
+
+    phone.request_with("7", "fs.read", json!({ "path": "../outside.txt" })).await;
+    let escape = phone.read().await.unwrap();
+    assert_eq!(escape["ok"], false, "{escape}");
+    assert_eq!(escape["error"]["code"], "path_forbidden");
+
+    phone.request_with("8", "git.push", json!({ "repo": "." })).await;
+    let pushed = phone.read().await.unwrap();
+    assert_eq!(pushed["ok"], false, "{pushed}");
+    assert_eq!(pushed["error"]["code"], "forbidden");
+
+    drop(phone);
+    let ended = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+    assert_eq!(ended.reason, EndReason::StreamEnded);
 }

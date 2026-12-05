@@ -43,6 +43,27 @@ const ATTACHMENT_BYTES_LIMIT: usize = 5 * 1024 * 1024;
 const ATTACHMENT_COUNT_LIMIT: usize = 8;
 const NOTIFICATION_LIMIT: usize = 512;
 const TAIL_EVENT_LIMIT: usize = 5_000;
+const WORKSPACE_FILES_CACHE_LIMIT: usize = 16;
+
+static NEXT_FS_PEER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Structured RPC error preserved through `phone::error_response`, so codes
+/// such as `path_forbidden`, `not_found`, `conflict`, and `too_large` reach
+/// the mobile client intact.
+#[derive(Debug)]
+pub(crate) struct PhoneRpcError(pub(crate) crate::remote::protocol::RpcError);
+
+impl std::fmt::Display for PhoneRpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.message)
+    }
+}
+
+impl std::error::Error for PhoneRpcError {}
+
+fn map_rpc<T>(result: std::result::Result<T, crate::remote::protocol::RpcError>) -> Result<T> {
+    result.map_err(|error| anyhow::Error::new(PhoneRpcError(error)))
+}
 // What one encrypted text frame carries on a direct connection: 6 MiB for the
 // entire serialized RPC response, including its envelope. No transcript reply
 // is larger on any transport; on Relay a page is held to one Relay frame.
@@ -767,6 +788,15 @@ pub(crate) struct MobileConnection {
     /// Sends what this connection's latest `sync.prefetch` asked for, on one
     /// thread: a newer request or a stop ends the one under way (#1338).
     prefetch: LatestWorker<PrefetchJob>,
+    /// Unique per-connection peer id for `WorkspaceFiles` search cancellation.
+    fs_peer_id: u64,
+    /// Last session actively opened/viewed on this connection, used when the
+    /// mobile Changes / Files surface calls `fs.*` / `git.*` without an
+    /// explicit `sessionId` (PRO-609).
+    active_session: Mutex<Option<String>>,
+    /// Per-root `WorkspaceFiles` instances for path containment and in-flight
+    /// `fs.search` cancellation.
+    workspace_files: Mutex<HashMap<std::path::PathBuf, Arc<crate::remote::files::WorkspaceFiles>>>,
     #[cfg(unix)]
     authority: Option<Box<dyn Fn() -> Result<()> + Send + Sync>>,
 }
@@ -806,9 +836,37 @@ impl MobileConnection {
             closed: std::sync::atomic::AtomicBool::new(false),
             sync_cache: SyncCache::default(),
             prefetch: LatestWorker::new("mobile-prefetch", run_prefetch),
+            fs_peer_id: NEXT_FS_PEER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            active_session: Mutex::new(None),
+            workspace_files: Mutex::new(HashMap::new()),
             #[cfg(unix)]
             authority: None,
         })
+    }
+
+    fn remember_active_session(&self, session_id: &str) {
+        if !session_id.is_empty() {
+            *self.active_session.lock().unwrap() = Some(session_id.to_string());
+        }
+    }
+
+    fn active_session(&self) -> Option<String> {
+        self.active_session.lock().unwrap().clone()
+    }
+
+    fn files_for_root(&self, root: &Path) -> Arc<crate::remote::files::WorkspaceFiles> {
+        let mut cache = self.workspace_files.lock().unwrap();
+        if let Some(existing) = cache.get(root) {
+            return existing.clone();
+        }
+        if cache.len() >= WORKSPACE_FILES_CACHE_LIMIT {
+            for (_, old) in cache.drain() {
+                old.disconnect(self.fs_peer_id);
+            }
+        }
+        let files = Arc::new(crate::remote::files::WorkspaceFiles::new(root.to_path_buf()));
+        cache.insert(root.to_path_buf(), files.clone());
+        files
     }
 
     pub(crate) fn wire(&self) -> &Wire {
@@ -912,6 +970,9 @@ impl MobileConnection {
             self.terminal_wake.1.notify_all();
         }
         self.prefetch.stop();
+        for (_, files) in self.workspace_files.lock().unwrap().drain() {
+            files.disconnect(self.fs_peer_id);
+        }
         if let Some(sink) = self.runtime.sink.get() {
             for (_, listener) in self.subscriptions.lock().unwrap().drain() {
                 sink.unlisten(listener);
@@ -1096,7 +1157,11 @@ pub(crate) fn dispatch(
         "session.tail" => parse_params(params).and_then(|params| session_tail(connection, request_id(request), params)),
         "sync.prefetch" => parse_params(params).and_then(|params| prefetch(connection, params)),
         "sync.prefetchTargets" => no_params(&params).and_then(|_| prefetch_targets_reply()),
-        "session.image" => parse_params(params).and_then(|params: PromptImageParams| prompt_image(&params)),
+        "session.image" => parse_params(params).and_then(|params: PromptImageParams| {
+            let reply = prompt_image(&params)?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        }),
         "session.subscribe" => sink
             .as_ref()
             .context("app is unavailable")
@@ -1115,19 +1180,48 @@ pub(crate) fn dispatch(
         }
         // Session controls (`sessionControls`): the desktop's own operations,
         // which the runtime checks against this device's grant again.
-        "session.markRead" => parse_params(params).and_then(|params: TabControlParams| connection.call("markRead", params.into_call())),
-        "session.messageQueue" => parse_params(params).and_then(|params: TabControlParams| connection.call("messageQueue", params.into_call())),
-        "session.tab" => parse_params(params).and_then(|params: TabControlParams| connection.call("tab", params.into_call())),
+        "session.markRead" => parse_params(params).and_then(|params: TabControlParams| {
+            let session_id = params.session_id.clone();
+            let reply = connection.call("markRead", params.into_call())?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        }),
+        "session.messageQueue" => parse_params(params).and_then(|params: TabControlParams| {
+            let session_id = params.session_id.clone();
+            let reply = connection.call("messageQueue", params.into_call())?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        }),
+        "session.tab" => parse_params(params).and_then(|params: TabControlParams| {
+            let session_id = params.session_id.clone();
+            let reply = connection.call("tab", params.into_call())?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        }),
         "models.list" => parse_params(params).and_then(|params: ModelsParams| connection.call("models", json!({"refresh": params.refresh}))),
-        "session.prepareContinuation" => parse_params(params).and_then(|params: TabControlParams| connection.call("prepareContinuation", params.into_call())),
+        "session.prepareContinuation" => parse_params(params).and_then(|params: TabControlParams| {
+            let session_id = params.session_id.clone();
+            let reply = connection.call("prepareContinuation", params.into_call())?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        }),
         "session.stop" | "session.interrupt" | "session.resendUnsent" | "session.closeTab" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: TabControlParams| {
-            connection.call(method.trim_start_matches("session."), params.into_call())
+            let session_id = params.session_id.clone();
+            let reply = connection.call(method.trim_start_matches("session."), params.into_call())?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
         })),
         "session.setModel" | "session.setEffort" | "session.setMode" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: TabSettingParams| {
-            connection.call(method.trim_start_matches("session."), params.into_call(method))
+            let session_id = params.session_id.clone();
+            let reply = connection.call(method.trim_start_matches("session."), params.into_call(method))?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
         })),
         "session.continue" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: ContinueParams| {
-            connection.call("continue", json!({"sessionId": params.session_id, "tabId": params.tab_id, "tab": params.tab, "prompt": params.prompt}))
+            let session_id = params.session_id.clone();
+            let reply = connection.call("continue", json!({"sessionId": params.session_id, "tabId": params.tab_id, "tab": params.tab, "prompt": params.prompt}))?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
         })),
         // Pins (`pin`, #1403): a session's, and a cloud project's, as the Mac's
         // sidebar sets them; the runtime checks this device may drive again.
@@ -1138,16 +1232,41 @@ pub(crate) fn dispatch(
         "cloud.pin" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: CloudPinParams| {
             connection.call("cloudPin", json!({"orgId": params.org_id, "identity": params.identity, "pinned": params.pinned}))
         })),
-        "chat.list" => parse_params(params).and_then(|params| list_notes(manager, params)),
-        "chat.post" => parse_params(params).and_then(|params| post_note(manager, device, params)),
+        "chat.list" => parse_params(params).and_then(|params: ChatListParams| {
+            let worktree_id = params.worktree_id.clone();
+            let reply = list_notes(manager, params)?;
+            connection.remember_active_session(&worktree_id);
+            Ok(reply)
+        }),
+        "chat.post" => parse_params(params).and_then(|params: ChatPostParams| {
+            let worktree_id = params.worktree_id.clone();
+            let reply = post_note(manager, device, params)?;
+            connection.remember_active_session(&worktree_id);
+            Ok(reply)
+        }),
         "chat.promoteToAgent" => {
             require_driver(device).and_then(|_| parse_params(params).and_then(|params| promote_notes(manager, connection, params)))
         }
-        "terminal.read" => parse_params(params).and_then(|params| read_terminal(connection, params)),
+        "terminal.read" => parse_params(params).and_then(|params: TerminalParams| {
+            let worktree_id = params.worktree_id.clone();
+            let reply = read_terminal(connection, params)?;
+            connection.remember_active_session(&worktree_id);
+            Ok(reply)
+        }),
         "terminal.open" => {
-            require_driver(device).and_then(|_| parse_params(params).and_then(|params| open_terminal(connection, params)))
+            require_driver(device).and_then(|_| parse_params(params).and_then(|params: TerminalParams| {
+                let worktree_id = params.worktree_id.clone();
+                let reply = open_terminal(connection, params)?;
+                connection.remember_active_session(&worktree_id);
+                Ok(reply)
+            }))
         }
-        "terminal.subscribe" => parse_params(params).and_then(|params| subscribe_terminal(connection, request_id(request), params)),
+        "terminal.subscribe" => parse_params(params).and_then(|params: TerminalSubscribeParams| {
+            let worktree_id = params.worktree_id.clone();
+            let reply = subscribe_terminal(connection, request_id(request), params)?;
+            connection.remember_active_session(&worktree_id);
+            Ok(reply)
+        }),
         "steerLease.queueInput" => {
             require_driver(device).and_then(|_| parse_params(params).and_then(|params| queue_input(connection, params)))
         }
@@ -1182,6 +1301,12 @@ pub(crate) fn dispatch(
             .as_ref()
             .context("app is unavailable")
             .and_then(|sink| parse_params(params).and_then(|params| subscribe_notifications(&**sink, connection, request_id(request), params))),
+        // Session files and Git changes inspection (PRO-609): containment and
+        // privacy rules are enforced by `WorkspaceFiles` and `WorkspaceGit`.
+        "fs.list" | "fs.read" | "fs.stat" | "fs.search" | "fs.cancel" => dispatch_fs(connection, method, params),
+        "git.repositories" | "git.status" | "git.workingChanges" | "git.diff" | "git.fileContents" | "git.mediaContent" => dispatch_git(connection, method, params),
+        "git.reviewRange" | "git.changesBetween" | "git.log" | "git.branches" | "git.branchBase" | "git.branchDiffSize" => dispatch_git(connection, method, params),
+        "git.stage" | "git.unstage" | "git.commit" => require_driver(device).and_then(|_| dispatch_git(connection, method, params)),
         _ => return None,
     };
     Some(result)
@@ -1473,15 +1598,7 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
         // for the session, which would give the phone one group per chat.
         let quick = session.is_quick();
         let project = if quick { QUICK_CHATS_PROJECT.to_string() } else { file_name(&session.project_path) };
-        let worktree = if quick && store::quick::is_scratch(&session.id, &session.cwd) {
-            "scratch".to_string()
-        } else {
-            session
-                .worktree_name
-                .clone()
-                .or_else(|| session.branch.clone())
-                .unwrap_or_else(|| file_name(&session.cwd))
-        };
+        let worktree = session_worktree_label(&session);
         let branch = if quick { None } else { row_branch(&session, labels.get(&session.project_path)) };
         sessions.push(json!({
             "id": session.id,
@@ -1605,6 +1722,7 @@ fn session_sync(connection: &MobileConnection, request_id: &str, params: Session
     if !present {
         return Ok(json!({ "deleted": true }));
     }
+    connection.remember_active_session(&params.session_id);
     let path = store::log_path(&params.session_id, &params.tab_id)?;
     // The next page of a read this connection is part way through (#1283):
     // the first page reconciled, and a live event asks for another read anyway.
@@ -2081,6 +2199,7 @@ struct SessionTailParams {
 
 fn session_tail(connection: &MobileConnection, request_id: &str, params: SessionTailParams) -> Result<Value> {
     validate_session_tab(&params.session_id, &params.tab_id)?;
+    connection.remember_active_session(&params.session_id);
     if !(1..=20).contains(&params.limit) {
         bail!("tail limit must be between 1 and 20 turns");
     }
@@ -2173,6 +2292,7 @@ fn subscribe_session(
     params: SessionSubscribeParams,
 ) -> Result<Value> {
     let (session, _) = find_tab(&params.tab_id)?;
+    connection.remember_active_session(&session.id);
     let subscription_id = Uuid::new_v4().to_string();
     let stream = Arc::downgrade(connection);
     let response_id = request_id.to_string();
@@ -2729,6 +2849,7 @@ fn send_attributed(
     message: Option<&str>,
 ) -> Result<OwnerSend> {
     validate_session_tab(session_id, tab_id)?;
+    connection.remember_active_session(session_id);
     let text = text.trim();
     if text.is_empty() && attachments.is_empty() {
         bail!("message must contain text or an attachment");
@@ -3006,6 +3127,136 @@ fn find_tab(tab_id: &str) -> Result<(SessionEntry, TabEntry)> {
         bail!("tab id is ambiguous");
     }
     Ok(result)
+}
+
+fn session_worktree_label(session: &SessionEntry) -> String {
+    if session.is_quick() && store::quick::is_scratch(&session.id, &session.cwd) {
+        "scratch".to_string()
+    } else {
+        session
+            .worktree_name
+            .clone()
+            .or_else(|| session.branch.clone())
+            .unwrap_or_else(|| file_name(&session.cwd))
+    }
+}
+
+fn canonical_session_root(session: &SessionEntry) -> std::result::Result<std::path::PathBuf, crate::remote::protocol::RpcError> {
+    use crate::remote::protocol::RpcError;
+    if session.worktree_removed {
+        return Err(RpcError::not_found("this session's worktree is no longer available"));
+    }
+    let root = crate::paths::canonicalize(Path::new(&session.cwd))
+        .map_err(|_| RpcError::not_found("this session's directory is no longer available"))?;
+    if !root.is_dir() {
+        return Err(RpcError::not_found("this session's directory is no longer available"));
+    }
+    Ok(root)
+}
+
+fn session_matches_worktree_label(session: &SessionEntry, label: &str) -> bool {
+    session_worktree_label(session) == label
+        || session.worktree_name.as_deref() == Some(label)
+        || session.branch.as_deref() == Some(label)
+}
+
+fn unique_session_by_worktree_label(label: &str) -> Result<Option<(SessionEntry, std::path::PathBuf)>> {
+    use crate::remote::protocol::RpcError;
+    let sessions = index::load().map_err(|error| anyhow::Error::new(PhoneRpcError(RpcError::internal(error))))?;
+    let mut matches = sessions
+        .into_iter()
+        .filter(|session| !session.archived && !session.worktree_removed && session_matches_worktree_label(session, label));
+    let Some(first) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Ok(None);
+    }
+    Ok(canonical_session_root(&first).ok().map(|root| (first, root)))
+}
+
+fn extract_session_and_clean_params(params: Value) -> Result<(Option<String>, Value)> {
+    use crate::remote::protocol::RpcError;
+    let mut map = match params {
+        Value::Object(map) => map,
+        _ => return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("params must be an object")))),
+    };
+    let session_id = match map.remove("sessionId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.trim().is_empty() => Some(id),
+        Some(_) => {
+            return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid(
+                "sessionId must be a non-empty string",
+            ))));
+        }
+    };
+    Ok((session_id, Value::Object(map)))
+}
+
+fn resolve_workspace_root(
+    connection: &MobileConnection,
+    explicit_session_id: Option<&str>,
+    preferred_repo: Option<&str>,
+) -> Result<std::path::PathBuf> {
+    use crate::remote::protocol::RpcError;
+    if let Some(session_id) = explicit_session_id {
+        let session = index::get(session_id)
+            .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
+        return map_rpc(canonical_session_root(&session));
+    }
+    let preferred = preferred_repo.map(str::trim).filter(|name| !name.is_empty() && *name != ".");
+    let active = connection.active_session().and_then(|id| index::get(&id).ok());
+    if let Some(session) = active.as_ref() {
+        if let Some(label) = preferred {
+            if !session_matches_worktree_label(session, label) {
+                if let Some((matched, root)) = unique_session_by_worktree_label(label)? {
+                    connection.remember_active_session(&matched.id);
+                    return Ok(root);
+                }
+            }
+        }
+        if let Ok(root) = canonical_session_root(session) {
+            return Ok(root);
+        }
+    }
+    if let Some(label) = preferred {
+        if let Some((matched, root)) = unique_session_by_worktree_label(label)? {
+            connection.remember_active_session(&matched.id);
+            return Ok(root);
+        }
+    }
+    Err(anyhow::Error::new(PhoneRpcError(RpcError::not_found(
+        "no active session selected; pass sessionId or open a session first",
+    ))))
+}
+
+fn dispatch_fs(connection: &MobileConnection, method: &str, params: Value) -> Result<Value> {
+    let (session_id, clean) = extract_session_and_clean_params(params)?;
+    let root = resolve_workspace_root(connection, session_id.as_deref(), None)?;
+    let files = connection.files_for_root(&root);
+    let result = match method {
+        "fs.list" => files.list(&clean),
+        "fs.read" => files.read(&clean),
+        "fs.stat" => files.stat(&clean),
+        "fs.search" => files.search(connection.fs_peer_id, &clean),
+        "fs.cancel" => files.cancel(connection.fs_peer_id, &clean),
+        _ => unreachable!("only allowed fs methods are dispatched here"),
+    };
+    map_rpc(result)
+}
+
+fn dispatch_git(connection: &MobileConnection, method: &str, params: Value) -> Result<Value> {
+    let (session_id, clean) = extract_session_and_clean_params(params)?;
+    let preferred_repo = (method == "git.repositories")
+        .then(|| clean.get("preferredRepo").and_then(Value::as_str))
+        .flatten();
+    let root = resolve_workspace_root(connection, session_id.as_deref(), preferred_repo)?;
+    let files = connection.files_for_root(&root);
+    let git = crate::remote::git::WorkspaceGit::new(root, files);
+    let result = git
+        .handle_negotiated(method, &clean, false)
+        .unwrap_or_else(|| Err(crate::remote::protocol::RpcError::new("method_not_found", format!("unknown method '{method}'"))));
+    map_rpc(result)
 }
 
 fn collapse_notification_text(text: &str) -> String {
@@ -5104,5 +5355,342 @@ mod tests {
         bots_are_offered_only_while_on_and_their_params_are_closed();
         a_bots_question_is_sent_by_kind_and_needs_the_person();
         switching_bots_tells_phones_to_ask_again();
+    }
+
+    struct WorkspaceStubOwner {
+        build: crate::local_runtime::client::Build,
+    }
+
+    impl super::super::Owner for WorkspaceStubOwner {
+        fn attachment(&self) -> Result<crate::local_runtime::client::AttachmentIdentity> {
+            Ok(crate::local_runtime::client::AttachmentIdentity {
+                epoch: "epoch".into(),
+                lease: "lease".into(),
+            })
+        }
+        fn mobile(
+            &self,
+            _: &crate::local_runtime::mobile::Actor,
+            _: &str,
+            _: Value,
+        ) -> Result<Value> {
+            Ok(json!({}))
+        }
+        fn build(&self) -> &crate::local_runtime::client::Build {
+            &self.build
+        }
+        fn disconnect(&self) {}
+    }
+
+    fn init_git_repo(dir: &Path) {
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+                .output()
+                .expect("git command runs");
+            assert!(
+                output.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Tester"]);
+        run(&["config", "user.email", "tester@example.com"]);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("README.md"), "# Demo Repo\n").unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn answer() -> u32 {\n    41\n}\n").unwrap();
+        std::fs::write(dir.join("sub/hello.txt"), "hello world\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-m", "Initial commit"]);
+    }
+
+    fn test_phone_connection(scope: DeviceScope) -> (Arc<PhoneHost>, Arc<MobileConnection>, DeviceEntry) {
+        let host = Arc::new(PhoneHost::new(|| 0));
+        host.set_owner(Some(Arc::new(WorkspaceStubOwner {
+            build: crate::local_runtime::client::Build::default(),
+        })));
+        let mut dev = device(DeviceProvenance::Explicit, None);
+        dev.scope = scope;
+        let (tx, _rx) = mpsc::channel(16);
+        let connection = Arc::new(
+            MobileConnection::new(&host, &dev, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+        );
+        (host, connection, dev)
+    }
+
+    fn session_entry(id: &str, tab_id: &str, cwd: &Path, worktree_name: Option<&str>, branch: Option<&str>) -> SessionEntry {
+        serde_json::from_value(json!({
+            "id": id,
+            "projectPath": cwd.to_string_lossy(),
+            "cwd": cwd.to_string_lossy(),
+            "worktreeName": worktree_name,
+            "branch": branch,
+            "title": id,
+            "created": "2026-01-01T00:00:00Z",
+            "modified": "2026-01-01T00:00:00Z",
+            "tabs": [{ "id": tab_id, "harness": "claude", "created": "2026-01-01T00:00:00Z" }],
+        }))
+        .unwrap()
+    }
+
+    fn dispatch_req(
+        host: &PhoneHost,
+        connection: &Arc<MobileConnection>,
+        dev: &DeviceEntry,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let request = json!({ "id": "req-1", "method": method, "params": params });
+        dispatch(host, connection, &request, dev).expect("method is handled by dispatch")
+    }
+
+    #[test]
+    fn phone_files_and_git_read_and_write_rpc_end_to_end() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo_dir = workspace.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        init_git_repo(&repo_dir);
+        // Modify a tracked file and add an untracked file.
+        std::fs::write(repo_dir.join("src/lib.rs"), "pub fn answer() -> u32 {\n    42\n}\n").unwrap();
+        std::fs::write(repo_dir.join("notes.txt"), "untracked note\n").unwrap();
+        let outside = workspace.path().join("outside.txt");
+        std::fs::write(&outside, "top-secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, repo_dir.join("escape-link")).unwrap();
+
+        index::save(&[session_entry("sess-1", "tab-1", &repo_dir, Some("feat/mobile-rpc"), Some("main"))]).unwrap();
+
+        // Viewer can execute all read-only fs.* and git.* RPCs.
+        let (host, viewer_conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let listed = dispatch_req(&host, &viewer_conn, &viewer, "fs.list", json!({ "sessionId": "sess-1", "path": "" })).unwrap();
+        let entries = listed["entries"].as_array().unwrap();
+        assert!(entries.iter().any(|entry| entry["name"] == "README.md" && entry["kind"] == "file"));
+        assert!(entries.iter().any(|entry| entry["name"] == "src" && entry["kind"] == "directory"));
+        #[cfg(unix)]
+        assert!(entries.iter().any(|entry| entry["name"] == "escape-link" && entry["escapes"] == true));
+
+        let read = dispatch_req(&host, &viewer_conn, &viewer, "fs.read", json!({ "sessionId": "sess-1", "path": "README.md" })).unwrap();
+        assert_eq!(read["text"], "# Demo Repo\n");
+        assert_eq!(read["eof"], true);
+
+        let stat = dispatch_req(&host, &viewer_conn, &viewer, "fs.stat", json!({ "sessionId": "sess-1", "path": "README.md", "etag": true })).unwrap();
+        assert_eq!(stat["kind"], "file");
+        assert!(stat["etag"].as_str().is_some_and(|tag| !tag.is_empty()));
+
+        let search = dispatch_req(
+            &host,
+            &viewer_conn,
+            &viewer,
+            "fs.search",
+            json!({ "sessionId": "sess-1", "searchId": "search-0001", "query": "hello" }),
+        )
+        .unwrap();
+        assert_eq!(search["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(search["hits"][0]["path"], "sub/hello.txt");
+
+        let cancelled = dispatch_req(
+            &host,
+            &viewer_conn,
+            &viewer,
+            "fs.cancel",
+            json!({ "sessionId": "sess-1", "searchId": "search-0001" }),
+        )
+        .unwrap();
+        assert_eq!(cancelled["cancelled"], false);
+
+        let repos = dispatch_req(&host, &viewer_conn, &viewer, "git.repositories", json!({ "sessionId": "sess-1" })).unwrap();
+        assert_eq!(repos["repositories"][0]["repo"], ".");
+        assert_eq!(repos["repositories"][0]["branch"], "main");
+
+        let working = dispatch_req(&host, &viewer_conn, &viewer, "git.workingChanges", json!({ "sessionId": "sess-1", "repo": "." })).unwrap();
+        let head = working["head"].as_str().unwrap().to_string();
+        let changed = working["files"].as_array().unwrap();
+        assert!(changed.iter().any(|file| file["path"] == "src/lib.rs" && file["status"] == "modified"));
+        assert!(changed.iter().any(|file| file["path"] == "notes.txt" && file["status"] == "added"));
+
+        let contents = dispatch_req(
+            &host,
+            &viewer_conn,
+            &viewer,
+            "git.fileContents",
+            json!({ "sessionId": "sess-1", "repo": ".", "path": "src/lib.rs", "base": head }),
+        )
+        .unwrap();
+        assert!(contents["before"].as_str().unwrap().contains("41"));
+        assert!(contents["after"].as_str().unwrap().contains("42"));
+
+        let status = dispatch_req(&host, &viewer_conn, &viewer, "git.status", json!({ "sessionId": "sess-1", "repo": "." })).unwrap();
+        assert_eq!(status["repository"], true);
+        assert_eq!(status["dirty"], true);
+
+        let diff = dispatch_req(&host, &viewer_conn, &viewer, "git.diff", json!({ "sessionId": "sess-1", "repo": "." })).unwrap();
+        assert!(diff["diff"].as_str().unwrap().contains("-    41"));
+        assert!(diff["diff"].as_str().unwrap().contains("+    42"));
+
+        let log = dispatch_req(&host, &viewer_conn, &viewer, "git.log", json!({ "sessionId": "sess-1", "repo": ".", "limit": 5 })).unwrap();
+        assert_eq!(log["commits"].as_array().unwrap().len(), 1);
+        assert_eq!(log["commits"][0]["subject"], "Initial commit");
+
+        let branches = dispatch_req(&host, &viewer_conn, &viewer, "git.branches", json!({ "sessionId": "sess-1", "repo": "." })).unwrap();
+        assert_eq!(branches["current"], "main");
+
+        // Viewer is forbidden from write git.* methods at both gate and dispatch layers.
+        for write_method in ["git.stage", "git.unstage", "git.commit"] {
+            assert!(!super::super::allowed_method(DeviceScope::Viewer, write_method), "{write_method}");
+            assert!(super::super::allowed_method(DeviceScope::Driver, write_method), "{write_method}");
+            assert!(dispatch_req(&host, &viewer_conn, &viewer, write_method, json!({ "sessionId": "sess-1", "repo": "." })).is_err());
+        }
+        // Network git writes and filesystem writes remain forbidden for both scopes.
+        for denied in ["git.push", "git.fetch", "git.pull", "fs.write", "fs.delete", "fs.rename", "fs.mkdir"] {
+            assert!(!super::super::allowed_method(DeviceScope::Viewer, denied), "{denied}");
+            assert!(!super::super::allowed_method(DeviceScope::Driver, denied), "{denied}");
+        }
+
+        // Driver can stage, unstage, and commit locally.
+        let (driver_host, driver_conn, driver) = test_phone_connection(DeviceScope::Driver);
+        dispatch_req(&driver_host, &driver_conn, &driver, "git.stage", json!({ "sessionId": "sess-1", "repo": ".", "paths": ["notes.txt"] })).unwrap();
+        let staged = dispatch_req(&driver_host, &driver_conn, &driver, "git.status", json!({ "sessionId": "sess-1", "repo": "." })).unwrap();
+        assert!(staged["files"].as_array().unwrap().iter().any(|f| f["path"] == "notes.txt" && f["index"] == "A"));
+
+        dispatch_req(&driver_host, &driver_conn, &driver, "git.unstage", json!({ "sessionId": "sess-1", "repo": ".", "paths": ["notes.txt"] })).unwrap();
+        let unstaged = dispatch_req(&driver_host, &driver_conn, &driver, "git.status", json!({ "sessionId": "sess-1", "repo": "." })).unwrap();
+        assert!(unstaged["files"].as_array().unwrap().iter().any(|f| f["path"] == "notes.txt" && f["index"] == "?"));
+
+        let committed = dispatch_req(
+            &driver_host,
+            &driver_conn,
+            &driver,
+            "git.commit",
+            json!({
+                "sessionId": "sess-1",
+                "repo": ".",
+                "message": "Add notes",
+                "paths": ["notes.txt"],
+                "author": { "name": "Mobile User", "email": "mobile@example.com" }
+            }),
+        )
+        .unwrap();
+        assert!(committed["commit"].as_str().is_some_and(|sha| !sha.is_empty()));
+        let after_log = dispatch_req(&driver_host, &driver_conn, &driver, "git.log", json!({ "sessionId": "sess-1", "repo": ".", "limit": 5 })).unwrap();
+        assert_eq!(after_log["commits"].as_array().unwrap().len(), 2);
+        assert_eq!(after_log["commits"][0]["subject"], "Add notes");
+    }
+
+    #[test]
+    fn phone_files_and_git_reject_path_escapes_and_unknown_sessions() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo_dir = workspace.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        init_git_repo(&repo_dir);
+        let outside = workspace.path().join("secret.txt");
+        std::fs::write(&outside, "secret-data").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, repo_dir.join("escape-link")).unwrap();
+
+        let mut removed = session_entry("sess-removed", "tab-r", &repo_dir, Some("removed-wt"), Some("main"));
+        removed.worktree_removed = true;
+        index::save(&[
+            session_entry("sess-1", "tab-1", &repo_dir, Some("wt-1"), Some("main")),
+            removed,
+        ])
+        .unwrap();
+
+        let (host, conn, driver) = test_phone_connection(DeviceScope::Driver);
+        let head = dispatch_req(&host, &conn, &driver, "git.workingChanges", json!({ "sessionId": "sess-1", "repo": "." }))
+            .unwrap()["head"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let assert_error_code = |method: &str, params: Value, expected_code: &str| {
+            let err = dispatch_req(&host, &conn, &driver, method, params).unwrap_err();
+            let reply = super::super::error_response("req-1", &err);
+            assert_eq!(
+                reply["error"]["code"], expected_code,
+                "expected {expected_code} for {method}, got {reply}"
+            );
+        };
+
+        // Lexical traversal and absolute paths rejected with path_forbidden.
+        for bad in ["../secret.txt", "src/../../secret.txt", "/etc/passwd"] {
+            assert_error_code("fs.read", json!({ "sessionId": "sess-1", "path": bad }), "path_forbidden");
+            assert_error_code("fs.stat", json!({ "sessionId": "sess-1", "path": bad }), "path_forbidden");
+            assert_error_code("fs.list", json!({ "sessionId": "sess-1", "path": bad }), "path_forbidden");
+            assert_error_code("git.fileContents", json!({ "sessionId": "sess-1", "repo": ".", "path": bad, "base": head }), "path_forbidden");
+            assert_error_code("git.diff", json!({ "sessionId": "sess-1", "repo": ".", "path": bad }), "path_forbidden");
+            assert_error_code("git.mediaContent", json!({ "sessionId": "sess-1", "repo": ".", "path": bad }), "path_forbidden");
+            assert_error_code("git.stage", json!({ "sessionId": "sess-1", "repo": ".", "paths": [bad] }), "path_forbidden");
+        }
+        #[cfg(unix)]
+        {
+            assert_error_code("fs.read", json!({ "sessionId": "sess-1", "path": "escape-link" }), "path_forbidden");
+            assert_error_code("fs.stat", json!({ "sessionId": "sess-1", "path": "escape-link" }), "path_forbidden");
+            assert_error_code("fs.list", json!({ "sessionId": "sess-1", "path": "escape-link" }), "path_forbidden");
+            assert_error_code("git.fileContents", json!({ "sessionId": "sess-1", "repo": ".", "path": "escape-link", "base": head }), "path_forbidden");
+            assert_error_code("git.mediaContent", json!({ "sessionId": "sess-1", "repo": ".", "path": "escape-link" }), "path_forbidden");
+        }
+
+        // No active session and no sessionId -> rejected cleanly with not_found.
+        assert_error_code("fs.list", json!({ "path": "" }), "not_found");
+        assert_error_code("git.workingChanges", json!({ "repo": "." }), "not_found");
+
+        // Remember sess-1 as active, then verify unknown/removed/invalid sessionId NEVER falls back.
+        conn.remember_active_session("sess-1");
+        assert_error_code("fs.list", json!({ "sessionId": "does-not-exist", "path": "" }), "not_found");
+        assert_error_code("git.workingChanges", json!({ "sessionId": "does-not-exist", "repo": "." }), "not_found");
+        assert_error_code("fs.list", json!({ "sessionId": "sess-removed", "path": "" }), "not_found");
+        assert_error_code("fs.list", json!({ "sessionId": "", "path": "" }), "invalid_params");
+        assert_error_code("fs.list", json!({ "sessionId": 42, "path": "" }), "invalid_params");
+    }
+
+    #[test]
+    fn phone_changes_and_files_resolve_active_session_without_session_id() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo1 = workspace.path().join("repo-one");
+        let repo2 = workspace.path().join("repo-two");
+        std::fs::create_dir_all(&repo1).unwrap();
+        std::fs::create_dir_all(&repo2).unwrap();
+        init_git_repo(&repo1);
+        init_git_repo(&repo2);
+        std::fs::write(repo1.join("only-in-one.txt"), "one\n").unwrap();
+        std::fs::write(repo2.join("only-in-two.txt"), "two\n").unwrap();
+
+        index::save(&[
+            session_entry("sess-1", "tab-1", &repo1, Some("wt-one"), Some("feat/one")),
+            session_entry("sess-2", "tab-2", &repo2, Some("wt-two"), Some("feat/two")),
+        ])
+        .unwrap();
+
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+
+        // Opening session 1 via session.markRead sets the active session.
+        dispatch_req(&host, &conn, &viewer, "session.markRead", json!({ "sessionId": "sess-1", "tabId": "tab-1" })).unwrap();
+        let list1 = dispatch_req(&host, &conn, &viewer, "fs.list", json!({ "path": "" })).unwrap();
+        assert!(list1["entries"].as_array().unwrap().iter().any(|e| e["name"] == "only-in-one.txt"));
+        let changes1 = dispatch_req(&host, &conn, &viewer, "git.workingChanges", json!({ "repo": "." })).unwrap();
+        assert!(changes1["files"].as_array().unwrap().iter().any(|f| f["path"] == "only-in-one.txt"));
+
+        // Switching to session 2 via chat.list switches the active session.
+        dispatch_req(&host, &conn, &viewer, "chat.list", json!({ "worktreeId": "sess-2", "limit": 10 })).unwrap();
+        let list2 = dispatch_req(&host, &conn, &viewer, "fs.list", json!({ "path": "" })).unwrap();
+        assert!(list2["entries"].as_array().unwrap().iter().any(|e| e["name"] == "only-in-two.txt"));
+
+        // On a fresh connection with no active session yet, git.repositories with unique preferredRepo binds it.
+        let (host2, fresh_conn, viewer2) = test_phone_connection(DeviceScope::Viewer);
+        let repos = dispatch_req(&host2, &fresh_conn, &viewer2, "git.repositories", json!({ "preferredRepo": "wt-two" })).unwrap();
+        assert_eq!(repos["repositories"][0]["repo"], ".");
+        let list_fresh = dispatch_req(&host2, &fresh_conn, &viewer2, "fs.list", json!({ "path": "" })).unwrap();
+        assert!(list_fresh["entries"].as_array().unwrap().iter().any(|e| e["name"] == "only-in-two.txt"));
     }
 }
