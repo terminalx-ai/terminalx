@@ -17,6 +17,12 @@ export interface TabEntry {
   title?: string | null;
   /** The automatic title kept before the reader gave the tab their own name (PRO-289). */
   generatedTitle?: string | null;
+  /**
+   * The live Swarm Mode worker this tab was opened for, by handle (`worker-1`),
+   * as the backend marked it when the swarm made the tab. Absent on every other tab,
+   * whatever its title says.
+   */
+  swarmWorker?: string | null;
   /** The model the agent is running: what the next prompt runs on. */
   model: string;
   effort?: string | null;

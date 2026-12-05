@@ -547,7 +547,14 @@ try {
         const panelLayout = await layoutOf(panel);
         const pathsWhole = !(await breaksMidWord(panel.getByTestId("piece-changed").locator("li > span:first-child")));
         const pathLines = await panel.getByTestId("piece-changed").getByRole("listitem").evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().height)));
-        const workersLine = await view.getByTestId("run-workers").evaluate((node) => Math.round(node.getBoundingClientRect().height));
+        // How many lines the Lead card's workers row takes, from its own type: one line is the row's line-height
+        // (text-2xs, 11.5px × 1.38 ≈ 15.9px), each further one adds that and the row gap.
+        const workersLines = await view.getByTestId("run-workers").evaluate((node) => {
+          const style = getComputedStyle(node);
+          const line = parseFloat(style.lineHeight);
+          const gap = parseFloat(style.rowGap) || 0;
+          return Math.round((node.getBoundingClientRect().height + gap) / (line + gap));
+        });
         await shot(page, "running");
         const states = layout.rows.map((row) => row.state).join();
         const gatesOf = () => panel.locator("[data-gate]").evaluateAll((items) => items.map((item) => `${item.dataset.gate}:${item.dataset.gateState}`).join());
@@ -583,8 +590,11 @@ try {
           // PRO-383 (18.01): the subscription's points lead, the window under them, the dollars last.
           "the budget leads with the subscription's points, then the window, then the dollars, and the lead's model and effort beside it": (await view.getByTestId("run-budget").textContent()).startsWith("Budgetsubscription 9 of 25 points") && (await view.getByTestId("run-window").textContent()).startsWith("5h window at 41% · resets") && (await view.getByTestId("run-spend").textContent()) === "$4.13 API-equivalent, not billed" && (await view.getByTestId("run-lead").textContent()).includes("Fable 5.2 Medium"),
           "the open piece is the window's full-height 420px right column where there is room, its header the title alone": (size.width < 1200 ? !column.inColumn : inColumn(column)) && column.heading === "2Typed store module and migration",
-          // The sample's sixth title is two lines' worth at any width the design has; the inset sheet's 8px frame may wrap the Lead card's workers row cleanly to 2 lines.
-          "at 1440 every piece title fits one line and the Lead card's workers line stays compact": size.width < 1440 || (layout.rows.slice(0, 5).every((row) => row.height <= 56) && workersLine <= 38),
+          // The sample's sixth title is two lines' worth at any width the design has. The Lead card's workers row
+          // ("2 running · 4 workers at a time · bypass", ~237px in Geist at 11.5px) is wider than the card's
+          // content at 1440 inside the inset sheet, so it wraps once, between its parts (CI 2026-12-05): two
+          // whole lines, never a third.
+          "at 1440 every piece title fits one line and the Lead card's workers row takes at most two lines": size.width < 1440 || (layout.rows.slice(0, 5).every((row) => row.height <= 56) && workersLines <= 2),
           "changed files keep each name whole, each on one line where it fits": pathsWhole && (size.width < 1200 || pathLines.every((height) => height <= 20)),
           "the panel itself does not scroll sideways or overlap": !panelLayout.scrolls && !panelLayout.overlaps,
           "no piece title is cut short": (await view.getByTestId("piece-title").evaluateAll((items) => items.every((item) => item.scrollWidth <= item.clientWidth + 1 && !getComputedStyle(item).textOverflow.includes("ellipsis")))),

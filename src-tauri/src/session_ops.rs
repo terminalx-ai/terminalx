@@ -1791,9 +1791,38 @@ pub(crate) fn add_tab_entry(session_id: &str, tab: &NewTab) -> Result<TabEntry> 
 /// [`add_tab_entry`] on `account` (#980). Not asked, the tab starts on the
 /// account another tab of its agent in the session asked for.
 pub(crate) fn add_tab_entry_on(session_id: &str, tab: &NewTab, account: Option<&str>) -> Result<TabEntry> {
+    insert_tab_entry(session_id, tab, account, new_tab_entry(tab), true)
+}
+
+/// The tab entry key that names the live Swarm Mode worker a tab was opened
+/// for (`swarmWorker`, the worker's handle). The app reads a tab as a
+/// worker's from this, never from its title, which the reader may give any
+/// tab. Kept among the entry's unknown fields, so a build that knows nothing
+/// of swarms carries it along unchanged.
+pub const TAB_SWARM_WORKER: &str = "swarmWorker";
+
+/// Add a live Swarm Mode worker's tab (`@name`) to a session. Unlike
+/// [`add_tab_entry_on`], the session's active tab stays where it is: a worker
+/// runs in the background, and the reader opens its tab from the Swarm panel
+/// when they want to watch it. Only a session with no active tab to keep
+/// makes the worker's its active one.
+pub(crate) fn add_swarm_worker_tab_entry(session_id: &str, tab: &NewTab, worker_name: &str) -> Result<TabEntry> {
+    let name = worker_name.trim().trim_start_matches('@');
+    if name.is_empty() {
+        return Err("A swarm worker's tab needs the worker's name.".into());
+    }
+    let mut t = new_tab_entry(tab);
+    t.title = Some(format!("@{name}"));
+    t.follow.title_pinned = true;
+    t.unknown.insert(TAB_SWARM_WORKER.into(), serde_json::Value::String(name.to_string()));
+    insert_tab_entry(session_id, tab, None, t, false)
+}
+
+/// Put `t`, made from `tab`, into the session. `focus` makes it the active
+/// tab; without it the active tab moves only when there is none to keep.
+fn insert_tab_entry(session_id: &str, tab: &NewTab, account: Option<&str>, mut t: TabEntry, focus: bool) -> Result<TabEntry> {
     validate_transport(tab)?;
     let account = requested_account(account)?;
-    let mut t = new_tab_entry(tab);
     index::update_session(session_id, |s| {
         // A new tab of a session that works for a bot starts within its access (PRO-468).
         if let Some(limit) = crate::bots::chat::tab_limit(s, &t) {
@@ -1801,8 +1830,11 @@ pub(crate) fn add_tab_entry_on(session_id: &str, tab: &NewTab, account: Option<&
         }
         let harness = t.harness.clone();
         set_tab_account(&mut t, account.as_deref().or_else(|| inherited_account(s, &harness)));
+        let keeps_active = s.active_tab.as_deref().is_some_and(|active| s.tab(active).is_some());
         s.tabs.push(t.clone());
-        s.active_tab = Some(t.id.clone());
+        if focus || !keeps_active {
+            s.active_tab = Some(t.id.clone());
+        }
         Ok(())
     })
     .map_err(err)?;
@@ -2224,6 +2256,53 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    /// A swarm worker's tab joins its session in the background: the
+    /// coordinator's tab stays the active one however many workers start,
+    /// and through every later update of the session, and the tab says
+    /// whose it is in its own entry rather than only in its title.
+    #[test]
+    fn swarm_worker_tabs_never_take_the_active_tab_and_carry_their_worker() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let session = session_in(dir.path(), &cwd, "Swarm");
+        let claude = || NewTab { transport: Default::default(), harness: "claude".into(), model: String::new(), effort: None, permission_mode: None };
+
+        // A session with no tab to keep makes the first worker's its active one.
+        let first = add_swarm_worker_tab_entry(&session.id, &claude(), "scout").unwrap();
+        assert_eq!(index::get(&session.id).unwrap().active_tab.as_deref(), Some(first.id.as_str()));
+
+        let coordinator = add_tab_entry(&session.id, &claude()).unwrap();
+        assert_eq!(index::get(&session.id).unwrap().active_tab.as_deref(), Some(coordinator.id.as_str()), "a person's new tab is focused");
+
+        let mut workers = Vec::new();
+        for name in ["worker-1", "@worker-2", "verifier"] {
+            workers.push(add_swarm_worker_tab_entry(&session.id, &claude(), name).unwrap());
+            // Later updates of the session (a rename, a status change) leave it there too.
+            update_session_meta(&session.id, &SessionPatch { pinned: Some(true), ..Default::default() }).unwrap();
+            assert_eq!(index::get(&session.id).unwrap().active_tab.as_deref(), Some(coordinator.id.as_str()), "{name} took the active tab");
+        }
+
+        let stored = index::get(&session.id).unwrap();
+        assert_eq!(stored.tabs.len(), 5);
+        for (tab, name) in workers.iter().zip(["worker-1", "worker-2", "verifier"]) {
+            let kept = stored.tab(&tab.id).unwrap();
+            assert_eq!(kept.title.as_deref(), Some(format!("@{name}").as_str()));
+            assert!(kept.follow.title_pinned, "the worker's handle is its name, not a generated title");
+            let wire = serde_json::to_value(kept).unwrap();
+            assert_eq!(wire[TAB_SWARM_WORKER], name, "the app reads the worker from the entry");
+        }
+        let coordinator_wire = serde_json::to_value(stored.tab(&coordinator.id).unwrap()).unwrap();
+        assert!(coordinator_wire.get(TAB_SWARM_WORKER).is_none());
+
+        // A person who names their own tab `@review` does not make it a worker's.
+        rename_tab_entry(&session.id, &coordinator.id, Some("@review".into())).unwrap();
+        let renamed = serde_json::to_value(index::get(&session.id).unwrap().tab(&coordinator.id).unwrap()).unwrap();
+        assert!(renamed.get(TAB_SWARM_WORKER).is_none());
+
+        assert!(add_swarm_worker_tab_entry(&session.id, &claude(), " @ ").is_err(), "a worker needs a name");
     }
 
     #[test]

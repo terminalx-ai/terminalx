@@ -82,8 +82,9 @@ try {
         "the unified Home emblem and heading render centered": emblem.width > 0 && title.width > 0 && title.y >= emblem.y + emblem.height - 2,
         "the project tray pill offers Add project": (await projectChip.textContent()).includes("Add project"),
         "the composer prompt is ready": (await start.locator("textarea[data-new-session-prompt]").count()) === 1,
+        "no text under 12px": (await small(start)).length === 0,
         "no sideways scroll": await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-      }, { title, emblem });
+      }, { title, emblem, small: await small(start) });
       await shoot(page, "01-agent-setup");
       await page.close();
     }
@@ -96,8 +97,11 @@ try {
       await page.evaluate(() => document.fonts.ready);
       failures += report(`${colorScheme} first run, agents ready`, {
         "the unified Home emblem and composer render": (await start.getByTestId("home-emblem").isVisible()) && (await start.locator("[data-composer-box]").isVisible()),
+        // Home checks every installed agent before it picks the one a new chat starts with (`useAgentReadinessList`).
+        "Home asked about every installed agent": await page.waitForFunction(() => [...new Set(window.__PROBES__)].sort().join() === "claude,codex", null, { timeout: 5000 }).then(() => true, () => false),
+        "no text under 12px": (await small(start)).length === 0,
         "no sideways scroll": await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-      });
+      }, { probes: await page.evaluate(() => window.__PROBES__), small: await small(start) });
       await shoot(page, "02-agents-ready");
 
       await start.getByTestId("new-session-add-context").click();
@@ -110,6 +114,9 @@ try {
         "the pick is the mode new chats start in": await page.evaluate(() => JSON.parse(localStorage.getItem("raccoon.prefs")).lastMode === "auto"),
       });
 
+      // Bypass is warned about in the terms of the agent a new chat starts with. Both agents are ready and
+      // the saved one (`lastAgent`, Claude Code by default) is the second in the list, so the warning is
+      // Claude Code's and names its flag, not the first-listed Codex's.
       await modeGroup.getByRole("radio", { name: /^Bypass permissions/ }).click();
       const warning = page.getByRole("dialog", { name: /run without asking\?/ });
       await warning.waitFor();
@@ -117,7 +124,8 @@ try {
       await warning.getByRole("button", { name: "Cancel" }).click();
       await warning.waitFor({ state: "detached" });
       failures += report(`${colorScheme} Bypass warning`, {
-        "it names the agent flag": /--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox/.test(warned),
+        "it names the agent a new chat starts with (the saved one)": warned.includes("Let Claude Code run without asking?"),
+        "and that agent's flag, not another's": warned.includes("--dangerously-skip-permissions") && !warned.includes("--dangerously-bypass-approvals-and-sandbox"),
         "backing out keeps the mode": await page.evaluate(() => JSON.parse(localStorage.getItem("raccoon.prefs")).lastMode === "auto"),
       }, warned);
       await page.keyboard.press("Escape");

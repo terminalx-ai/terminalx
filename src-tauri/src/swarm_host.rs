@@ -129,17 +129,9 @@ impl SwarmSessionDriver for crate::session::SessionManager {
             effort: None,
             permission_mode: req.permission_mode.clone(),
         };
-        let added = self.add_tab(&req.session_id, &new_tab)?;
-        let title = format!("@{}", req.worker_name);
-        if let Err(err) =
-            crate::session_ops::rename_tab_entry(&req.session_id, &added.id, Some(title))
-        {
-            log::warn!(
-                "swarm worker tab rename failed for {}/{}: {err}",
-                req.session_id,
-                added.id
-            );
-        }
+        // Titled `@name`, marked as the worker's, and in the background: the
+        // coordinator's tab stays the session's active one.
+        let added = self.add_swarm_worker_tab(&req.session_id, &new_tab, &req.worker_name)?;
         if let Some(worktree) = req.worktree_path.as_deref().filter(|p| !p.trim().is_empty()) {
             let _ = self.add_tab_directory(&req.session_id, &added.id, worktree);
         }

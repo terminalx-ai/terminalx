@@ -34,6 +34,7 @@ import { useActiveSwarmId } from "@/lib/swarmCommand";
 import { getSwarmSnapshot } from "@/lib/swarmClient";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { openTarget, setActiveTab } from "@/lib/sessions";
+import { openSwarmWorkerTab } from "@/lib/tabActions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, gh, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
@@ -440,6 +441,16 @@ export const RightPanel = memo(function RightPanel({
       focusWorkerSession(worker);
     },
     [openSubagentTab, focusWorkerSession],
+  );
+
+  // "Open tab" on a worker's Members row: its agent tab, pinned in the strip so it stays after a switch away.
+  const handleOpenSwarmWorkerTab = useCallback(
+    (worker: SwarmWorker) => {
+      const targetSessionId = worker.sessionId ?? sessionId;
+      if (!worker.tabId || !targetSessionId) return;
+      if (!openSwarmWorkerTab(targetSessionId, worker.tabId)) focusWorkerSession(worker);
+    },
+    [sessionId, focusWorkerSession],
   );
 
   const setTab = useCallback(
@@ -1274,6 +1285,7 @@ export const RightPanel = memo(function RightPanel({
                 key={`${activeSwarmId ?? "none"}:${refreshTick}`}
                 swarmId={activeSwarmId}
                 onSelectWorker={handleSelectSwarmWorker}
+                onOpenWorkerTab={handleOpenSwarmWorkerTab}
                 hideExpandToggle
                 inlineWorkerInspector={false}
                 className="h-full rounded-none border-0"

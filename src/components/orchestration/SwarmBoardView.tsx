@@ -133,6 +133,11 @@ export interface SwarmBoardViewProps {
   onMarkRead?: (upToSeq: number) => void;
   /** Called when a user clicks a worker tile/row/node to inspect or focus that worker. */
   onSelectWorker?: (worker: SwarmWorker) => void;
+  /**
+   * Called when the user opens a worker's own agent tab from its Members row
+   * ("Open tab"). Offered only for a worker that has a tab (`tabId`).
+   */
+  onOpenWorkerTab?: (worker: SwarmWorker) => void;
   /** Called when the user adds a worker inline from the Members tab. */
   onAddWorker?: (draft: AddWorkerDraft) => Promise<unknown> | void;
   /** Called when the user switches a worker's model inline. */
@@ -530,6 +535,7 @@ export function SwarmBoardView({
   onSendMessage,
   onMarkRead,
   onSelectWorker,
+  onOpenWorkerTab,
   onAddWorker,
   onSwitchWorkerModel,
   onKillWorker,
@@ -1224,6 +1230,17 @@ export function SwarmBoardView({
             >
               View posts
             </button>
+
+            {onOpenWorkerTab && worker.tabId && (
+              <button
+                type="button"
+                data-testid={`swarm-open-tab-btn-${handle}`}
+                onClick={() => onOpenWorkerTab(worker)}
+                className="inline-flex h-6 items-center rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+              >
+                Open tab
+              </button>
+            )}
 
             {onSwitchWorkerModel && worker.state !== "killed" && !isSwitching && (
               <button

@@ -58,13 +58,15 @@ export { isSwarmWorkerTab };
 
 /**
  * Filter background swarm worker tabs out of the visible session tab strip while keeping
- * all non-worker tabs and, if explicitly focused from the Swarm panel, that single active worker.
+ * all non-worker tabs, the worker tab that is selected, and every worker tab the reader
+ * pinned (as "Open tab" in the Swarm panel's Members list does), so one opened there
+ * stays in the strip after the reader switches to another tab.
  */
 export function visibleSessionStripTabs(tabs: readonly PeerTab[], selectedKey: string | null): PeerTab[] {
   return tabs.filter((tab) => {
     if (tab.kind !== "agent") return true;
     if (!isSwarmWorkerTab(tab.tab)) return true;
-    return tab.key === selectedKey;
+    return tab.pinned || tab.key === selectedKey;
   });
 }
 

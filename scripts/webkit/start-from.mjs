@@ -10,8 +10,9 @@ if (shots) await mkdir(shots, { recursive: true });
 const server = await serve();
 const browser = process.env.WEBKIT_START_FROM_HEADED ? await launch({ headless: false, timeout: 120000 }) : await launch();
 const WIDTH = 1440;
+const HEIGHT = 900;
 try {
-  const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: WIDTH, height: 900 }, { extra: `
+  const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: WIDTH, height: HEIGHT }, { extra: `
     const ago = (hours) => new Date(Date.now() - hours * 3600000).toISOString();
     const pr = (number, title, author, more = {}) => ({ number, title, author, state: "OPEN", isDraft: false, head: "raccoon/pr-" + number, checks: [], url: "https://github.com/acme/app/pull/" + number, ...more });
     const prs = [
@@ -112,7 +113,7 @@ try {
   const box = page.locator("[data-composer-box]");
   const boxRect = await rect(box);
   assert.ok(boxRect.width >= 680 && boxRect.width <= 780, `the box is within the composer width (${boxRect.width})`);
-  assert.ok(boxRect.bottom <= 900 && boxRect.y > 0, `the box sits inside the viewport (${boxRect.y}..${boxRect.bottom})`);
+  assert.ok(boxRect.bottom <= HEIGHT && boxRect.y > 0,`the box sits inside the viewport (${boxRect.y}..${boxRect.bottom})`);
   assert.equal(await page.getByTestId("project-chip").evaluate((el) => getComputedStyle(el).fontSize), "12px");
   assert.equal(await page.getByTestId("base-branch-chip").textContent(), "from main");
   for (const chip of ["project-chip", "base-branch-chip"]) assert.ok(within(await rect(page.getByTestId(chip)), await rect(header)), `${chip} sits in the header`);
@@ -134,6 +135,19 @@ try {
   assert.ok(await plus.getByTestId("agent-mode").isVisible(), "Permissions radio group lives in + popover");
   await page.keyboard.press("Escape");
   await plus.waitFor({ state: "detached" });
+
+  // The form is the box: it is the last thing in its column (a local form has no line under it), and no
+  // text of the form is drawn outside it. The heading above the column is the page's, not the form's.
+  assert.equal(await box.evaluate((el) => el.nextElementSibling === null), true, "nothing is drawn under the box");
+  const outside = await box.evaluate((frameElement) => {
+    const frame = frameElement.getBoundingClientRect();
+    return [...frameElement.parentElement.querySelectorAll("*")].filter((el) => {
+      if (el.closest(".sr-only") || [...el.childNodes].every((node) => node.nodeType !== Node.TEXT_NODE || !node.textContent.trim())) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && (r.bottom > frame.bottom + 0.5 || r.top < frame.top - 0.5 || r.left < frame.left - 0.5 || r.right > frame.right + 0.5);
+    }).map((el) => el.textContent.trim().slice(0, 40));
+  });
+  assert.deepEqual(outside, [], "no text of the form is drawn outside the box");
   await capture("new-session-box");
 
   // The base branch has a menu of its own.
@@ -154,6 +168,10 @@ try {
   const issueChip = page.getByTestId("picked-issue");
   await issueChip.waitFor();
   assert.equal(await issueChip.textContent(), "#42 Fix issue parser");
+  // There is no Issue chip left in the header for it to replace (the way in is "Start from issue…" in `+`):
+  // the pick itself is the header's chip.
+  assert.ok(within(await rect(issueChip), await rect(header)), "the picked issue sits in the header");
+  assert.equal(await header.getByTestId("issue-chip").count(), 0, "the header holds the pick, not a second Issue entry");
 
   // `#` lists pull requests under the caret, over the box: the prompt and the box stay exactly where they were.
   const before = { prompt: await rect(prompt), box: await rect(box) };
@@ -163,7 +181,13 @@ try {
   await row.waitFor();
   assert.deepEqual({ prompt: await rect(prompt), box: await rect(box) }, before, "typing # moves neither the prompt nor the box");
   const menu = await rect(mention);
-  assert.ok(menu.y < before.prompt.y || (menu.y > before.prompt.y + 20 && menu.y < before.prompt.y + 60), `the list hangs near the prompt (${menu.y} vs ${before.prompt.y})`);
+  // The list hangs from the `#` on the prompt's first line (CaretPopover, 8px off the caret): under that line
+  // when there is room below, else flipped above it, its bottom edge at the line. Either way it is wholly on
+  // screen and touches the line it came from, never somewhere else on the page.
+  assert.ok(menu.x >= 0 && menu.y >= 0 && menu.right <= WIDTH && menu.bottom <= HEIGHT, `the list is wholly on screen (${JSON.stringify(menu)})`);
+  const hangsUnder = menu.y > before.prompt.y + 20 && menu.y < before.prompt.y + 60;
+  const hangsOver = menu.bottom >= before.prompt.y - 16 && menu.bottom <= before.prompt.y + 16;
+  assert.ok(hangsUnder || hangsOver, `the list hangs just under or just over the first line (${menu.y}..${menu.bottom} vs ${before.prompt.y})`);
   assert.ok(menu.x > before.prompt.x + 150, "under the #, not at the left edge");
   assert.equal(Math.round(menu.width), 400);
   assert.ok(await row.evaluate((el) => {

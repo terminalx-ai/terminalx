@@ -480,4 +480,28 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     fireEvent.click(screen.getByTestId("swarm-raw-scope-plan"));
     expect(screen.getByTestId("swarm-raw-json").textContent).toContain('"Wire tiers"');
   });
+
+  it("offers Open tab on a Members row only for a worker that has an agent tab, and opens that worker's tab", () => {
+    const onOpenWorkerTab = vi.fn();
+    const onSelectWorker = vi.fn();
+    const withTabs: SwarmBoardState = {
+      ...mockBoardState,
+      workers: mockBoardState.workers.map((w) =>
+        w.name === "p3-orchestration" ? { ...w, sessionId: "sess-1", tabId: "tab-orch" } : w,
+      ),
+    };
+    render(
+      <SwarmBoardView state={withTabs} initialTab="members" onSelectWorker={onSelectWorker} onOpenWorkerTab={onOpenWorkerTab} />,
+    );
+
+    fireEvent.click(within(screen.getByTestId("swarm-member-row-p3-orchestration")).getByRole("button"));
+    fireEvent.click(screen.getByTestId("swarm-open-tab-btn-p3-orchestration"));
+    expect(onOpenWorkerTab).toHaveBeenCalledTimes(1);
+    expect(onOpenWorkerTab.mock.calls[0][0]).toMatchObject({ name: "p3-orchestration", sessionId: "sess-1", tabId: "tab-orch" });
+
+    // A worker with no tab of its own has nothing to open.
+    fireEvent.click(within(screen.getByTestId("swarm-member-row-p3-rpc")).getByRole("button"));
+    expect(screen.getByTestId("swarm-member-actions-p3-rpc")).toBeTruthy();
+    expect(screen.queryByTestId("swarm-open-tab-btn-p3-rpc")).toBeNull();
+  });
 });
