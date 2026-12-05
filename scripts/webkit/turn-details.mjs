@@ -124,7 +124,7 @@ try {
     const items = await menu.getByRole("menuitem").allTextContents();
     const menuGeometry = await layout(menu);
     failed += report(`turn menu ${colorScheme}`, {
-      "fork, reset, copy, snippet, second opinion": ["Fork to new tab", "Fork to new session", "Reset chat to here…", "Copy answer as Markdown", "Save the prompt as a snippet…", "Second opinion from Codex"]
+      "fork, reset, copy, snippet, second opinion": ["Fork to new tab", "Fork to new session", "Reset chat to here…", "Copy answer as Markdown", "Copy link to turn", "Save the prompt as a snippet…", "Second opinion from Codex"]
         .every((label, i) => items[i]?.startsWith(label)),
       "reset says what it does": items[2]?.includes("Removes later turns; can reset files too"),
       "every hint on one line": await menu.getByRole("menuitem").evaluateAll((rows) => rows.every((row) => [...row.querySelectorAll("span.block")].every((line) => { const range = document.createRange(); range.selectNodeContents(line); return range.getClientRects().length <= 1; }))),

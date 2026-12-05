@@ -240,14 +240,14 @@ function fits(layout, { sidebarHidden = false } = {}) {
       "the hidden sidebar has released its layout space": !layout.sidebarVisible,
       "the window controls' inset is left clear": layout.first.left >= 78 - SLACK,
     } : {}),
-    // The chips give way to their icons, and a title bar under 360 px leaves them out, as it does the cloud header's chips.
-    ...(layout.header.width >= 360
+    // The chips give way to their icons, and a title bar at or under 430 px leaves them out (HEADER_TIGHT), as it does the cloud header's chips.
+    ...(layout.header.width > 430
       ? {
           "the issue and automation chips are still there": layout.issue && layout.automation,
           "the pipeline chip is still there, with the dot that says where it stands": !!layout.pipeline && layout.pipeline.dot,
           "it is that dot alone, or the dot and its words up to the chip's edge": !!layout.pipeline && (layout.pipeline.label ? layout.pipeline.slack <= 7 : layout.pipeline.width <= 38),
         }
-      : { "a title bar under 360 px leaves the issue, automation and pipeline chips out": !layout.issue && !layout.automation && !layout.pipeline }),
+      : { "a title bar at or under 430 px leaves the issue, automation and pipeline chips out": !layout.issue && !layout.automation && !layout.pipeline }),
     "a tab does not drag the window": layout.tabDrags === false,
     // The crumb gives way to the chips and the actions when the title bar is tight.
     ...(layout.content >= 600 ? { "with room, the title bar names the workspace, by its branch or the conversation's title": layout.named } : {}),
@@ -518,7 +518,7 @@ for (const group of narrowGroups) {
     }
     if ((await page.locator('[data-testid="sidebar-rail"]').count()) === 0) {
       await page.locator('main header [aria-label="Show sidebar"]').click();
-      await page.locator('[data-testid="sidebar-rail"]').waitFor();
+      await page.locator('[data-testid="panel-presence"][data-side="left"][data-state="open"]').waitFor();
     }
     await painted(page);
     for (const sidebarHidden of [false, true]) {

@@ -88,7 +88,7 @@ async function botItems() {
         }
         return { left, right, top, bottom, width: rect.width, height: Math.max(0, bottom - top) };
       };
-      const shown = [...view.querySelectorAll("button, h1, h2, input, textarea, li, [data-testid=needs-you-answer]")].filter((element) => visible(element).width > 0 && visible(element).height > 0);
+      const shown = [...view.querySelectorAll("button, h1, h2, input, textarea, li, [data-testid=needs-you-answer]")].filter((element) => visible(element).width > 0 && visible(element).height > 0 && element.checkVisibility({ visibilityProperty: true }));
       for (const element of shown) {
         const rect = visible(element);
         if (rect.left < slot.left - 1 || rect.right > slot.right + 1) problems.push(`"${element.textContent.trim().slice(0, 40)}" leaves the view`);
@@ -278,7 +278,7 @@ async function botHandoffs() {
         }
         return { left, right, top, bottom, width: rect.width, height: Math.max(0, bottom - top) };
       };
-      const shown = [...view.querySelectorAll("button, h1, h2, input, textarea, li, [data-testid=needs-you-answer]")].filter((element) => visible(element).width > 0 && visible(element).height > 0);
+      const shown = [...view.querySelectorAll("button, h1, h2, input, textarea, li, [data-testid=needs-you-answer]")].filter((element) => visible(element).width > 0 && visible(element).height > 0 && element.checkVisibility({ visibilityProperty: true }));
       for (const element of shown) {
         const rect = visible(element);
         if (rect.left < slot.left - 1 || rect.right > slot.right + 1) problems.push(`"${element.textContent.trim().slice(0, 40)}" leaves the view`);
@@ -690,7 +690,7 @@ async function botSuggestions() {
         }
         return { left: rect.left, right: rect.right, top, bottom, width: rect.width, height: Math.max(0, bottom - top) };
       };
-      const shown = [...view.querySelectorAll("button, h2, li, p")].filter((element) => visible(element).width > 0 && visible(element).height > 0);
+      const shown = [...view.querySelectorAll("button, h2, li, p")].filter((element) => visible(element).width > 0 && visible(element).height > 0 && element.checkVisibility({ visibilityProperty: true }));
       for (const element of shown) {
         const rect = visible(element);
         if (rect.left < slot.left - 1 || rect.right > slot.right + 1) problems.push(`"${element.textContent.trim().slice(0, 40)}" leaves the view`);
