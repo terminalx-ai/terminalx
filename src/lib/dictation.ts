@@ -94,8 +94,20 @@ function trace(e: DictationEvent) {
 let opening: Promise<void> | null = null;
 /** A stop was asked for and has not finished. */
 let stopping = false;
+/** True once a structured error event arrived for the current session so `invoke` rejection does not clobber it. */
+let sessionErrored = false;
 let subscribed = false;
 let previousPartialAt: number | null = null;
+
+function formatError(error: unknown): string {
+  if (error instanceof Error) return error.message || String(error);
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = (error as { message: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return String(error);
+}
+
 async function subscribe() {
   if (subscribed) return;
   subscribed = true;
@@ -130,6 +142,7 @@ async function subscribe() {
         case "error":
           previousPartialAt = null;
           stopping = false;
+          sessionErrored = true;
           set({ phase: "idle", error: p.message ?? "Dictation failed.", settings: p.settings ?? null, target: null });
           break;
         case "stopped":
@@ -140,6 +153,7 @@ async function subscribe() {
       }
     });
   } catch {
+    subscribed = false;
     /* outside a webview */
   }
 }
@@ -183,6 +197,7 @@ export function startDictation(target: string, personalization?: DictationContex
   buffer = { ...EMPTY_BUFFER, parts: [] };
   previousPartialAt = null;
   stopping = false;
+  sessionErrored = false;
   const session = state.session + 1;
   set({ phase: "starting", text: "", raw: undefined, parts: undefined, session, target, error: null, settings: null, live: true });
   opening = (async () => {
@@ -193,8 +208,13 @@ export function startDictation(target: string, personalization?: DictationContex
     try {
       await invoke("dictation_start", { personalization: personalization ?? { target } });
     } catch (e) {
+      if (state.session !== session) return;
       stopping = false;
-      set({ phase: "idle", target: null, error: String(e) });
+      if (sessionErrored) {
+        set({ phase: "idle", target: null });
+      } else {
+        set({ phase: "idle", target: null, error: formatError(e) });
+      }
     }
   })();
   return session;
@@ -214,7 +234,7 @@ export async function stopDictation() {
     await invoke("dictation_stop");
   } catch (e) {
     stopping = false;
-    set({ phase: "idle", target: null, error: String(e) });
+    set({ phase: "idle", target: null, error: formatError(e) });
   }
 }
 

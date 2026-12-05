@@ -44,7 +44,7 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { matchesShortcut, joinKeycaps } from "@/lib/shortcuts";
-import { BYPASS_MODE, EFFORT_LABEL, PERMISSION_MODES, aliasRuns, effortChoices, modeIsUnguarded, modeLabel, modelForTab, modelGroups, modelNote, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, useModels } from "@/lib/models";
+import { BYPASS_MODE, EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, aliasRuns, effortChoices, modeIsUnguarded, modeLabel, modelForTab, modelGroups, modelNote, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, useModels } from "@/lib/models";
 import { usePickerModels } from "@/lib/cloudModels";
 import { ModelPickerEmpty } from "@/components/chat/ModelPickerEmpty";
 import { TranscriptionInputSubmenu } from "./TranscriptionInputPicker";
@@ -56,7 +56,7 @@ import { scheduleIdle } from "@/lib/idle";
 import { fetchClaudeSubagents, isClaudeSubagentsFresh, peekClaudeSubagents } from "@/lib/startupCache";
 import type { TerminalPane } from "@/lib/terminal";
 import type { TabEntry } from "@/types/session";
-import { DictationStatus, useDictationInto, useDictationShortcuts } from "./Dictation";
+import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
 import { useVoiceModeSession, VoiceModeTray } from "@/components/voice/VoiceModeToggle";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
@@ -70,6 +70,7 @@ import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
+import { ComposerBypassToggle } from "./ComposerBypassToggle";
 import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
 import { composerPlaceholder } from "./composerPlaceholder";
 import { filterModels, ModelSearchInput, nextEffortChoice } from "./ModelPickerSearch";
@@ -490,9 +491,16 @@ export function Composer({
   }, []);
   const isNarrow = narrowOverride ?? measuredNarrow;
   const lastNonPlanMode = useRef<string>("auto");
+  const lastNonBypassMode = useRef<string>(
+    (() => {
+      const initial = pickerMode(tab.permissionMode)?.id;
+      return initial && initial !== BYPASS_MODE ? initial : FIRST_RUN_PERMISSION_MODE;
+    })(),
+  );
   useEffect(() => {
     const currentMode = pickerMode(tab.permissionMode)?.id;
     if (currentMode && currentMode !== "plan") lastNonPlanMode.current = currentMode;
+    if (currentMode && currentMode !== BYPASS_MODE) lastNonBypassMode.current = currentMode;
   }, [tab.permissionMode]);
   // A model picked mid-chat waits for the reader's word (the prompt cache is rebuilt); once given, it can be undone.
   const [confirmModel, setConfirmModel] = useState<string | null>(null);
@@ -1428,6 +1436,13 @@ export function Composer({
   const modeLock = settingsLockedReason ?? modeLockedReason;
   // The picker's own id for the tab's mode; none when the agent reported one the picker does not offer (#417).
   const pickedMode = pickerMode(tab.permissionMode)?.id;
+  const effectivePermissionMode = tab.requestedPermissionMode || tab.permissionMode;
+  const bypassActive = modeIsUnguarded(effectivePermissionMode);
+  const bypassPending = !modeIsUnguarded(tab.permissionMode) && tab.requestedPermissionMode === BYPASS_MODE;
+  const toggleBypass = () => {
+    if (disabled || modeLock) return;
+    chooseMode(tab.harness, bypassActive ? lastNonBypassMode.current : BYPASS_MODE, onSetMode);
+  };
   // Once there is a conversation, a new model rebuilds the prompt cache: asked first. Before the first turn it applies at once.
   const midChat = hasConversation || history.length > 0 || busy;
   const labelOf = (id: string) => models.find((m) => m.id === id)?.label ?? prettyModelId(id);
@@ -1498,6 +1513,7 @@ export function Composer({
       <div
         className={cn(
           "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
+          dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-accent/35",
         )}
@@ -1737,7 +1753,7 @@ export function Composer({
             className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
           />
         )}
-        {/* Minimal active chat composer toolbar: ONLY + menu and Model selector on the left, circular → Send/Stop on the right. */}
+        {/* Clean active chat composer toolbar: +, Model selector, and Bypass toggle on the left; Mic and circular → Send/Stop on the right. */}
         <div className="mt-1.5 flex items-center gap-1" data-composer-toolbar>
           {/* Hidden mounts preserve file input & AI Editor popover triggerable from the + menu and shortcuts. */}
           <AttachButton attach={attach} disabled={disabled} hideButton />
@@ -2035,7 +2051,16 @@ export function Composer({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <div className="ml-auto flex shrink-0 items-center">
+          <ComposerBypassToggle
+            active={bypassActive}
+            pending={bypassPending}
+            disabled={disabled}
+            lockReason={modeLock}
+            onToggle={toggleBypass}
+          />
+
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <MicButton dictation={dictation} disabled={disabled} />
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}
             {/* What is on its way is drawn in the chat, as sending (#727); the button waits for it. */}
             {!sending && busy && canStop && !draft.trim() && !sendable.length && !pasteChips.length ? (

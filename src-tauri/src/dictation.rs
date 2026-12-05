@@ -741,6 +741,9 @@ mod mac {
         permissions: Arc<dyn permission::Gateway>,
         /// Bumped per start; a result handler from an older run is ignored.
         generation: Arc<AtomicU64>,
+        /// True from `start()` until capture becomes active or start aborts/fails,
+        /// so `stop()` during a pending permission prompt or main-thread hop cancels cleanly.
+        pending_start: AtomicBool,
         stopping: Arc<AtomicBool>,
         /// Set once the capture delivers a sample that is not exactly zero.
         /// The Apple route has no buffer to inspect afterwards, so the pump
@@ -774,6 +777,7 @@ mod mac {
                 shutting_down: Mutex::new(false),
                 permissions,
                 generation: Arc::new(AtomicU64::new(0)),
+                pending_start: AtomicBool::new(false),
                 stopping: Arc::new(AtomicBool::new(false)),
                 heard: Arc::new(AtomicBool::new(false)),
                 produced: Arc::new(AtomicBool::new(false)),
@@ -802,8 +806,12 @@ mod mac {
             self.active.lock().unwrap().is_some()
         }
 
+        fn is_start_cancelled(&self, start_gen: u64) -> bool {
+            self.stopping.load(Ordering::SeqCst) || self.generation.load(Ordering::SeqCst) != start_gen
+        }
+
         pub fn start(self: &Arc<Self>, app: AppHandle, transcription: Arc<Transcription>, context: crate::transcription::context::RunContext) -> Result<(), String> {
-            if self.is_active() {
+            if self.is_active() || self.pending_start.swap(true, Ordering::SeqCst) {
                 return Ok(());
             }
             let model = transcription.effective_model();
@@ -813,15 +821,21 @@ mod mac {
             // refuse here with a message rather than let the OS kill the app.
             let needed: &[&str] = if model == APPLE { &["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"] } else { &["NSMicrophoneUsageDescription"] };
             if let Some(missing) = needed.iter().find(|k| !usage_string_present(k)) {
+                self.pending_start.store(false, Ordering::SeqCst);
                 let msg = format!("This build has no {missing} in its Info.plist, so macOS would refuse the request. Rebuild the app (the bundled release, or a fresh `tauri dev` after `Info.plist` changed) and try again.");
                 emit(&app, "error", None, Some(msg.clone()));
                 return Err(msg);
             }
             {
                 let closing = self.shutting_down.lock().unwrap();
-                if *closing { return Err("Dictation is shutting down.".into()); }
+                if *closing {
+                    self.pending_start.store(false, Ordering::SeqCst);
+                    return Err("Dictation is shutting down.".into());
+                }
                 *self.personalization.lock().unwrap() = context;
             }
+            self.stopping.store(false, Ordering::SeqCst);
+            let start_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             // Under the hardened runtime a microphone refusal is silent —
             // zeroes rather than an error — so settle every privacy service
             // this engine needs before opening the capture.
@@ -830,21 +844,36 @@ mod mac {
             let continuation_app = app.clone();
             let continuation_model = model.clone();
             let continuation_transcription = transcription.clone();
-            let continue_after_prompt = move |result: Result<(), permission::Kind>| match result {
-                Ok(()) => {
-                    if let Err(error) = me.begin(continuation_app.clone(), continuation_transcription, &continuation_model) {
+            let continue_after_prompt = move |result: Result<(), permission::Kind>| {
+                if me.is_start_cancelled(start_gen) {
+                    if me.pending_start.swap(false, Ordering::SeqCst) {
                         me.clear_personalization();
-                        emit(&continuation_app, "error", None, Some(error));
+                        emit(&continuation_app, "stopped", None, None);
                     }
+                    return;
                 }
-                Err(kind) => {
-                    me.clear_personalization();
-                    emit_permission_denied(&continuation_app, kind);
+                match result {
+                    Ok(()) => {
+                        if let Err(error) = me.begin(continuation_app.clone(), continuation_transcription, &continuation_model, start_gen) {
+                            me.pending_start.store(false, Ordering::SeqCst);
+                            me.clear_personalization();
+                            emit(&continuation_app, "error", None, Some(error));
+                        }
+                    }
+                    Err(kind) => {
+                        me.pending_start.store(false, Ordering::SeqCst);
+                        me.clear_personalization();
+                        emit_permission_denied(&continuation_app, kind);
+                    }
                 }
             };
             match permission::begin(self.permissions.clone(), needs_speech, continue_after_prompt) {
-                permission::Start::Ready => self.begin(app, transcription, &model).inspect_err(|_| self.clear_personalization()),
+                permission::Start::Ready => self.begin(app, transcription, &model, start_gen).inspect_err(|_| {
+                    self.pending_start.store(false, Ordering::SeqCst);
+                    self.clear_personalization();
+                }),
                 permission::Start::Denied(kind) => {
+                    self.pending_start.store(false, Ordering::SeqCst);
                     self.clear_personalization();
                     let message = emit_permission_denied(&app, kind);
                     Err(message)
@@ -859,11 +888,11 @@ mod mac {
             *context = crate::transcription::context::RunContext::default();
         }
 
-        fn begin(self: &Arc<Self>, app: AppHandle, transcription: Arc<Transcription>, model: &str) -> Result<(), String> {
+        fn begin(self: &Arc<Self>, app: AppHandle, transcription: Arc<Transcription>, model: &str, start_gen: u64) -> Result<(), String> {
             if model == APPLE {
-                self.start_apple(app)
+                self.start_apple(app, start_gen)
             } else {
-                self.start_local(app, transcription, model)
+                self.start_local(app, transcription, model, start_gen)
             }
         }
 
@@ -906,9 +935,16 @@ mod mac {
 
         // ---- local models
 
-        fn start_local(self: &Arc<Self>, app: AppHandle, transcription: Arc<Transcription>, id: &str) -> Result<(), String> {
+        fn start_local(self: &Arc<Self>, app: AppHandle, transcription: Arc<Transcription>, id: &str, start_gen: u64) -> Result<(), String> {
             let closing = self.shutting_down.lock().unwrap();
             if *closing { return Err("Dictation is shutting down.".into()); }
+            if self.is_start_cancelled(start_gen) {
+                if self.pending_start.swap(false, Ordering::SeqCst) {
+                    self.clear_personalization();
+                    emit(&app, "stopped", None, None);
+                }
+                return Ok(());
+            }
             let spec = crate::transcription::catalog::find(id).ok_or_else(|| format!("unknown model {id}"))?;
             let path = crate::transcription::download::model_path(spec).map_err(|e| e.to_string())?;
             // Reject symlinks or non-regular files early before opening the mic;
@@ -922,8 +958,23 @@ mod mac {
             // frame channel and fed to it as soon as it is ready.
             let Opened { capture, frames, opening, restore_volume } = self.open_capture()?;
             let context = self.personalization.lock().unwrap().clone();
-            self.stopping.store(false, Ordering::SeqCst);
-            *self.active.lock().unwrap() = Some(Active { capture: Some(capture), route: Route::Local, restore_volume });
+            {
+                let mut active = self.active.lock().unwrap();
+                if self.is_start_cancelled(start_gen) {
+                    drop(active);
+                    drop(capture);
+                    if let Some(target) = restore_volume {
+                        volume::restore(target);
+                    }
+                    if self.pending_start.swap(false, Ordering::SeqCst) {
+                        self.clear_personalization();
+                        emit(&app, "stopped", None, None);
+                    }
+                    return Ok(());
+                }
+                *active = Some(Active { capture: Some(capture), route: Route::Local, restore_volume });
+                self.pending_start.store(false, Ordering::SeqCst);
+            }
             // Keep the old worker joinable even if spawning its successor fails.
             let previous = Arc::new(Mutex::new(self.local_worker.lock().unwrap().take()));
             let worker_previous = previous.clone();
@@ -1025,11 +1076,12 @@ mod mac {
 
         // ---- Apple
 
-        fn start_apple(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+        fn start_apple(self: &Arc<Self>, app: AppHandle, start_gen: u64) -> Result<(), String> {
             let me = self.clone();
             let app_on_main = app.clone();
             app.run_on_main_thread(move || {
-                if let Err(error) = me.begin_apple_on_main(app_on_main.clone()) {
+                if let Err(error) = me.begin_apple_on_main(app_on_main.clone(), start_gen) {
+                    me.pending_start.store(false, Ordering::SeqCst);
                     me.clear_personalization();
                     emit(&app_on_main, "error", None, Some(error));
                 }
@@ -1189,9 +1241,16 @@ mod mac {
             log::debug!("dictation Apple recognition restarted generation={generation} restart={restart}");
         }
 
-        fn begin_apple_on_main(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+        fn begin_apple_on_main(self: &Arc<Self>, app: AppHandle, start_gen: u64) -> Result<(), String> {
             let closing = self.shutting_down.lock().unwrap();
             if *closing { return Err("Dictation is shutting down.".into()); }
+            if self.is_start_cancelled(start_gen) {
+                if self.pending_start.swap(false, Ordering::SeqCst) {
+                    self.clear_personalization();
+                    emit(&app, "stopped", None, None);
+                }
+                return Ok(());
+            }
             unsafe {
                 let language = self.personalization.lock().unwrap().data.options.language.clone();
                 let recognizer = if let Some(language) = language {
@@ -1209,6 +1268,17 @@ mod mac {
                 let shared_request = Arc::new(Mutex::new(RequestHandle(request.clone())));
 
                 let Opened { capture, frames, opening, restore_volume } = self.open_capture()?;
+                if self.is_start_cancelled(start_gen) {
+                    drop(capture);
+                    if let Some(target) = restore_volume {
+                        volume::restore(target);
+                    }
+                    if self.pending_start.swap(false, Ordering::SeqCst) {
+                        self.clear_personalization();
+                        emit(&app, "stopped", None, None);
+                    }
+                    return Ok(());
+                }
 
                 // Frames arrive on the capture thread; wrap them as PCM buffers
                 // in the recogniser's standard 16 kHz mono float layout.
@@ -1241,19 +1311,35 @@ mod mac {
                     })
                     .map_err(|e| e.to_string())?;
 
-                let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-                self.stopping.store(false, Ordering::SeqCst);
                 *self.segments.lock().unwrap() = AppleSegmentTracker::default();
                 self.restarts.store(0, Ordering::SeqCst);
                 let now = Instant::now();
                 *self.last_restart.lock().unwrap() = now.checked_sub(RESTART_INTERVAL).unwrap_or(now);
-                let handler = self.apple_result_handler(app.clone(), generation);
+                let handler = self.apple_result_handler(app.clone(), start_gen);
                 let task = recognizer.recognitionTaskWithRequest_resultHandler(&request, &handler);
-                *self.active.lock().unwrap() = Some(Active {
-                    capture: Some(capture),
-                    route: Route::Apple { request: shared_request, task, _recognizer: recognizer, _handler: handler },
-                    restore_volume,
-                });
+                {
+                    let mut active = self.active.lock().unwrap();
+                    if self.is_start_cancelled(start_gen) {
+                        drop(active);
+                        drop(capture);
+                        request.endAudio();
+                        task.cancel();
+                        if let Some(target) = restore_volume {
+                            volume::restore(target);
+                        }
+                        if self.pending_start.swap(false, Ordering::SeqCst) {
+                            self.clear_personalization();
+                            emit(&app, "stopped", None, None);
+                        }
+                        return Ok(());
+                    }
+                    *active = Some(Active {
+                        capture: Some(capture),
+                        route: Route::Apple { request: shared_request, task, _recognizer: recognizer, _handler: handler },
+                        restore_volume,
+                    });
+                    self.pending_start.store(false, Ordering::SeqCst);
+                }
                 emit_listening(&app, true);
                 // Only once `active` holds the capture, so a failure can undo it.
                 self.watch_capture(app, opening);
@@ -1266,6 +1352,7 @@ mod mac {
         pub fn shutdown(&self, engine: &crate::transcription::engine::Engine) {
             let mut closing = self.shutting_down.lock().unwrap();
             *closing = true;
+            self.pending_start.store(false, Ordering::SeqCst);
             self.stopping.store(true, Ordering::SeqCst);
             self.generation.fetch_add(1, Ordering::SeqCst);
             self.clear_personalization();
@@ -1296,10 +1383,15 @@ mod mac {
 
         /// Stop the microphone; the engine then finishes the last phrase.
         pub fn stop(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+            self.stopping.store(true, Ordering::SeqCst);
             if !self.is_active() {
+                if self.pending_start.swap(false, Ordering::SeqCst) {
+                    self.generation.fetch_add(1, Ordering::SeqCst);
+                    self.clear_personalization();
+                }
+                emit(&app, "stopped", None, None);
                 return Ok(());
             }
-            self.stopping.store(true, Ordering::SeqCst);
             // Closing the capture ends the frame channel: the Apple pump ends,
             // and a local worker moves on to the words' end.
             let local = {
@@ -1685,6 +1777,25 @@ mod mac {
             assert!(is_no_speech_error(NO_SPEECH_DOMAIN, NO_SPEECH_CODE));
             assert!(!is_no_speech_error("NSURLErrorDomain", NO_SPEECH_CODE));
             assert!(!is_no_speech_error(NO_SPEECH_DOMAIN, 1));
+        }
+
+        #[test]
+        fn pending_start_cancellation_prevents_delayed_capture() {
+            use std::sync::atomic::Ordering;
+            let dictation = Dictation::default();
+            let start_gen = dictation.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            dictation.pending_start.store(true, Ordering::SeqCst);
+            dictation.stopping.store(false, Ordering::SeqCst);
+            assert!(!dictation.is_start_cancelled(start_gen));
+
+            // Stopping while a permission prompt or main-thread hop is still pending marks it cancelled.
+            dictation.stopping.store(true, Ordering::SeqCst);
+            assert!(dictation.is_start_cancelled(start_gen));
+
+            // A newer start generation also invalidates an older callback even after stopping resets.
+            dictation.stopping.store(false, Ordering::SeqCst);
+            dictation.generation.fetch_add(1, Ordering::SeqCst);
+            assert!(dictation.is_start_cancelled(start_gen));
         }
     }
 }
