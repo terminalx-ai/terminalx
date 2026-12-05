@@ -632,11 +632,11 @@ function ShortcutEditor({
     return suspendHotkeys();
   }, [recording]);
 
-  // Outside the recorder, Escape cancels this change instead of closing Settings.
+  // Outside the recorder, Escape cancels this change instead of closing Settings (priority 25).
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const cancel = useCallback(() => closeRef.current(), []);
-  useHotkey("escape", cancel);
+  useHotkey("escape", cancel, { priority: 30 });
 
   const effectiveCaptured = captured == null
     ? null

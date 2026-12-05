@@ -1966,7 +1966,7 @@ export function CommandPalette({
         overlayClassName="bg-black/45"
         data-testid="command-palette-dialog"
         className={cn(
-          "bottom-auto top-24 max-h-[min(40rem,calc(100dvh-8rem))] gap-0 overflow-hidden rounded-[16px] border-0 bg-popover/95 p-0 backdrop-blur-xl shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]",
+          "bottom-auto top-24 max-h-[min(40rem,calc(100dvh-8rem))] gap-0 overflow-hidden rounded-[16px] border-0 bg-popover p-0 shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]",
           orgFooter && "flex flex-col",
         )}
         onOpenAutoFocus={(event) => {
@@ -2074,8 +2074,9 @@ export function CommandPalette({
 
         {error && <div role="alert" className="mx-3 mt-2 max-h-24 shrink-0 overflow-y-auto rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>}
 
+        <div className="relative flex min-h-0 flex-1 flex-col">
         <div ref={listRef} id="command-palette-results" role="listbox" aria-label="Results" className={cn(
-          "min-h-0 flex-auto overflow-y-auto px-2 pb-2 scrollbar-thin",
+          "min-h-0 flex-auto overflow-y-auto px-2 pb-5 scrollbar-thin",
           orgFooter ? "h-[23.75rem]" : "max-h-[min(28rem,calc(100dvh-16rem))]",
           subview && "pt-2",
         )}>
@@ -2163,6 +2164,12 @@ export function CommandPalette({
               ) : null}
             </div>
           )}
+        </div>
+        <div
+          aria-hidden
+          data-testid="command-palette-scroll-fade"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-[linear-gradient(to_bottom,transparent,var(--color-popover))]"
+        />
         </div>
 
         <div className={cn("flex shrink-0 items-center border-t border-hairline bg-chrome/40 px-4 text-xs text-faint",

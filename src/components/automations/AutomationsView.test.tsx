@@ -1,6 +1,6 @@
 import "@testing-library/dom";
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 import type { Automation, AutomationRun } from "@/types/automations";
@@ -950,5 +950,57 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
       name: "Cron test",
       schedule: expect.objectContaining({ kind: "cron", cron: "*/15 * * * *", timezone: "UTC" }),
     }));
+  });
+
+  it("avoids dangling 'Next' or redundant 'Schedule' subtitle when schedule timing is absent", async () => {
+    const enabledFallback: Automation = {
+      ...automation("automation-missing-next", "Nightly sweep"),
+      enabled: true,
+      nextRunAt: "",
+      schedule: { kind: "preset", preset: "unknown" as never, hour: 9, minute: 0, weekdays: [], timezone: "UTC", dtstart: "" },
+    };
+    const pausedFallback: Automation = {
+      ...automation("automation-paused-next", "Paused sweep"),
+      enabled: false,
+      nextRunAt: "invalid-date",
+      schedule: { kind: "preset", preset: "daily", hour: 8, minute: 30, weekdays: [], timezone: "UTC", dtstart: "" },
+    };
+    const pausedWithFutureNext: Automation = {
+      ...automation("automation-paused-future", "Paused future sweep"),
+      enabled: false,
+      nextRunAt: new Date(Date.now() + 3_600_000).toISOString(),
+      schedule: { kind: "preset", preset: "daily", hour: 10, minute: 0, weekdays: [], timezone: "UTC", dtstart: "" },
+    };
+    automationStore.automations = [enabledFallback, pausedFallback, pausedWithFutureNext];
+    automationStore.runs = {};
+
+    render(<AutomationsView />);
+
+    const enabledCard = document.querySelector<HTMLElement>('[data-automation-card="automation-missing-next"]')!;
+    expect(within(enabledCard).getByText("Scheduled")).toBeTruthy();
+    expect(enabledCard.textContent).not.toMatch(/\bNext\b/);
+    // The [Schedule] badge appears once; there is no duplicate "Schedule" subtitle underneath it.
+    expect(within(enabledCard).getAllByText("Schedule")).toHaveLength(1);
+
+    const pausedCard = document.querySelector<HTMLElement>('[data-automation-card="automation-paused-next"]')!;
+    expect(pausedCard.textContent).not.toMatch(/\bNext\b/);
+    expect(within(pausedCard).getByText("Daily at 08:30")).toBeTruthy();
+
+    // Even when a paused scheduled automation still carries a stale future nextRunAt, it shows Paused (never "Next in ...").
+    const pausedFutureCard = document.querySelector<HTMLElement>('[data-automation-card="automation-paused-future"]')!;
+    expect(pausedFutureCard.textContent).not.toMatch(/\bNext\b/);
+    expect(within(pausedFutureCard).getAllByText("Paused").length).toBeGreaterThanOrEqual(1);
+
+    // Detail view omits ", next ()" when nextRunAt is empty/invalid.
+    fireEvent.click(screen.getByRole("button", { name: /Nightly sweep/ }));
+    expect(await screen.findByRole("heading", { name: "Nightly sweep" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain(", next");
+    expect(document.body.textContent).not.toContain("()");
+
+    // Detail view also omits ", next ..." for a paused automation with a stale future nextRunAt.
+    fireEvent.click(screen.getByRole("button", { name: /Back to automations/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Paused future sweep/ }));
+    expect(await screen.findByRole("heading", { name: "Paused future sweep" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain(", next");
   });
 });

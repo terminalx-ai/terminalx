@@ -136,6 +136,24 @@ function toInput(automation: Automation): AutomationInput {
   };
 }
 
+function formatAutomationNext(automation: Automation): string {
+  if (!automation.enabled) return "Paused";
+  const rel = relativeNext(automation.nextRunAt);
+  if (rel) return `Next ${rel}`;
+  return "Scheduled";
+}
+
+function formatScheduleDetail(automation: Automation): string {
+  const desc = describeSchedule(automation.schedule);
+  if (!automation.enabled) return desc;
+  const wall = nextWallTime(automation.nextRunAt, automation.schedule.timezone);
+  const rel = relativeNext(automation.nextRunAt);
+  if (wall && rel) return `${desc}, next ${wall} (${rel})`;
+  if (wall) return `${desc}, next ${wall}`;
+  if (rel) return `${desc}, next ${rel}`;
+  return desc;
+}
+
 function issueTriggerSentence(automation: Automation): string | null {
   if (automation.eventTrigger) return eventTriggerSentence(automation.eventTrigger);
   const trigger = automation.issueTrigger;
@@ -442,11 +460,16 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
               <div className="col-span-2 flex min-w-0 items-start gap-2 border-t border-hairline pt-2.5 text-muted-foreground">
                 {selected.issueTrigger || selected.eventTrigger ? <TriggerIcon className="mt-0.5 size-3.5 shrink-0 text-faint" /> : <Clock3 className="mt-0.5 size-3.5 shrink-0 text-faint" />}
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-foreground" title={selected.issueTrigger || selected.eventTrigger ? (issueTriggerSentence(selected) ?? "") : describeSchedule(selected.schedule)}>
-                    {selected.issueTrigger || selected.eventTrigger
-                      ? issueTriggerSentence(selected)
-                      : `${describeSchedule(selected.schedule)}, next ${nextWallTime(selected.nextRunAt, selected.schedule.timezone)} (${relativeNext(selected.nextRunAt)})`}
-                  </div>
+                  {(() => {
+                    const detailSchedule = selected.issueTrigger || selected.eventTrigger
+                      ? (issueTriggerSentence(selected) ?? "")
+                      : formatScheduleDetail(selected);
+                    return (
+                      <div className="truncate text-foreground" title={detailSchedule}>
+                        {detailSchedule}
+                      </div>
+                    );
+                  })()}
                   <div className="mt-0.5 truncate text-2xs text-faint">
                     {selected.issueTrigger || selected.eventTrigger
                       ? `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs per tick`
@@ -662,7 +685,9 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                           const pollState = automationStore.issueStates[automation.id];
                           const timingText = automation.issueTrigger || automation.eventTrigger
                             ? (pollState?.lastPolledAt ? `Checked ${relativeTime(pollState.lastPolledAt)}` : "Waiting for check")
-                            : `Next ${relativeNext(automation.nextRunAt)}`;
+                            : formatAutomationNext(automation);
+                          const showSubtitle = triggerSentence.trim().length > 0
+                            && triggerSentence.trim().toLowerCase() !== triggerLabel.trim().toLowerCase();
                           const isBusy = runningId === automation.id;
 
                           return (
@@ -700,9 +725,11 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                                       {triggerLabel}
                                     </span>
                                   </div>
-                                  <div title={triggerSentence} className="mt-0.5 truncate text-xs text-muted-foreground">
-                                    {triggerSentence}
-                                  </div>
+                                  {showSubtitle && (
+                                    <div title={triggerSentence} className="mt-0.5 truncate text-xs text-muted-foreground">
+                                      {triggerSentence}
+                                    </div>
+                                  )}
                                   {pollState?.lastPollError && (
                                     <div className="mt-1 flex items-center gap-1 truncate text-2xs text-destructive">
                                       <CircleAlert className="size-3 shrink-0" />
