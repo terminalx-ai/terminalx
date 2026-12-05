@@ -156,6 +156,7 @@ const GENERAL_SETTINGS_TAB: SettingsTab = "general";
 const SettingsPage = lazy(() => import("@/components/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 const statusBarFallback = <div aria-hidden className="h-(--chrome-bar-h) shrink-0 bg-transparent" />;
 const viewFallback = <div className="flex min-h-0 flex-1 select-none items-center justify-center text-xs tracking-tight text-faint">Loading view…</div>;
+const settingsModalFallback = <div className="fixed inset-0 z-(--z-dialog) flex select-none items-center justify-center bg-black/45 text-xs tracking-tight text-faint">Loading view…</div>;
 
 /**
  * The main slot: as tall as the window row it sits in and never taller. What
@@ -624,28 +625,14 @@ export function AppShell({ shellVisibility: shellVisibilityOverrides }: { shellV
               />
             </Suspense>
           </ErrorBoundary>
-        ) : settingsOpen ? (
-          <ErrorBoundary label="settings">
-            <Suspense fallback={viewFallback}>
-              <SettingsPage
-                initialTab={settingsTab}
-                initialProjectPath={settingsProjectPath}
-                openRequest={settingsRequest}
-                onBack={() => {
-                  if (!canLeave()) return;
-                  setSettingsOpen(false);
-                  recordSettingsClosed();
-                }}
-                onOpenSkills={() => {
-                  if (!canLeave()) return;
-                  setSettingsOpen(false);
-                  showSkills();
-                }}
-              />
-            </Suspense>
-          </ErrorBoundary>
         ) : (
           <>
+            <div
+              data-workspace-shell
+              aria-hidden={settingsOpen || undefined}
+              inert={settingsOpen || undefined}
+              className="flex min-h-0 min-w-0 flex-1"
+            >
             <PanelPresence side="left" open={sidebarOpen}>
             {sidebarOpen && (
               <ErrorBoundary label="the sidebar">
@@ -748,6 +735,28 @@ export function AppShell({ shellVisibility: shellVisibilityOverrides }: { shellV
             )}
               </div>
             </div>
+            </div>
+            {settingsOpen && (
+              <ErrorBoundary label="settings">
+                <Suspense fallback={settingsModalFallback}>
+                  <SettingsPage
+                    initialTab={settingsTab}
+                    initialProjectPath={settingsProjectPath}
+                    openRequest={settingsRequest}
+                    onBack={() => {
+                      if (!canLeave()) return;
+                      setSettingsOpen(false);
+                      recordSettingsClosed();
+                    }}
+                    onOpenSkills={() => {
+                      if (!canLeave()) return;
+                      setSettingsOpen(false);
+                      showSkills();
+                    }}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            )}
           </>
         )}
       </div>

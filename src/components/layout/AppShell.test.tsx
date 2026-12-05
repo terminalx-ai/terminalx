@@ -640,20 +640,26 @@ describe("the Run view shortcut (PRO-362)", () => {
 });
 
 describe("settings page navigation", () => {
-  it("returns to the exact workspace view that opened settings", async () => {
+  it("keeps the workspace mounted behind the Settings modal and restores interaction on close", async () => {
     sessionStore.view = "issues";
-    render(<AppShell />);
+    const { container } = render(<AppShell />);
 
     expect(await screen.findByTestId("issues")).toBeTruthy();
+    const workspace = container.querySelector("[data-workspace-shell]");
+    expect(workspace?.getAttribute("aria-hidden")).toBeNull();
+
     fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
 
     expect(await screen.findByTestId("settings-page")).toBeTruthy();
-    expect(screen.queryByTestId("issues")).toBeNull();
+    // Sidebar + inset sheet stay mounted behind the dimmed Settings modal, marked aria-hidden for accessibility.
+    expect(screen.getByTestId("issues")).toBeTruthy();
+    expect(workspace?.getAttribute("aria-hidden")).toBe("true");
 
     fireEvent.click(screen.getByRole("button", { name: "Back to previous page" }));
 
     expect(await screen.findByTestId("issues")).toBeTruthy();
     expect(screen.queryByTestId("settings-page")).toBeNull();
+    expect(workspace?.getAttribute("aria-hidden")).toBeNull();
   });
 
   // PRO-374: the general ways in open General (Account before, PRO-81); an action that names a section gets that section.
