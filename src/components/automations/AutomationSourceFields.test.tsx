@@ -42,6 +42,7 @@ beforeEach(() => {
     members: [{ id: "user-7", name: "Sam" }],
   });
   githubRepo.mockResolvedValue("acme/widgets");
+  Element.prototype.scrollIntoView = vi.fn();
 });
 
 afterEach(cleanup);
@@ -57,9 +58,10 @@ describe("Linear issue trigger", () => {
     expect(sourcePreview).toHaveBeenLastCalledWith("/repo", expect.objectContaining({ kind: "linearIssue", teamId: "team-1", state: "open" }));
 
     fireEvent.change(screen.getByRole("textbox", { name: "Labels (any of)" }), { target: { value: "bot, urgent" } });
-    fireEvent.change(screen.getByRole("combobox", { name: "Assignee" }), { target: { value: "me" } });
-    await screen.findByRole("option", { name: "In Review" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Move the issue to" }), { target: { value: "s-review" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "Assignee" }));
+    fireEvent.click(screen.getByRole("option", { name: "Me" }));
+    fireEvent.click(screen.getByRole("combobox", { name: "Move the issue to" }));
+    fireEvent.click(await screen.findByRole("option", { name: "In Review" }));
     await waitFor(() => expect(sourcePreview).toHaveBeenLastCalledWith("/repo", expect.objectContaining({ labels: ["bot", "urgent"], assignee: "me" })));
     expect(latest?.source).toMatchObject({ report: { moveToStateId: "s-review", moveToStateName: "In Review", comment: true } });
 
@@ -88,7 +90,8 @@ describe("GitHub pull request trigger", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Review requested from me" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Opened" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Base branch" }), { target: { value: "main" } });
-    fireEvent.change(screen.getByRole("combobox", { name: "Drafts" }), { target: { value: "false" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "Drafts" }));
+    fireEvent.click(screen.getByRole("option", { name: "Only ready for review" }));
     await waitFor(() => expect(sourcePreview).toHaveBeenLastCalledWith("/repo", expect.objectContaining({ kind: "githubPullRequest", base: "main", draft: false, events: ["pushed", "reviewRequested"] })));
 
     fireEvent.click(screen.getByRole("checkbox", { name: "New commits pushed" }));

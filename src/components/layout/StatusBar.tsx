@@ -286,10 +286,15 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
                           role={process.sessionId ? "button" : undefined}
                           tabIndex={process.sessionId ? 0 : undefined}
                           onClick={() => navigate(process)}
-                          onKeyDown={(event) => event.key === "Enter" && navigate(process)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              navigate(process);
+                            }
+                          }}
                           className={cn(
                             "group/process grid grid-cols-[1fr_48px_62px_24px] items-center gap-2 rounded-md py-1 pl-7 pr-1 text-2xs",
-                            process.sessionId && "hover:bg-veil-raised focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40",
+                            process.sessionId && "hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                           )}
                         >
                           <span className="flex min-w-0 items-center gap-1.5">

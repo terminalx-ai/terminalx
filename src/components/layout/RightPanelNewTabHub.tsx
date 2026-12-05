@@ -10,12 +10,15 @@
  * - `RightPanelPluginsTab`: quick-access Customizations (Skills, Plugins, MCP)
  *   launcher.
  */
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
+  ArrowDownToLine,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Circle,
   CircleDot,
   Copy,
@@ -52,6 +55,19 @@ import { cn } from "@/lib/cn";
 import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import type { PanelTab } from "@/lib/panelTab";
+import { getDraft, notifyDraftInjected, setDraft as setTabDraft } from "@/lib/drafts";
+import {
+  askSideQuestion,
+  clearSideQuestionThread,
+  defaultSideQuestionResponder,
+  formatSideAnswerForDraft,
+  openSideQuestionThread,
+  refreshSideQuestionSnapshot,
+  useSideQuestionThread,
+  type SideQuestionResponder,
+} from "@/lib/sideQuestions";
+import { buildTranscript } from "@/lib/transcript";
+import type { AgentEvent } from "@/types/events";
 
 export type RightPanelHubTabId = "hub" | "side-question" | "plugins";
 
@@ -84,7 +100,7 @@ export interface RightPanelBackgroundTask {
 export function normalizeLaunchUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(https?|artifact):\/\//i.test(trimmed)) return trimmed;
   if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/.*)?$/i.test(trimmed)) {
     return `http://${trimmed}`;
   }
@@ -260,10 +276,10 @@ export function RightPanelNewTabHub({
   const primaryActions = useMemo<LauncherActionRow[]>(
     () => [
       {
-        id: "review",
+        id: "changes",
         testId: "hub-open-changes",
-        label: "Review",
-        keywords: "review changes diff git uncommitted",
+        label: "Changes",
+        keywords: "changes review diff git uncommitted",
         icon: FileDiff,
         disabled: !isGit,
         badge: isGit && changesCount != null && changesCount > 0 ? changesCount : null,
@@ -750,46 +766,71 @@ export function RightPanelNewTabHub({
   );
 }
 
-interface ScratchNote {
-  id: string;
-  text: string;
-  createdAt: string;
+function formatSnapshotChars(count: number): string {
+  if (count < 1000) return `${count} chars`;
+  return `${(count / 1000).toFixed(1)}k chars`;
 }
 
-/** Right-panel ephemeral Side Question scratchpad tab. */
+/**
+ * Right-panel ephemeral Side Question tab wired directly into `src/lib/sideQuestions.ts`
+ * with bounded session context snapshot, refresh/clear controls, and one-click
+ * "Insert into chat" draft handoff.
+ */
 export function RightPanelSideQuestionTab({
+  sessionId,
   cwd,
+  events = [],
+  live = false,
   mentionTabId,
+  onAsk = defaultSideQuestionResponder,
 }: {
+  sessionId?: string;
   cwd: string;
+  events?: AgentEvent[];
+  live?: boolean;
   mentionTabId?: string | null;
+  onAsk?: SideQuestionResponder;
 }) {
+  const scopeId = sessionId || `side-question:${cwd}`;
+  const turns = useMemo(() => buildTranscript(events, live).turns, [events, live]);
+  const thread = useSideQuestionThread(scopeId);
   const [draft, setDraft] = useState("");
-  const [notes, setNotes] = useState<ScratchNote[]>([]);
+  const [showSnapshot, setShowSnapshot] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [insertedId, setInsertedId] = useState<string | null>(null);
 
-  const handleSubmit = (event: FormEvent) => {
+  useEffect(() => {
+    openSideQuestionThread(scopeId, turns);
+  }, [scopeId, turns]);
+
+  const snapshot = thread?.snapshot ?? null;
+  const messages = thread?.messages ?? [];
+  const thinking = thread?.status === "thinking";
+
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed) return;
-    setNotes((prev) => [
-      ...prev,
-      {
-        id: `${Date.now()}-${prev.length}`,
-        text: trimmed,
-        createdAt: new Date().toISOString().slice(11, 16),
-      },
-    ]);
+    if (!trimmed || thinking) return;
     setDraft("");
+    await askSideQuestion(scopeId, trimmed, onAsk, turns);
   };
 
-  const handleCopy = (note: ScratchNote) => {
-    void copyText(note.text)
+  const handleCopy = (id: string, text: string) => {
+    void copyText(text)
       .then(() => {
-        setCopiedId(note.id);
-        window.setTimeout(() => setCopiedId((cur) => (cur === note.id ? null : cur)), 1500);
+        setCopiedId(id);
+        window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);
       })
       .catch(() => {});
+  };
+
+  const handleInsertIntoChat = (id: string, text: string) => {
+    if (!mentionTabId) return;
+    const current = getDraft(mentionTabId);
+    setTabDraft(mentionTabId, formatSideAnswerForDraft(text, current));
+    notifyDraftInjected(mentionTabId);
+    setInsertedId(id);
+    window.setTimeout(() => setInsertedId((cur) => (cur === id ? null : cur)), 1500);
   };
 
   return (
@@ -797,94 +838,206 @@ export function RightPanelSideQuestionTab({
       data-testid="panel-hub-side-question"
       className="flex h-full min-h-0 flex-col bg-background"
     >
-      <div className="border-b border-hairline bg-card/70 px-4 py-3">
-        <div className="flex items-center gap-2">
-          <MessageCircleQuestion aria-hidden className="size-4 text-accent" />
+      <div className="border-b border-hairline bg-card/70 px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />
           <h3 className="text-xs font-semibold text-foreground">Side Question</h3>
-          {mentionTabId && (
-            <span className="ml-auto rounded-full border border-hairline bg-well px-2 py-0.5 text-2xs text-muted-foreground">
-              Context linked
-            </span>
-          )}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {snapshot && (
+              <button
+                type="button"
+                data-testid="side-question-snapshot-toggle"
+                aria-expanded={showSnapshot}
+                onClick={() => setShowSnapshot((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2 py-0.5 text-2xs text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                title="Inspect inherited session context snapshot"
+              >
+                <span className="tabular-nums">
+                  {snapshot.includedTurnCount} {snapshot.includedTurnCount === 1 ? "turn" : "turns"} ·{" "}
+                  {formatSnapshotChars(snapshot.totalChars)}
+                </span>
+                {showSnapshot ? (
+                  <ChevronUp aria-hidden className="size-3" />
+                ) : (
+                  <ChevronDown aria-hidden className="size-3" />
+                )}
+              </button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Refresh context snapshot"
+              title="Refresh context snapshot"
+              data-testid="side-question-refresh"
+              disabled={thinking}
+              onClick={() => refreshSideQuestionSnapshot(scopeId, turns)}
+            >
+              <RefreshCw className="size-3" aria-hidden />
+            </Button>
+            {messages.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Clear side question thread"
+                title="Clear side question thread"
+                data-testid="side-question-clear"
+                disabled={thinking}
+                onClick={() => {
+                  clearSideQuestionThread(scopeId);
+                  openSideQuestionThread(scopeId, turns, { fresh: true });
+                }}
+              >
+                <Trash2 className="size-3" aria-hidden />
+              </Button>
+            )}
+          </div>
         </div>
         <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
-          Capture quick questions or follow-ups for{" "}
+          {live ? "Main turn keeps running · " : "Ephemeral thread · "}
+          Forked from{" "}
           <span className="font-mono text-foreground">{cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}</span> without
-          interrupting your active turn.
+          polluting your main chat.
         </p>
       </div>
 
-      <div className="flex-1 space-y-2 overflow-y-auto p-4 scrollbar-thin">
-        {notes.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-hairline bg-card/50 px-4 py-8 text-center text-xs text-muted-foreground">
+      {showSnapshot && snapshot && (
+        <div
+          data-testid="side-question-snapshot-preview"
+          className="max-h-36 shrink-0 overflow-y-auto border-b border-hairline bg-well/60 px-3.5 py-2 text-2xs text-muted-foreground scrollbar-thin"
+        >
+          {snapshot.turns.length === 0 ? (
+            <p>No prior turns captured yet. Your side question will run with an empty context snapshot.</p>
+          ) : (
+            <div className="space-y-1">
+              {snapshot.turns.map((entry, idx) => (
+                <div key={`${entry.turnSeq}-${entry.role}-${idx}`} className="truncate">
+                  <span className="font-medium text-foreground">
+                    {entry.role === "user" ? "You:" : "Agent:"}
+                  </span>{" "}
+                  <span>{entry.text}</span>
+                </div>
+              ))}
+              {snapshot.truncated && (
+                <p className="text-2xs text-faint">
+                  Trimmed to latest {snapshot.includedTurnCount} of {snapshot.sourceTurnCount} turns.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div
+        data-testid="side-question-messages"
+        className="flex-1 space-y-2.5 overflow-y-auto p-3.5 scrollbar-thin"
+      >
+        {messages.length === 0 ? (
+          <div
+            data-testid="side-question-empty"
+            className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-hairline bg-card/50 px-4 py-8 text-center text-xs text-muted-foreground"
+          >
             <MessageCircleQuestion aria-hidden className="size-4 text-faint" />
-            <p>Ask a side question or park a follow-up note here.</p>
+            <p className="max-w-xs leading-relaxed">
+              Ask a quick clarification using this session’s recent context. Nothing is sent to the main thread unless you insert it into your draft.
+            </p>
           </div>
         ) : (
-          notes.map((note) => (
+          messages.map((msg) => (
             <article
-              key={note.id}
-              data-testid={`side-question-note-${note.id}`}
-              className="rounded-xl border border-hairline bg-card p-3 text-xs shadow-surface"
+              key={msg.id}
+              data-testid={`side-question-msg-${msg.role}`}
+              className={cn(
+                "rounded-xl p-3 text-xs",
+                msg.role === "user"
+                  ? "ml-6 bg-veil-strong text-foreground"
+                  : "mr-2 border border-hairline bg-card text-foreground shadow-surface",
+              )}
             >
-              <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs text-faint">
-                <span className="font-mono tabular-nums">{note.createdAt}</span>
-                <div className="flex items-center gap-1">
+              <p className="whitespace-pre-wrap break-words leading-relaxed">{msg.text}</p>
+              <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5 text-2xs">
+                <button
+                  type="button"
+                  aria-label="Copy side question"
+                  data-testid={`side-question-copy-${msg.id}`}
+                  onClick={() => handleCopy(msg.id, msg.text)}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  {copiedId === msg.id ? (
+                    <Check aria-hidden className="size-3 text-add" />
+                  ) : (
+                    <Copy aria-hidden className="size-3" />
+                  )}
+                  {copiedId === msg.id ? "Copied" : "Copy"}
+                </button>
+                {msg.role === "assistant" && mentionTabId && (
                   <button
                     type="button"
-                    aria-label="Copy side question"
-                    onClick={() => handleCopy(note)}
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+                    data-testid={`side-question-insert-${msg.id}`}
+                    onClick={() => handleInsertIntoChat(msg.id, msg.text)}
+                    className="inline-flex items-center gap-1 rounded-full border border-hairline bg-well px-2.5 py-0.5 font-medium text-foreground transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
-                    {copiedId === note.id ? (
+                    {insertedId === msg.id ? (
                       <Check aria-hidden className="size-3 text-add" />
                     ) : (
-                      <Copy aria-hidden className="size-3" />
+                      <ArrowDownToLine aria-hidden className="size-3" />
                     )}
-                    {copiedId === note.id ? "Copied" : "Copy"}
+                    {insertedId === msg.id ? "Inserted" : "Insert into chat"}
                   </button>
-                  <button
-                    type="button"
-                    aria-label="Delete side question"
-                    onClick={() => setNotes((prev) => prev.filter((item) => item.id !== note.id))}
-                    className="grid size-5 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                  >
-                    <Trash2 aria-hidden className="size-3" />
-                  </button>
-                </div>
+                )}
               </div>
-              <p className="whitespace-pre-wrap leading-relaxed text-foreground">{note.text}</p>
             </article>
           ))
         )}
+        {thinking && (
+          <div
+            role="status"
+            data-testid="side-question-thinking"
+            className="flex items-center gap-1.5 text-2xs text-muted-foreground"
+          >
+            <Loader2 aria-hidden className="size-3 animate-spin" />
+            <span>Answering side question…</span>
+          </div>
+        )}
+        {thread?.error && (
+          <div
+            role="alert"
+            data-testid="side-question-error"
+            className="rounded-lg bg-destructive/10 px-3 py-2 text-2xs text-destructive"
+          >
+            {thread.error}
+          </div>
+        )}
       </div>
 
-      <form onSubmit={handleSubmit} className="border-t border-hairline bg-card/80 p-3">
+      <form onSubmit={(event) => void handleSubmit(event)} className="border-t border-hairline bg-card/80 p-3">
         <div className="flex items-end gap-2 rounded-2xl border border-hairline bg-background p-2 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
           <textarea
             rows={2}
             value={draft}
+            disabled={thinking}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && draft.trim()) {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && draft.trim() && !thinking) {
                 event.preventDefault();
                 event.currentTarget.form?.requestSubmit();
               }
             }}
-            placeholder="Write a side question…"
+            placeholder="Ask a quick side question… (⌘↵ to ask)"
             aria-label="Side question input"
             data-testid="side-question-input"
-            className="min-h-10 flex-1 resize-none bg-transparent px-1 text-xs leading-relaxed text-foreground placeholder:text-faint outline-none"
+            className="min-h-10 flex-1 resize-none bg-transparent px-1 text-xs leading-relaxed text-foreground placeholder:text-faint outline-none disabled:opacity-60"
           />
           <Button
             type="submit"
             size="xs"
             variant="accent"
-            disabled={!draft.trim()}
+            disabled={thinking || !draft.trim()}
             data-testid="side-question-submit"
           >
             <Send aria-hidden />
-            Add
+            Ask
           </Button>
         </div>
       </form>

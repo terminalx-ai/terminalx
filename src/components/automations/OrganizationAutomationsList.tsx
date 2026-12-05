@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAutomationFence, useAutomationScope } from "@/components/cloud/CloudAutomationScope";
 import { OrganizationAutomationEditor, openSchedulesDialog, type OrganizationAutomationDraft } from "@/components/cloud/CloudSchedulesDialog";
 import { Segmented } from "@/components/ui/controls";
-import { api, type CloudAutomationDto } from "@/lib/api";
+import { api, type CloudAutomationDto, type CloudScheduleRun } from "@/lib/api";
+import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { describeTiming, runText, scheduleErrorMessage, whenText } from "@/lib/cloudSchedules";
 
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
-import { CalendarClock, CircleAlert, Cloud, Monitor, MoreHorizontal, Search, X } from "@/icons";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { CalendarClock, CircleAlert, Cloud, Monitor, MoreHorizontal, Pause, Search, X } from "@/icons";
 import { InlineError, NoAccessNote, SkeletonRows, SurfaceState } from "@/components/ui/SurfaceState";
 import { confirmInApp } from "@/lib/confirm";
 import { WebhookSecretDialog } from "@/components/cloud/WebhookDetails";
@@ -21,11 +22,17 @@ import { ThisComputer } from "@/lib/platform";
 type Scope = "all" | "local" | "cloud";
 type StatusFilter = "all" | "active" | "paused";
 
-interface LocalRow {
+export interface LocalRow {
   id: string;
   name: string;
   trigger: string;
   paused: boolean;
+  lastRun?: { label: string; at?: string; tone?: string };
+  onRunNow?: () => void;
+  onEdit?: () => void;
+  onDuplicate?: () => void;
+  onToggleEnabled?: () => void;
+  onDelete?: () => void;
 }
 
 interface Props {
@@ -47,6 +54,14 @@ function cloudTrigger(row: CloudAutomationDto): string {
   return row.schedule ? describeTiming(row.schedule) : "—";
 }
 
+function cloudRunTone(state: CloudScheduleRun["state"]): string {
+  if (state === "completed") return "tx-pill-success";
+  if (state === "failed" || state === "timed-out") return "tx-pill-error";
+  if (state === "queued" || state === "creating-workspace" || state === "starting" || state === "working") return "tx-pill-working";
+  if (state === "skipped" || state === "cancelled") return "tx-pill-waiting";
+  return "tx-pill-neutral";
+}
+
 function ScopedList({ organizationId, listVersion, locals, localLoading, onSelectLocal, cloudAllowed }: Props & { cloudAllowed: boolean }) {
   const [scope, setScope] = useState<Scope>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -55,7 +70,10 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [confirmPauseAll, setConfirmPauseAll] = useState(false);
+  const [pausingAll, setPausingAll] = useState(false);
   const capture = useAutomationFence();
+  const catalog = useCloudCatalog();
 
   useEffect(() => {
     if (!cloudAllowed) return;
@@ -107,6 +125,27 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
     }
   };
 
+  const pauseAllCloud = async () => {
+    const current = capture();
+    if (pausingAll || !current()) return;
+    setPausingAll(true);
+    setEditError(null);
+    setNotice(null);
+    try {
+      const { paused } = await api.cloudSchedulesPauseAll(organizationId);
+      if (!current()) return;
+      setConfirmPauseAll(false);
+      setNotice(paused === 0
+        ? "No cloud automation of the organization was active."
+        : `Paused ${paused} cloud automation${paused === 1 ? "" : "s"} in the organization.`);
+      setRefreshVersion((version) => version + 1);
+    } catch (error) {
+      if (current()) setEditError(scheduleErrorMessage(errorCode(error)));
+    } finally {
+      if (current()) setPausingAll(false);
+    }
+  };
+
   const [draft, setDraft] = useState<OrganizationAutomationDraft | null>(null);
   const [opening, setOpening] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -152,27 +191,57 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
   const displayCloud = scope !== "local";
   const loading = (displayLocal && localLoading) || (displayCloud && cloudAllowed && !loaded && !failed);
   const allRows = useMemo(() => [
-    ...(displayLocal ? locals.map((row) => ({ ...row, key: `local:${row.id}`, by: "—", source: ThisComputer, run: undefined, latestRun: undefined, edit: undefined, duplicate: undefined, link: undefined, open: () => onSelectLocal(row.id) })) : []),
-    ...(displayCloud ? cloud.map((row) => ({
-      key: `cloud:${row.id}`,
+    ...(displayLocal ? locals.map((row) => ({
+      key: `local:${row.id}`,
       name: row.name,
-      paused: row.state === "paused",
-      trigger: cloudTrigger(row),
-      by: row.creator?.displayName?.trim() || "—",
-      source: "Cloud",
-      latestRun: row.lastRun ? { label: runText(row.lastRun), at: whenText(row.lastRun.startedAt ?? row.lastRun.scheduledFor) } : undefined,
-      edit: Number.isSafeInteger(row.updatedAt) ? () => void beginDraft(row, "edit") : undefined,
-      duplicate: Number.isSafeInteger(row.updatedAt) ? () => void beginDraft(row, "duplicate") : undefined,
-      link: (() => {
-        const url = consoleUrl(row.consoleUrl);
-        return url ? () => void copyLink(url) : undefined;
-      })(),
-      run: row.state === "active" ? () => void runNow(row) : undefined,
-      open: () => {
-        if (capture()()) openSchedulesDialog({ orgId: organizationId, workspaceId: row.workspaceId, name: "Cloud workspace" });
-      },
+      paused: row.paused,
+      trigger: row.trigger,
+      by: ThisComputer,
+      source: ThisComputer,
+      workspaceName: undefined as string | undefined,
+      latestRun: row.lastRun
+        ? { label: row.lastRun.label, at: row.lastRun.at ?? "", tone: row.lastRun.tone ?? "tx-pill-neutral" }
+        : undefined,
+      run: row.onRunNow,
+      edit: row.onEdit,
+      duplicate: row.onDuplicate,
+      toggleEnabled: row.onToggleEnabled,
+      remove: row.onDelete,
+      link: undefined as (() => void) | undefined,
+      open: () => onSelectLocal(row.id),
     })) : []),
-  ].sort((a, b) => a.name.localeCompare(b.name)), [displayLocal, displayCloud, locals, cloud, organizationId]);
+    ...(displayCloud ? cloud.map((row) => {
+      const resolvedName = findCloudWorkspace(catalog, organizationId, row.workspaceId)?.workspace.name.trim() || "Cloud workspace";
+      return {
+        key: `cloud:${row.id}`,
+        name: row.name,
+        paused: row.state === "paused",
+        trigger: cloudTrigger(row),
+        by: row.creator?.displayName?.trim() || "—",
+        source: "Cloud",
+        workspaceName: resolvedName !== "Cloud workspace" ? resolvedName : undefined,
+        latestRun: row.lastRun
+          ? {
+              label: runText(row.lastRun),
+              at: whenText(row.lastRun.startedAt ?? row.lastRun.scheduledFor),
+              tone: cloudRunTone(row.lastRun.state),
+            }
+          : undefined,
+        edit: Number.isSafeInteger(row.updatedAt) ? () => void beginDraft(row, "edit") : undefined,
+        duplicate: Number.isSafeInteger(row.updatedAt) ? () => void beginDraft(row, "duplicate") : undefined,
+        toggleEnabled: undefined as (() => void) | undefined,
+        remove: undefined as (() => void) | undefined,
+        link: (() => {
+          const url = consoleUrl(row.consoleUrl);
+          return url ? () => void copyLink(url) : undefined;
+        })(),
+        run: row.state === "active" ? () => void runNow(row) : undefined,
+        open: () => {
+          if (capture()()) openSchedulesDialog({ orgId: organizationId, workspaceId: row.workspaceId, name: resolvedName });
+        },
+      };
+    }) : []),
+  ].sort((a, b) => a.name.localeCompare(b.name)), [displayLocal, displayCloud, locals, cloud, organizationId, catalog]);
 
   const rows = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -180,17 +249,18 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
       if (statusFilter === "active" && row.paused) return false;
       if (statusFilter === "paused" && !row.paused) return false;
       if (!query) return true;
-      return `${row.name} ${row.trigger} ${row.by} ${row.source}`.toLowerCase().includes(query);
+      return `${row.name} ${row.trigger} ${row.by} ${row.source} ${row.workspaceName ?? ""}`.toLowerCase().includes(query);
     });
   }, [allRows, search, statusFilter]);
 
   const hasFilters = search.trim().length > 0 || statusFilter !== "all";
+  const hasActiveCloud = cloudAllowed && cloud.some((row) => row.state === "active");
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
       <div className="mx-auto max-w-5xl">
         <div className="flex flex-wrap items-center gap-2.5">
-          <Segmented<Scope> aria-label="Automation scope" value={scope} onChange={setScope} options={[
+          <Segmented<Scope> aria-label="Automation scope" className="h-8" value={scope} onChange={setScope} options={[
             { value: "all", label: "All" },
             { value: "local", label: ThisComputer },
             { value: "cloud", label: "Cloud" },
@@ -209,7 +279,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
                 }
               }}
               placeholder="Search automations…"
-              className="h-7 w-full rounded-full border border-hairline bg-well pl-8 pr-8 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
+              className="h-8 w-full rounded-full border border-hairline bg-well pl-8 pr-8 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
             />
             {search && (
               <button
@@ -224,6 +294,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
           </div>
           <Segmented<StatusFilter>
             aria-label="Filter organization automations by status"
+            className="h-8"
             value={statusFilter}
             onChange={setStatusFilter}
             options={[
@@ -232,7 +303,34 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
               { value: "paused", label: "Paused" },
             ]}
           />
+          {displayCloud && hasActiveCloud && !confirmPauseAll && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 rounded-full"
+              disabled={pausingAll}
+              onClick={() => setConfirmPauseAll(true)}
+            >
+              <Pause /> Pause all in org…
+            </Button>
+          )}
         </div>
+
+        {confirmPauseAll && (
+          <div
+            role="alert"
+            data-testid="org-pause-all-confirm"
+            className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-foreground"
+          >
+            <span className="min-w-0 flex-1">Pause every active cloud automation in this organization? Each one must be resumed manually.</span>
+            <Button size="xs" variant="destructive" disabled={pausingAll} onClick={() => void pauseAllCloud()}>
+              {pausingAll ? "Pausing…" : "Pause all"}
+            </Button>
+            <Button size="xs" variant="ghost" disabled={pausingAll} onClick={() => setConfirmPauseAll(false)}>
+              Cancel
+            </Button>
+          </div>
+        )}
 
         {draft && <OrganizationAutomationEditor orgId={organizationId} draft={draft} onClose={() => setDraft(null)} onSaved={saveDraft} />}
         {createdSecret && <WebhookSecretDialog secret={createdSecret} onClose={() => setCreatedSecret(null)} />}
@@ -275,20 +373,20 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
         {loading && <p role="status" className="sr-only">Reading automations…</p>}
         {rows.length > 0 && (
           <div className="mt-4 overflow-x-auto rounded-xl border border-hairline bg-card/70 scrollbar-thin">
-            <table className="w-full min-w-[34rem] table-fixed border-collapse text-left text-xs">
+            <table className="w-full min-w-[36rem] table-fixed border-collapse text-left text-xs">
               <thead className="bg-card">
                 <tr className="border-b border-hairline text-2xs uppercase tracking-wide text-faint">
-                  <th scope="col" className="w-[38%] px-3 py-2.5 font-medium">Automation</th>
-                  <th scope="col" className="px-3 py-2.5 font-medium">Trigger</th>
-                  <th scope="col" className="px-3 py-2.5 font-medium">Last run</th>
-                  <th scope="col" className="w-[14%] px-3 py-2.5 font-medium">By</th>
+                  <th scope="col" className="w-[36%] px-3 py-2.5 font-medium">Automation</th>
+                  <th scope="col" className="w-[23%] px-3 py-2.5 font-medium">Trigger</th>
+                  <th scope="col" className="w-[23%] px-3 py-2.5 font-medium">Last run</th>
+                  <th scope="col" className="w-[13%] px-3 py-2.5 font-medium">By</th>
                   <th scope="col" className="w-11 px-2 py-2.5"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((row) => {
                   const Where = row.source === "Cloud" ? Cloud : Monitor;
-                  const actions = row.run || row.edit || row.duplicate || row.link;
+                  const actions = row.run || row.edit || row.duplicate || row.toggleEnabled || row.remove || row.link;
                   return (
                     <tr
                       key={row.key}
@@ -300,23 +398,37 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
                       <td className="px-3 py-2.5">
                         <span className="flex min-w-0 items-center gap-2">
                           <Where className="size-3.5 shrink-0 text-faint" aria-label={row.source} />
-                          <button
-                            type="button"
-                            title={row.name}
-                            className={cn(
-                              "min-w-0 truncate rounded text-left font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40",
-                              row.paused ? "text-muted-foreground" : "text-foreground",
+                          <span className="min-w-0 flex-1">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                title={row.name}
+                                className={cn(
+                                  "min-w-0 truncate rounded text-left font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40",
+                                  row.paused ? "text-muted-foreground" : "text-foreground",
+                                )}
+                                onClick={row.open}
+                              >
+                                {row.name}
+                              </button>
+                              {row.paused && <span className="tx-status-pill tx-pill-neutral shrink-0 text-2xs">Paused</span>}
+                            </span>
+                            {row.workspaceName && (
+                              <span className="block truncate text-2xs text-faint">{row.workspaceName}</span>
                             )}
-                            onClick={row.open}
-                          >
-                            {row.name}
-                          </button>
-                          {row.paused && <span className="tx-status-pill tx-pill-neutral shrink-0 text-2xs">Paused</span>}
+                          </span>
                         </span>
                       </td>
                       <td title={row.trigger} className="truncate px-3 py-2.5 text-muted-foreground">{row.trigger}</td>
-                      <td className="truncate px-3 py-2.5 text-muted-foreground">
-                        {row.latestRun ? <>{row.latestRun.label}{row.latestRun.at && ` · ${row.latestRun.at}`}</> : "—"}
+                      <td className="px-3 py-2.5 text-muted-foreground">
+                        {row.latestRun ? (
+                          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span className={cn("tx-status-pill shrink-0 text-2xs", row.latestRun.tone)}>{row.latestRun.label}</span>
+                            {row.latestRun.at && <span className="truncate text-2xs text-faint">· {row.latestRun.at}</span>}
+                          </span>
+                        ) : (
+                          <span className="text-faint">—</span>
+                        )}
                       </td>
                       <td title={row.by} className="truncate px-3 py-2.5 text-muted-foreground">{row.by}</td>
                       <td className="px-2 py-2.5">
@@ -333,7 +445,14 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
                                 {row.run && <DropdownMenuItem disabled={running !== null} onSelect={row.run}>Run now</DropdownMenuItem>}
                                 {row.edit && <DropdownMenuItem disabled={opening || running !== null} onSelect={row.edit}>Edit</DropdownMenuItem>}
                                 {row.duplicate && <DropdownMenuItem disabled={opening || running !== null} onSelect={row.duplicate}>Duplicate</DropdownMenuItem>}
+                                {row.toggleEnabled && <DropdownMenuItem onSelect={row.toggleEnabled}>{row.paused ? "Resume" : "Pause"}</DropdownMenuItem>}
                                 {row.link && <DropdownMenuItem onSelect={row.link}>Copy link</DropdownMenuItem>}
+                                {row.remove && (
+                                  <>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={row.remove}>Delete</DropdownMenuItem>
+                                  </>
+                                )}
                               </DropdownMenuContent>
                             </DropdownMenu>
                           )}

@@ -123,7 +123,24 @@ async function fillForm() {
   await waitFor(() => expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("Each run wakes this workspace"), { timeout: 3000 });
 }
 
+function pickOption(label: string, optionName: string | RegExp) {
+  fireEvent.click(screen.getByRole("combobox", { name: label }));
+  fireEvent.click(screen.getByRole("option", { name: optionName }));
+}
+
+function pickTime(optionLabel: string) {
+  fireEvent.click(screen.getByRole("combobox", { name: "Time" }));
+  fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+}
+
+function pickTimezone(zone: string) {
+  fireEvent.click(screen.getByRole("combobox", { name: "Time zone" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Search timezones" }), { target: { value: zone } });
+  fireEvent.click(screen.getByRole("option", { name: zone }));
+}
+
 beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   scope.status = { state: "signed-in", identity: { email: "a@example.com", organizationId: "org-1", name: "A", organization: "One" }, context: { account: "account-a", scope: "profile-a", revision: "rev-1" }, expiresAt: null, lastError: null };
   scope.privacy = { enabled: false, ready: true, managed: false };
@@ -360,10 +377,12 @@ describe("a new scheduled task", () => {
   });
 
   it("offers every permission mode but bypass", async () => {
-    open();
+    const { container } = open();
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
-    const modes = [...(screen.getByLabelText("Permission mode") as HTMLSelectElement).options].map((option) => option.value);
-    expect(modes).toEqual(["plan", "manual", "auto", "acceptEdits"]);
+    expect(container.querySelector("select")).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "Permission mode" }));
+    const modes = screen.getAllByRole("option").map((option) => option.textContent);
+    expect(modes).toEqual(["Plan", "Ask every time", "Auto", "Accept edits"]);
   });
 
   it("asks for the cost again when what it depends on changes, and takes the agreement back", async () => {
@@ -373,7 +392,7 @@ describe("a new scheduled task", () => {
     fireEvent.click(agree);
     expect(agree.checked).toBe(true);
     mocks.estimate.mockResolvedValue(quote({ estimate: { ...quote().estimate, keepsMachineRunning: true, monthlyMaxMicros: 86_400_000 } }));
-    fireEvent.change(screen.getByLabelText("After a run"), { target: { value: "keep" } });
+    pickOption("After a run", "Leave it running");
     expect(agree.checked).toBe(false);
     await rest();
     await waitFor(() => expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("left running after a run"), { timeout: 3000 });
@@ -393,9 +412,9 @@ describe("a new scheduled task", () => {
     let answer: (value: CloudScheduleQuote) => void = () => undefined;
     mocks.estimate.mockReturnValue(new Promise<CloudScheduleQuote>((resolve) => (answer = resolve)));
     for (const change of [
-      () => fireEvent.change(screen.getByLabelText("After a run"), { target: { value: "keep" } }),
+      () => pickOption("After a run", "Leave it running"),
       () => fireEvent.change(screen.getByLabelText("Time limit in minutes"), { target: { value: "240" } }),
-      () => fireEvent.change(screen.getByLabelText("Time"), { target: { value: "10:30" } }),
+      () => pickTime("10:30 AM"),
     ]) {
       change();
       // At once, before the form has rested: the cost of the old settings is gone.
@@ -439,10 +458,10 @@ describe("a new scheduled task", () => {
   it("says what a mode means with nobody watching, and asks for the zone of an hourly task too", async () => {
     open();
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
-    fireEvent.change(screen.getByLabelText("Permission mode"), { target: { value: "manual" } });
+    pickOption("Permission mode", "Ask every time");
     expect(screen.getByTestId("cloud-schedule-mode-note").textContent).toContain("stops at the agent's first edit or command");
     fireEvent.click(screen.getByRole("radio", { name: "Hourly" }));
-    expect(screen.getByLabelText("Time zone")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Time zone" })).toBeTruthy();
   });
 
   it("says a server without the estimate is one that cannot say the cost, not one that cannot be reached", async () => {
@@ -584,8 +603,9 @@ async function githubForm() {
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "PR review" } });
   fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Review the changes." } });
   fireEvent.click(screen.getByRole("radio", { name: "GitHub event" }));
-  await screen.findByRole("option", { name: "acme/app" });
-  fireEvent.change(screen.getByLabelText("GitHub repository"), { target: { value: "repository-row-7" } });
+  await waitFor(() => expect(mocks.repositories).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("combobox", { name: "GitHub repository" }));
+  fireEvent.click(await screen.findByRole("option", { name: "acme/app" }));
 }
 
 describe("accepted raw cloud automations", () => {
@@ -629,7 +649,7 @@ describe("accepted raw cloud automations", () => {
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
     expect(screen.queryByRole("radio", { name: "GitHub event" })).toBeNull();
     expect(mocks.repositories).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("Workspace mode"), { target: { value: "fresh" } });
+    pickOption("Workspace mode", "New workspace per run");
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("not enabled yet");
     expect(createButton().disabled).toBe(true);
@@ -642,13 +662,13 @@ describe("accepted raw cloud automations", () => {
     scope.status.phase2Readiness = { "org-1": automationFeatures };
     mocks.estimate.mockResolvedValue(quote({ estimate: { ...quote().estimate, monthlyRuns: 720 } }));
     await githubForm();
-    expect(screen.queryByLabelText("Time")).toBeNull();
-    expect(screen.queryByLabelText("A missed run")).toBeNull();
-    fireEvent.change(screen.getByRole("combobox", { name: "GitHub event" }), { target: { value: "merged" } });
+    expect(screen.queryByRole("combobox", { name: "Time" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "A missed run" })).toBeNull();
+    pickOption("GitHub event", "PR merged");
     for (let index = 1; index <= 5; index += 1) {
       fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
-      fireEvent.change(screen.getByLabelText(`Filter ${index} field`), { target: { value: index === 1 ? "baseBranch" : "label" } });
-      fireEvent.change(screen.getByLabelText(`Filter ${index} operator`), { target: { value: "is-not" } });
+      pickOption(`Filter ${index} field`, index === 1 ? "Base branch" : "Label");
+      pickOption(`Filter ${index} operator`, "is not");
       fireEvent.change(screen.getByLabelText(`Filter ${index} value`), { target: { value: ` value-${index} ` } });
     }
     expect((screen.getByRole("button", { name: "Add filter" }) as HTMLButtonElement).disabled).toBe(true);
@@ -666,8 +686,8 @@ describe("accepted raw cloud automations", () => {
     scope.status.phase2Readiness = { "org-1": automationFeatures };
     mocks.estimate.mockResolvedValue(quote({ estimate: { ...quote().estimate, createPerRunMinutes: 20, perRunMaxMinutes: 105, perRunMaxMicros: 210_000 } }));
     open(); await fillForm();
-    fireEvent.change(screen.getByLabelText("Time zone"), { target: { value: "Europe/Berlin" } });
-    fireEvent.change(screen.getByLabelText("Workspace mode"), { target: { value: "fresh" } });
+    pickTimezone("Europe/Berlin");
+    pickOption("Workspace mode", "New workspace per run");
     fireEvent.change(screen.getByLabelText("Archive after days"), { target: { value: "365" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Archive when the PR merges" }));
     await rest();
@@ -759,9 +779,9 @@ describe("accepted raw cloud automations", () => {
     open(); await fillForm(); agreeToCost();
     const old = deferred<CloudScheduleQuote>();
     mocks.estimate.mockReturnValue(old.promise);
-    fireEvent.change(screen.getByLabelText("Workspace mode"), { target: { value: "fresh" } });
+    pickOption("Workspace mode", "New workspace per run");
     fireEvent.change(screen.getByLabelText("Archive after days"), { target: { value: "4" } });
-    fireEvent.change(screen.getByLabelText("Workspace mode"), { target: { value: "existing" } });
+    pickOption("Workspace mode", "Existing workspace");
     expect(createButton().disabled).toBe(true);
     expect(screen.getByTestId("cloud-schedule-cost").textContent).not.toContain("$");
     await rest();
@@ -883,8 +903,11 @@ describe("automation hold and selected repository refusals", () => {
     open();
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
     fireEvent.click(screen.getByRole("radio", { name: "GitHub event" }));
+    await waitFor(() => expect(mocks.repositories).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("combobox", { name: "GitHub repository" }));
     const option = await screen.findByRole("option", { name: "acme/app (repository ID unavailable)" });
-    expect((option as HTMLOptionElement).disabled).toBe(true);
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
     expect(screen.getByRole("status").textContent).toContain("accessible repository with a repository ID");
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(createButton().disabled).toBe(true);
@@ -1004,5 +1027,48 @@ describe("webhook automations", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show webhook details" }));
     expect(screen.queryByText("rotation-only-secret")).toBeNull();
     expect(screen.getByText(/Secret updated/)).toBeTruthy();
+  });
+
+  it("guards dirty edits on OrganizationAutomationEditor close and closes immediately when pristine", () => {
+    scope.status.phase2Readiness = { "org-1": ["cloud.automations.organization.v1"] };
+    const row = { ...schedule(), updatedAt: 1_785_000_000_123 };
+    const configuration = {
+      workspaceId: row.workspaceId,
+      name: row.name,
+      prompt: "Review repository changes.",
+      agent: row.agent,
+      mode: row.mode!,
+      schedule: row.schedule,
+      maxRunMinutes: row.maxRunMinutes,
+      completionPolicy: "suspend" as const,
+      missedRunPolicy: "skip" as const,
+    };
+    const onClose = vi.fn();
+    render(
+      <OrganizationAutomationEditor
+        orgId="org-1"
+        draft={{ kind: "edit", schedule: row, configuration }}
+        onClose={onClose}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    // Pristine cancel closes immediately without showing discard banner
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("cloud-schedules-discard-confirm")).toBeNull();
+
+    // Dirty edit triggers discard confirmation banner
+    onClose.mockClear();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Updated nightly triage" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).not.toHaveBeenCalled();
+    const banner = screen.getByTestId("cloud-schedules-discard-confirm");
+    fireEvent.click(within(banner).getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByTestId("cloud-schedules-discard-confirm")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(screen.getByTestId("cloud-schedules-discard-confirm")).getByRole("button", { name: "Discard & close" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

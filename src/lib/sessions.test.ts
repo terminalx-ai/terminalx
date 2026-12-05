@@ -639,3 +639,77 @@ it("increments navigationVersion when opening Skills so Settings dismisses", () 
   expect(sessions.getSessionStore()).toMatchObject({ view: "skills", selectedSessionId: null });
   expect(sessions.getSessionStore().navigationVersion).toBe(before + 1);
 });
+
+describe("openNewSessionWithPrompt", () => {
+  it("navigates from Automations to New Session with a one-shot prompt and clears on consumption or leaving", () => {
+    sessions.openAutomation("auto-1");
+    expect(sessions.getSessionStore()).toMatchObject({ view: "automations", selectedAutomationId: "auto-1" });
+
+    const beforeNav = sessions.getSessionStore().navigationVersion;
+    sessions.openNewSessionWithPrompt("Create a daily PR triage automation");
+    const after = sessions.getSessionStore();
+    expect(after).toMatchObject({
+      view: "new",
+      selectedSessionId: null,
+      selectedAutomationId: null,
+      newSessionChat: false,
+      newSessionReturn: null,
+    });
+    expect(after.navigationVersion).toBe(beforeNav + 1);
+    expect(after.newSessionPrompt?.text).toBe("Create a daily PR triage automation");
+    const nonce = after.newSessionPrompt!.nonce;
+
+    // Stale nonce does not clear a newer prompt.
+    sessions.takeNewSessionPrompt(nonce + 999);
+    expect(sessions.getSessionStore().newSessionPrompt?.nonce).toBe(nonce);
+
+    // Matching nonce clears the one-shot prompt.
+    sessions.takeNewSessionPrompt(nonce);
+    expect(sessions.getSessionStore().newSessionPrompt).toBeNull();
+
+    // Navigating away before consumption also clears any pending prompt.
+    sessions.openNewSessionWithPrompt("Second draft");
+    expect(sessions.getSessionStore().newSessionPrompt?.text).toBe("Second draft");
+    sessions.openAutomations();
+    expect(sessions.getSessionStore().newSessionPrompt).toBeNull();
+
+    // A regular openNewSession() also clears any unconsumed prompt.
+    sessions.openNewSessionWithPrompt("Third draft");
+    sessions.openNewSession();
+    expect(sessions.getSessionStore().newSessionPrompt).toBeNull();
+  });
+
+  it("supports explicit chat, projectPath, and modal options, and falls back to chat when no local projects exist", async () => {
+    sessions.openNewSessionWithPrompt("Set up remote automation", { chat: true });
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", newSessionChat: true });
+    expect(sessions.getSessionStore().newSessionPrompt?.text).toBe("Set up remote automation");
+
+    sessions.openNewSessionWithPrompt("Project prompt", { projectPath });
+    expect(sessions.getSessionStore()).toMatchObject({
+      view: "new",
+      newSessionChat: false,
+      newSessionPreset: { projectPath, cwd: null },
+      selectedProject: projectPath,
+    });
+    expect(sessions.getSessionStore().newSessionPrompt?.text).toBe("Project prompt");
+
+    sessions.openAutomations();
+    sessions.openNewSessionWithPrompt("Modal prompt", { modal: true });
+    expect(sessions.getSessionStore()).toMatchObject({
+      view: "new",
+      newSessionReturn: { sessionId: null, view: "automations" },
+    });
+
+    // When a workspace has zero local projects, automatically open in projectless chat mode
+    // so AppShell renders NewSessionView instead of StartScreen.
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "remove_project") return undefined;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await sessions.removeProject(projectPath);
+    expect(sessions.getSessionStore().projects).toEqual([]);
+    sessions.openNewSessionWithPrompt("Zero-project automation prompt");
+    expect(sessions.getSessionStore()).toMatchObject({ view: "new", newSessionChat: true });
+    expect(sessions.getSessionStore().newSessionPrompt?.text).toBe("Zero-project automation prompt");
+  });
+});

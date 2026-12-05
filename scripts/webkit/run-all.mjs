@@ -81,6 +81,10 @@ export const checks = [
   "organization-billing",
   "organization-routes",
   "org-usage-limit",
+  "sidebar-hover-stability",
+  "automations-parity",
+  "right-panel-parity",
+  "ask-question-card",
 ];
 
 /**

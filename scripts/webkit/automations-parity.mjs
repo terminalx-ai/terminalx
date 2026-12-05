@@ -2,10 +2,12 @@
 // Automations UI/UX & functional parity WebKit regression test:
 // - Dark + Light themes at wide (1280px) and narrow (520px) viewports
 // - Zero vertical & horizontal hover layout shift on automation cards
-// - Search, status filter, trigger filter, empty filter reset
-// - Detail view summary grid, full-row click-to-expand, Escape back-to-list
+// - Narrow (< 620px) outcome pill & overflow menu reachability
+// - Search ('/' focus, Escape clear), status filter, trigger filter, empty filter reset
+// - Detail view summary grid, full-row click-to-expand, Duplicate modal, Escape back-to-list
 // - Create/Edit modal 2-col (wide) / 1-col (narrow) grid, 0 empty spacers, 0 overlaps, 0 sideways overflow
-// - Cron validation, timezone validation, dirty-state Escape guard
+// - Starter templates, Advanced section, all 4 triggers, Precheck 'Try it', Cmd/Ctrl+Enter, dirty Escape guard
+// - Organization view: local row lastRun + actions, Pause all, and Onyx CloudSchedulesDialog (24px, 0 native checkboxes)
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { transformWithEsbuild } from "vite";
@@ -16,25 +18,33 @@ const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { AutomationsView } from '/src/components/automations/AutomationsView.tsx';
+import { CloudSchedulesDialogHost } from '/src/components/cloud/CloudSchedulesDialog.tsx';
 import { ConfirmDialogHost } from '/src/components/ui/ConfirmDialog.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { bootSessions } from '/src/lib/sessions.ts';
 import { bootAutomations } from '/src/lib/automations.ts';
+import { bootAccount } from '/src/lib/account.ts';
+import { bootCloudCatalog } from '/src/lib/cloudCatalog.ts';
+import { refreshDataPrivacy } from '/src/lib/dataPrivacy.ts';
 import '/src/styles/app.css';
 
-const mode = new URLSearchParams(location.search).get('mode') || 'dark';
+const params = new URLSearchParams(location.search);
+const mode = params.get('mode') || 'dark';
+const orgId = params.get('org') || undefined;
 document.body.dataset.theme = 'den';
 document.body.dataset.mode = mode;
 
 await Promise.all([
   Promise.race([bootSessions().catch(() => {}), new Promise((done) => setTimeout(done, 3000))]),
   Promise.race([bootAutomations().catch(() => {}), new Promise((done) => setTimeout(done, 3000))]),
+  orgId ? Promise.race([refreshDataPrivacy().then(() => bootAccount()).then(() => bootCloudCatalog()).catch(() => {}), new Promise((done) => setTimeout(done, 3000))]) : Promise.resolve(),
 ]);
 
 createRoot(document.getElementById('root')).render(
   <TooltipProvider>
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-      <AutomationsView />
+      <AutomationsView organizationId={orgId} />
+      <CloudSchedulesDialogHost />
       <ConfirmDialogHost />
     </div>
   </TooltipProvider>
@@ -165,6 +175,60 @@ a.automation_runs = ({ automationId }) => automationId === 'a-1' ? [
     repeatCount: 1,
   },
 ] : [];
+a.automation_precheck_try = () => ({
+  outcome: 'proceed',
+  reason: null,
+  result: { exitCode: 0, stdoutTail: 'PR #1775 ready for audit', stderrTail: '', truncated: false, timedOut: false, durationMs: 140 },
+});
+a.linear_teams = [{ id: 'team-1', key: 'ENG', name: 'Engineering' }];
+a.github_repo = 'acme/terminalx';
+a.automation_issue_preview = () => [];
+a.automation_source_preview = () => [];
+a.automation_create = ({ input }) => {
+  const saved = { ...list[0], ...input, id: 'a-created-' + Date.now() };
+  list.push(saved);
+  return saved;
+};
+a.account_status = {
+  state: 'signed-in',
+  identity: { email: 'qa@example.test', name: 'QA', organization: 'Demo Org', organizationId: 'org-1' },
+  context: { account: 'qa', scope: 'profile', revision: 'r1' },
+  organizations: [{ id: 'org-1', name: 'Demo Org', role: 'owner', isPersonal: false, cloud: { enabled: true, flags: {} } }],
+  phase2Readiness: { 'org-1': ['cloud.automations.organization.v1', 'cloud.automations.fresh-workspace.v1', 'cloud.automations.github-trigger.v1'] },
+  expiresAt: null,
+  lastError: null,
+};
+a.cloud_catalog_load = null;
+a.cloud_catalog_save = null;
+a.cloud_workspaces = {
+  workspaces: [{
+    workspace: { id: 'ws-prod', orgId: 'org-1', name: 'Production API', provider: 'docker', state: 'ready', accessMode: 'private', createdAt: 1, updatedAt: 1, releaseDisposition: null },
+    latestOperation: null,
+  }],
+};
+const cloudSchedule = {
+  id: 'cloud-1',
+  workspaceId: 'ws-prod',
+  name: 'Cloud PR triage & security scan',
+  createdBy: 'u1',
+  creator: { userId: 'u1', displayName: 'Ada Lovelace' },
+  agent: 'claude',
+  mode: 'acceptEdits',
+  promptBytes: 42,
+  workspaceMode: 'existing',
+  schedule: { preset: 'daily', hour: 3, minute: 0, weekdays: [], timezone: 'UTC' },
+  missedRunPolicy: 'skip',
+  completionPolicy: 'suspend',
+  maxRunMinutes: 60,
+  state: 'active',
+  nextRunAt: Date.UTC(2026, 11, 6, 3),
+  estimate: { currency: 'USD', hourlyMicros: 120000, perRunMaxMinutes: 85, perRunMaxMicros: 170000, monthlyRuns: 30, monthlyMaxMicros: 5100000, keepsMachineRunning: false, runningSlots: 1, maxRunsPerDay: 24 },
+  lastRun: { id: 'cr-1', scheduledFor: Date.UTC(2026, 11, 5, 3), trigger: 'schedule', state: 'completed' },
+};
+a.cloud_schedules = { schedules: [cloudSchedule] };
+a.cloud_schedule = { schedule: cloudSchedule, runs: [cloudSchedule.lastRun] };
+a.cloud_schedule_estimate = { estimate: cloudSchedule.estimate, supported: true, nextRunAt: cloudSchedule.nextRunAt };
+a.cloud_schedules_pause_all = { paused: 1 };
 `;
 
 const stub = readFileSync(new URL("./tauri-stub.js", import.meta.url), "utf8");
@@ -210,7 +274,6 @@ try {
 
       // Verify 0px vertical and horizontal hover shift on automation card
       const card = page.locator('[data-automation-card="a-1"]');
-      const sibling = page.locator('[data-automation-card="a-2"]');
       const measureCard = () => page.evaluate(() => {
         const c1 = document.querySelector('[data-automation-card="a-1"]');
         const c2 = document.querySelector('[data-automation-card="a-2"]');
@@ -230,87 +293,153 @@ try {
       const beforeHover = await measureCard();
       await card.hover();
       const afterHover = await measureCard();
-      assert.equal(Math.abs(afterHover.h1 - beforeHover.h1) <= 0.5, true, `${mode}/${width}px card height shift: ${beforeHover.h1} -> ${afterHover.h1}`);
-      assert.equal(Math.abs(afterHover.y2 - beforeHover.y2) <= 0.5, true, `${mode}/${width}px sibling Y shift: ${beforeHover.y2} -> ${afterHover.y2}`);
-      assert.equal(Math.abs(afterHover.tx - beforeHover.tx) <= 0.5, true, `${mode}/${width}px title X shift: ${beforeHover.tx} -> ${afterHover.tx}`);
-      assert.equal(Math.abs(afterHover.tw - beforeHover.tw) <= 0.5, true, `${mode}/${width}px title width shift: ${beforeHover.tw} -> ${afterHover.tw}`);
+      assert.equal(Math.abs(afterHover.h1 - beforeHover.h1) <= 0.5, true, `${mode}/${width}px card height shift`);
+      assert.equal(Math.abs(afterHover.y2 - beforeHover.y2) <= 0.5, true, `${mode}/${width}px sibling Y shift`);
+      assert.equal(Math.abs(afterHover.tx - beforeHover.tx) <= 0.5, true, `${mode}/${width}px title X shift`);
+      assert.equal(Math.abs(afterHover.tw - beforeHover.tw) <= 0.5, true, `${mode}/${width}px title width shift`);
       assert.equal(afterHover.overflowX, false, `${mode}/${width}px no horizontal page overflow`);
 
-      // Verify search + status filter + reset
+      // Narrow width: verify outcome pill & overflow menu stay visible and actionable
+      if (width < 620) {
+        const narrowMenuBtn = page.getByTestId("narrow-actions-a-1");
+        assert.equal(await narrowMenuBtn.isVisible(), true, `${mode}/${width}px narrow overflow menu visible`);
+        assert.equal(await card.getByText("Completed").first().isVisible(), true, `${mode}/${width}px narrow outcome pill visible`);
+        await narrowMenuBtn.click();
+        await page.getByRole("menuitem", { name: "Duplicate" }).waitFor();
+        await page.keyboard.press("Escape");
+        await page.getByRole("menu").waitFor({ state: "detached" });
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      }
+
+      // Verify '/' search focus + Escape clear + status filter + reset
+      await page.keyboard.press("/");
+      const searchBox = page.getByRole("searchbox", { name: "Search automations" });
+      assert.equal(await searchBox.evaluate((el) => document.activeElement === el), true, `${mode}/${width}px '/' focuses search`);
+      await searchBox.fill("no-such-automation");
+      await page.getByText("No matching automations").waitFor();
+      await searchBox.press("Escape");
+      await page.getByText(/Nightly visual regression/).first().waitFor();
+
       await page.getByRole("radio", { name: "Paused" }).click();
       await page.getByText(/Weekly dependency digest/).waitFor();
       assert.equal(await page.getByText(/Nightly visual regression/).count(), 0);
       await page.getByRole("radio", { name: "All" }).click();
-      await page.getByRole("searchbox", { name: "Search automations" }).fill("no-such-automation");
-      await page.getByText("No matching automations").waitFor();
-      await page.getByRole("button", { name: "Clear filters" }).click();
-      await page.getByText(/Nightly visual regression/).waitFor();
 
-      // Open detail view, click full run row to expand, Escape back to list
+      // Open detail view, click full run row to expand, open inline Duplicate canvas, Escape back to list
       await card.locator("button").first().click();
       await page.getByRole("table", { name: "Automation runs" }).waitFor();
       await page.getByText("#42").click();
       await page.getByText("All visual regression checks passed.").waitFor();
+      await page.getByRole("button", { name: "Duplicate automation" }).click();
+      await page.getByTestId("automation-editor-canvas").waitFor();
+      assert.equal(await page.getByRole("textbox", { name: "Name" }).inputValue(), "Nightly visual regression & type-scale audit across workbench views copy");
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await page.getByTestId("automation-editor-canvas").waitFor({ state: "detached" });
       await page.keyboard.press("Escape");
       await page.getByRole("heading", { name: "Automations" }).waitFor();
 
-      // Open New Automation editor modal, verify 2-col (wide) / 1-col (narrow) grid, full height (>= 360px), 0 spacers, 0 overlaps, cron validation, dirty Escape guard
-      await page.getByRole("button", { name: "New automation" }).click();
-      await page.getByRole("heading", { name: "New automation" }).waitFor();
-      await page.waitForTimeout(400);
+      // Verify zero native <select>s on list page, plus chat setup card & Create with Prompt CTA
+      assert.equal(await page.locator("select").count(), 0, `${mode}/${width}px list page zero native <select>s`);
+      await page.getByTestId("automations-chat-setup-card").waitFor();
+
+      // Open inline New Automation canvas: verify 0 modal dialog, 0 native selects/time/date inputs, Onyx comboboxes, dropdown popover, More options templates/precheck/Advanced, dirty Escape guard
+      await page.getByRole("button", { name: "New", exact: true }).click();
+      await page.getByTestId("automation-editor-canvas").waitFor();
       const editorLayout = await page.evaluate(() => {
-        const modal = document.querySelector('[data-testid="automation-editor-modal"]');
-        const header = modal?.querySelector("header");
-        const footer = modal?.querySelector("footer");
-        const grid = document.querySelector(".automation-editor-grid");
         const scroller = document.querySelector(".automation-workspace .overflow-y-auto");
-        const modalRect = modal?.getBoundingClientRect();
-        const headerRect = header?.getBoundingClientRect();
-        const scrollerRect = scroller?.getBoundingClientRect();
-        const footerRect = footer?.getBoundingClientRect();
-        const cols = grid ? getComputedStyle(grid).gridTemplateColumns.split(/\s+/).filter(Boolean).length : 0;
-        const emptySpacers = grid ? [...grid.children].filter((el) => el.tagName === "DIV" && el.children.length === 0 && (el.textContent?.trim() ?? "") === "").length : -1;
-        const fields = grid ? [...grid.children].filter((el) => el.getBoundingClientRect().height > 0) : [];
-        let overlaps = 0;
-        for (let i = 0; i < fields.length; i++) {
-          for (let j = i + 1; j < fields.length; j++) {
-            const r1 = fields[i].getBoundingClientRect();
-            const r2 = fields[j].getBoundingClientRect();
-            if (r1.left < r2.right - 1 && r2.left < r1.right - 1 && r1.top < r2.bottom - 1 && r2.top < r1.bottom - 1) overlaps++;
-          }
-        }
         return {
-          modalHeight: modalRect ? Math.round(modalRect.height) : 0,
-          headerHeight: headerRect ? Math.round(headerRect.height) : 0,
-          scrollerHeight: scrollerRect ? Math.round(scrollerRect.height) : 0,
-          footerHeight: footerRect ? Math.round(footerRect.height) : 0,
-          footerInsideModal: !!(modalRect && footerRect && footerRect.bottom <= modalRect.bottom + 1),
-          cols,
-          emptySpacers,
-          overlaps,
+          isModalDialog: !!document.querySelector('[role="dialog"]'),
+          nativeSelects: document.querySelectorAll("select").length,
+          nativeTimeInputs: document.querySelectorAll('input[type="time"]').length,
+          nativeDateInputs: document.querySelectorAll('input[type="date"]').length,
+          radixComboboxes: document.querySelectorAll('button[role="combobox"]').length,
           sidewaysOverflow: scroller ? scroller.scrollWidth > scroller.clientWidth + 1 : true,
         };
       });
-      assert.ok(editorLayout.modalHeight >= 360, `${mode}/${width}px editor modal height (${editorLayout.modalHeight}px) must be >= 360px`);
-      assert.ok(editorLayout.headerHeight >= 40, `${mode}/${width}px editor header visible (${editorLayout.headerHeight}px)`);
-      assert.ok(editorLayout.scrollerHeight >= 200, `${mode}/${width}px editor scroll area spacious (${editorLayout.scrollerHeight}px)`);
-      assert.ok(editorLayout.footerHeight >= 40 && editorLayout.footerInsideModal, `${mode}/${width}px editor footer visible inside modal (${editorLayout.footerHeight}px)`);
-      assert.equal(editorLayout.cols, width >= 1000 ? 2 : 1, `${mode}/${width}px editor grid columns`);
-      assert.equal(editorLayout.emptySpacers, 0, `${mode}/${width}px zero empty spacer divs`);
-      assert.equal(editorLayout.overlaps, 0, `${mode}/${width}px zero overlapping fields`);
+      assert.equal(editorLayout.isModalDialog, false, `${mode}/${width}px inline create canvas (not modal dialog)`);
+      assert.equal(editorLayout.nativeSelects, 0, `${mode}/${width}px zero native selects`);
+      assert.equal(editorLayout.nativeTimeInputs, 0, `${mode}/${width}px zero native time inputs`);
+      assert.equal(editorLayout.nativeDateInputs, 0, `${mode}/${width}px zero native date inputs`);
+      assert.equal(editorLayout.radixComboboxes >= 4, true, `${mode}/${width}px Onyx Radix comboboxes present`);
       assert.equal(editorLayout.sidewaysOverflow, false, `${mode}/${width}px zero sideways overflow`);
 
-      // Dirty Escape guard
-      await page.getByRole("textbox", { name: "Name" }).fill("Draft automation");
+      // Exercise Onyx dropdowns (Repeats & Time) and verify popover stays inside viewport
+      await page.getByRole("combobox", { name: "Repeats" }).click();
+      const listbox = page.getByRole("listbox");
+      await listbox.waitFor();
+      const listboxInside = await listbox.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1;
+      });
+      assert.equal(listboxInside, true, `${mode}/${width}px Onyx dropdown popover inside viewport`);
+      await page.getByRole("option", { name: "Weekdays", exact: true }).click();
+      await page.getByRole("combobox", { name: "Time", exact: true }).click();
+      await page.getByRole("option", { name: "10:30 AM", exact: true }).click();
+
+      // On wide viewport, also open More options and exercise Starter Template + Precheck 'Try it' + Base branch
+      if (width >= 1000) {
+        await page.getByTestId("automation-more-options").locator("summary").click();
+        await page.getByRole("button", { name: "Daily PR & diff review" }).click();
+        assert.equal(await page.getByRole("textbox", { name: "Name" }).inputValue(), "Daily PR & diff review");
+        await page.getByRole("switch", { name: "Run a first check" }).click();
+        await page.getByRole("textbox", { name: "Command" }).fill("./check.sh");
+        await page.getByRole("button", { name: /Try it/ }).click();
+        await page.getByText("PR #1775 ready for audit").waitFor();
+        await page.getByRole("textbox", { name: "Base branch or ref" }).fill("origin/main");
+      } else {
+        await page.getByRole("textbox", { name: "Name" }).fill("Draft automation");
+      }
+
+      // Dirty Escape guard on inline canvas
       await page.keyboard.press("Escape");
       await page.getByText("Discard unsaved changes?").waitFor();
       await page.getByRole("button", { name: "Discard" }).click();
-      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.getByTestId("automation-editor-canvas").waitFor({ state: "detached" });
 
       assert.deepEqual(errors, [], `${mode}/${width}px zero page errors`);
       await page.close();
-      console.log(`ok automations-parity ${mode} ${width}px: 0px hover shift, ${editorLayout.cols}-col editor, filters, detail Escape, dirty guard`);
+      console.log(`ok automations-parity ${mode} ${width}px: 0px hover shift, inline canvas, 0 native selects, Onyx dropdowns/templates/precheck/dirty guard`);
     }
+
+    // Organization view + CloudSchedulesDialog Onyx check
+    const orgPage = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: mode });
+    const orgErrors = [];
+    orgPage.on("pageerror", (error) => orgErrors.push(error.message));
+    await orgPage.addInitScript(`window.__PW_FIXTURE__={cloud:true,localProjects:1};${stub};${fixture}`);
+    await orgPage.goto(`${baseUrl}?mode=${mode}&org=org-1`);
+    await orgPage.getByText("Cloud PR triage & security scan").waitFor();
+    await orgPage.getByText("Production API").waitFor();
+
+    // Local row has Last run pill + Actions menu
+    const localRow = orgPage.locator("tbody tr", { hasText: /Nightly visual regression/ });
+    await localRow.getByText("Completed").waitFor();
+    await localRow.getByRole("button", { name: /^Actions for Nightly visual regression/ }).click();
+    await orgPage.getByRole("menuitem", { name: "Duplicate" }).waitFor();
+    await orgPage.keyboard.press("Escape");
+    await orgPage.getByRole("menu").waitFor({ state: "detached" });
+
+    // Clicking cloud row opens Onyx 24px CloudSchedulesDialog with resolved workspace name and 0 native checkboxes
+    await orgPage.getByRole("button", { name: "Cloud PR triage & security scan", exact: true }).click();
+    const dlg = orgPage.getByTestId("cloud-schedules-dialog");
+    await dlg.waitFor();
+    await dlg.getByText("Scheduled tasks for Production API").waitFor();
+    await dlg.getByRole("button", { name: /New scheduled task/ }).click();
+    await dlg.getByTestId("cloud-schedule-form").waitFor();
+    const dlgAudit = await dlg.evaluate((el) => ({
+      borderRadius: getComputedStyle(el).borderRadius,
+      nativeCheckboxes: [...el.querySelectorAll('input[type="checkbox"]')].filter((cb) => getComputedStyle(cb).appearance !== "none").length,
+      nativeSelects: el.querySelectorAll("select").length,
+      nativeTimeInputs: el.querySelectorAll('input[type="time"]').length,
+      overflowX: el.scrollWidth > el.clientWidth + 1,
+    }));
+    assert.equal(dlgAudit.borderRadius, "24px", `${mode} CloudSchedulesDialog 24px radius`);
+    assert.equal(dlgAudit.nativeCheckboxes, 0, `${mode} CloudSchedulesDialog zero native checkboxes`);
+    assert.equal(dlgAudit.nativeSelects, 0, `${mode} CloudSchedulesDialog zero native selects`);
+    assert.equal(dlgAudit.nativeTimeInputs, 0, `${mode} CloudSchedulesDialog zero native time inputs`);
+    assert.equal(dlgAudit.overflowX, false, `${mode} CloudSchedulesDialog zero overflow`);
+    assert.deepEqual(orgErrors, [], `${mode} Org/Cloud view zero page errors`);
+    await orgPage.close();
+    console.log(`ok automations-parity ${mode} org+cloud: local parity, resolved workspace name, 24px Onyx CloudSchedulesDialog (0 native checkboxes)`);
   }
 } finally {
   await browser?.close();

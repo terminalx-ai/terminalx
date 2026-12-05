@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Globe, Plus, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -17,16 +17,80 @@ import { BrowserView } from "./BrowserView";
  * agent's browser commands act on. Pages show as small tabs over the page;
  * with none, an address to open.
  */
-export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cwd: string; active: boolean }) {
+export function BrowserPanel({
+  sessionId,
+  cwd,
+  active,
+  pendingArtifactUrl,
+}: {
+  sessionId: string;
+  cwd: string;
+  active: boolean;
+  /** Programmatic request (e.g. from RightPanelNewTabHub) to open an `artifact://` URL directly in preview. */
+  pendingArtifactUrl?: { url: string; seq: number } | null;
+}) {
   const state = useBrowser();
   const [artifactPages, setArtifactPages] = useState<BrowserPage[]>([]);
   const pages = [...pagesFor(state.pages, cwd), ...artifactPages];
   const [picked, setPicked] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const tabListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void bootBrowser();
   }, []);
+
+  useEffect(() => {
+    if (!pendingArtifactUrl || !isArtifactPreviewUrl(pendingArtifactUrl.url)) return;
+    const url = pendingArtifactUrl.url;
+    const id = `artifact:${pendingArtifactUrl.seq}`;
+    setArtifactPages((prev) => {
+      const existing = prev.find((p) => p.url === url);
+      if (existing) {
+        setPicked(existing.id);
+        setAdding(false);
+        return prev;
+      }
+      const entry: BrowserPage = {
+        id,
+        browserPageId: id,
+        profileId: "artifact",
+        tabId: id,
+        url,
+        title: hostOf(url) || "Artifact preview",
+        workspacePath: cwd,
+        created: new Date().toISOString(),
+        active: true,
+        index: prev.length,
+      };
+      setPicked(id);
+      setAdding(false);
+      return [...prev, entry];
+    });
+  }, [pendingArtifactUrl, cwd]);
+
+  const onTabListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const tabs = [...(tabListRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
+    if (tabs.length === 0) return;
+    const currentTab = (event.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+    const at = currentTab ? tabs.indexOf(currentTab) : -1;
+    if (at < 0) return;
+    const nextIdx =
+      event.key === "ArrowRight"
+        ? (at + 1) % tabs.length
+        : event.key === "ArrowLeft"
+          ? (at - 1 + tabs.length) % tabs.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? tabs.length - 1
+              : null;
+    if (nextIdx === null) return;
+    event.preventDefault();
+    tabs[nextIdx]?.focus();
+    tabs[nextIdx]?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  };
 
   // The page picked here, else the one the browser has in front, else the newest.
   const page = pages.find((p) => p.id === picked || p.browserPageId === picked) ?? pages.find((p) => p.active) ?? pages.at(-1);
@@ -71,9 +135,17 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
   return (
     <div className="flex h-full min-h-0 flex-col bg-card" data-testid="panel-browser">
       {pages.length > 0 && (
-        <div role="tablist" aria-label="Pages" className="scrollbar-none flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline bg-card px-2.5">
-          {pages.map((p) => {
+        <div
+          ref={tabListRef}
+          role="tablist"
+          aria-label="Pages"
+          aria-orientation="horizontal"
+          onKeyDown={onTabListKeyDown}
+          className="scrollbar-none flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline bg-card px-2.5"
+        >
+          {pages.map((p, idx) => {
             const selected = !showStart && p.id === page?.id;
+            const tabStop = selected || (showStart && idx === 0);
             return (
               <div
                 key={p.id}
@@ -84,7 +156,15 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >
-                <button type="button" role="tab" aria-selected={selected} className="min-w-0 truncate rounded px-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50" title={p.url} onClick={() => opened(p.id)}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  tabIndex={tabStop ? 0 : -1}
+                  className="min-w-0 truncate rounded px-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  title={p.url}
+                  onClick={() => opened(p.id)}
+                >
                   {p.title || hostOf(p.url) || "New page"}
                 </button>
                 <button

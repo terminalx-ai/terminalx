@@ -53,8 +53,14 @@ const store = {
   harnesses: [harness], newSessionChat: false,
   newSessionSectionId: null as string | null,
   newSessionPreset: null as { projectPath: string; cwd: string | null; fromBranch?: string } | null,
+  newSessionPrompt: null as { text: string; nonce: number } | null,
 };
-const { createChat, createQuickChat, selectSession } = vi.hoisted(() => ({ createChat: vi.fn(), createQuickChat: vi.fn(), selectSession: vi.fn() }));
+const { createChat, createQuickChat, selectSession, takeNewSessionPrompt } = vi.hoisted(() => ({
+  createChat: vi.fn(),
+  createQuickChat: vi.fn(),
+  selectSession: vi.fn(),
+  takeNewSessionPrompt: vi.fn(),
+}));
 vi.mock("@/lib/sessions", () => ({
   useSessionStore: () => ({ ...store, workspaces: {} }),
   createQuickChat,
@@ -70,6 +76,12 @@ vi.mock("@/lib/sessions", () => ({
   startSessionIn: vi.fn((projectPath: string, cwd: string | null, fromBranch?: string) => {
     store.newSessionPreset = { projectPath, cwd, ...(fromBranch ? { fromBranch } : {}) };
   }),
+  takeNewSessionPrompt: (nonce?: number) => {
+    takeNewSessionPrompt(nonce);
+    if (store.newSessionPrompt && (nonce === undefined || store.newSessionPrompt.nonce === nonce)) {
+      store.newSessionPrompt = null;
+    }
+  },
   upsertSession: vi.fn(),
 }));
 
@@ -99,11 +111,13 @@ beforeEach(() => {
   createChat.mockReset();
   createChat.mockResolvedValue(created);
   selectSession.mockReset();
+  takeNewSessionPrompt.mockReset();
   store.projects = [project];
   store.harnesses = [harness];
   store.newSessionChat = false;
   store.newSessionSectionId = null;
   store.newSessionPreset = null;
+  store.newSessionPrompt = null;
   store.selectedProject = project.path;
   project.kind = "git";
   delete project.issuePipeline;
@@ -1215,5 +1229,36 @@ describe("full-screen Home / New Session layout", () => {
     render(<NewSessionView modal onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
     expect(screen.queryByTestId("home-radial-glow")).toBeNull();
     expect(screen.queryByTestId("new-session-heading")).toBeNull();
+  });
+
+  it("pre-seeds and focuses the composer from a one-shot newSessionPrompt without overwriting later edits", async () => {
+    const prompt = "Help me set up a daily automation that reviews open PRs";
+    store.newSessionPrompt = { text: prompt, nonce: 1 };
+
+    const { rerender } = render(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
+    const field = screen.getByRole("textbox", { name: "Prompt" }) as HTMLTextAreaElement;
+
+    await waitFor(() => expect(field.value).toBe(prompt));
+    expect(takeNewSessionPrompt).toHaveBeenCalledWith(1);
+    expect(store.newSessionPrompt).toBeNull();
+    expect(document.activeElement).toBe(field);
+    await waitFor(() => {
+      expect(field.selectionStart).toBe(prompt.length);
+      expect(field.selectionEnd).toBe(prompt.length);
+    });
+
+    // Subsequent edits survive re-renders once the one-shot seed is consumed.
+    fireEvent.change(field, { target: { value: "User edited prompt" } });
+    rerender(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
+    expect(field.value).toBe("User edited prompt");
+
+    // A new prompt handoff with a fresh nonce re-seeds and re-focuses the composer.
+    const nextPrompt = "Set up a remote cloud automation";
+    store.newSessionPrompt = { text: nextPrompt, nonce: 2 };
+    field.blur();
+    rerender(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
+    await waitFor(() => expect(field.value).toBe(nextPrompt));
+    expect(takeNewSessionPrompt).toHaveBeenCalledWith(2);
+    expect(document.activeElement).toBe(field);
   });
 });

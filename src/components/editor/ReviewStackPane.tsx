@@ -79,26 +79,43 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
   // WebKit has no scroll anchoring: files load lazily and grow, which would push what is being read down the page.
   // The file at the top of the view is remembered on every scroll, and kept where it was when the stack resizes.
   const scroller = useRef<HTMLDivElement>(null);
+  const floor = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ section: HTMLElement; offset: number } | null>(null);
   const written = useRef<number | null>(null);
   // Opening a file holds the stack at the tallest it has been until the reader scrolls (or a few seconds pass):
   // an editor being rebuilt shrinks it for a moment, and the browser would clamp the scroll off the opened file.
+  // The floor lives on an outer wrapper so ResizeObserver on `content` still sees every child resize inside the slack.
   const settling = useRef<number | null>(null);
   const loaded = files !== null;
   const write = useCallback((el: HTMLElement, top: number) => { el.scrollTop = top; written.current = el.scrollTop; }, []);
   const settle = useCallback((on: boolean) => {
-    const inner = content.current;
+    const outer = floor.current, inner = content.current;
     if (settling.current !== null) window.clearTimeout(settling.current);
     settling.current = on ? window.setTimeout(() => settle(false), 5000) : null;
-    if (inner) inner.style.minHeight = on ? `${inner.offsetHeight}px` : "";
+    if (outer) outer.style.minHeight = on && inner ? `${Math.max(outer.offsetHeight, inner.offsetHeight)}px` : "";
   }, []);
   useEffect(() => {
     const el = scroller.current, inner = content.current;
     if (!loaded || !el || !inner) return;
+    let trailingFrame = 0;
+    const alignAnchor = () => {
+      const held = anchor.current;
+      if (!held?.section.isConnected) return;
+      const moved = held.section.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
+      if (Math.abs(moved) > 1) write(el, el.scrollTop + moved);
+    };
     const remember = () => {
       // The scroll this tab made itself keeps the anchor it was made for.
       if (written.current !== null && Math.abs(el.scrollTop - written.current) <= 1) return;
+      // While a programmatic file-jump is settling, lazy editors above may clamp scrollTop before ResizeObserver runs;
+      // keep the target anchor unless scrollTop jumped far away (e.g. an external scrollIntoViewIfNeeded call).
+      if (settling.current !== null) {
+        if (written.current === null || el.scrollTop >= written.current - Math.max(200, el.clientHeight * 0.5)) {
+          return;
+        }
+        settle(false);
+      }
       written.current = null;
       const top = el.getBoundingClientRect().top;
       let section: HTMLElement | null = null;
@@ -111,12 +128,20 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
       anchor.current = section ? { section, offset: section.getBoundingClientRect().top - top } : null;
     };
     const keep = () => {
-      // Raised a frame later: resizing what this observes from its own callback is a ResizeObserver loop.
-      if (settling.current !== null) requestAnimationFrame(() => { if (settling.current !== null) inner.style.minHeight = `${inner.offsetHeight}px`; });
-      const held = anchor.current;
-      if (!held?.section.isConnected) return;
-      const moved = held.section.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-      if (Math.abs(moved) > 1) write(el, el.scrollTop + moved);
+      alignAnchor();
+      // Raised a frame later: resizing what this observes from its own callback is a ResizeObserver loop,
+      // and a trailing frame catches late CodeMirror measurement flushes during a programmatic jump.
+      if (settling.current !== null) {
+        if (trailingFrame) cancelAnimationFrame(trailingFrame);
+        trailingFrame = requestAnimationFrame(() => {
+          trailingFrame = 0;
+          const outer = floor.current;
+          if (settling.current !== null && outer) {
+            outer.style.minHeight = `${Math.max(outer.offsetHeight, inner.offsetHeight)}px`;
+          }
+          alignAnchor();
+        });
+      }
     };
     const reader = () => { if (settling.current !== null) settle(false); };
     const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(keep);
@@ -125,6 +150,7 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
     for (const name of events) el.addEventListener(name, reader, { passive: true });
     el.addEventListener("scroll", remember, { passive: true });
     return () => {
+      if (trailingFrame) cancelAnimationFrame(trailingFrame);
       resized?.disconnect();
       for (const name of events) el.removeEventListener(name, reader);
       el.removeEventListener("scroll", remember);
@@ -201,8 +227,8 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
       {!range ? <p className="p-4 text-sm text-muted-foreground">No snapshots are available for this turn. Choose All changes in the Changes panel to review the workspace.</p>
         : files === null ? !error && <p role="status" className="p-4 text-sm text-muted-foreground">Loading changes…</p>
         : !files.length ? <p className="p-4 text-sm text-muted-foreground">No changes in this scope.</p>
-        : <div ref={content}>{files.map((file) => <StackedFile key={JSON.stringify([file.path, file.oldPath, range.base, range.head])} source={source} file={file} range={range} mode={mode} hideWhitespace={hideWhitespace} recycle={files.length > REVIEW_RECYCLE_THRESHOLD}
-          viewed={viewed.status(file).viewed} onViewed={file.blobHash ? (on) => viewed.set(file, on) : undefined} onOpenFile={file.status !== "deleted" ? () => openWorkspaceFile(entry.sessionId, entry.root, file.path, undefined, entry.workspaceRoot) : undefined} onOpen={() => openFile(file)} />)}</div>}
+        : <div ref={floor}><div ref={content}>{files.map((file) => <StackedFile key={JSON.stringify([file.path, file.oldPath, range.base, range.head])} source={source} file={file} range={range} mode={mode} hideWhitespace={hideWhitespace} recycle={files.length > REVIEW_RECYCLE_THRESHOLD}
+          viewed={viewed.status(file).viewed} onViewed={file.blobHash ? (on) => viewed.set(file, on) : undefined} onOpenFile={file.status !== "deleted" ? () => openWorkspaceFile(entry.sessionId, entry.root, file.path, undefined, entry.workspaceRoot) : undefined} onOpen={() => openFile(file)} />)}</div></div>}
     </div>
   </div>;
 }

@@ -40,7 +40,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
                 size="icon-sm"
                 aria-label="Account"
                 data-testid="sidebar-account-compact"
-                className={cn("text-muted-foreground hover:text-foreground", relayDropped && "ring-1 ring-warning/60")}
+                className={cn("rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", relayDropped && "ring-1 ring-warning/60")}
                 title={[identity.email, identity.organization, relayDropped ? "Relay disconnected" : null].filter(Boolean).join(" · ")}
               >
                 <AccountAvatar identity={identity} />
@@ -48,7 +48,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
             ) : (
               <Button
                 variant="ghost"
-                className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden px-2", (privacy.enabled || relayDropped) && "h-auto py-1.5")}
+                className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", (privacy.enabled || relayDropped) && "h-auto py-1.5")}
                 title={[identity.email, identity.organization].filter(Boolean).join(" · ")}
               >
                 <AccountAvatar identity={identity} />
@@ -56,7 +56,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
                   <span className="block truncate">{identity.name ?? identity.email}</span>
                   {(privacy.enabled || relayDropped) && <span aria-hidden className="mt-0.5 block h-[15px]" />}
                 </span>
-                {plan && <span aria-hidden className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
+                {plan && <span aria-hidden className="max-w-16 shrink-0 truncate rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
               </Button>
             )}
           </DropdownMenuTrigger>
@@ -115,15 +115,15 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
   return (
     <Button
       variant="ghost"
-      className="w-full min-w-0 justify-start gap-2 overflow-hidden px-2"
+      className="w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       disabled={privacy.enabled || !account.ready || account.busy}
       // In the dev app, a sign-in under way is finished by pasting its link: bring that dialog back rather than start
       // another sign-in, which would make the link already copied useless.
       onClick={signInClick}
       title={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? undefined}
     >
-      {signingIn || !account.ready ? <Loader2 className="animate-spin" /> : <UserRound />}
-      {signingIn ? "Finish signing in" : "Sign in"}
+      {signingIn || !account.ready ? <Loader2 className="shrink-0 animate-spin" /> : <UserRound className="shrink-0" />}
+      <span className="min-w-0 truncate">{signingIn ? "Finish signing in" : "Sign in"}</span>
     </Button>
   );
 }
