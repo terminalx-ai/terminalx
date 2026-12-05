@@ -76,8 +76,10 @@ mod imp {
 
     const NOT_FOUND: i32 = -25_300; // errSecItemNotFound
 
-    fn ephemeral_store() -> &'static Mutex<HashMap<(String, String), Vec<u8>>> {
-        static STORE: OnceLock<Mutex<HashMap<(String, String), Vec<u8>>>> = OnceLock::new();
+    type EphemeralStore = HashMap<(String, String), Vec<u8>>;
+
+    fn ephemeral_store() -> &'static Mutex<EphemeralStore> {
+        static STORE: OnceLock<Mutex<EphemeralStore>> = OnceLock::new();
         STORE.get_or_init(|| Mutex::new(HashMap::new()))
     }
 

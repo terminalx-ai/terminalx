@@ -691,6 +691,12 @@ fn an_agent_that_has_yet_to_name_its_conversation_is_waited_for() {
     let pane = rig.launched("t1", CliKind::Claude, &transcript);
     append(&transcript, &claude_turns(1));
     rig.wait("a turn of the tab's conversation", || rig.said("t1").len() == 2);
+    // No hook closes a turn here; close it as the Stop hook would before exiting idle.
+    {
+        let rt = rig.runtime("t1");
+        let mut rt = rt.lock().unwrap();
+        rig.manager.end_open_turn(&mut rt, TurnStatus::Ok, None);
+    }
     rig.exit(&pane);
     rig.wait("the tab to become a terminal", || rig.tab().follow.front == Front::Terminal);
     rig.wait("a shell in the tab's pane", || rig.manager.terminals.is_running(&pane));
@@ -896,9 +902,9 @@ fn a_fork_arrives_holding_its_parents_turns_and_they_are_history() {
 }
 
 #[cfg(unix)]
-/// An agent exited while it was asking for permission. What it asked went
-/// with it, and reading the log again raises nothing for a tab that has
-/// nothing wrong with it.
+/// An agent exited mid-turn while it was asking for permission. The pending
+/// ask is cancelled, and the tab stays an agent tab with a structured recovery
+/// banner instead of downgrading to a plain shell.
 #[test]
 fn an_ask_left_unanswered_when_the_agent_exited_is_nothing_to_recover_from() {
     let rig = Rig::new(json!([agent_tab("t1", "claude", CLAUDE_ID)]));
@@ -909,13 +915,15 @@ fn an_ask_left_unanswered_when_the_agent_exited_is_nothing_to_recover_from() {
     rig.runtime("t1").lock().unwrap().pending.insert("ask".into(), PendingAsk { tool_use_id: "tool".into(), tool_name: "Bash".into(), input: json!({}), suggestions: Vec::new() });
 
     rig.exit(&pane);
-    rig.wait("the tab to become a terminal", || rig.tab().follow.front == Front::Terminal);
-    assert!(rig.settled_as_terminal("t1"));
+    rig.wait("structured recovery banner", || rig.runtime("t1").lock().unwrap().recovery == Some(RecoveryKind::Failed));
+    assert_eq!(rig.tab().follow.front, Front::Agent);
+    assert!(rig.runtime("t1").lock().unwrap().pending.is_empty());
+    assert!(!rig.manager.terminals.is_running(&pane));
     let events = rig.events("t1");
     let decided: Vec<&str> = events.iter().filter_map(|event| match &event.payload { Payload::PermissionDecided { label, .. } => Some(label.as_str()), _ => None }).collect();
     assert_eq!(decided, ["Cancelled"]);
-    // As the next window, or the next launch, reads it.
-    assert_eq!(recovery::from_history(&events), None);
+    // Reloading preserves the mid-turn crash recovery without resurrecting the cancelled ask.
+    assert_eq!(recovery::from_history(&events), Some(RecoveryKind::Failed));
 }
 
 /// The exit that makes a tab a terminal and the window that then opens it

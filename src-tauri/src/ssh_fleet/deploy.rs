@@ -68,21 +68,16 @@ pub enum InstanceOwnership {
 }
 
 /// Requested ownership policy when deploying.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OwnershipMode {
     /// Adopt a compatible external daemon if already running; otherwise start a managed instance.
+    #[default]
     Auto,
     /// Always manage our own instance bound to `launcher_id`.
     Managed,
     /// Only connect to an existing external daemon; never launch one.
     ExternalOnly,
-}
-
-impl Default for OwnershipMode {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 /// How the remote binary should be obtained if `~/.terminalx/bin/terminalx-serve-<version>` is absent.

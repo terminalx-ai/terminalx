@@ -104,6 +104,8 @@ struct StructuredSessionEntry {
     callback: Mutex<Option<EventCallback>>,
 }
 
+type StartGate = Arc<(Mutex<bool>, Condvar)>;
+
 /// Unified pure-Rust structured chat engine orchestrator.
 pub struct StructuredChatEngine {
     codex_pool: Arc<CodexServerPool<SharedCodexServer>>,
@@ -112,7 +114,7 @@ pub struct StructuredChatEngine {
     sessions: Mutex<HashMap<String, Arc<StructuredSessionEntry>>>,
     /// Per-tab in-flight start gates so background pre-warming and foreground
     /// prompt sends coalesce instead of spawning duplicate child processes.
-    starting: Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>,
+    starting: Mutex<HashMap<String, StartGate>>,
     shutting_down: AtomicBool,
     prewarm_started: AtomicBool,
 }

@@ -402,17 +402,15 @@ fn browser_interceptor_captures_oauth_url_when_cli_prints_nothing() {
     let script = bin.join("claude-browser-only");
     std::fs::write(
         &script,
-        format!(
-            r#"#!/bin/sh
+        r#"#!/bin/sh
 if [ -n "$BROWSER" ]; then
   "$BROWSER" "https://claude.ai/oauth/authorize?code=true&state=browser-capture"
 fi
 sleep 0.4
 if [ -n "$CLAUDE_CONFIG_DIR" ]; then
-  printf '%s' '{{"oauthAccount":{{"emailAddress":"browser@example.com","organizationType":"claude_pro","organizationUuid":"org-b"}}}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
+  printf '%s' '{"oauthAccount":{"emailAddress":"browser@example.com","organizationType":"claude_pro","organizationUuid":"org-b"}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
 fi
-"#
-        ),
+"#,
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

@@ -1082,6 +1082,9 @@ struct ServerInitState {
     queued: Vec<Value>,
 }
 
+type RpcListener = Arc<dyn Fn(&Value) + Send + Sync>;
+type RpcListenerMap = Arc<Mutex<HashMap<u64, RpcListener>>>;
+
 /// Shared live `codex app-server` child managed inside a [`CodexServerPool`].
 ///
 /// Performs the JSON-RPC `initialize -> initialized` handshake once per server
@@ -1093,7 +1096,7 @@ pub struct SharedCodexServer {
     alive: Arc<AtomicBool>,
     init_state: Arc<Mutex<ServerInitState>>,
     rpc_ids: Arc<AtomicU64>,
-    listeners: Arc<Mutex<HashMap<u64, Arc<dyn Fn(&Value) + Send + Sync>>>>,
+    listeners: RpcListenerMap,
     next_listener_id: AtomicU64,
 }
 
@@ -1104,8 +1107,7 @@ impl SharedCodexServer {
             initialized: false,
             queued: Vec::new(),
         }));
-        let listeners: Arc<Mutex<HashMap<u64, Arc<dyn Fn(&Value) + Send + Sync>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let listeners: RpcListenerMap = Arc::new(Mutex::new(HashMap::new()));
         let stdin_slot: Arc<Mutex<Option<crate::structured_chat::provider::TimeoutStdin>>> =
             Arc::new(Mutex::new(None));
 
@@ -1147,7 +1149,7 @@ impl SharedCodexServer {
                     }
                     return;
                 }
-                let cbs: Vec<Arc<dyn Fn(&Value) + Send + Sync>> = listeners_for_reader
+                let cbs: Vec<RpcListener> = listeners_for_reader
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .values()

@@ -353,7 +353,7 @@ def desktop_contract(repo: str, tag: str) -> dict:
     methods = [
         {"name": method, "capability": capability, "authority": authority.lower(), "idempotent": idempotent == "true"}
         for method, capability, authority, idempotent in re.findall(
-            r'method\(\s*"([^"]+)",\s*"([^"]+)",\s*(Participate|Manage),\s*(true|false)\s*\)', table.group(1)
+            r'method\(\s*"([^"]+)",\s*"([^"]+)",\s*(Participate|Manage),\s*(true|false)(?:,\s*\w+)?\s*\)', table.group(1)
         )
     ]
     if not methods:

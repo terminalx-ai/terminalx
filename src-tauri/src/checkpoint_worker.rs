@@ -29,7 +29,7 @@ pub struct CheckpointJob {
 }
 
 enum WorkerMsg {
-    Capture(CheckpointJob),
+    Capture(Box<CheckpointJob>),
     Flush(SyncSender<()>),
 }
 
@@ -94,7 +94,7 @@ impl CheckpointWorker {
     /// Never blocks on Git I/O or `flock`. Returns `true` if accepted.
     pub fn enqueue(&self, job: CheckpointJob) -> bool {
         let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().is_some_and(|tx| tx.send(WorkerMsg::Capture(job)).is_ok())
+        guard.as_ref().is_some_and(|tx| tx.send(WorkerMsg::Capture(Box::new(job))).is_ok())
     }
 
     /// Wait until all previously enqueued checkpoint jobs have finished.

@@ -318,7 +318,11 @@ impl Codex {
         // Its rollout, in the home the app runs Codex in: what each launch resumes.
         let day = codex::home::managed_root().unwrap().join("sessions/2026/11/02");
         std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(day.join(format!("rollout-2026-11-02T10-00-00-{CONVERSATION}.jsonl")), "").unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-11-02T10-00-00-{CONVERSATION}.jsonl")),
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{CONVERSATION}\"}}}}\n"),
+        )
+        .unwrap();
         phone.manager.follow_pane_exits();
         Codex { typed: dir.path().join("codex.typed"), phone, _program: program, _dir: dir }
     }
