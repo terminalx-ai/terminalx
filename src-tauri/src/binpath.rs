@@ -73,7 +73,7 @@ pub fn known_dirs() -> Vec<PathBuf> {
     }
     #[cfg(windows)]
     v.extend(windows_dirs());
-    for extra in crate::store::settings::load().extra_bin_dirs {
+    for extra in &crate::store::settings::load_arc().extra_bin_dirs {
         v.push(PathBuf::from(extra));
     }
     v
@@ -95,6 +95,26 @@ fn is_executable(p: &Path) -> bool {
 static PRIORITY_DIR: OnceLock<String> = OnceLock::new();
 #[cfg_attr(windows, allow(dead_code))]
 static LOGIN_PATH: OnceLock<String> = OnceLock::new();
+#[cfg(unix)]
+static LOGIN_PATH_DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+static WARM_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Pre-warm [`login_path`] and pre-resolve frequently used CLI binaries on a
+/// background thread so the first session creation or agent boot never blocks
+/// waiting for a cold login shell (`$SHELL -lc`).
+pub fn warm_async() {
+    if WARM_STARTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("tx-binpath-warm".into())
+        .spawn(|| {
+            let _ = login_path();
+            for bin in ["git", "claude", "codex", "agy", "opencode", "cursor-agent", "pi", "gemini"] {
+                let _ = resolve(bin);
+            }
+        });
+}
 
 /// Put `dir` before every other directory in [`login_path`], so a shim in it
 /// (the cloud workspace's `gh`, see `cloud_github`) wins over the real
@@ -227,21 +247,79 @@ fn resolve_at(name: &str, now: Instant) -> Option<PathBuf> {
     found
 }
 
+/// Pre-split directories from [`login_path`], cached once so [`scan`] never
+/// clones or re-splits the PATH string on every lookup.
+#[cfg(unix)]
+fn login_path_dirs() -> &'static [PathBuf] {
+    LOGIN_PATH_DIRS.get_or_init(|| {
+        login_path()
+            .split(':')
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    })
+}
+
 /// Availability is user-controlled and can change while the app is open.
 /// Settings' Re-check clears prior hits and misses before probing again.
 pub fn invalidate() {
     cache().lock().unwrap().clear();
 }
 
+/// Drop a single binary's cached lookup without evicting unrelated binaries
+/// (such as `git` or other harnesses).
+pub fn invalidate_binary(name: &str) {
+    cache().lock().unwrap().remove(name);
+}
+
+/// Refresh availability without wiping healthy cached hits: clears cached
+/// misses so newly installed CLIs are picked up on the next scan, and drops
+/// any previously found entry whose file disappeared on disk.
+pub fn recheck_missing() {
+    let mut guard = cache().lock().unwrap();
+    guard.retain(|_, lookup| match lookup {
+        Lookup::Found(path) => {
+            #[cfg(unix)]
+            {
+                is_executable(path)
+            }
+            #[cfg(not(unix))]
+            {
+                path.is_file()
+            }
+        }
+        Lookup::Missing(_) => false,
+    });
+}
+
 /// `name` itself when it is a path, else the first executable of that name in
-/// [`login_path`]'s directories.
+/// [`login_path`]'s directories (or any extra bin dirs configured in settings).
 #[cfg(unix)]
 fn scan(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         let p = PathBuf::from(name);
         return is_executable(&p).then_some(p);
     }
-    login_path().split(':').map(|dir| PathBuf::from(dir).join(name)).find(|p| is_executable(p))
+    if !is_safe_command_name(name) {
+        return None;
+    }
+    if let Some(found) = login_path_dirs()
+        .iter()
+        .map(|dir| dir.join(name))
+        .find(|p| is_executable(p))
+    {
+        return Some(found);
+    }
+    let settings = crate::store::settings::load_arc();
+    if !settings.extra_bin_dirs.is_empty() {
+        return settings
+            .extra_bin_dirs
+            .iter()
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| PathBuf::from(dir).join(name))
+            .find(|p| is_executable(p));
+    }
+    None
 }
 
 #[cfg(unix)]
@@ -252,26 +330,13 @@ fn is_safe_command_name(name: &str) -> bool {
         && !name.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Resolve `name` by scanning the cached login-shell `PATH` and known install
+/// directories. Since [`login_path`] already queried `$SHELL -lc` once and
+/// cached every directory on the user's login `PATH`, a miss never spawns an
+/// additional login shell per absent CLI.
 #[cfg(unix)]
 fn resolve_uncached(name: &str) -> Option<PathBuf> {
-    if let Some(found) = scan(name) {
-        return Some(found);
-    }
-    if !is_safe_command_name(name) {
-        return None;
-    }
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    // Pass `name` as a positional parameter so shell metacharacters can never execute.
-    let out = Command::new(shell)
-        .args(["-lc", "command -v -- \"$1\"", "_", name])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let p = PathBuf::from(s);
-    is_executable(&p).then_some(p)
+    scan(name)
 }
 
 #[cfg(windows)]
@@ -518,12 +583,16 @@ mod tests {
         assert!(login_path().contains("/usr/bin"));
     }
 
+    #[cfg(unix)]
+    static TEST_CACHE_LOCK: Mutex<()> = Mutex::new(());
+
     /// #496: a CLI installed after a miss is found once the miss has aged,
     /// with no restart and no Re-check.
     #[cfg(unix)]
     #[test]
     fn a_cli_installed_after_a_miss_is_found_once_the_miss_has_aged() {
         use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("late-cli");
         let name = cli.to_str().unwrap();
@@ -546,5 +615,65 @@ mod tests {
         assert_eq!(resolve_uncached("nonexistent$(id)"), None);
         assert_eq!(resolve_uncached("-v"), None);
         assert!(!marker.exists(), "shell injection payload must never execute");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warm_login_path_and_resolve_complete_in_microseconds_without_shell_per_miss() {
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Warm once.
+        let path = login_path();
+        assert!(!path.is_empty());
+        assert!(resolve("git").is_some());
+
+        // 100 warm calls to login_path() and resolve("git") must stay in microsecond territory.
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let p = login_path();
+            assert!(!p.is_empty());
+            assert!(resolve("git").is_some());
+        }
+        let warm_elapsed = t0.elapsed();
+        assert!(
+            warm_elapsed < Duration::from_millis(50),
+            "100 warm login_path+resolve calls took {warm_elapsed:?}, expected microseconds per call"
+        );
+
+        // Resolving 20 absent binaries must never spawn a login shell per miss.
+        let t_miss = Instant::now();
+        for i in 0..20 {
+            let missing = format!("tx-definitely-missing-cli-{i}");
+            assert_eq!(resolve_uncached(&missing), None);
+        }
+        let miss_elapsed = t_miss.elapsed();
+        assert!(
+            miss_elapsed < Duration::from_millis(200),
+            "20 absent binary scans took {miss_elapsed:?}, must not spawn login shells per miss"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recheck_missing_preserves_valid_hits_and_discovers_late_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("recheck-late-cli");
+        let name = cli.to_str().unwrap();
+
+        assert_eq!(resolve(name), None);
+        // Install CLI after the miss was cached.
+        std::fs::write(&cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Still cached as missing until recheck_missing() clears misses.
+        assert_eq!(resolve(name), None);
+        recheck_missing();
+        assert_eq!(resolve(name), Some(cli.clone()));
+
+        // Valid hit stays cached; removing the binary causes recheck_missing() to evict it.
+        std::fs::remove_file(&cli).unwrap();
+        recheck_missing();
+        assert_eq!(resolve(name), None);
     }
 }

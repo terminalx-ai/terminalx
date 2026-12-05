@@ -44,11 +44,13 @@ impl Sessions {
     /// Whether the runtime starts tabs on the account they ask for (#980).
     /// One from before accounts answers that it has no such operation.
     pub fn supports_accounts(&self) -> Result<bool> {
-        match self.quick::<bool>("runtime.session.accountSupport", json!({})) {
-            Ok(supported) => Ok(supported),
-            Err(error) if unsupported(&error) => Ok(false),
-            Err(error) => Err(error),
-        }
+        self.0.cached_account_support(|| {
+            match self.quick::<bool>("runtime.session.accountSupport", json!({})) {
+                Ok(supported) => Ok(supported),
+                Err(error) if unsupported(&error) => Ok(false),
+                Err(error) => Err(error),
+            }
+        })
     }
 
     /// Restart a tab's agent on agent account `account` and resume its

@@ -392,6 +392,12 @@ impl StructuredProvider for PiRpcDriver {
         Ok(())
     }
 
+    fn close_sync(&self, grace: std::time::Duration) -> anyhow::Result<()> {
+        self.alive.store(false, Ordering::SeqCst);
+        self.child.retire_sync(grace);
+        Ok(())
+    }
+
     fn provider_session_id(&self) -> Option<String> {
         self.protocol
             .lock()

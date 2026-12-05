@@ -2395,7 +2395,7 @@ impl SessionManager {
         }
 
         let mut extra_args = Vec::new();
-        let loaded_settings = store::settings::load();
+        let loaded_settings = store::settings::load_arc();
         if loaded_settings.experimental.agent_tools_mcp {
             match provider {
                 ProviderKind::Claude => match std::env::current_exe() {
@@ -2443,159 +2443,262 @@ impl SessionManager {
         (env, extra_args)
     }
 
-    /// Dispatch a prompt on a `StructuredStdio` tab through `structured_chat`
-    /// without spawning any PTY or scraping terminal output (PRO-606).
-    fn send_structured_stdio(
+    /// Build the event callback and [`StructuredSessionConfig`] for a
+    /// `StructuredStdio` tab without holding `Mutex<TabRuntime>`.
+    fn prepare_structured_stdio_launch(
         &self,
-        rt: &mut TabRuntime,
         rt_arc: &Arc<Mutex<TabRuntime>>,
         entry: &index::SessionEntry,
         tab: &TabEntry,
-        prompt: PromptText,
-        refs: Vec<ImageRef>,
-    ) -> Result<SendOutcome> {
-        use crate::structured_chat::provider::{ProviderKind, StructuredEvent, StructuredSessionConfig};
-        use crate::structured_chat::{structured_event_to_payloads, TabStructuredState};
+    ) -> (
+        crate::structured_chat::provider::ProviderKind,
+        String,
+        crate::structured_chat::provider::StructuredSessionConfig,
+        Arc<dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync>,
+    ) {
+        use crate::structured_chat::provider::{
+            ProviderKind, StructuredEvent, StructuredSessionConfig,
+        };
+        use crate::structured_chat::structured_event_to_payloads;
 
         let provider = ProviderKind::from_harness(&tab.harness);
         let session_id = entry.id.clone();
         let tab_id = tab.id.clone();
         let session_key = crate::structured_chat::tab_key(&session_id, &tab_id);
 
-        if !matches!(rt.engine, Engine::StructuredStdio(_))
-            || !self.structured_chat.is_alive(&session_id, &tab_id)
+        let mgr = self.clone();
+        let rt_cb = Arc::clone(rt_arc);
+        let sid_cb = session_id.clone();
+        let tid_cb = tab_id.clone();
+        let on_event: Arc<
+            dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync,
+        > = Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
+            let payloads = structured_event_to_payloads(&spooled.event);
+            if payloads.is_empty() {
+                return;
+            }
+            let mut closed_turn_err: Option<Option<String>> = None;
+            {
+                let mut rt = rt_cb.lock().unwrap();
+                if let StructuredEvent::TurnStarted {
+                    provider_session_id: Some(psid),
+                    ..
+                } = &spooled.event
+                {
+                    if let Engine::StructuredStdio(state) = &mut rt.engine {
+                        state.provider_session_id = Some(psid.clone());
+                    }
+                    let _ = index::update_tab(&sid_cb, &tid_cb, |t| {
+                        t.provider_session_id = Some(psid.clone());
+                        Ok(())
+                    });
+                }
+                if let StructuredEvent::RuntimeRequest { request } = &spooled.event {
+                    rt.pending.insert(
+                        request.request_id.clone(),
+                        PendingAsk {
+                            tool_use_id: request
+                                .tool_use_id
+                                .clone()
+                                .unwrap_or_else(|| request.request_id.clone()),
+                            tool_name: request
+                                .tool_name
+                                .clone()
+                                .unwrap_or_else(|| "Tool".to_string()),
+                            input: request.input.clone(),
+                            suggestions: Vec::new(),
+                        },
+                    );
+                    mgr.set_status(&mut rt, TabStatus::Waiting);
+                }
+                for payload in payloads {
+                    let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
+                    if let Payload::TurnCompleted {
+                        status,
+                        ref detail,
+                        ref final_text,
+                        ..
+                    } = payload
+                    {
+                        let err = if matches!(status, TurnStatus::Error | TurnStatus::Aborted) {
+                            detail
+                                .clone()
+                                .or_else(|| final_text.clone())
+                                .or_else(|| Some("turn failed".to_string()))
+                        } else {
+                            None
+                        };
+                        closed_turn_err = Some(err);
+                    }
+                    mgr.publish(&mut rt, payload, None);
+                    if closes_turn {
+                        rt.turn_open = false;
+                        rt.pending.clear();
+                        mgr.set_status(&mut rt, TabStatus::Completed);
+                    }
+                }
+            }
+            if let Some(swarm_err) = closed_turn_err {
+                crate::swarm_host::on_turn_completed(
+                    &mgr,
+                    &sid_cb,
+                    &tid_cb,
+                    swarm_err.as_deref(),
+                );
+            }
+        });
+
+        let resolved_binary = match &provider {
+            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Pi => {
+                crate::binpath::resolve(provider.default_binary())
+            }
+            _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
+        };
+        let (mut env, extra_args) = self.build_structured_stdio_env_and_args(
+            &provider,
+            &session_id,
+            &tab_id,
+            &entry.cwd,
+            &tab.permission_mode,
+        );
+        if !env.contains_key("PATH") {
+            env.insert("PATH".to_string(), crate::binpath::login_path());
+        }
+        let account_key = "local".to_string();
+        let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
+            let agy_cfg =
+                crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
+            (
+                Some(agy_cfg.auth_method.as_str().to_string()),
+                agy_cfg.gcp_project,
+                agy_cfg.gcp_location,
+            )
+        } else {
+            (None, None, None)
+        };
+
+        let config = StructuredSessionConfig {
+            session_id,
+            tab_id,
+            provider: provider.clone(),
+            cwd: PathBuf::from(&entry.cwd),
+            binary: resolved_binary,
+            model: (!tab.model.is_empty()).then(|| tab.model.clone()),
+            effort: tab.effort.clone(),
+            permission_mode: Some(tab.permission_mode.clone()),
+            provider_session_id: tab.provider_session_id.clone(),
+            account_key,
+            env,
+            extra_args,
+            ollama: None,
+            custom_route: None,
+            auth_method,
+            api_key: None,
+            gcp_project,
+            gcp_location,
+            system_prompt_append: None,
+        };
+        (provider, session_key, config, on_event)
+    }
+
+    /// Non-blocking background pre-warm for a newly opened `StructuredStdio`
+    /// tab: spawns the provider process (or claims a warm pooled Codex server
+    /// and opens its thread) while the user types their first prompt, so the
+    /// first send delivers in sub-millisecond time.
+    #[cfg_attr(test, allow(dead_code))]
+    fn prewarm_structured_stdio_tab(&self, entry: &index::SessionEntry, tab: &TabEntry) {
+        use crate::structured_chat::provider::ProviderKind;
+        use crate::structured_chat::TabStructuredState;
+
+        if self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+            || entry.archived
+            || entry.worktree_removed
+            || tab.parked
+            || self.structured_chat.is_alive(&entry.id, &tab.id)
         {
-            let mgr = self.clone();
-            let rt_cb = Arc::clone(rt_arc);
-            let sid_cb = session_id.clone();
-            let tid_cb = tab_id.clone();
-            let on_event = Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
-                let payloads = structured_event_to_payloads(&spooled.event);
-                if payloads.is_empty() {
+            return;
+        }
+        let provider = ProviderKind::from_harness(&tab.harness);
+        let has_binary = match &provider {
+            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Pi => {
+                crate::binpath::resolve(provider.default_binary()).is_some()
+            }
+            _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None).is_some(),
+        };
+        if !has_binary {
+            return;
+        }
+
+        let mgr = self.clone();
+        let entry = entry.clone();
+        let tab = tab.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("tx-prewarm-{}", tab.id))
+            .spawn(move || {
+                if mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
-                let mut closed_turn_err: Option<Option<String>> = None;
-                {
-                    let mut rt = rt_cb.lock().unwrap();
-                    if let StructuredEvent::TurnStarted {
-                        provider_session_id: Some(psid),
-                        ..
-                    } = &spooled.event
-                    {
-                        if let Engine::StructuredStdio(state) = &mut rt.engine {
-                            state.provider_session_id = Some(psid.clone());
-                        }
-                        let _ = index::update_tab(&sid_cb, &tid_cb, |t| {
-                            t.provider_session_id = Some(psid.clone());
-                            Ok(())
-                        });
-                    }
-                    if let StructuredEvent::RuntimeRequest { request } = &spooled.event {
-                        rt.pending.insert(
-                            request.request_id.clone(),
-                            PendingAsk {
-                                tool_use_id: request
-                                    .tool_use_id
-                                    .clone()
-                                    .unwrap_or_else(|| request.request_id.clone()),
-                                tool_name: request
-                                    .tool_name
-                                    .clone()
-                                    .unwrap_or_else(|| "Tool".to_string()),
-                                input: request.input.clone(),
-                                suggestions: Vec::new(),
-                            },
-                        );
-                        mgr.set_status(&mut rt, TabStatus::Waiting);
-                    }
-                    for payload in payloads {
-                        let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
-                        if let Payload::TurnCompleted {
-                            status,
-                            ref detail,
-                            ref final_text,
-                            ..
-                        } = payload
+                let Ok(rt_arc) = mgr.runtime(&entry.id, &tab.id) else {
+                    return;
+                };
+                let (provider, session_key, config, on_event) =
+                    mgr.prepare_structured_stdio_launch(&rt_arc, &entry, &tab);
+                match mgr.structured_chat.start_session(config, Some(on_event)) {
+                    Ok(info) => {
+                        let mut rt = rt_arc.lock().unwrap();
+                        if !rt.stopping
+                            && !mgr.shutting_down.load(std::sync::atomic::Ordering::Acquire)
                         {
-                            let err = if matches!(status, TurnStatus::Error | TurnStatus::Aborted) {
-                                detail
-                                    .clone()
-                                    .or_else(|| final_text.clone())
-                                    .or_else(|| Some("turn failed".to_string()))
-                            } else {
-                                None
-                            };
-                            closed_turn_err = Some(err);
-                        }
-                        mgr.publish(&mut rt, payload, None);
-                        if closes_turn {
-                            rt.turn_open = false;
-                            rt.pending.clear();
-                            mgr.set_status(&mut rt, TabStatus::Completed);
+                            rt.engine = Engine::StructuredStdio(TabStructuredState {
+                                session_key,
+                                provider,
+                                provider_session_id: info.provider_session_id,
+                            });
                         }
                     }
-                }
-                if let Some(swarm_err) = closed_turn_err {
-                    crate::swarm_host::on_turn_completed(
-                        &mgr,
-                        &sid_cb,
-                        &tid_cb,
-                        swarm_err.as_deref(),
-                    );
+                    Err(err) => {
+                        log::debug!(
+                            "background pre-warm for {}:{} skipped: {err:#}",
+                            entry.id,
+                            tab.id
+                        );
+                    }
                 }
             });
+    }
 
-            let resolved_binary = match &provider {
-                ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Pi => {
-                    crate::binpath::resolve(provider.default_binary())
-                }
-                _ => crate::structured_chat::acp::resolve_provider_binary(&provider, None),
-            };
-            let (mut env, extra_args) = self.build_structured_stdio_env_and_args(
-                &provider,
-                &session_id,
-                &tab_id,
-                &entry.cwd,
-                &tab.permission_mode,
-            );
-            if !env.contains_key("PATH") {
-                env.insert("PATH".to_string(), crate::binpath::login_path());
-            }
-            let account_key = "local".to_string();
-            let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
-                let agy_cfg =
-                    crate::agent_accounts::antigravity_login::load_auth_config(&account_key);
-                (
-                    Some(agy_cfg.auth_method.as_str().to_string()),
-                    agy_cfg.gcp_project,
-                    agy_cfg.gcp_location,
-                )
-            } else {
-                (None, None, None)
-            };
+    /// Dispatch a prompt on a `StructuredStdio` tab through `structured_chat`
+    /// without spawning any PTY or holding `Mutex<TabRuntime>` across process
+    /// spawn or stdin I/O (PRO-606).
+    fn send_structured_stdio<'a>(
+        &self,
+        mut rt: std::sync::MutexGuard<'a, TabRuntime>,
+        rt_arc: &'a Arc<Mutex<TabRuntime>>,
+        entry: &index::SessionEntry,
+        tab: &TabEntry,
+        prompt: PromptText,
+        refs: Vec<ImageRef>,
+    ) -> Result<SendOutcome> {
+        use crate::structured_chat::TabStructuredState;
 
-            let config = StructuredSessionConfig {
-                session_id: session_id.clone(),
-                tab_id: tab_id.clone(),
-                provider: provider.clone(),
-                cwd: PathBuf::from(&entry.cwd),
-                binary: resolved_binary,
-                model: (!tab.model.is_empty()).then(|| tab.model.clone()),
-                effort: tab.effort.clone(),
-                permission_mode: Some(tab.permission_mode.clone()),
-                provider_session_id: tab.provider_session_id.clone(),
-                account_key,
-                env,
-                extra_args,
-                ollama: None,
-                custom_route: None,
-                auth_method,
-                api_key: None,
-                gcp_project,
-                gcp_location,
-                system_prompt_append: None,
-            };
+        let session_id = entry.id.clone();
+        let tab_id = tab.id.clone();
+
+        let needs_start = !matches!(rt.engine, Engine::StructuredStdio(_))
+            || !self.structured_chat.is_alive(&session_id, &tab_id);
+        if needs_start {
+            // Release `TabRuntime` before resolving binaries, preparing MCP/env
+            // files, or spawning/joining the provider process so status readers
+            // and stdout callbacks never contend on this tab's lock.
+            drop(rt);
+            let (provider, session_key, config, on_event) =
+                self.prepare_structured_stdio_launch(rt_arc, entry, tab);
             let info = self.structured_chat.start_session(config, Some(on_event))?;
+            rt = rt_arc.lock().unwrap();
+            self.accepting_work()?;
+            if rt.stopping {
+                bail!("Stop has not confirmed local process exit. Retry Stop before resuming.");
+            }
             rt.engine = Engine::StructuredStdio(TabStructuredState {
                 session_key,
                 provider,
@@ -2604,7 +2707,7 @@ impl SessionManager {
         }
 
         let user_ev = self.publish_prompt(
-            rt,
+            &mut rt,
             Payload::UserMessage {
                 author: prompt.author.clone(),
                 bot: prompt.bot.clone(),
@@ -2617,11 +2720,20 @@ impl SessionManager {
             },
             prompt.request_id,
         );
-        self.structured_chat
-            .send_prompt(&session_id, &tab_id, &prompt.agent)?;
         rt.open_turn();
         rt.turn_started_at = Some(Instant::now());
-        self.set_status(rt, TabStatus::InProgress);
+        self.set_status(&mut rt, TabStatus::InProgress);
+        drop(rt);
+
+        if let Err(err) = self
+            .structured_chat
+            .send_prompt(&session_id, &tab_id, &prompt.agent)
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            rt.turn_open = false;
+            self.set_status(&mut rt, TabStatus::Idle);
+            return Err(err);
+        }
         Ok(SendOutcome {
             queued: false,
             events: vec![user_ev],
@@ -5436,7 +5548,7 @@ impl SessionManager {
         }
 
         if tab.transport == index::AgentTransport::StructuredStdio {
-            return self.send_structured_stdio(&mut rt, &rt_arc, &entry, &tab, prompt, refs);
+            return self.send_structured_stdio(rt, &rt_arc, &entry, &tab, prompt, refs);
         }
 
         if receipt.is_some() && (pty_first(&tab.harness).is_none() || rt.turn_open || !rt.pending.is_empty()) {
@@ -8054,6 +8166,7 @@ impl SessionManager {
     pub(crate) fn begin_shutdown(&self) {
         self.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
         self.closing();
+        self.structured_chat.shutdown_all();
         let runtimes: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
         for runtime in runtimes {
             let mut runtime = runtime.lock().unwrap();
@@ -8110,8 +8223,12 @@ impl SessionManager {
             entry = index::get(session_id)?;
             tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
         }
-        if tab.transport == index::AgentTransport::StructuredStdio
-            || codex_stdio::selected(&tab)
+        if tab.transport == index::AgentTransport::StructuredStdio {
+            #[cfg(not(test))]
+            self.prewarm_structured_stdio_tab(&entry, &tab);
+            return Ok(());
+        }
+        if codex_stdio::selected(&tab)
             || pty_first(&tab.harness).is_none()
         {
             return Ok(());
