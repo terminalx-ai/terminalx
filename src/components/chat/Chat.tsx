@@ -11,7 +11,6 @@ import { PlanCard } from "./PlanCard";
 import { SecretRequestApproval } from "@/components/session/SecretRequestApproval";
 import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { useNoticeDeferral } from "@/lib/noticeDeferral";
-import { RaccoonRunner, RaccoonScene } from "@/components/raccoon/Raccoon";
 import { READER_SCROLL_EVENT, scrollToInOwnScroller } from "@/lib/shellScroll";
 import { elementWithId, SEEK_ANCHOR_EVENT } from "@/lib/chatLinks";
 import { DisclosureBulk, DisclosureMemory, SearchDisclosures, type DisclosureBulkState, type Disclosures } from "./disclosures";
@@ -543,9 +542,8 @@ export const Chat = memo(function Chat({
             </p>
           )}
           {!turns.length && !live && !sending && !pending && !firstMessage && !loading && (
-            <div className="flex h-[40vh] min-h-[160px] flex-col justify-end">
-              <RaccoonScene />
-              <p className="mt-3 text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>
+            <div className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center" data-testid="empty-chat-state">
+              <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>
             </div>
           )}
           <div ref={topSpacer} data-spacer aria-hidden style={{ height: turnTops[start] }} />
@@ -673,7 +671,6 @@ export const Chat = memo(function Chat({
             <ArrowDown /> Latest
           </Button>
         </div>
-        <RaccoonRunner active={progressing} obstacle={!atBottom} />
         <ReadingAloudBar sessionId={sessionId} tabId={tabId} />
         {footer}
       </div>

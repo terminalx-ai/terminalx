@@ -160,7 +160,8 @@ describe("@ mentions in the composer (PRO-141)", () => {
     roster.people = [];
     const onSend = vi.fn();
     render(<Harness people={source()} onSend={onSend} files />);
-    expect(screen.getByRole("button", { name: "Mention a file" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+    expect((await screen.findByTestId("composer-overflow-mention")).textContent).toContain("Mention a file");
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "@Sam Rivera hi" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(onSend).toHaveBeenCalled());

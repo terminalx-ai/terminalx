@@ -712,9 +712,12 @@ describe("an empty chat", () => {
     expect(screen.queryByText(/Nothing here yet/)).toBeNull();
   });
 
-  it("invites a first message once there is nothing to read", () => {
-    empty();
-    expect(screen.getByText("Nothing here yet. Ask for something below.")).toBeTruthy();
+  it("invites a first message cleanly without any cartoon pixel raccoon or divider line", () => {
+    const { container } = empty();
+    const state = screen.getByTestId("empty-chat-state");
+    expect(state.textContent).toBe("Nothing here yet. Ask for something below.");
+    expect(container.querySelector("canvas")).toBeNull();
+    expect(state.querySelector("svg")).toBeNull();
   });
 });
 

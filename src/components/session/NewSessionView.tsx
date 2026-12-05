@@ -6,20 +6,28 @@ import type { CloudProviderSummary } from "@/lib/api";
 import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AtSign, Check, ChevronDown, CircleDot, Cloud, FileCode2, FolderOpen, FolderGit2, GitBranch, Github, GitPullRequest, Loader2, LogoLinear, MessageCircle, Plus, SlashSquare, X } from "@/icons";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Popover } from "radix-ui";
+import { ArrowRight, AtSign, Check, ChevronDown, CircleDot, Cloud, FileCode2, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, Loader2, LogoLinear, MessageCircle, Mic, Plus, Settings, ShieldCheck, SlashSquare, TriangleAlert, X, Zap } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/controls";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
-import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
+import { DictationStatus, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
 import { insertNewLine } from "@/components/chat/Composer";
 import { AttachButton, DropHint, useAttachments } from "@/components/chat/useImageAttachments";
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
@@ -31,17 +39,18 @@ import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
 import { clearNewSessionPreset, createChat, createQuickChat, linkSessionIssue, refreshHarnesses, runNewSessionHere, startSessionIn, startCloudSessionIn, selectProject, selectProjectInSidebar, selectSession, upsertSession, useSessionStore } from "@/lib/sessions";
 import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
+import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
-import { AgentMenu } from "./AgentMenu";
+import { AccountRadioItems } from "./SessionAgentControls";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
 import { useNewSessionPicker } from "./useNewSessionPicker";
-import { SessionOptions } from "./SessionOptions";
+import { PipelineLaunchControls } from "./PipelineLaunchControls";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { usePromptTextProps } from "@/lib/autocorrect";
-import { openLocalProject } from "@/lib/projectStart";
+import { openLocalProject, openProjectStart } from "@/lib/projectStart";
 import { keycaps, matchesShortcut, useKeymap, joinKeycaps } from "@/lib/shortcuts";
 import { stopDictation } from "@/lib/dictation";
 import { cn } from "@/lib/cn";
@@ -88,13 +97,46 @@ const HOME_GLOW_STYLE = {
   background: "var(--home-glow, radial-gradient(62% 48% at 50% 0%, color-mix(in oklab, var(--accent) 11%, transparent) 0%, transparent 100%))",
 } as const;
 
+/** Quiet monochrome TerminalX geometric mark centered above the Home / New Session heading. */
+function TerminalXEmblem({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 48 48"
+      fill="none"
+      aria-hidden="true"
+      data-testid="home-emblem"
+      className={cn("size-12 text-foreground opacity-20", className)}
+    >
+      <path
+        d="M9 14L20 24L9 34"
+        stroke="currentColor"
+        strokeWidth="4.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M27 16L39 28M39 16L27 28"
+        stroke="currentColor"
+        strokeWidth="4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M27 34H39"
+        stroke="currentColor"
+        strokeWidth="3.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 /** The dialog's unsent prompt (see `modal`). */
 let dialogDraft = "";
 
 /**
  * Where a session is born. The box sits at the bottom, where the composer
  * will be once the session exists, so the first prompt and every follow-up
- * are typed in the same place; the raccoon keeps the empty space above.
+ * are typed in the same place.
  *
  * With `quick` it starts a quick chat instead: no project is chosen or
  * needed, so the project picker and the worktree options are not offered, and
@@ -108,6 +150,8 @@ export function NewSessionView({
   quick: quickOverride,
   compact = false,
   modal = false,
+  onOpenSettings,
+  externalError,
 }: {
   /** `files`: attached files besides images (PRO-290), passed only when there are any, to be stored once the session exists. */
   onCreated?: (sessionId: string, tabId: string, firstPrompt: string, images: ImageInput[], files?: FileInput[]) => void;
@@ -119,6 +163,10 @@ export function NewSessionView({
   compact?: boolean;
   /** Drawn in a dialog over a session: the card alone. */
   modal?: boolean;
+  /** Optional shortcut into Settings (e.g. from the Home screen's `+` menu). */
+  onOpenSettings?: (tab?: "agents" | "shortcuts") => void;
+  /** Optional host-level error banner (e.g. invalid folder drop on Home). */
+  externalError?: string | null;
 }) {
   const store = useSessionStore();
   const quick = quickOverride ?? false;
@@ -194,7 +242,7 @@ export function NewSessionView({
   const [startFromTab, setStartFromTab] = useState<StartFromTab>("prs");
   const openStartFrom = (tab: StartFromTab) => { setStartFromTab(tab); setStartFromOpen(true); };
   useEffect(() => { if (store.startFromRequest) openStartFrom("prs"); }, [store.startFromRequest]);
-  const createMenu = useRowMenu();
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [caret, setCaret] = useState(0);
 
   const preset = store.newSessionPreset;
@@ -226,8 +274,6 @@ export function NewSessionView({
     const state = readiness.values?.[item.id]?.state;
     return state && state !== "unknown" ? { ...item, available: state !== "missing" } : item;
   });
-  // Only the agents that are installed and whose local login was found just now: a guess is not "signed in".
-  const signedIn = remote ? [] : harnesses.filter((item) => item.available && readiness.values?.[item.id]?.state === "ready");
   const setupCommand = !projectless && !remote ? setupScriptSummary(project?.scripts?.setup) : null;
   // A project's own default account comes first (#980); a chat has none.
   const agentSelection = useSessionAgent(harnesses, !remote, modelClient, undefined, remote ? undefined : readiness.values, projectless || remote ? null : project?.path ?? null);
@@ -257,8 +303,6 @@ export function NewSessionView({
     issue ? "issue" : "session");
   // Orchestrate (PRO-337): a session of a local git project can lead a run; a cloud draft, a chat or the compact window cannot.
   const orchestrateShown = useOrchestrateOffered({ local: !projectless && !remote && !!project, git: isGit, cloud: remote, quick: projectless, compact });
-  /** The start in progress is an Orchestrate start. */
-  const [orchestrating, setOrchestrating] = useState(false);
   // A cloud session runs the agent installed on the workspace, not on this computer.
   const available = remote ? !!harness : (harness?.available ?? false);
   // The chosen agent's login on the machine, when it says (PRO-350); a definite "signed out" holds Create back.
@@ -627,7 +671,6 @@ export function NewSessionView({
     if (!project || !harness || !canSend) return;
     const orchestrate = orchestrateAsked && orchestrateShown;
     if (dictation.dictating) await stopDictation();
-    setOrchestrating(orchestrate);
     setBusy(true);
     setError(null);
     try {
@@ -730,13 +773,13 @@ export function NewSessionView({
       onAddMachine={() => setAddingMachine(true)}
     />
   ) : null;
-  const projectButton = "flex h-8 min-w-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-foreground transition-colors hover:bg-veil-raised";
-  const chip = "flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50";
+  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground";
   const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : placement.readyHere ? "Create in cloud" : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
   const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
   const launchProgress = useCloudStart(undefined, launching?.projectKey === launchProjectKey ? launching : null);
-  const branchInfo = projectless ? null : cloud ? (whereShown ? null : (
+  const hasProject = !!project || !!cloud || !!machine;
+  const branchInfo = projectless || !hasProject ? null : cloud ? (whereShown ? null : (
     <span className="flex min-w-0 items-center gap-1.5 truncate px-2 text-xs text-muted-foreground" data-testid="cloud-runs-in" title="The agent, its terminals and its files run on a cloud workspace of the organization, not on this computer.">
       <Cloud className="size-3.5 shrink-0" /> {cloud.orgName} cloud
     </span>
@@ -760,6 +803,18 @@ export function NewSessionView({
       <span className="truncate font-mono">{status?.branch ?? "current branch"}</span>
     </span>
   );
+  const displayError = error ?? externalError ?? null;
+  const automated = pipelineLaunch.value.resolveConflicts || pipelineLaunch.value.autoMerge;
+  const modelMenu = useRowMenu({ onOpenChange: (open) => open && void menuSelection.refreshModels() });
+  const modelText = menuSelection.unavailableModel
+    ? `Unavailable: ${menuSelection.unavailableModel}`
+    : menuSelection.model
+      ? runningModelName(menuSelection.model)
+      : (menuSelection.harness?.name ?? "Agent");
+  const effortText = menuSelection.effort ? (EFFORT_LABEL[menuSelection.effort] ?? menuSelection.effort) : null;
+  const permission = PERMISSION_MODES.find((m) => m.id === menuSelection.mode);
+  const modeText = permission?.label ?? menuSelection.mode;
+  const bypass = modeIsUnguarded(menuSelection.mode);
 
   if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
@@ -773,23 +828,40 @@ export function NewSessionView({
           style={HOME_GLOW_STYLE}
         />
       )}
-      <div className={cn("relative flex min-h-0 flex-1 flex-col items-center justify-center", !modal && "overflow-y-auto", modal ? "" : compact ? "p-3" : "px-6 py-10")}>
-        <div className="w-full max-w-[740px]">
-          {/* Calm centered heading in the full-screen Home / New Session composer. */}
-          {!compact && !modal && (
-            <header className="mb-7 text-center" data-testid="new-session-heading">
-              <h1 className="text-2xl font-medium tracking-tight text-foreground">
-                What should we work on?
-              </h1>
-            </header>
-          )}
+      <div
+        className={cn(
+          "relative flex min-h-0 flex-1 flex-col",
+          !modal && "overflow-y-auto scrollbar-thin",
+          modal ? "" : compact ? "justify-center p-3" : "px-6",
+        )}
+      >
+        {/* Vertically centered monochrome emblem + calm heading in full-screen Home / New Session view. */}
+        {!compact && !modal && (
+          <header className="flex flex-1 flex-col items-center justify-center py-8 text-center" data-testid="new-session-heading">
+            <TerminalXEmblem className="mb-5" />
+            <h1 className="text-2xl font-medium tracking-tight text-foreground">
+              Welcome back. Where should we pick up?
+            </h1>
+          </header>
+        )}
+
+        <div className={cn("mx-auto w-full max-w-[720px]", !compact && !modal && "mt-auto pb-6")}>
           <DictationStatus dictation={dictation} />
 
-          {/* Everything the form says is drawn inside this box: over a dimmed session there is nothing behind it to read text against. */}
-          <div className={cn("relative overflow-hidden rounded-[20px] border border-hairline-strong bg-composer shadow-surface focus-within:ring-2 focus-within:ring-ring/40", modal && "border-border shadow-2xl", attach.dragging && "ring-2 ring-accent/60")} data-composer-box {...attach.dropZoneProps}>
+          {/* Two-layer quiet composer card: outer subtle tray (20px) wrapping the inner rounded textarea box (16px). */}
+          <div
+            className={cn(
+              "relative overflow-hidden rounded-[20px] border-[0.5px] border-hairline bg-frame p-1 shadow-surface dark:bg-[#131317]",
+              modal && "border-border shadow-2xl",
+              attach.dragging && "ring-2 ring-accent/60",
+            )}
+            data-composer-box
+            {...attach.dropZoneProps}
+          >
             <DropHint dragging={attach.dragging} />
 
-            <div className={cn("flex items-center gap-1 border-b border-hairline px-3.5", placement.ready.length ? "min-h-12 flex-wrap py-1.5" : "h-12")} data-testid="new-session-header">
+            {/* Top tray: ONLY project pill and branch pill (plus active picked item or remote placement when applicable). */}
+            <div className={cn("flex min-h-9 flex-wrap items-center gap-1 px-2 py-0.5")} data-testid="new-session-header">
               {machine ? (
                 <>
                   {whereMenu}
@@ -800,7 +872,7 @@ export function NewSessionView({
                 <DropdownMenu {...folderMenu.root}>
                   <DropdownMenuTrigger asChild {...folderMenu.trigger}>
                     <button type="button" className={projectButton} title={quickCwd ?? (quick ? "A scratch folder made for this chat" : "The shared folder for ordinary chats")} aria-label="Working directory">
-                      {quickCwd ? <FolderOpen className="size-[13px] text-muted-foreground" /> : <MessageCircle className="size-[13px] text-muted-foreground" />}
+                      {quickCwd ? <FolderOpen className="size-3.5 text-muted-foreground" /> : <MessageCircle className="size-3.5 text-muted-foreground" />}
                       <span className="truncate">{quickCwd ? (quickCwd.replace(/\/+$/, "").split("/").pop() || quickCwd) : defaultFolder}</span>
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
@@ -825,12 +897,12 @@ export function NewSessionView({
                 <DropdownMenu {...projectMenu.root}>
                   <DropdownMenuTrigger asChild {...projectMenu.trigger}>
                     <button type="button" className={projectButton} data-testid="project-chip">
-                      {cloud ? <Cloud className="size-[13px] shrink-0 text-muted-foreground" /> : isGit ? <FolderGit2 className="size-[13px] shrink-0 text-muted-foreground" /> : <FolderOpen className="size-[13px] shrink-0 text-muted-foreground" />}
-                      <span className="truncate">{cloud ? (cloud.project?.fullName ?? "Cloud project") : (project?.name ?? "Choose project")}</span>
+                      {cloud ? <Cloud className="size-3.5 shrink-0 text-muted-foreground" /> : <Folder className="size-3.5 shrink-0 text-muted-foreground" />}
+                      <span className="truncate">{cloud ? (cloud.project?.fullName ?? "Cloud project") : (project?.name ?? "Add project")}</span>
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
+                  <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
                     {/* A heading only over something: no "Local" above nothing when there are no local projects. */}
                     {store.projects.length > 0 && <DropdownMenuLabel>{cloudChoices.length ? "Local" : "Projects"}</DropdownMenuLabel>}
                     {store.projects.map((p) => (
@@ -874,11 +946,22 @@ export function NewSessionView({
                       </DropdownMenuGroup>
                     ))}
                     {(store.projects.length > 0 || cloudChoices.length > 0) && <DropdownMenuSeparator />}
-                    <DropdownMenuItem onSelect={pickProject}>Add a project…</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={pickProject}>
+                      <FolderOpen />
+                      <span>Add a project…</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => openProjectStart("github")}>
+                      <FolderGit2 />
+                      <span>Open GitHub project…</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => openProjectStart("quick")}>
+                      <Zap />
+                      <span>Quick start…</span>
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
-              {/* A new worktree's branch is made from a base the reader can change; anything else names the checkout it uses. */}
+              {/* Branch pill right beside the project pill. */}
               {machine ? null : localGit && project && !preset?.cwd && useWorktree && !pullRequest && !checkoutBranch ? (
                 <BaseBranchMenu
                   projectPath={project.path}
@@ -890,19 +973,6 @@ export function NewSessionView({
               ) : localGit && (pullRequest || checkoutBranch) ? null : (
                 branchInfo
               )}
-              {!machine && !projectless && isGit && !preset?.cwd && (
-                <SessionOptions
-                  chip={useWorktree ? "New worktree" : "Current checkout"}
-                  useWorktree={useWorktree}
-                  // A pull request or an existing branch is checked out in a worktree of its own; there is no other way to start from one.
-                  onUseWorktreeChange={cloud ? setUseWorktree : project && !pullRequest && !checkoutBranch ? (on) => pickBranch(on ? { kind: "new" } : { kind: "open", cwd: project.path }) : undefined}
-                  switchLabel={cloud ? "New worktree on the cloud workspace" : undefined}
-                  worktreeLabel={cloud ? "New worktree on the workspace" : `New branch from ${preset?.fromBranch ?? repoDefaultBase ?? "the default branch"}`}
-                  currentBranch={cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}
-                  pipeline={pipelineLaunch}
-                />
-              )}
-              {!machine && !projectless && isGit && preset?.cwd && <SessionOptions pipeline={pipelineLaunch} />}
               {!machine && whereMenu}
               {placement.startsNew && cloud?.project && <CloudPlacementChips
                 orgName={cloud.orgName}
@@ -912,15 +982,9 @@ export function NewSessionView({
                 onAccessMode={(next) => setVisibility({ orgId: cloud.project!.orgId, mode: next })}
                 disabled={busy}
               />}
-              {localGit && project && !issue && (
-                <button type="button" className={cn(chip, startFromOpen && startFromTab === "issues" && "bg-veil-raised text-foreground")} disabled={busy} data-testid="issue-chip" title="Start from an issue" onClick={() => openStartFrom("issues")}>
-                  <CircleDot className="size-[13px]" aria-hidden />
-                  Issue
-                  <ChevronDown className="size-3 text-faint" aria-hidden />
-                </button>
-              )}
+              {/* StartFromPicker stays mounted without adding visible tray clutter; shows a removable badge only once something is picked. */}
               {localGit && project && (
-                <div className="ml-auto flex min-w-0 items-center">
+                <div className={cn("flex min-w-0 items-center", picked && "ml-auto")}>
                   <StartFromPicker
                     projectPath={project.path}
                     defaultBranch={preset?.fromBranch ?? repoDefaultBase ?? "main"}
@@ -943,171 +1007,461 @@ export function NewSessionView({
                             <X className="size-3" aria-hidden />
                           </button>
                         </div>
-                      ) : undefined
+                      ) : <span className="size-0" aria-hidden />
                     }
                   />
                 </div>
               )}
             </div>
 
-            <div className="relative px-5 pb-3 pt-4">
-              {prMention.menu}
-              {picker.menu}
-              <AttachmentChips attach={attach} />
-              <textarea
-                ref={ref}
-                autoFocus
-                aria-label="Prompt"
-                disabled={busy}
-                data-new-session-prompt
-                {...textProps}
-                value={text}
-                onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); }}
-                onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (prMention.onKeyDown(e) || picker.onKeyDown(e)) return;
-                  // Escape takes back what Start from picked before it closes the form.
-                  if (e.key === "Escape" && picked && !busy) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    picked.clear();
-                    return;
-                  }
-                  if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
-                    e.preventDefault();
-                    void attach.pasteCopiedPaths();
-                    return;
-                  }
-                  if (matchesShortcut(e.nativeEvent, "composer.send")) {
-                    e.preventDefault();
-                    void create();
-                  } else if (matchesShortcut(e.nativeEvent, "composer.newLine") && e.key !== "Enter") {
-                    e.preventDefault();
-                    insertNewLine(e.currentTarget);
-                  }
-                }}
-                rows={compact ? 3 : 5}
-                placeholder={
-                  projectless
-                    ? "Ask anything"
-                    : machine && !machine.project
+            {/* Inner rounded textarea box (16px, 0.5px rim). */}
+            <div className="relative rounded-[16px] border-[0.5px] border-hairline bg-composer transition-[border-color,box-shadow] focus-within:border-foreground/20 dark:bg-[#15151A]">
+              <div className="relative px-3.5 pb-1.5 pt-3">
+                {prMention.menu}
+                {picker.menu}
+                <AttachmentChips attach={attach} />
+                <textarea
+                  ref={ref}
+                  autoFocus
+                  aria-label="Prompt"
+                  disabled={busy}
+                  data-new-session-prompt
+                  {...textProps}
+                  value={text}
+                  onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); }}
+                  onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (prMention.onKeyDown(e) || picker.onKeyDown(e)) return;
+                    // Escape takes back what Start from picked before it closes the form.
+                    if (e.key === "Escape" && picked && !busy) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      picked.clear();
+                      return;
+                    }
+                    if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
+                      e.preventDefault();
+                      void attach.pasteCopiedPaths();
+                      return;
+                    }
+                    if (matchesShortcut(e.nativeEvent, "composer.send")) {
+                      e.preventDefault();
+                      void create();
+                    } else if (matchesShortcut(e.nativeEvent, "composer.newLine") && e.key !== "Enter") {
+                      e.preventDefault();
+                      insertNewLine(e.currentTarget);
+                    }
+                  }}
+                  rows={compact ? 2 : 3}
+                  placeholder={
+                    machine && !machine.project
                       ? `Add a project on ${machine.name} to get started`
-                      : !project && !remote
-                      ? "Add a project to get started"
                       : issue
                         ? "Add notes for the agent (optional)"
-                        : "What do you want to work on?"
-                }
-                className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-faint"
-              />
-              {setupCommand && (
-                <p className="mt-3 flex min-w-0 items-center gap-2 pb-2 text-xs text-muted-foreground" data-testid="setup-script-line">
-                  <FileCode2 className="size-[13px] shrink-0" aria-hidden />
-                  <span className="min-w-0 truncate">
-                    Setup script found · <code className="font-mono text-foreground">{setupCommand}</code> runs by itself in each new worktree, without asking
-                  </span>
-                </p>
-              )}
-            </div>
+                        : "Ask anything, @ to mention, / for actions"
+                  }
+                  className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-placeholder"
+                />
+                {setupCommand && (
+                  <p className="mt-2 flex min-w-0 items-center gap-2 pb-1 text-xs text-muted-foreground" data-testid="setup-script-line">
+                    <FileCode2 className="size-[13px] shrink-0" aria-hidden />
+                    <span className="min-w-0 truncate">
+                      Setup script found · <code className="font-mono text-foreground">{setupCommand}</code> runs by itself in each new worktree, without asking
+                    </span>
+                  </p>
+                )}
+              </div>
 
-            <div className="flex flex-wrap items-center gap-1 px-3.5 pb-3 pt-1">
-              {!remote && (
-                <>
-                  <AttachButton attach={attach} disabled={busy} hideButton />
-                  <WithTooltip label="Add context" side="top">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Attach files"
-                      data-testid="new-session-add-context"
-                      className="shrink-0 rounded-full"
-                      disabled={busy}
-                      onClick={() => void attach.chooseFiles()}
-                    >
-                      <Plus />
-                    </Button>
+              {/* Quiet bottom row: ONLY + menu and Model selector on the left, circular → submit on the right. */}
+              <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-1">
+                {!remote && <AttachButton attach={attach} disabled={busy} hideButton />}
+                <Popover.Root open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
+                  <WithTooltip label="Add context and options" side="top">
+                    <Popover.Trigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Add context and options"
+                        data-testid="new-session-add-context"
+                        className="relative size-7 shrink-0 rounded-full text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                        disabled={busy}
+                      >
+                        <Plus className="size-4" />
+                        {automated && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" aria-label="Automation on" />}
+                      </Button>
+                    </Popover.Trigger>
                   </WithTooltip>
-                </>
-              )}
-              {!remote && (
-                <WithTooltip label="Slash commands" side="top">
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Slash commands"
-                    data-testid="new-session-slash-trigger"
-                    className="shrink-0 rounded-full"
-                    disabled={busy}
-                    onClick={picker.startSlash}
-                  >
-                    <SlashSquare />
-                  </Button>
-                </WithTooltip>
-              )}
-              {!remote && (projectless ? !!quickCwd : !!project) && (
-                <WithTooltip label="Mention a file" side="top">
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Mention a file"
-                    data-testid="new-session-mention-trigger"
-                    className="shrink-0 rounded-full"
-                    disabled={busy}
-                    onClick={picker.startMention}
-                  >
-                    <AtSign />
-                  </Button>
-                </WithTooltip>
-              )}
-              <AgentMenu split selection={menuSelection} disabled={busy} onSetup={remote ? undefined : setSetupPick} />
-              {!remote && harness && !available && (
-                <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
-                  {harness.name} isn't installed
-                </span>
-              )}
-              <div className="ml-auto flex shrink-0 items-center gap-1">
-                <MicButton dictation={dictation} disabled={busy} />
-                {/* One button in two parts: Create, and the other ways to start behind the chevron. */}
-                <div className={cn("ml-1 flex h-8 items-stretch overflow-hidden rounded-full", canSend ? "bg-accent text-accent-foreground shadow-button" : "bg-veil-strong text-muted-foreground")} data-testid="create-button">
-                  <button
-                    type="button"
-                    disabled={!canSend}
-                    onClick={() => void create()}
-                    aria-label={createLabel}
-                    data-testid="new-session-create"
-                    title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
-                    className="flex items-center gap-2 px-3.5 text-xs font-semibold transition-colors enabled:hover:bg-black/10 [&_svg]:size-3.5"
-                  >
-                    {busy && !orchestrating ? <Loader2 className="animate-spin" /> : null}
-                    {createLabel}
-                    {sendKeys && !busy && <span className="rounded-full border border-current/30 px-1.5 font-sans text-xs font-medium leading-4">{joinKeycaps(keycaps(sendKeys))}</span>}
-                  </button>
-                  {orchestrateShown && (
-                    <DropdownMenu {...createMenu.root}>
-                      <DropdownMenuTrigger asChild {...createMenu.trigger}>
-                        <button type="button" disabled={!canSend} aria-label="More ways to create" className="flex items-center border-l border-black/15 px-2 transition-colors enabled:hover:bg-black/10">
-                          {busy && orchestrating ? <Loader2 className="size-[13px] animate-spin" /> : <ChevronDown className="size-[13px]" aria-hidden />}
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="max-w-[20rem]">
-                        <DropdownMenuItem onSelect={() => void create()}>
-                          <span>Create</span>
-                          {sendKeys && <span className="ml-auto pl-3 text-xs text-faint">{joinKeycaps(keycaps(sendKeys))}</span>}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => void create(true)} className="flex-col items-start gap-0">
-                          <span>Orchestrate</span>
-                          <span className="whitespace-normal text-xs leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                  <Popover.Portal>
+                    <Popover.Content
+                      side="top"
+                      align="start"
+                      sideOffset={8}
+                      collisionPadding={8}
+                      data-testid="new-session-plus-popover"
+                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
+                    >
+                      {!remote && (
+                        <div className="flex flex-col gap-0.5">
+                          <button
+                            type="button"
+                            data-testid="new-session-attach-action"
+                            onClick={() => {
+                              setPlusMenuOpen(false);
+                              void attach.chooseFiles();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                          >
+                            <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                            <span className="flex-1">Attach files or images</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="new-session-slash-trigger"
+                            onClick={() => {
+                              setPlusMenuOpen(false);
+                              picker.startSlash();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                          >
+                            <SlashSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                            <span className="flex-1">Slash commands</span>
+                            <span className="font-mono text-2xs text-faint">/</span>
+                          </button>
+                          {(projectless ? !!quickCwd : !!project) && (
+                            <button
+                              type="button"
+                              data-testid="new-session-mention-trigger"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                picker.startMention();
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            >
+                              <AtSign className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                              <span className="flex-1">Mention a file</span>
+                              <span className="font-mono text-2xs text-faint">@</span>
+                            </button>
+                          )}
+                          {dictation.available !== false && (
+                            <button
+                              type="button"
+                              data-testid="new-session-dictate-action"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                dictation.toggle();
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            >
+                              <Mic className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                              <span className="flex-1">{dictation.dictating ? "Stop dictating" : "Dictate"}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {localGit && project && (
+                        <>
+                          {!remote && <div className="my-1.5 border-t border-hairline" />}
+                          <div className="flex flex-col gap-0.5">
+                            <button
+                              type="button"
+                              data-testid="start-from-menu-item"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                openStartFrom("prs");
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            >
+                              <GitPullRequestArrow className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                              <span className="flex-1">Start from PR or branch…</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="issue-chip"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                openStartFrom("issues");
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            >
+                              <CircleDot className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                              <span className="flex-1">Start from issue…</span>
+                            </button>
+                            {orchestrateShown && (
+                              <button
+                                type="button"
+                                disabled={!canSend}
+                                data-testid="orchestrate-menu-item"
+                                onClick={() => {
+                                  setPlusMenuOpen(false);
+                                  void create(true);
+                                }}
+                                className="flex w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised disabled:opacity-50"
+                              >
+                                <span className="flex items-center gap-2 font-medium">
+                                  <Zap className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                                  Orchestrate
+                                </span>
+                                <span className="pl-5 text-2xs leading-snug text-faint">{ORCHESTRATE_TITLE}</span>
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+
+                      {!machine && !projectless && isGit && (
+                        <>
+                          <div className="my-1.5 border-t border-hairline" />
+                          <div className="space-y-2 px-1 py-0.5" data-testid="worktree-section">
+                            {!preset?.cwd && (cloud || (project && !pullRequest && !checkoutBranch)) && (
+                              <label className="flex items-start justify-between gap-3 rounded-lg px-1.5 py-1 text-xs">
+                                <span className="flex flex-col gap-0.5">
+                                  <span className="flex items-center gap-1.5 font-medium text-foreground">
+                                    <GitFork className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                                    {cloud ? "New worktree on the workspace" : `New worktree (${preset?.fromBranch ?? repoDefaultBase ?? "main"})`}
+                                  </span>
+                                  <span className="text-2xs text-faint">
+                                    {useWorktree
+                                      ? "A branch and folder of its own, named after the task."
+                                      : `Works directly on ${cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}.`}
+                                  </span>
+                                </span>
+                                <Switch
+                                  size="sm"
+                                  aria-label={cloud ? "New worktree on the cloud workspace" : "Start on a new branch in a worktree"}
+                                  checked={!!useWorktree}
+                                  onCheckedChange={(on) => {
+                                    if (cloud) setUseWorktree(on);
+                                    else if (project) pickBranch(on ? { kind: "new" } : { kind: "open", cwd: project.path });
+                                  }}
+                                />
+                              </label>
+                            )}
+                            <PipelineLaunchControls launch={pipelineLaunch} disabled={busy} plain />
+                          </div>
+                        </>
+                      )}
+
+                      <div className="my-1.5 border-t border-hairline" />
+                      <div className="px-1 py-0.5" role="radiogroup" aria-label="Permissions" data-testid="agent-mode">
+                        <div className="flex items-center gap-1.5 px-1.5 pb-1 text-2xs font-medium uppercase tracking-wide text-faint">
+                          {bypass ? <TriangleAlert className="size-3 text-warning" aria-hidden /> : <ShieldCheck className="size-3" aria-hidden />}
+                          <span>Permissions · {bypass ? "Bypass" : modeText}</span>
+                        </div>
+                        {PERMISSION_MODES.map((m) => {
+                          const selected = m.id === menuSelection.mode;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() => menuSelection.selectMode(m.id)}
+                              className={cn(
+                                "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised",
+                                selected && "bg-veil-card",
+                              )}
+                            >
+                              <span className="min-w-0 flex-1">
+                                <span className="block text-xs text-foreground">{m.label}</span>
+                                <span className="block text-2xs text-faint">{m.hint}</span>
+                              </span>
+                              {selected && <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" aria-hidden />}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {onOpenSettings && (
+                        <>
+                          <div className="my-1.5 border-t border-hairline" />
+                          <div className="flex flex-col gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                onOpenSettings("agents");
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            >
+                              <Settings className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                              <span className="flex-1">Manage agents</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                onOpenSettings("shortcuts");
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            >
+                              <Keyboard className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                              <span className="flex-1">Keyboard shortcuts</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </Popover.Content>
+                  </Popover.Portal>
+                </Popover.Root>
+
+                {/* Quiet Model selector right beside +. */}
+                <DropdownMenu {...modelMenu.root}>
+                  <DropdownMenuTrigger asChild {...modelMenu.trigger}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      data-testid="agent-menu"
+                      aria-label={`${modelText}${effortText ? ` ${effortText}` : ""}${menuSelection.account ? ` on ${menuSelection.account.label}` : ""}`}
+                      title={`${menuSelection.harness?.name ?? "Agent"}${menuSelection.account ? ` · ${menuSelection.account.label}` : ""} · ${modeText}`}
+                      className="flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50"
+                    >
+                      {menuSelection.harness && <AgentMark id={menuSelection.harness.id} className="size-3.5 shrink-0" decorative brand />}
+                      <span className="truncate font-medium text-foreground/90" data-testid="agent-model">{modelText}</span>
+                      {effortText && <span className="shrink-0 text-muted-foreground" data-testid="agent-effort">{effortText}</span>}
+                      {menuSelection.account && <span className="min-w-0 max-w-[9rem] truncate text-xs text-muted-foreground" data-testid="agent-account">{menuSelection.account.label}</span>}
+                      <ChevronDown className="size-3 shrink-0 text-faint" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="min-w-[15rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger data-testid="agent-menu-agent">
+                        <span className="flex-1">Agent</span>
+                        <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{menuSelection.harness?.name ?? "Choose an agent"}</span>
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                        {(() => {
+                          const renderItem = (h: (typeof menuSelection.harnesses)[number]) => {
+                            const state = menuSelection.readiness?.[h.id]?.state;
+                            const unavailable = menuSelection.here && (!h.available || (menuSelection.readiness !== undefined && (!state || state === "missing" || state === "signed_out")));
+                            const hint = !h.available || state === "missing" ? "not installed" : state === "signed_out" ? "sign in required" : "checking…";
+                            const setup = unavailable && !remote && (state === "missing" || state === "signed_out");
+                            return (
+                              <DropdownMenuItem key={h.id} disabled={unavailable && !setup} onSelect={() => setup ? setSetupPick(h.id) : menuSelection.selectHarness(h.id)}>
+                                <AgentMark id={h.id} decorative brand />
+                                <span>{h.name}</span>
+                                {h.id === menuSelection.harness?.id ? <span className="ml-auto pl-3 text-2xs text-faint">current</span> : unavailable ? <span className="ml-auto pl-3 text-2xs text-faint">{hint}</span> : null}
+                              </DropdownMenuItem>
+                            );
+                          };
+                          const installed = menuSelection.harnesses.filter((h) => !menuSelection.here || (h.available && menuSelection.readiness?.[h.id]?.state !== "missing"));
+                          const notInstalled = menuSelection.harnesses.filter((h) => menuSelection.here && (!h.available || menuSelection.readiness?.[h.id]?.state === "missing"));
+                          if (installed.length === 0 || notInstalled.length === 0) return menuSelection.harnesses.map(renderItem);
+                          return (
+                            <>
+                              {installed.map(renderItem)}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuSub>
+                                <DropdownMenuSubTrigger data-testid="agent-menu-more">
+                                  <span className="text-muted-foreground">More agents</span>
+                                  <span className="ml-auto pl-3 text-2xs text-faint">{notInstalled.length} not installed</span>
+                                </DropdownMenuSubTrigger>
+                                <DropdownMenuSubContent className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                                  {notInstalled.map(renderItem)}
+                                </DropdownMenuSubContent>
+                              </DropdownMenuSub>
+                            </>
+                          );
+                        })()}
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
+
+                    {menuSelection.harness && menuSelection.accounts && menuSelection.account && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger>
+                            <span>Account</span>
+                            <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{menuSelection.account.label}</span>
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent className="min-w-[14rem]">
+                            <AccountRadioItems accounts={menuSelection.accounts.accounts} value={menuSelection.account.id} onValueChange={menuSelection.selectAccount} />
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      </>
+                    )}
+
+                    {menuSelection.harness && (menuSelection.model || menuSelection.unavailableModel || menuSelection.allowDefaultEffort) && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger>
+                            <span>Model</span>
+                            <span className="ml-auto max-w-[10rem] truncate pl-3 text-2xs text-faint">{modelText}</span>
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent className="min-w-[12rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
+                            <DropdownMenuRadioGroup value={menuSelection.modelId} onValueChange={menuSelection.selectModel}>
+                              {modelGroups(menuSelection.models).map((group) => (
+                                <Fragment key={group.title ?? "models"}>
+                                  {group.title ? <DropdownMenuLabel className="pt-2">{group.title}</DropdownMenuLabel> : null}
+                                  {group.models.map((m) => {
+                                    const note = modelNote(m, menuSelection.models);
+                                    return (
+                                      <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-wrap whitespace-normal">
+                                        {m.label}
+                                        {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
+                                      </DropdownMenuRadioItem>
+                                    );
+                                  })}
+                                </Fragment>
+                              ))}
+                            </DropdownMenuRadioGroup>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      </>
+                    )}
+
+                    {menuSelection.harness && menuSelection.model && menuSelection.model.efforts.length > 0 && (
+                      <DropdownMenuSub>
+                        <DropdownMenuSubTrigger data-testid="agent-menu-effort">
+                          <span className="flex-1">Effort</span>
+                          <span className="ml-auto max-w-[10rem] truncate pl-3 text-xs text-faint">{effortText ?? "Default"}</span>
+                        </DropdownMenuSubTrigger>
+                        <DropdownMenuSubContent className="min-w-[12rem]">
+                          <DropdownMenuRadioGroup value={menuSelection.effort ?? ""} onValueChange={menuSelection.selectEffort}>
+                            {menuSelection.allowDefaultEffort && <DropdownMenuRadioItem value="">Default</DropdownMenuRadioItem>}
+                            {menuSelection.model.efforts.map((e) => (
+                              <DropdownMenuRadioItem key={e} value={e}>
+                                {EFFORT_LABEL[e] ?? e}
+                              </DropdownMenuRadioItem>
+                            ))}
+                          </DropdownMenuRadioGroup>
+                        </DropdownMenuSubContent>
+                      </DropdownMenuSub>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+
+                {!remote && harness && !available && (
+                  <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
+                    {harness.name} isn't installed
+                  </span>
+                )}
+
+                {/* Clean circular → submit button on the right. */}
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  onClick={() => void create()}
+                  aria-label={createLabel}
+                  data-testid="new-session-create"
+                  title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
+                  className={cn(
+                    "ml-auto flex size-7 shrink-0 items-center justify-center rounded-full transition-colors [&_svg]:size-3.5",
+                    canSend
+                      ? "bg-accent text-accent-foreground shadow-button hover:bg-accent/90"
+                      : "bg-veil-strong text-muted-foreground opacity-70",
                   )}
-                </div>
+                >
+                  {busy ? <Loader2 className="animate-spin" /> : <ArrowRight aria-hidden />}
+                </button>
               </div>
             </div>
 
-            {/* What stands in the way of a start, said in the box, above its footer. */}
-            <div className="space-y-2 px-4 pb-3 empty:hidden" data-testid="new-session-notices">
+            {/* Notices surface inside the outer card only when an error, missing agent, or cloud status occurs. */}
+            <div className="space-y-2 px-3 pb-2 pt-2 empty:hidden" data-testid="new-session-notices">
               {!remote && !projectless && preset && !project && <p role="alert" className="text-xs text-destructive">The requested project is no longer attached. Add it again or choose a project before sending.</p>}
               {/* One notice, for one agent, only when it is known missing or signed out (#1064): never a card per agent, nothing while checking. */}
               {setupTarget && (
@@ -1135,9 +1489,9 @@ export function NewSessionView({
                   {NEW_SESSION_ADMIN_REASON}
                 </div>
               )}
-              {error && (
-                <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                  {error} <AgentLoginsLink message={error} organizationId={errorOrg} className="ml-1 align-baseline text-foreground" />
+              {displayError && (
+                <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  {displayError} <AgentLoginsLink message={displayError} organizationId={errorOrg} className="ml-1 align-baseline text-foreground" />
                 </div>
               )}
               {cloud && error && limitOrg && <RunningLimitNotice orgId={limitOrg} />}
@@ -1152,15 +1506,6 @@ export function NewSessionView({
                 />
               )}
             </div>
-
-            {!remote && (
-              <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-0.5 border-t border-hairline px-4 py-1.5 text-xs text-faint" data-testid="new-session-footer">
-                {signedIn.map((item) => (
-                  <span key={item.id} className="flex items-center gap-1 whitespace-nowrap" data-testid="agent-signed-in"><Check className="size-3 text-add" aria-hidden />{item.name} signed in</span>
-                ))}
-                <p className="ml-auto whitespace-nowrap">Nothing starts until you press {createLabel}</p>
-              </div>
-            )}
           </div>
           {machine && <MachineFormLine draft={machine} agentId={harness?.id ?? null} agentName={harness?.name ?? null} />}
           {placement.startsNew && cloud?.project && <CloudPlacementReadiness blocked={placement.blocked} orgId={cloud.project.orgId}

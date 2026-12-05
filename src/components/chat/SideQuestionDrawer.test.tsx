@@ -200,8 +200,9 @@ describe("Composer PRO-611 end-to-end integration", () => {
 
     // 4. Side Question drawer opens while main turn is busy, answers, and inserts into main draft.
     rerender(<IntegratedHarness busy />);
-    expect(screen.getByTestId("turn-track-pill")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("side-question-trigger"));
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+    expect(await screen.findByTestId("turn-track-pill")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("composer-option-side-question"));
     const sqInput = screen.getByTestId("side-question-input");
     fireEvent.change(sqInput, { target: { value: "Backoff cap?" } });
     fireEvent.click(screen.getByTestId("side-question-submit"));
@@ -211,8 +212,9 @@ describe("Composer PRO-611 end-to-end integration", () => {
     fireEvent.click(screen.getByText("Insert into draft"));
     expect(box.value).toContain("Use exponential backoff capped at 30s.");
 
-    // 5. Switch TurnTrackPill to Interrupt and send: expands paste chip and invokes onSendWithTrack("interrupt", ...).
-    fireEvent.click(screen.getByTestId("turn-track-interrupt"));
+    // 5. Switch TurnTrackPill to Interrupt via the + menu and send: expands paste chip and invokes onSendWithTrack("interrupt", ...).
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("turn-track-interrupt"));
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });

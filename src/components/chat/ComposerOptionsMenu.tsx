@@ -1,25 +1,18 @@
-import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, Check, Ellipsis, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles } from "@/icons";
+import { useState, type ReactNode } from "react";
+import { Popover } from "radix-ui";
+import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, Check, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { useRowMenu } from "@/components/ui/useRowMenu";
 
 /**
- * Composer options menu & narrow-composer overflow (PRO-208, screens 02.08 & 03.15).
- * Offers "Link issue", a "Plan mode" toggle, and "Add snippet" (when snippets exist),
- * and folds secondary toolbar actions inside when the composer is narrow so every
- * action remains reachable regardless of pane width.
+ * Unified `+` popover menu for the active chat composer.
+ * Keeps the visible composer bar minimal (`+`, `Model v`, `→`) while keeping every
+ * secondary control — attachments, slash/mention triggers, AI Editor, dictation,
+ * voice mode, permissions, MCP status, context usage, and mid-turn steering —
+ * one click away.
  */
 export function ComposerOptionsMenu({
   disabled = false,
-  narrow = false,
   onLinkIssue,
   canPlanMode = false,
   planModeActive = false,
@@ -30,6 +23,7 @@ export function ComposerOptionsMenu({
   onOpenSnippets,
   onSlashCommand,
   onMentionFile,
+  mentionLabel = "Mention a file",
   onAttachFiles,
   onOpenAiEditor,
   aiEditorDisabled = false,
@@ -44,8 +38,14 @@ export function ComposerOptionsMenu({
   onToggleVoiceMode,
   voiceModeActive = false,
   voiceBarOpen = false,
+  permissionControl,
+  mcpStatus,
+  contextControl,
+  turnTrackControl,
+  extraControl,
 }: {
   disabled?: boolean;
+  /** Kept for caller compatibility; all secondary actions live in the `+` popover at every width. */
   narrow?: boolean;
   onLinkIssue?: () => void;
   canPlanMode?: boolean;
@@ -57,6 +57,7 @@ export function ComposerOptionsMenu({
   onOpenSnippets?: () => void;
   onSlashCommand?: () => void;
   onMentionFile?: () => void;
+  mentionLabel?: string;
   onAttachFiles?: () => void;
   onOpenAiEditor?: () => void;
   aiEditorDisabled?: boolean;
@@ -71,126 +72,263 @@ export function ComposerOptionsMenu({
   onToggleVoiceMode?: () => void;
   voiceModeActive?: boolean;
   voiceBarOpen?: boolean;
+  permissionControl?: ReactNode;
+  mcpStatus?: ReactNode;
+  contextControl?: ReactNode;
+  turnTrackControl?: ReactNode;
+  extraControl?: ReactNode;
 }) {
-  const menu = useRowMenu();
+  const [open, setOpen] = useState(false);
+
+  const runAndClose = (fn?: () => void) => () => {
+    setOpen(false);
+    fn?.();
+  };
+
+  const hasPrimaryActions = Boolean(
+    onAttachFiles || onSlashCommand || onMentionFile || onOpenAiEditor || onToggleDictate || onToggleVoiceMode,
+  );
   const hasComposerEntries = Boolean(
     onLinkIssue ||
       (canPlanMode && onTogglePlanMode) ||
       (hasSnippets && onOpenSnippets) ||
       onStashDraft ||
       (stashedCount > 0 && onRestoreStash) ||
-      onToggleSideQuestion ||
-      (onToggleVoiceMode && (voiceModeActive || voiceBarOpen)),
+      onToggleSideQuestion,
   );
-  const hasOverflowEntries = Boolean(narrow && (onSlashCommand || onMentionFile || onAttachFiles || onOpenAiEditor || onToggleDictate || onToggleVoiceMode));
-  if (!hasComposerEntries && !hasOverflowEntries) return null;
+  const hasSessionControls = Boolean(
+    permissionControl || mcpStatus || contextControl || turnTrackControl || extraControl,
+  );
+  if (!hasPrimaryActions && !hasComposerEntries && !hasSessionControls) return null;
+
+  const rowClass =
+    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-veil-raised disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0";
 
   return (
-    <DropdownMenu {...menu.root}>
-      <WithTooltip label="More composer actions">
-        <DropdownMenuTrigger asChild {...menu.trigger}>
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <WithTooltip label="Add context and options" side="top">
+        <Popover.Trigger asChild>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="shrink-0 rounded-full"
-            disabled={disabled}
-            aria-label="More composer actions"
+            className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+            aria-label="Add context and options"
             data-testid="composer-options-menu"
           >
-            <Ellipsis aria-hidden />
+            <Plus className="size-4" aria-hidden />
           </Button>
-        </DropdownMenuTrigger>
+        </Popover.Trigger>
       </WithTooltip>
-      <DropdownMenuContent align="end" className="min-w-[14rem] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
-        <DropdownMenuLabel>Composer actions</DropdownMenuLabel>
-        {canPlanMode && onTogglePlanMode && (
-          <DropdownMenuItem
-            disabled={!!planModeLocked}
-            onSelect={onTogglePlanMode}
-            data-testid="composer-option-plan-mode"
-          >
-            <Shield aria-hidden />
-            <span className="flex-1">Plan mode</span>
-            {planModeActive && <Check aria-hidden className="size-3.5 text-info" />}
-          </DropdownMenuItem>
-        )}
-        {onLinkIssue && (
-          <DropdownMenuItem onSelect={onLinkIssue} data-testid="composer-option-link-issue">
-            <Link2 aria-hidden />
-            <span className="flex-1">Link issue</span>
-          </DropdownMenuItem>
-        )}
-        {hasSnippets && onOpenSnippets && (
-          <DropdownMenuItem onSelect={onOpenSnippets} data-testid="composer-option-add-snippet">
-            <Bookmark aria-hidden />
-            <span className="flex-1">Add snippet</span>
-            {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{snippetsShortcut}</span>}
-          </DropdownMenuItem>
-        )}
-        {onStashDraft && (
-          <DropdownMenuItem disabled={!canStashDraft} onSelect={onStashDraft} data-testid="composer-option-stash-draft">
-            <Archive aria-hidden />
-            <span className="flex-1">Stash draft</span>
-          </DropdownMenuItem>
-        )}
-        {stashedCount > 0 && onRestoreStash && (
-          <DropdownMenuItem onSelect={onRestoreStash} data-testid="composer-option-restore-stash">
-            <ArchiveRestore aria-hidden />
-            <span className="flex-1">Restore stashed draft ({stashedCount})</span>
-          </DropdownMenuItem>
-        )}
-        {onToggleSideQuestion && (
-          <DropdownMenuItem onSelect={onToggleSideQuestion} data-testid="composer-option-side-question">
-            <MessageCircleQuestion aria-hidden />
-            <span className="flex-1">{sideQuestionOpen ? "Hide side question" : "Ask side question"}</span>
-          </DropdownMenuItem>
-        )}
-        {onToggleVoiceMode && (
-          <DropdownMenuItem onSelect={onToggleVoiceMode} data-testid="composer-option-voice-mode">
-            <AudioLines aria-hidden className={voiceModeActive ? "text-accent" : undefined} />
-            <span className="flex-1">{voiceBarOpen || voiceModeActive ? "Hide voice mode" : "Voice mode"}</span>
-            {voiceModeActive && <Check aria-hidden className="size-3.5 text-accent" />}
-          </DropdownMenuItem>
-        )}
-        {hasOverflowEntries && (
-          <>
-            {hasComposerEntries && <DropdownMenuSeparator />}
-            {onSlashCommand && (
-              <DropdownMenuItem onSelect={onSlashCommand} data-testid="composer-overflow-slash">
-                <Slash aria-hidden />
-                <span className="flex-1">Slash commands</span>
-                <span className="ml-auto pl-3 font-mono text-xs text-faint">/</span>
-              </DropdownMenuItem>
-            )}
-            {onMentionFile && (
-              <DropdownMenuItem onSelect={onMentionFile} data-testid="composer-overflow-mention">
-                <AtSign aria-hidden />
-                <span className="flex-1">Mention a file</span>
-                <span className="ml-auto pl-3 font-mono text-xs text-faint">@</span>
-              </DropdownMenuItem>
-            )}
-            {onAttachFiles && (
-              <DropdownMenuItem onSelect={onAttachFiles} data-testid="composer-overflow-attach">
-                <Plus aria-hidden />
-                <span className="flex-1">Add attachment</span>
-              </DropdownMenuItem>
-            )}
-            {onOpenAiEditor && (
-              <DropdownMenuItem disabled={aiEditorDisabled} onSelect={onOpenAiEditor} data-testid="composer-overflow-ai-editor">
-                <Sparkles aria-hidden />
-                <span className="flex-1">AI Editor</span>
-              </DropdownMenuItem>
-            )}
-            {onToggleDictate && (
-              <DropdownMenuItem onSelect={onToggleDictate} data-testid="composer-overflow-dictate">
-                <Mic aria-hidden />
-                <span className="flex-1">{dictating ? "Stop dictating" : "Dictate"}</span>
-              </DropdownMenuItem>
-            )}
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      <Popover.Portal>
+        <Popover.Content
+          side="top"
+          align="start"
+          sideOffset={8}
+          collisionPadding={8}
+          data-testid="composer-plus-popover"
+          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
+        >
+          {hasPrimaryActions && (
+            <div className="flex flex-col gap-0.5">
+              {onAttachFiles && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={runAndClose(onAttachFiles)}
+                  data-testid="composer-overflow-attach"
+                  className={rowClass}
+                >
+                  <Plus aria-hidden className="text-muted-foreground" />
+                  <span className="flex-1">Attach files or images</span>
+                </button>
+              )}
+              {onSlashCommand && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={runAndClose(onSlashCommand)}
+                  data-testid="composer-overflow-slash"
+                  className={rowClass}
+                >
+                  <Slash aria-hidden className="text-muted-foreground" />
+                  <span className="flex-1">Slash commands</span>
+                  <span className="ml-auto pl-3 font-mono text-2xs text-faint">/</span>
+                </button>
+              )}
+              {onMentionFile && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={runAndClose(onMentionFile)}
+                  data-testid="composer-overflow-mention"
+                  className={rowClass}
+                >
+                  <AtSign aria-hidden className="text-muted-foreground" />
+                  <span className="flex-1">{mentionLabel}</span>
+                  <span className="ml-auto pl-3 font-mono text-2xs text-faint">@</span>
+                </button>
+              )}
+              {onOpenAiEditor && (
+                <button
+                  type="button"
+                  disabled={disabled || aiEditorDisabled}
+                  onClick={runAndClose(onOpenAiEditor)}
+                  data-testid="composer-overflow-ai-editor"
+                  className={rowClass}
+                >
+                  <Sparkles aria-hidden className="text-muted-foreground" />
+                  <span className="flex-1">AI Editor</span>
+                </button>
+              )}
+              {onToggleDictate && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={runAndClose(onToggleDictate)}
+                  data-testid="composer-overflow-dictate"
+                  className={rowClass}
+                >
+                  <Mic aria-hidden className="text-muted-foreground" />
+                  <span className="flex-1">{dictating ? "Stop dictating" : "Dictate"}</span>
+                </button>
+              )}
+              {onToggleVoiceMode && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={runAndClose(onToggleVoiceMode)}
+                  data-testid="composer-option-voice-mode"
+                  className={rowClass}
+                >
+                  <AudioLines aria-hidden className={voiceModeActive ? "text-accent" : "text-muted-foreground"} />
+                  <span className="flex-1">{voiceBarOpen || voiceModeActive ? "Hide voice mode" : "Voice mode"}</span>
+                  {voiceModeActive && <Check aria-hidden className="size-3.5 text-accent" />}
+                </button>
+              )}
+            </div>
+          )}
+
+          {hasComposerEntries && (
+            <>
+              {hasPrimaryActions && <div className="my-1.5 border-t border-hairline" />}
+              <div className="flex flex-col gap-0.5">
+                {canPlanMode && onTogglePlanMode && (
+                  <button
+                    type="button"
+                    disabled={disabled || !!planModeLocked}
+                    onClick={runAndClose(onTogglePlanMode)}
+                    data-testid="composer-option-plan-mode"
+                    className={rowClass}
+                  >
+                    <Shield aria-hidden className={planModeActive ? "text-info" : "text-muted-foreground"} />
+                    <span className="flex-1">Plan mode</span>
+                    {planModeActive && <Check aria-hidden className="size-3.5 text-info" />}
+                  </button>
+                )}
+                {onLinkIssue && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={runAndClose(onLinkIssue)}
+                    data-testid="composer-option-link-issue"
+                    className={rowClass}
+                  >
+                    <Link2 aria-hidden className="text-muted-foreground" />
+                    <span className="flex-1">Link issue</span>
+                  </button>
+                )}
+                {hasSnippets && onOpenSnippets && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={runAndClose(onOpenSnippets)}
+                    data-testid="composer-option-add-snippet"
+                    className={rowClass}
+                  >
+                    <Bookmark aria-hidden className="text-muted-foreground" />
+                    <span className="flex-1">Add snippet</span>
+                    {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{snippetsShortcut}</span>}
+                  </button>
+                )}
+                {onStashDraft && (
+                  <button
+                    type="button"
+                    disabled={disabled || !canStashDraft}
+                    onClick={runAndClose(onStashDraft)}
+                    data-testid="composer-option-stash-draft"
+                    className={rowClass}
+                  >
+                    <Archive aria-hidden className="text-muted-foreground" />
+                    <span className="flex-1">Stash draft</span>
+                  </button>
+                )}
+                {stashedCount > 0 && onRestoreStash && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={runAndClose(onRestoreStash)}
+                    data-testid="composer-option-restore-stash"
+                    className={rowClass}
+                  >
+                    <ArchiveRestore aria-hidden className="text-muted-foreground" />
+                    <span className="flex-1">Restore stashed draft ({stashedCount})</span>
+                  </button>
+                )}
+                {onToggleSideQuestion && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={runAndClose(onToggleSideQuestion)}
+                    data-testid="composer-option-side-question"
+                    className={rowClass}
+                  >
+                    <MessageCircleQuestion aria-hidden className="text-muted-foreground" />
+                    <span className="flex-1">{sideQuestionOpen ? "Hide side question" : "Ask side question"}</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {hasSessionControls && (
+            <>
+              {(hasPrimaryActions || hasComposerEntries) && <div className="my-1.5 border-t border-hairline" />}
+              <div className="flex flex-col gap-1.5 px-1.5 py-1" data-testid="composer-session-controls">
+                {permissionControl && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">Permissions</span>
+                    {permissionControl}
+                  </div>
+                )}
+                {mcpStatus && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">MCP</span>
+                    <div className="flex items-center">{mcpStatus}</div>
+                  </div>
+                )}
+                {contextControl && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">Context</span>
+                    {contextControl}
+                  </div>
+                )}
+                {turnTrackControl && (
+                  <div className="space-y-1.5 border-t border-hairline pt-1.5" data-testid="turn-track-bar">
+                    <span className="block text-xs text-muted-foreground">Follow-up mode</span>
+                    {turnTrackControl}
+                  </div>
+                )}
+                {extraControl && (
+                  <div className="flex items-center justify-between gap-2 border-t border-hairline pt-1.5">
+                    {extraControl}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

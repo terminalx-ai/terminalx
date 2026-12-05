@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // PRO-397: the session composer's controls and its model picker, in the desktop's WebKit at 1440 wide,
 // dark and light. The real Composer with the app's CSS:
-//   - the row: model chip and permission chip at the left; context ring with its percentage, @ mention,
-//     paperclip, mic and Send at the right; no "More options" menu;
+//   - the row: `+` options menu and model chip at the left, circular Send button at the right;
+//   - the `+` popover: tucked secondary controls (attach, slash, mention, AI editor, voice mode,
+//     permissions chip, and context ring with its percentage);
 //   - the open picker: Agent, Model and Effort rows, each opening a submenu beside it;
 //   - a model picked mid-chat: confirmation and Undo;
 //   - an agent that lists no models: the button keeps the session's model, the Model row says "None found"
@@ -99,7 +100,7 @@ try {
         + `document.addEventListener('DOMContentLoaded', () => { document.documentElement.setAttribute('data-theme', 'den'); document.documentElement.setAttribute('data-mode', ${JSON.stringify(scheme)}); });`);
       await page.goto(`http://127.0.0.1:${port}/controls-page?case=${which}`);
       await page.locator("[data-composer-box]").waitFor();
-      await page.getByText("12%", { exact: true }).waitFor();
+      await page.getByTestId("model-picker").waitFor();
       await page.evaluate(() => document.fonts.ready);
       return { page, errors };
     };
@@ -125,21 +126,43 @@ try {
         return { box, buttons, options: !!document.querySelector('[aria-label="More options"]'), overflow: document.documentElement.scrollWidth - innerWidth };
       });
       const names = row.buttons.map((b) => b.name);
-      assert.deepEqual(names, ["model-picker", "permission-mode", "Context 12% used", "composer-slash-trigger", "Mention a file", "Attach files", "ai-editor", "Dictate", "composer-voice-mode-toggle", "composer-options-menu", "Send"].filter((n) => n !== "Dictate" || names.includes("Dictate")), `${scheme}: toolbar order ${JSON.stringify(names)}`);
-      assert.ok(!row.options, `${scheme}: no More options menu`);
-      const [modelChip, modeChip, contextButton] = row.buttons;
+      assert.deepEqual(names, ["composer-options-menu", "model-picker", "Send"], `${scheme}: clean 3-control toolbar order ${JSON.stringify(names)}`);
+      assert.ok(!row.options, `${scheme}: no legacy More options menu`);
+      const [plusButton, modelChip, sendButton] = row.buttons;
       assert.equal(modelChip.text, "Opus 5.5High", `${scheme}: model chip reads 'Opus 5.5 High'`);
-      assert.equal(modeChip.text, "Ask", `${scheme}: permission chip reads 'Ask'`);
       const mid = (row.box.left + row.box.right) / 2;
-      assert.ok(modelChip.rect.right <= modeChip.rect.left + 0.5 && modeChip.rect.right < mid, `${scheme}: both chips at the left`);
-      assert.ok(row.buttons.slice(2).every((b) => b.rect.left > mid), `${scheme}: ring, mention, attach, mic, Send at the right`);
-      assert.equal(contextButton.text, "12%", `${scheme}: the ring button shows the percentage`);
+      assert.ok(plusButton.rect.right <= modelChip.rect.left + 0.5 && modelChip.rect.right < mid, `${scheme}: + and model chip at the left`);
+      assert.ok(sendButton.rect.left > mid, `${scheme}: circular Send button at the right`);
       assert.ok(row.buttons.every((b) => inside(b.rect, row.box) && b.rect.height >= 24 && b.hit), `${scheme}: every control inside the composer and clickable ${JSON.stringify(row.buttons)}`);
       assert.ok(row.buttons.every((a, i) => row.buttons.slice(i + 1).every((b) => !overlaps(a.rect, b.rect))), `${scheme}: no two controls overlap`);
       const centre = (b) => b.rect.top + b.rect.height / 2;
       assert.ok(row.buttons.every((b) => Math.abs(centre(b) - centre(modelChip)) <= 2), `${scheme}: one row`);
       assert.ok(row.overflow <= 1, `${scheme}: no sideways scroll`);
       await shot(page, "row");
+
+      // ── The + popover exposes tucked secondary controls (attach, slash, mention, AI editor, voice, permissions, 12% context).
+      await page.getByTestId("composer-options-menu").click();
+      const plusPopover = page.getByTestId("composer-plus-popover");
+      await plusPopover.waitFor();
+      await plusPopover.getByText("12%", { exact: true }).waitFor();
+      const popoverCheck = await plusPopover.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const mode = el.querySelector('[data-testid="permission-mode-label"]')?.textContent ?? null;
+        const context = el.querySelector('[aria-label="Context 12% used"]')?.textContent ?? null;
+        const attach = !!el.querySelector('[data-testid="composer-overflow-attach"]');
+        const slash = !!el.querySelector('[data-testid="composer-overflow-slash"]');
+        const mention = !!el.querySelector('[data-testid="composer-overflow-mention"]');
+        const aiEditor = !!el.querySelector('[data-testid="composer-overflow-ai-editor"]');
+        const voice = !!el.querySelector('[data-testid="composer-option-voice-mode"]');
+        return { rect: r.toJSON(), mode, context, attach, slash, mention, aiEditor, voice };
+      });
+      assert.ok(inside(popoverCheck.rect, viewport), `${scheme}: + popover fits in viewport`);
+      assert.equal(popoverCheck.mode, "Ask", `${scheme}: permission chip reads 'Ask' inside + popover`);
+      assert.equal(popoverCheck.context, "12%", `${scheme}: context ring shows 12% inside + popover`);
+      assert.ok(popoverCheck.attach && popoverCheck.slash && popoverCheck.mention && popoverCheck.aiEditor && popoverCheck.voice, `${scheme}: secondary controls present inside + popover ${JSON.stringify(popoverCheck)}`);
+      await shot(page, "plus-popover");
+      await page.keyboard.press("Escape");
+      await plusPopover.waitFor({ state: "detached" });
 
       // ── The open picker: Agent, Model, Effort rows, each with a submenu beside it.
       await page.getByTestId("model-picker").click();

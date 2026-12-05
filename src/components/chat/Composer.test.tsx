@@ -104,6 +104,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Open the unified `+` popover menu if it isn't already open. */
+async function openPlusMenu(): Promise<HTMLElement> {
+  if (!screen.queryByTestId("composer-plus-popover")) {
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+  }
+  return screen.findByTestId("composer-plus-popover");
+}
+
+/** Open the `+` popover and trigger Attach files. */
+async function clickAttach() {
+  await openPlusMenu();
+  fireEvent.click(screen.getByTestId("composer-overflow-attach"));
+}
+
 /** Open a row's submenu (Agent, Model, Effort) in the open model picker and return it. */
 async function openRow(name: RegExp): Promise<HTMLElement> {
   const top = (await screen.findAllByRole("menu", { hidden: true }))[0]!;
@@ -233,7 +247,7 @@ describe("composer attachments", () => {
     const onSend = vi.fn();
     render(<TestComposer onSend={onSend} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await clickAttach();
 
     expect(await screen.findByTitle("proof.png")).toBeTruthy();
     expect(openDialog).toHaveBeenCalledWith({ multiple: true, title: "Attach files" });
@@ -424,12 +438,16 @@ describe("composer pickers", () => {
 
   it("open on an accessibility press (a click with no pointerdown)", async () => {
     render(<TestComposer onSend={vi.fn()} />);
-    for (const name of [/Default/, /^Permission mode/]) {
-      accessibilityPress(picker(name));
-      await screen.findByRole("menu");
-      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    }
+    accessibilityPress(picker(/Default/));
+    await screen.findByRole("menu");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await openPlusMenu();
+    accessibilityPress(picker(/^Permission mode/));
+    await screen.findByRole("menu");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 });
 
@@ -609,6 +627,7 @@ describe("the pickers show what the agent is running (#404)", () => {
     expect(pending()).toBe("Switching to Auto after this turn");
     // The options button is named after the mode in its tooltip; the menu's row wears plan's shield.
     expect(screen.queryByTestId("permission-mode-dot")).toBeNull();
+    await openPlusMenu();
     const entry = await permissionEntry();
     expect(entry.getAttribute("title")).toBe("Permission mode: Plan");
     expect(within(entry).getByTestId("permission-mode-icon").getAttribute("class")).toContain("text-info");
@@ -625,6 +644,7 @@ describe("the pickers show what the agent is running (#404)", () => {
 
   it("shows a mode set in the terminal that the picker does not offer as reported (#417)", async () => {
     show({ ...onSol, permissionMode: "never, workspace-write" });
+    await openPlusMenu();
     expect((await permissionEntry()).getAttribute("title")).toBe("Permission mode: never, workspace-write");
     expect(screen.getByTestId("permission-mode-label").textContent).toBe("never, workspace-write");
     const menu = await openPermissionModes();
@@ -636,6 +656,7 @@ describe("the pickers show what the agent is running (#404)", () => {
   it("ticks the picker's entry for a mode stored under an older spelling", async () => {
     listed.models = [];
     show({ ...tab, permissionMode: "auto" });
+    await openPlusMenu();
     const menu = await openPermissionModes();
     expect(ticked(menu)).toEqual(["Auto"]);
     expect(screen.queryByTestId("permission-mode-reported")).toBeNull();
@@ -674,24 +695,27 @@ describe("a shared cloud tab's limits (PRO-30 review)", () => {
     );
     const model = screen.getByRole("button", { name: /^Model: Only a workspace admin/ }) as HTMLButtonElement;
     expect(model.disabled).toBe(true);
+    await openPlusMenu();
     const mode = await permissionEntry();
     expect(mode.getAttribute("aria-label")).toMatch(/^Permission mode: Only a workspace admin/);
     expect(mode.hasAttribute("data-disabled")).toBe(true);
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
-  it("turns Attach files and Dictate off with the composer for someone who may not send (a viewer)", () => {
+  it("turns Attach files and Dictate off with the composer for someone who may not send (a viewer)", async () => {
     const base = { tab, busy: false, draft: "", onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onSetModel: vi.fn(), onSetEffort: vi.fn(), onSetMode: vi.fn() };
     const { rerender } = render(<Composer {...base} disabled disabledReason="You can view this workspace; ask an admin for driver access" />);
-    expect((screen.getByRole("button", { name: "Attach files" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Dictate" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
-    // A click on the disabled paperclip opens nothing.
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await openPlusMenu();
+    expect((screen.getByTestId("composer-overflow-attach") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("composer-overflow-dictate") as HTMLButtonElement).disabled).toBe(true);
+    // A click on the disabled attach item opens nothing.
+    fireEvent.click(screen.getByTestId("composer-overflow-attach"));
     expect(openDialog).not.toHaveBeenCalled();
     rerender(<Composer {...base} />);
-    expect((screen.getByRole("button", { name: "Attach files" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByRole("button", { name: "Dictate" }) as HTMLButtonElement).disabled).toBe(false);
+    await openPlusMenu();
+    expect((screen.getByTestId("composer-overflow-attach") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("composer-overflow-dictate") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("says when a chosen setting has not reached the agent yet", () => {
@@ -1181,8 +1205,9 @@ describe("composer history (PRO-85)", () => {
     }
     const view = render(<CloudComposer connected />);
     const box = screen.getByRole("textbox") as HTMLTextAreaElement;
-    // The button opens the list on the shallowest files, as a bare `@` does locally.
-    fireEvent.click(screen.getByRole("button", { name: "Mention a file" }));
+    // The + menu mention action opens the list on the shallowest files, as a bare `@` does locally.
+    await openPlusMenu();
+    fireEvent.click(screen.getByTestId("composer-overflow-mention"));
     expect((await screen.findByRole("option")).textContent).toContain("README.md");
     fireEvent.change(box, { target: { value: "read @log", selectionStart: 9 } });
     await waitFor(() => expect(screen.getByRole("option").textContent).toContain("src/auth/login.rs"));
@@ -1190,9 +1215,10 @@ describe("composer history (PRO-85)", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(box.value).toBe("read @src/auth/login.rs ");
     expect(invoke).not.toHaveBeenCalledWith("search_files", expect.anything());
-    // Not connected: no list and no button, and nothing is asked.
+    // Not connected: no list and no mention action, and nothing is asked.
     view.rerender(<CloudComposer connected={false} />);
-    expect(screen.queryByRole("button", { name: "Mention a file" })).toBeNull();
+    await openPlusMenu();
+    expect(screen.queryByTestId("composer-overflow-mention")).toBeNull();
     search.mockClear();
     fireEvent.change(box, { target: { value: "read @", selectionStart: 6 } });
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -1255,14 +1281,21 @@ describe("composer history (PRO-85)", () => {
 
   it("the model and permission menus take the arrows while open", async () => {
     render(<HistoryComposer />);
-    for (const name of [/Default/, /^Permission mode/]) {
-      mouseClick(screen.getByRole("button", { name, hidden: true }));
-      await screen.findByRole("menu");
-      expect(press("ArrowUp")).toBe(false);
-      expect(field().value).toBe("");
-      mouseClick(screen.getByRole("button", { name, hidden: true }));
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    }
+    mouseClick(screen.getByRole("button", { name: /Default/, hidden: true }));
+    await screen.findByRole("menu");
+    expect(press("ArrowUp")).toBe(false);
+    expect(field().value).toBe("");
+    mouseClick(screen.getByRole("button", { name: /Default/, hidden: true }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await openPlusMenu();
+    mouseClick(screen.getByRole("button", { name: /^Permission mode/, hidden: true }));
+    await screen.findByRole("menu");
+    expect(press("ArrowUp")).toBe(false);
+    expect(field().value).toBe("");
+    mouseClick(screen.getByRole("button", { name: /^Permission mode/, hidden: true }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
     press("ArrowUp");
     expect(field().value).toBe("third message");
   });
@@ -1478,7 +1511,7 @@ it("sets an image aside while it is sent, and puts the very same image back when
     .mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject; }))
     .mockImplementationOnce(async () => {});
   render(<TestComposer onSend={onSend} />);
-  fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+  await clickAttach();
   await screen.findByTitle("first.png");
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(screen.queryByTitle("first.png")).toBeNull();
@@ -1498,10 +1531,10 @@ it("retains an image added while an earlier image is being sent", async () => {
   nativeFiles((path) => ({ name: path.endsWith("first.png") ? "first.png" : "next.png", mediaType: "image/png", data: "AQID" }));
   const onSend = vi.fn(() => new Promise<void>((resolve) => { accept = resolve; }));
   render(<TestComposer onSend={onSend} />);
-  fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+  await clickAttach();
   await screen.findByTitle("first.png");
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+  await clickAttach();
   await screen.findByTitle("next.png");
   await act(async () => accept());
   expect(screen.queryByTitle("first.png")).toBeNull();
@@ -1631,6 +1664,7 @@ it.each([false, true])("waits for PR context before sending, unless Escape cance
 it("does not compact while its machine is away", async () => {
   const send = vi.fn();
   render(<Composer tab={tab} busy={false} draft="" onDraftChange={vi.fn()} onSend={send} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} contextUsed={90000} contextMax={100000} heldReason="Can't send until Mac mini is back" />);
+  await openPlusMenu();
   fireEvent.click(screen.getByRole("button", { name: "Context 90% used" }));
   const compact = (await screen.findByRole("button", { name: "Compact now" })) as HTMLButtonElement;
   expect(compact.disabled).toBe(true);
@@ -1643,11 +1677,13 @@ it("compacts from the ring through the CLI send path while keeping the draft", a
   const change = vi.fn();
   const props = { tab, busy: false, draft: "keep this draft", onDraftChange: change, onSend: send, onStop: vi.fn(), onSetModel: vi.fn(), onSetEffort: vi.fn(), onSetMode: vi.fn(), contextUsed: 90000, contextMax: 100000 };
   const view = render(<Composer {...props} />);
+  await openPlusMenu();
   fireEvent.click(screen.getByRole("button", { name: "Context 90% used" }));
   fireEvent.click(await screen.findByRole("button", { name: "Compact now" }));
   await waitFor(() => expect(send).toHaveBeenCalledWith("/compact", []));
   expect(change).not.toHaveBeenCalled();
   view.rerender(<Composer {...props} busy />);
+  await openPlusMenu();
   fireEvent.click(screen.getByRole("button", { name: "Context 90% used" }));
   expect((await screen.findByRole("button", { name: "Compact now" }) as HTMLButtonElement).disabled).toBe(true);
 });
@@ -1746,7 +1782,7 @@ describe("attaching any file (PRO-290)", () => {
     nativeFiles();
     const onSend = vi.fn();
     render(<TestComposer onSend={onSend} />);
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await clickAttach();
     expect(await screen.findByTitle("report.json")).toBeTruthy();
     expect(invoke.mock.calls.some(([command]) => command === "read_image_file")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -1825,7 +1861,7 @@ describe("attachment previews (PRO-461)", () => {
       return undefined;
     });
     render(<TestComposer onSend={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await clickAttach();
     const tile = await screen.findByTestId("attachment-preview");
     expect(invoke).toHaveBeenCalledWith("open_media_file", { root: "/Users/me/Desktop", rel: "photo.heic" });
     expect(within(tile).getByRole("img", { name: "photo.heic" }).getAttribute("src")).toBe("http://127.0.0.1:9/grant-1");
@@ -1853,23 +1889,30 @@ describe("the composer's model picker (PRO-397)", () => {
     listed.models = [];
   });
 
-  it("puts the model and the permission mode at the left, and the context, slash, mention, attach, mic and Send at the right", () => {
+  it("keeps the default toolbar minimal (+, Model, Send) and tucks permissions, context, slash, mention, attach, mic and voice into the + popover", async () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["model-picker", "permission-mode", "Context 31% used", "composer-slash-trigger", "Mention a file", "Attach files", "ai-editor", "Dictate", "composer-voice-mode-toggle", "Send"]);
+    expect(order).toEqual(["composer-options-menu", "model-picker", "Send"]);
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
-    expect(screen.getByTestId("permission-mode-label").textContent).toBe("Auto");
-    expect(screen.getByText("31%").closest("button")?.getAttribute("aria-label")).toBe("Context 31% used");
-    expect(screen.queryByRole("button", { name: "More options" })).toBeNull();
+
+    const popover = await openPlusMenu();
+    expect(within(popover).getByTestId("permission-mode-label").textContent).toBe("Auto");
+    expect(within(popover).getByText("31%").closest("button")?.getAttribute("aria-label")).toBe("Context 31% used");
+    expect(within(popover).getByTestId("composer-overflow-attach")).toBeTruthy();
+    expect(within(popover).getByTestId("composer-overflow-slash")).toBeTruthy();
+    expect(within(popover).getByTestId("composer-overflow-mention")).toBeTruthy();
+    expect(within(popover).getByTestId("composer-overflow-dictate")).toBeTruthy();
+    expect(within(popover).getByTestId("composer-option-voice-mode")).toBeTruthy();
   });
 
-  it("opens slash commands from the inline slash trigger pill and uses a circular Send button", () => {
+  it("opens slash commands from the + popover menu and uses a circular Send button", async () => {
     const onDraftChange = vi.fn();
     show({ draft: "", onDraftChange });
     const sendButton = screen.getByRole("button", { name: "Send" });
     expect(sendButton.className).toContain("rounded-full");
-    fireEvent.click(screen.getByTestId("composer-slash-trigger"));
+    await openPlusMenu();
+    fireEvent.click(screen.getByTestId("composer-overflow-slash"));
     expect(onDraftChange).toHaveBeenCalledWith("/");
   });
 
