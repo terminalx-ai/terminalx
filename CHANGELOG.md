@@ -1,5 +1,34 @@
 # TerminalX changelog
 
+## 0.2.49
+
+- Onyx workbench: a new look across the app. Onyx Dark and Onyx Light
+  themes, an inset shell, a legible type scale with open-licensed fonts,
+  pill controls and thin scrollbars that stay visible (#1757). The sidebar,
+  Home composer, chat and swarm cards and the right panel follow it; the
+  right panel gets a `+` hub for opening Swarm, Review, Terminal, Files,
+  Browser and other tabs (#1760). Settings opens as a centered dialog with
+  nine sections, and every existing setting stays reachable; Automations,
+  Customizations and the command palette match it (#1761, #1763). The
+  terminal, built-in browser, editor, Files tree, Quick Open (`Cmd+P`) and
+  the Add Project dialog are restyled too (#1762).
+- Chat, composer, voice bar and 1Password secret approvals get calmer
+  styling; the notifications-off notice no longer covers other cards
+  (#1753). Code and diff views get new syntax colours and diff statistics
+  (#1752).
+- More agents: Google Antigravity (Gemini 4 Neon) with website sign-in or
+  an API key, Pi, OpenRouter, more ACP agents and the ACP Registry (#1750).
+- Agent picker: readiness checks for all 24 agents run in parallel, so the
+  menu opens without a stall, and agents that are not installed sit under
+  "More agents" (#1755).
+- Chat sessions started from the Dock or Finder find agent CLIs again,
+  instead of failing with "No such file or directory" (#1751).
+- Swarm Mode: a wake queue that survives crashes, swarm tools over MCP,
+  live worker tabs, and the swarm uses the tab's own agent and model
+  instead of a fixed one (PRO-620–PRO-624, #1754).
+- Internal: repository rules once written as prose are now executable
+  checks, and outdated docs were removed (#1756).
+
 ## 0.2.48
 
 - Swarm Mode: agents in a run share a live message board, an `@mention`
