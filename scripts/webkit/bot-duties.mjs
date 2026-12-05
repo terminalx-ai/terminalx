@@ -155,7 +155,7 @@ try {
         await editor.getByTestId(ready).waitFor();
         if (choice === "Wait until") await editor.getByRole("radio", { name: "A check's output" }).click();
         const groups = await Promise.all((await editor.getByRole("radiogroup", { name: "Wakes on" }).getByRole("radio").all()).map(box));
-        const fields = await editor.evaluate((root) => [...root.querySelectorAll(".grid > *")].map((element) => {
+        const fields = await editor.evaluate((root) => [...root.querySelectorAll(":scope > .grid > *")].map((element) => {
           const rect = element.getBoundingClientRect();
           return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
         }).filter((rect) => rect.width > 0 && rect.height > 0));

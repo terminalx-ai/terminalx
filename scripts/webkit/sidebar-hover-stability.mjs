@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Left Sidebar AntiMatter parity & zero-hover-shift regression check in real WebKit:
+// Left Sidebar parity & zero-hover-shift regression check in real WebKit:
 // - 0px vertical and horizontal layout shift on session row hover/focus (wide 268px & narrow 200px, Dark & Light)
 // - 0px vertical and horizontal layout shift on project header hover (Dark & Light)
 // - Absolute right-aligned RowActions overlay with opaque scrim and opacity-yielding row metadata

@@ -524,7 +524,7 @@ export function TerminalView({
               tabIndex={visible ? 0 : -1}
             >
               <Eraser className="size-3.5" aria-hidden />
-              <span className="hidden @[340px]:inline">Clear</span>
+              <span className="hidden @[340px]:inline">Clear</span>{" "}
               <kbd aria-hidden className="hidden rounded-full bg-veil-strong px-1.5 py-px font-sans text-2xs font-medium text-foreground/80 @[440px]:inline">{TERMINAL_KEYS.clear.label}</kbd>
             </button>}
           </div>

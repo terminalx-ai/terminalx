@@ -900,7 +900,7 @@ export const Chat = memo(function Chat({
         {/* Above the composer, never behind it: the composer is see-through. */}
         <div
           className={cn(
-            "pointer-events-none absolute bottom-full left-1/2 z-20 mb-3 -translate-x-1/2 transition-[opacity,visibility]",
+            "pointer-events-none absolute bottom-full left-1/2 z-10 mb-3 -translate-x-1/2 transition-[opacity,visibility]",
             atBottom ? "invisible opacity-0" : "opacity-100",
           )}
         >
