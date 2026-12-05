@@ -632,9 +632,9 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
         {shown.prompt && <span className="text-destructive">{shown.prompt}</span>}
       </label>
       <div className="grid grid-cols-2 gap-2">
-        <label className="flex flex-col gap-1">
+        <label className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">Agent</span>
-          <select aria-label="Agent" className={inputClass} value={form.agent} onChange={(event) => setForm((current) => ({ ...current, agent: event.target.value, model: "", effort: "" }))}>
+          <select aria-label="Agent" className={`${inputClass} w-full`} value={form.agent} onChange={(event) => setForm((current) => ({ ...current, agent: event.target.value, model: "", effort: "" }))}>
             {AGENTS.map((agent) => (
               <option key={agent.id} value={agent.id}>
                 {agent.label}
@@ -642,9 +642,9 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1">
+        <label className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">Model</span>
-          <select aria-label="Model" className={inputClass} value={form.model} onChange={(event) => setForm((current) => ({ ...current, model: event.target.value, effort: "" }))}>
+          <select aria-label="Model" className={`${inputClass} w-full`} value={form.model} onChange={(event) => setForm((current) => ({ ...current, model: event.target.value, effort: "" }))}>
             <option value="">Default</option>
             {form.model && !model && <option value={form.model}>{form.model}</option>}
             {models.map((item) => (
@@ -654,9 +654,9 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1">
+        <label className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">Effort</span>
-          <select aria-label="Effort" className={inputClass} value={form.effort} onChange={(event) => update("effort", event.target.value)}>
+          <select aria-label="Effort" className={`${inputClass} w-full`} value={form.effort} onChange={(event) => update("effort", event.target.value)}>
             <option value="">Default</option>
             {(model?.efforts ?? []).map((effort) => (
               <option key={effort} value={effort}>
@@ -665,9 +665,9 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1">
+        <label className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">Permissions</span>
-          <select aria-label="Permission mode" className={inputClass} value={form.mode} onChange={(event) => update("mode", event.target.value)}>
+          <select aria-label="Permission mode" className={`${inputClass} w-full`} value={form.mode} onChange={(event) => update("mode", event.target.value)}>
             {SCHEDULE_MODES.map((mode) => (
               <option key={mode.id} value={mode.id} title={mode.hint}>
                 {mode.label}
@@ -679,11 +679,11 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           Nobody watches a scheduled run, so it cannot bypass permissions. {modeNote(form.mode)}
         </p>
       </div>
-      <label>Workspace <select aria-label="Workspace mode" className={inputClass} value={form.workspaceMode} onChange={(e) => update("workspaceMode", e.target.value as AutomationForm["workspaceMode"])}>
+      <label className="flex min-w-0 flex-wrap items-center gap-1.5">Workspace <select aria-label="Workspace mode" className={`${inputClass} max-w-full`} value={form.workspaceMode} onChange={(e) => update("workspaceMode", e.target.value as AutomationForm["workspaceMode"])}>
         <option value="existing">Existing workspace</option><option value="fresh">New workspace per run</option>
       </select></label>
-      {form.workspaceMode === "fresh" && <fieldset className="flex flex-col gap-2"><legend>Cleanup</legend>
-        <label>Archive after days (optional) <input aria-label="Archive after days" type="number" min={1} max={365} step={1} value={form.archiveAfterDays} onChange={(e) => update("archiveAfterDays", e.target.value)} /></label>
+      {form.workspaceMode === "fresh" && <fieldset className="flex min-w-0 max-w-full flex-col gap-2"><legend>Cleanup</legend>
+        <label className="flex min-w-0 flex-wrap items-center gap-1.5">Archive after days (optional) <input aria-label="Archive after days" type="number" min={1} max={365} step={1} className={`${inputClass} w-20`} value={form.archiveAfterDays} onChange={(e) => update("archiveAfterDays", e.target.value)} /></label>
         <label><input type="checkbox" checked={form.archiveOnPrMerge} onChange={(e) => update("archiveOnPrMerge", e.target.checked)} /> Archive when the PR merges</label>
         {errors.cleanup && <p role="status">{errors.cleanup}</p>}
       </fieldset>}
@@ -746,15 +746,15 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       )}
       {(shown.time || shown.weekdays) && <span className="text-destructive">{shown.time ?? shown.weekdays}</span>}</>}
       <div className="grid grid-cols-3 gap-2">
-        <label className="flex flex-col gap-1">
+        <label className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">Stop a run after</span>
-          <span className="flex items-center gap-1">
+          <span className="flex min-w-0 flex-wrap items-center gap-1">
             <input
               aria-label="Time limit in minutes"
               type="number"
               min={SCHEDULE_LIMITS.minRunMinutes}
               max={SCHEDULE_LIMITS.maxRunMinutes}
-              className={`${inputClass} w-16`}
+              className={`${inputClass} w-16 max-w-full`}
               value={form.maxRunMinutes}
               onChange={(event) => update("maxRunMinutes", Number(event.target.value))}
             />
@@ -762,16 +762,16 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           </span>
           {errors.maxRunMinutes && <span className="text-destructive">{errors.maxRunMinutes}</span>}
         </label>
-        <label className="flex flex-col gap-1">
+        <label className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">After a run</span>
-          <select aria-label="After a run" className={inputClass} value={form.completionPolicy} onChange={(event) => update("completionPolicy", event.target.value as AutomationForm["completionPolicy"])}>
+          <select aria-label="After a run" className={`${inputClass} w-full`} value={form.completionPolicy} onChange={(event) => update("completionPolicy", event.target.value as AutomationForm["completionPolicy"])}>
             <option value="suspend">Stop the workspace again</option>
             <option value="keep">Leave it running</option>
           </select>
         </label>
-        {form.triggerKind === "timer" && <label className="flex flex-col gap-1">
+        {form.triggerKind === "timer" && <label className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">A missed run</span>
-          <select aria-label="A missed run" className={inputClass} value={form.missedRunPolicy} onChange={(event) => update("missedRunPolicy", event.target.value as AutomationForm["missedRunPolicy"])}>
+          <select aria-label="A missed run" className={`${inputClass} w-full`} value={form.missedRunPolicy} onChange={(event) => update("missedRunPolicy", event.target.value as AutomationForm["missedRunPolicy"])}>
             <option value="skip">Is skipped</option>
             <option value="run-once">Runs once, late</option>
           </select>

@@ -2,19 +2,19 @@ import type { CloudScheduleGithubTrigger, CloudSelectedRepository } from "@/lib/
 import { Button } from "@/components/ui/button";
 import { githubTriggerError } from "@/lib/cloudSchedules";
 
-const inputClass = "rounded-md border border-hairline bg-transparent px-2 py-1";
+const inputClass = "min-w-0 max-w-full rounded-md border border-hairline bg-transparent px-2 py-1";
 export function GithubTriggerEditor({ value, repositories, onChange }: {
   value: CloudScheduleGithubTrigger;
   repositories: CloudSelectedRepository[];
   onChange: (value: CloudScheduleGithubTrigger) => void;
 }) {
   const error = githubTriggerError(value, repositories);
-  return <fieldset className="flex flex-col gap-2" aria-label="GitHub event trigger">
-    <label>Repository <select aria-label="GitHub repository" className={inputClass} value={value.repositoryId} onChange={(e) => onChange({ ...value, repositoryId: e.target.value })}>
+  return <fieldset className="flex min-w-0 max-w-full flex-col gap-2" aria-label="GitHub event trigger">
+    <label className="flex min-w-0 flex-col gap-1">Repository <select aria-label="GitHub repository" className={`${inputClass} w-full`} value={value.repositoryId} onChange={(e) => onChange({ ...value, repositoryId: e.target.value })}>
       <option value="">Choose a selected repository</option>
       {repositories.map((repo, index) => <option key={repo.id ?? `${repo.fullName}:${index}`} value={repo.id ?? ""} disabled={repo.state !== "accessible" || !repo.id}>{repo.fullName}{!repo.id ? " (repository ID unavailable)" : repo.state !== "accessible" ? " (unavailable)" : ""}</option>)}
     </select></label>
-    <label>Event <select aria-label="GitHub event" className={inputClass} value={value.event} onChange={(e) => onChange({ ...value, event: e.target.value as CloudScheduleGithubTrigger["event"] })}>
+    <label className="flex min-w-0 flex-col gap-1">Event <select aria-label="GitHub event" className={`${inputClass} w-full`} value={value.event} onChange={(e) => onChange({ ...value, event: e.target.value as CloudScheduleGithubTrigger["event"] })}>
       <option value="opened">PR opened</option><option value="pushed">PR or branch pushed</option><option value="merged">PR merged</option>
     </select></label>
     <p>All filters must match (up to five). Label and author ignore case; base branch matches exactly. Author means PR author or push sender. Base branch means PR target or pushed branch. Both label operators exclude pushes because pushes have no PR labels.</p>
