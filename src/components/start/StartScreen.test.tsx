@@ -84,6 +84,7 @@ vi.mock("@/lib/sessions", async (importOriginal) => {
 });
 
 const { StartScreen } = await import("./StartScreen");
+const { invoke } = await import("@tauri-apps/api/core");
 
 const caps = { images: true, steer: true, permissionModes: true, effort: true, slashCommands: true, atMentions: true, fork: true, resume: true };
 const harness = (id: string, name: string, available = true): HarnessInfo => ({
@@ -102,6 +103,7 @@ beforeEach(() => {
   resumeHandlers.clear();
   dropTarget.current = null;
   projectStartDialogOpen.mockReturnValue(false);
+  vi.mocked(invoke).mockImplementation(async () => null);
   store.harnesses = [harness("claude", "Claude Code", true)];
   store.projects = [];
   store.sessions = [];
@@ -180,6 +182,53 @@ describe("the unified Home / Start screen", () => {
     fireEvent.click(screen.getByTestId("new-session-add-context"));
     fireEvent.click(await screen.findByRole("button", { name: "Keyboard shortcuts" }));
     expect(onOpenSettings).toHaveBeenCalledWith("shortcuts");
+  });
+
+  it("lists recent projects under the composer and opens one with a click", async () => {
+    store.projects = [
+      { path: "/tmp/older", name: "older", kind: "git", lastOpened: "2026-11-01T00:00:00Z" } as Project,
+      { path: "/tmp/newer", name: "newer", kind: "git", lastOpened: "2026-12-01T00:00:00Z" } as Project,
+      { path: "/tmp/gone", name: "gone", kind: "git", archived: true } as Project,
+    ];
+    sessions.addProject.mockResolvedValue({ path: "/tmp/older", name: "older" });
+    renderStart();
+    const recent = screen.getByTestId("recent-projects");
+    const names = [...recent.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+    expect(names).toEqual(["Open newer", "Open older"]);
+    fireEvent.click(screen.getByRole("button", { name: "Open older" }));
+    await waitFor(() => expect(sessions.startSessionIn).toHaveBeenCalledWith("/tmp/older", null));
+    expect(sessions.addProject).toHaveBeenCalledWith("/tmp/older");
+  });
+
+  it("lists the repositories the agents already work in while there are few projects, and adds one with a click", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) => command === "projects_found"
+      ? [{ path: "/tmp/found-a", name: "found-a", agents: ["claude", "codex"] }, { path: "/tmp/demo", name: "demo", agents: ["claude"] }]
+      : null);
+    store.projects = [{ path: "/tmp/demo", name: "demo", kind: "git" } as Project];
+    sessions.addProject.mockResolvedValue({ path: "/tmp/found-a", name: "found-a" });
+    renderStart();
+    const found = await screen.findByTestId("found-projects");
+    // A repository that is already a project is not offered again.
+    expect(found.textContent).toContain("found-a");
+    expect(found.textContent).toContain("Claude Code, Codex");
+    expect(found.textContent).not.toContain("demo");
+    fireEvent.click(screen.getByRole("button", { name: "Add found-a" }));
+    await waitFor(() => expect(sessions.addProject).toHaveBeenCalledWith("/tmp/found-a"));
+    expect(sessions.startSessionIn).toHaveBeenCalledWith("/tmp/found-a", null);
+  });
+
+  it("shows no project lists with nothing recent or found, and stops asking once there are many projects", async () => {
+    renderStart();
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("projects_found"));
+    expect(screen.queryByTestId("home-projects")).toBeNull();
+    cleanup();
+
+    vi.mocked(invoke).mockClear();
+    store.projects = Array.from({ length: 6 }, (_, i) => ({ path: `/tmp/p${i}`, name: `p${i}`, kind: "git" }) as Project);
+    renderStart();
+    expect(screen.getByTestId("recent-projects")).toBeTruthy();
+    expect(screen.queryByTestId("found-projects")).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("projects_found");
   });
 
   it("refreshes harnesses on app resume while no agent is installed", async () => {

@@ -309,9 +309,9 @@ function TurnBody({
 
       {liveFoldable ? (
         <div className="mb-3.5">
-          {/* The fold's button is not a live region, so a screen reader still hears the turn start working (and
-              stop): the same status the unfolded Working line gives. */}
-          <span role="status" className="sr-only" data-testid="working-live-status">{isLiveActivelyWorking ? "Working" : ""}</span>
+          {/* The fold's button is not a live region, so a screen reader still hears the turn working: the same
+              status the unfolded Working line gives, there while it is. */}
+          {isLiveActivelyWorking && <span role="status" className="sr-only" data-testid="working-live-status">Working</span>}
           {leadingOutside.map(row)}
           {openSwarmLinkNode}
           <button

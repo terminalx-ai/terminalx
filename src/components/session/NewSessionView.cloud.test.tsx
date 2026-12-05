@@ -602,6 +602,9 @@ describe("the composer's pickers", () => {
     }
     fireEvent.click(screen.getByTestId("new-session-add-context"));
     expect((await screen.findByTestId("agent-mode")).textContent).toContain("Permissions");
+    // A cloud draft has a prompt to dictate into too; local file actions stay local.
+    expect(screen.getByTestId("new-session-dictate-action").textContent).toBe("Dictate");
+    expect(screen.queryByTestId("new-session-attach-action")).toBeNull();
   });
 
   it("each opens on an accessibility press (a click with no pointerdown)", async () => {

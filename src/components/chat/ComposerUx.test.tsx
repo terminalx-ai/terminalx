@@ -251,6 +251,10 @@ describe("PRO-208 composer options menu & narrow overflow", () => {
     mouseClick(screen.getByTestId("composer-options-menu"));
     fireEvent.click(await screen.findByTestId("composer-overflow-ai-editor"));
     expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
+    // The + menu closing must not hand focus back to its button: focus outside the AI Editor would dismiss it.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(screen.getByTestId("ai-editor-panel")).toBeTruthy();
+    expect(document.activeElement).not.toBe(screen.getByTestId("composer-options-menu"));
   });
 
   it("hides Add snippet when no snippets exist", async () => {
@@ -386,6 +390,51 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     mouseClick(screen.getByTestId("composer-options-menu"));
     const bar = await screen.findByTestId("turn-track-bar");
     expect(within(bar).getByTestId("turn-track-pill")).toBeTruthy();
+  });
+
+  it("keeps the follow-up mode visible in the composer row while busy, and changes it from there", async () => {
+    const onTurnTrackChange = vi.fn();
+    const { container, rerender } = render(<Composer {...baseProps} busy followUps="hold" onTurnTrackChange={onTurnTrackChange} />);
+    const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
+    const chip = within(toolbar).getByTestId("turn-track-chip");
+    expect(chip.getAttribute("aria-label")).toBe("Follow-up mode: Queue");
+
+    mouseClick(chip);
+    fireEvent.click(await screen.findByTestId("turn-track-chip-interrupt"));
+    expect(onTurnTrackChange).toHaveBeenLastCalledWith("interrupt");
+    expect(within(toolbar).getByTestId("turn-track-chip").getAttribute("aria-label")).toBe("Follow-up mode: Interrupt");
+
+    // Idle, a follow-up mode means nothing, so it is not shown.
+    rerender(<Composer {...baseProps} busy={false} followUps="hold" onTurnTrackChange={onTurnTrackChange} />);
+    expect(within(toolbar).queryByTestId("turn-track-chip")).toBeNull();
+  });
+
+  it.each([
+    ["plan", "Plan"],
+    ["acceptEdits", "Accept edits"],
+    ["auto", "Auto"],
+  ])("shows a %s permission mode in the composer row, and its chip opens the mode menu", async (mode, label) => {
+    const onSetMode = vi.fn();
+    const { container } = render(<Composer {...baseProps} tab={{ ...baseTab, permissionMode: mode }} onSetMode={onSetMode} />);
+    const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
+    const chip = within(toolbar).getByTestId("permission-mode");
+    expect(chip.getAttribute("aria-label")).toBe(`Permission mode: ${label}`);
+    mouseClick(chip);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Ask every time/ }));
+    expect(onSetMode).toHaveBeenLastCalledWith("manual");
+  });
+
+  it("shows no mode chip in the default mode, and Bypass marks itself on its own toggle", () => {
+    const { container, rerender } = render(<Composer {...baseProps} tab={{ ...baseTab, permissionMode: "manual" }} />);
+    const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
+    expect(within(toolbar).queryByTestId("permission-mode")).toBeNull();
+    expect(within(toolbar).getByTestId("composer-bypass-toggle").getAttribute("data-bypass-active")).toBe("false");
+
+    rerender(<Composer {...baseProps} tab={{ ...baseTab, permissionMode: "bypassPermissions" }} />);
+    expect(within(toolbar).queryByTestId("permission-mode")).toBeNull();
+    const bypass = within(toolbar).getByTestId("composer-bypass-toggle");
+    expect(bypass.getAttribute("data-bypass-active")).toBe("true");
+    expect(bypass.getAttribute("aria-label")).toBe("Bypass permissions on");
   });
 
   it("routes Queue, Steer, and Interrupt seamlessly via onSendWithTrack and allows consecutive queued messages", async () => {

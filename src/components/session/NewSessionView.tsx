@@ -163,6 +163,7 @@ export function NewSessionView({
   modal = false,
   onOpenSettings,
   externalError,
+  footer,
 }: {
   /** `files`: attached files besides images (PRO-290), passed only when there are any, to be stored once the session exists. */
   onCreated?: (sessionId: string, tabId: string, firstPrompt: string, images: ImageInput[], files?: FileInput[]) => void;
@@ -178,6 +179,8 @@ export function NewSessionView({
   onOpenSettings?: (tab?: "agents" | "shortcuts") => void;
   /** Optional host-level error banner (e.g. invalid folder drop on Home). */
   externalError?: string | null;
+  /** Quiet content under the composer (Home's recent and found projects). */
+  footer?: import("react").ReactNode;
 }) {
   const store = useSessionStore();
   const quick = quickOverride ?? false;
@@ -1430,20 +1433,23 @@ export function NewSessionView({
                               <span className="font-mono text-2xs text-faint">@</span>
                             </button>
                           )}
-                          {dictation.available !== false && (
-                            <button
-                              type="button"
-                              data-testid="new-session-dictate-action"
-                              onClick={() => {
-                                setPlusMenuOpen(false);
-                                dictation.toggle();
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
-                            >
-                              <Mic className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                              <span className="flex-1">{dictation.dictating ? "Stop dictating" : "Dictate"}</span>
-                            </button>
-                          )}
+                        </div>
+                      )}
+                      {/* Dictation fills the prompt, which a cloud draft has too: offered there as well as here. */}
+                      {dictation.available !== false && (
+                        <div className="flex flex-col gap-0.5">
+                          <button
+                            type="button"
+                            data-testid="new-session-dictate-action"
+                            onClick={() => {
+                              setPlusMenuOpen(false);
+                              dictation.toggle();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                          >
+                            <Mic className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                            <span className="flex-1">{dictation.dictating ? "Stop dictating" : "Dictate"}</span>
+                          </button>
                         </div>
                       )}
 
@@ -1726,6 +1732,10 @@ export function NewSessionView({
                   onToggle={toggleBypass}
                   testId="new-session-bypass-toggle"
                 />
+                {/* A mode other than the default stays in view (Bypass marks itself above); a click opens the modes. */}
+                {!bypass && menuSelection.mode !== FIRST_RUN_PERMISSION_MODE && (
+                  <NewSessionModeChip mode={menuSelection.mode} label={modeText} disabled={busy} onSelect={menuSelection.selectMode} />
+                )}
 
                 {!remote && harness && !available && (
                   <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
@@ -1819,9 +1829,50 @@ export function NewSessionView({
               <IdleSuspendSelect choices={idleOptions.choices} value={idleMinutes} cap={idleOptions.cap} disabled={busy} onChange={setIdleChoice} testId="cloud-idle-suspend" />
             </div>
           )}
+          {footer}
         </div>
       </div>
       {whereShown && <AddMachineDialog open={addingMachine} onOpenChange={setAddingMachine} onPaired={() => void refreshPairedMachines()} />}
     </div>
+  );
+}
+
+/**
+ * The New Session permission mode, in the bottom row whenever it is not the default (Ask every time): Plan, Auto and
+ * Accept edits change what the agent may do without asking, so they are on screen, not only in the + menu.
+ */
+function NewSessionModeChip({ mode, label, disabled, onSelect }: { mode: string; label: string; disabled?: boolean; onSelect: (mode: string) => void }) {
+  const menu = useRowMenu();
+  const plan = mode === "plan";
+  return (
+    <DropdownMenu {...menu.root}>
+      <DropdownMenuTrigger asChild {...menu.trigger} disabled={disabled}>
+        <button
+          type="button"
+          data-testid="new-session-mode-chip"
+          aria-label={`Permission mode: ${label}`}
+          title={`Permission mode: ${label}`}
+          className={cn(
+            "flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 text-xs transition-colors disabled:opacity-50",
+            plan ? "border-info/30 bg-info/10 text-info" : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+          )}
+        >
+          <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+          <span className="max-w-32 truncate">{label}</span>
+          <ChevronDown className="size-3 shrink-0 text-faint" aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-[16rem]">
+        <DropdownMenuLabel>Permissions</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={mode} onValueChange={onSelect}>
+          {PERMISSION_MODES.map((m) => (
+            <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-col items-start gap-0">
+              <span>{m.label}</span>
+              <span className="text-2xs text-faint">{m.hint}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
