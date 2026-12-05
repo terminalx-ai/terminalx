@@ -854,6 +854,7 @@ function UnselectedWorkspace({
   // Not before the projects are read, or over a cloud or project-less draft.
   // A machine draft (PRO-348) has a project there, whatever this Mac has.
   const startScreen = view === "home" || ((view === "new" || view === "welcome") && store.loaded && store.projects.length === 0 && !store.cloudSessionPreset && !store.machineSessionPreset && !(view === "new" && store.newSessionChat));
+  const rightPanelOpen = !zenMode && prefs.panelOpen && panelAvailable && !!cwd && !!project;
 
   return (
     <>
@@ -889,13 +890,11 @@ function UnselectedWorkspace({
           <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"
               ? "Issues"
-              : view === "agents" || view === "skills" || view === "project" || view === "bots" || view === "plans"
+              : view === "agents" || view === "skills" || view === "project" || view === "bots" || view === "plans" || view === "automations"
                 ? ""
-                : view === "automations"
-                  ? "Automations"
-                  : startScreen || view === "welcome"
-                    ? ""
-                    : "New session"}
+                : startScreen || view === "welcome"
+                  ? ""
+                  : "New session"}
           </span>
           {panelAvailable && (
             <WithTooltip label={prefs.panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">
@@ -904,7 +903,7 @@ function UnselectedWorkspace({
               </Button>
             </WithTooltip>
           )}
-          <WindowControls />
+          {!rightPanelOpen && <WindowControls />}
         </header>
         )}
         <section className="@container/editor-host relative flex min-h-0 flex-1">
@@ -959,8 +958,8 @@ function UnselectedWorkspace({
           {checkoutEditorId && hasCheckoutEditors ? <Suspense fallback={null}><EditorSplit sessionId={checkoutEditorId} active /></Suspense> : null}
         </section>
       </main>
-      <PanelPresence side="right" open={!!(!zenMode && prefs.panelOpen && panelAvailable && cwd && project)}>
-      {!zenMode && prefs.panelOpen && panelAvailable && cwd && project && (
+      <PanelPresence side="right" open={rightPanelOpen}>
+      {rightPanelOpen && cwd && project && (
         <Suspense fallback={null}>
           <RightPanel
             key={cwd}

@@ -56,10 +56,10 @@ const openChanges = () => {
 it("opens on Checks, opens Review dynamically via +, and counts the branch's files (PRO-394)", async () => {
   render(<RightPanel cwd={cwd} branch="fix/test" />);
   expect(screen.getByText("Branch overview")).toBeTruthy();
-  expect(screen.getByTestId("panel-core-tab-branch").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByTestId("panel-core-tab-branch").getAttribute("aria-selected")).toBe("true");
   openChanges();
   expect(screen.queryByText("Branch overview")).toBeNull();
-  expect(screen.getByTestId("panel-core-tab-changes").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByTestId("panel-core-tab-changes").getAttribute("aria-selected")).toBe("true");
   expect((await screen.findByTestId("panel-changes-count")).textContent).toBe("2");
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-files"));
@@ -178,4 +178,16 @@ it.each(["Staged", "Unstaged"] as const)("opens oversized local %s files from Un
   expect(await screen.findByText("6.0 MB")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open file" })).toBeNull();
   dropEditors((entry) => entry.sessionId === "local-uncommitted");
+});
+
+it("renders zero-layout-shift absolute overlay row actions in Changes file list", async () => {
+  render(<RightPanel cwd={cwd} branch="fix/test" />);
+  openChanges();
+  expect(await screen.findByTitle("Modified · src/modified.ts")).toBeTruthy();
+  const overlayWrappers = document.querySelectorAll("[data-file-row-actions]");
+  expect(overlayWrappers.length).toBeGreaterThan(0);
+  for (const wrapper of overlayWrappers) {
+    expect(wrapper.className).toContain("absolute");
+    expect(wrapper.className).not.toContain("hidden");
+  }
 });

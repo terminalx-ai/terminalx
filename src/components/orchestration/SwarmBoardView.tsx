@@ -123,6 +123,10 @@ export interface SwarmBoardViewProps {
   expanded?: boolean;
   /** Optional callback invoked when the header expand/maximize toggle is clicked. */
   onToggleExpand?: (next: boolean) => void;
+  /** Hide the internal expand toggle when hosted inside RightPanel (which has its own maximize button). */
+  hideExpandToggle?: boolean;
+  /** Whether clicking a worker also opens the inline inspector drawer (default true). */
+  inlineWorkerInspector?: boolean;
   /** Called when the user submits a message from the on-demand reply / post composer. */
   onSendMessage?: (draft: SwarmMessageDraft) => void;
   /** Called when the user marks the board read up to the latest message seq. */
@@ -521,6 +525,8 @@ export function SwarmBoardView({
   isLive = false,
   expanded: controlledExpanded,
   onToggleExpand,
+  hideExpandToggle = false,
+  inlineWorkerInspector = true,
   onSendMessage,
   onMarkRead,
   onSelectWorker,
@@ -1048,8 +1054,10 @@ export function SwarmBoardView({
   };
 
   const handleSelectWorkerAction = (worker: SwarmWorker) => {
-    const handle = normalizeHandle(worker.name);
-    setInspectedWorkerName((prev) => (prev === handle ? null : handle));
+    if (inlineWorkerInspector) {
+      const handle = normalizeHandle(worker.name);
+      setInspectedWorkerName((prev) => (prev === handle ? null : handle));
+    }
     onSelectWorker?.(worker);
   };
 
@@ -1315,20 +1323,22 @@ export function SwarmBoardView({
               {isLive ? "Live" : "Synced"}
             </span>
 
-            <button
-              type="button"
-              data-testid="swarm-expand-toggle"
-              onClick={handleToggleExpand}
-              aria-label={isExpanded ? "Restore swarm panel" : "Expand swarm panel"}
-              title={isExpanded ? "Restore" : "Expand"}
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:bg-well/70 hover:text-foreground"
-            >
-              {isExpanded ? (
-                <Minimize2 aria-hidden className="size-3.5" />
-              ) : (
-                <Maximize2 aria-hidden className="size-3.5" />
-              )}
-            </button>
+            {!hideExpandToggle && (
+              <button
+                type="button"
+                data-testid="swarm-expand-toggle"
+                onClick={handleToggleExpand}
+                aria-label={isExpanded ? "Restore swarm panel" : "Expand swarm panel"}
+                title={isExpanded ? "Restore" : "Expand"}
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:bg-well/70 hover:text-foreground"
+              >
+                {isExpanded ? (
+                  <Minimize2 aria-hidden className="size-3.5" />
+                ) : (
+                  <Maximize2 aria-hidden className="size-3.5" />
+                )}
+              </button>
+            )}
           </div>
         </div>
 

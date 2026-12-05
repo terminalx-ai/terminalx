@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAutomationFence, useAutomationScope } from "@/components/cloud/CloudAutomationScope";
 import { OrganizationAutomationEditor, openSchedulesDialog, type OrganizationAutomationDraft } from "@/components/cloud/CloudSchedulesDialog";
 import { Segmented } from "@/components/ui/controls";
@@ -7,7 +7,7 @@ import { describeTiming, runText, scheduleErrorMessage, whenText } from "@/lib/c
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
-import { CalendarClock, Cloud, Monitor, MoreHorizontal } from "@/icons";
+import { CalendarClock, CircleAlert, Cloud, Monitor, MoreHorizontal, Search, X } from "@/icons";
 import { InlineError, NoAccessNote, SkeletonRows, SurfaceState } from "@/components/ui/SurfaceState";
 import { confirmInApp } from "@/lib/confirm";
 import { WebhookSecretDialog } from "@/components/cloud/WebhookDetails";
@@ -15,9 +15,11 @@ import { copyText } from "@/lib/clipboard";
 import { consoleUrl } from "@/lib/consoleUrl";
 import { errorCode } from "@/lib/cloudTerminals";
 import { showError } from "@/lib/errorToasts";
+import { cn } from "@/lib/cn";
 
 import { ThisComputer } from "@/lib/platform";
 type Scope = "all" | "local" | "cloud";
+type StatusFilter = "all" | "active" | "paused";
 
 interface LocalRow {
   id: string;
@@ -47,6 +49,8 @@ function cloudTrigger(row: CloudAutomationDto): string {
 
 function ScopedList({ organizationId, listVersion, locals, localLoading, onSelectLocal, cloudAllowed }: Props & { cloudAllowed: boolean }) {
   const [scope, setScope] = useState<Scope>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [search, setSearch] = useState("");
   const [cloud, setCloud] = useState<CloudAutomationDto[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -147,7 +151,7 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
   const displayLocal = scope !== "cloud";
   const displayCloud = scope !== "local";
   const loading = (displayLocal && localLoading) || (displayCloud && cloudAllowed && !loaded && !failed);
-  const rows = [
+  const allRows = useMemo(() => [
     ...(displayLocal ? locals.map((row) => ({ ...row, key: `local:${row.id}`, by: "—", source: ThisComputer, run: undefined, latestRun: undefined, edit: undefined, duplicate: undefined, link: undefined, open: () => onSelectLocal(row.id) })) : []),
     ...(displayCloud ? cloud.map((row) => ({
       key: `cloud:${row.id}`,
@@ -168,78 +172,207 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
         if (capture()()) openSchedulesDialog({ orgId: organizationId, workspaceId: row.workspaceId, name: "Cloud workspace" });
       },
     })) : []),
-  ].sort((a, b) => a.name.localeCompare(b.name));
+  ].sort((a, b) => a.name.localeCompare(b.name)), [displayLocal, displayCloud, locals, cloud, organizationId]);
+
+  const rows = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return allRows.filter((row) => {
+      if (statusFilter === "active" && row.paused) return false;
+      if (statusFilter === "paused" && !row.paused) return false;
+      if (!query) return true;
+      return `${row.name} ${row.trigger} ${row.by} ${row.source}`.toLowerCase().includes(query);
+    });
+  }, [allRows, search, statusFilter]);
+
+  const hasFilters = search.trim().length > 0 || statusFilter !== "all";
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 scrollbar-thin">
-      <Segmented<Scope> aria-label="Automation scope" value={scope} onChange={setScope} options={[
-        { value: "all", label: "All" },
-        { value: "local", label: ThisComputer },
-        { value: "cloud", label: "Cloud" },
-      ]} />
-      {draft && <OrganizationAutomationEditor orgId={organizationId} draft={draft} onClose={() => setDraft(null)} onSaved={saveDraft} />}
-      {createdSecret && <WebhookSecretDialog secret={createdSecret} onClose={() => setCreatedSecret(null)} />}
-      {editError && <p role="alert" className="mt-3 text-sm text-destructive">{editError}</p>}
-      {notice && <p role="status" className="mt-3 text-sm text-muted-foreground">{notice}</p>}
-      {displayCloud && !cloudAllowed && <NoAccessNote className="mt-3">Cloud automations unavailable.</NoAccessNote>}
-      {displayCloud && cloudAllowed && failed && <InlineError className="mt-3"
-        retry={{ label: "Try again", onAction: () => setRefreshVersion((version) => version + 1) }}>Couldn’t load cloud automations.</InlineError>}
-      {loading && <p role="status" className="sr-only">Reading automations…</p>}
-      {rows.length > 0 && (
-        <table className="mt-3 w-full table-fixed text-left text-xs">
-          <thead>
-            <tr className="border-b border-hairline text-2xs uppercase tracking-wide text-faint">
-              <th scope="col" className="w-[38%] px-2 py-2 font-medium">Automation</th>
-              <th scope="col" className="px-2 py-2 font-medium">Trigger</th>
-              <th scope="col" className="px-2 py-2 font-medium">Last run</th>
-              <th scope="col" className="w-[14%] px-2 py-2 font-medium">By</th>
-              <th scope="col" className="w-10 px-2 py-2"><span className="sr-only">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => {
-              const Where = row.source === "Cloud" ? Cloud : Monitor;
-              const actions = row.run || row.edit || row.duplicate || row.link;
-              return (
-                <tr key={row.key} className={`border-b border-hairline ${row.paused ? "text-muted-foreground" : ""}`}>
-                  <td className="px-2 py-2.5">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <button type="button" className="min-w-0 truncate text-left font-medium hover:underline" onClick={row.open}>{row.name}</button>
-                      <Where className="size-3 shrink-0 text-faint" aria-label={row.source} />
-                      {row.paused && <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 text-2xs text-faint">Paused</span>}
-                    </span>
-                  </td>
-                  <td className="truncate px-2 py-2.5 text-muted-foreground">{row.trigger}</td>
-                  <td className="truncate px-2 py-2.5 text-muted-foreground">
-                    {row.latestRun ? <>{row.latestRun.label}{row.latestRun.at && ` · ${row.latestRun.at}`}</> : "—"}
-                  </td>
-                  <td className="truncate px-2 py-2.5 text-muted-foreground">{row.by}</td>
-                  <td className="px-2 py-2.5">
-                    {/* The same height with or without a menu, so every row lines up. */}
-                    <span className="flex h-6 items-center justify-end">
-                    {actions && <DropdownMenu modal={false}>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${row.name}`}><MoreHorizontal /></Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        {row.run && <DropdownMenuItem disabled={running !== null} onSelect={row.run}>Run now</DropdownMenuItem>}
-                        {row.edit && <DropdownMenuItem disabled={opening || running !== null} onSelect={row.edit}>Edit</DropdownMenuItem>}
-                        {row.duplicate && <DropdownMenuItem disabled={opening || running !== null} onSelect={row.duplicate}>Duplicate</DropdownMenuItem>}
-                        {row.link && <DropdownMenuItem onSelect={row.link}>Copy link</DropdownMenuItem>}
-                      </DropdownMenuContent>
-                    </DropdownMenu>}
-                    </span>
-                  </td>
+    <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
+      <div className="mx-auto max-w-5xl">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Segmented<Scope> aria-label="Automation scope" value={scope} onChange={setScope} options={[
+            { value: "all", label: "All" },
+            { value: "local", label: ThisComputer },
+            { value: "cloud", label: "Cloud" },
+          ]} />
+          <div className="relative min-w-44 flex-1">
+            <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
+            <input
+              type="search"
+              aria-label="Search organization automations"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && search) {
+                  event.stopPropagation();
+                  setSearch("");
+                }
+              }}
+              placeholder="Search automations…"
+              className="h-7 w-full rounded-full border border-hairline bg-well pl-8 pr-8 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label="Clear organization search"
+                onClick={() => setSearch("")}
+                className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              >
+                <X className="size-3" />
+              </button>
+            )}
+          </div>
+          <Segmented<StatusFilter>
+            aria-label="Filter organization automations by status"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { value: "all", label: "All" },
+              { value: "active", label: "Active" },
+              { value: "paused", label: "Paused" },
+            ]}
+          />
+        </div>
+
+        {draft && <OrganizationAutomationEditor orgId={organizationId} draft={draft} onClose={() => setDraft(null)} onSaved={saveDraft} />}
+        {createdSecret && <WebhookSecretDialog secret={createdSecret} onClose={() => setCreatedSecret(null)} />}
+        {editError && (
+          <div role="alert" className="mt-3 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+            <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 break-words">{editError}</span>
+            <button
+              type="button"
+              aria-label="Dismiss error"
+              onClick={() => setEditError(null)}
+              className="shrink-0 rounded-full p-0.5 text-destructive/80 hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div role="status" className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-hairline bg-well/80 px-3.5 py-2 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1">{notice}</span>
+            <button
+              type="button"
+              aria-label="Dismiss notice"
+              onClick={() => setNotice(null)}
+              className="shrink-0 rounded-full p-0.5 text-faint hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
+        {displayCloud && !cloudAllowed && <NoAccessNote className="mt-3">Cloud automations unavailable.</NoAccessNote>}
+        {displayCloud && cloudAllowed && failed && (
+          <InlineError
+            className="mt-3"
+            retry={{ label: "Try again", onAction: () => setRefreshVersion((version) => version + 1) }}
+          >
+            Couldn’t load cloud automations.
+          </InlineError>
+        )}
+        {loading && <p role="status" className="sr-only">Reading automations…</p>}
+        {rows.length > 0 && (
+          <div className="mt-4 overflow-x-auto rounded-xl border border-hairline bg-card/70 scrollbar-thin">
+            <table className="w-full min-w-[34rem] table-fixed border-collapse text-left text-xs">
+              <thead className="bg-card">
+                <tr className="border-b border-hairline text-2xs uppercase tracking-wide text-faint">
+                  <th scope="col" className="w-[38%] px-3 py-2.5 font-medium">Automation</th>
+                  <th scope="col" className="px-3 py-2.5 font-medium">Trigger</th>
+                  <th scope="col" className="px-3 py-2.5 font-medium">Last run</th>
+                  <th scope="col" className="w-[14%] px-3 py-2.5 font-medium">By</th>
+                  <th scope="col" className="w-11 px-2 py-2.5"><span className="sr-only">Actions</span></th>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
-      {loading && <SkeletonRows rows={rows.length ? 1 : 4} className="mt-1" />}
-      {rows.length === 0 && (!displayLocal || !localLoading) && (!displayCloud || loaded)
-        && <SurfaceState status="empty" icon={CalendarClock} title="No automations yet"
-          description="Run an agent on a schedule, on a GitHub event or from a webhook." />}
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const Where = row.source === "Cloud" ? Cloud : Monitor;
+                  const actions = row.run || row.edit || row.duplicate || row.link;
+                  return (
+                    <tr
+                      key={row.key}
+                      className={cn(
+                        "border-b border-hairline transition-colors last:border-b-0 hover:bg-surface-hover",
+                        row.paused && "bg-well/40 text-muted-foreground",
+                      )}
+                    >
+                      <td className="px-3 py-2.5">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Where className="size-3.5 shrink-0 text-faint" aria-label={row.source} />
+                          <button
+                            type="button"
+                            title={row.name}
+                            className={cn(
+                              "min-w-0 truncate rounded text-left font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40",
+                              row.paused ? "text-muted-foreground" : "text-foreground",
+                            )}
+                            onClick={row.open}
+                          >
+                            {row.name}
+                          </button>
+                          {row.paused && <span className="tx-status-pill tx-pill-neutral shrink-0 text-2xs">Paused</span>}
+                        </span>
+                      </td>
+                      <td title={row.trigger} className="truncate px-3 py-2.5 text-muted-foreground">{row.trigger}</td>
+                      <td className="truncate px-3 py-2.5 text-muted-foreground">
+                        {row.latestRun ? <>{row.latestRun.label}{row.latestRun.at && ` · ${row.latestRun.at}`}</> : "—"}
+                      </td>
+                      <td title={row.by} className="truncate px-3 py-2.5 text-muted-foreground">{row.by}</td>
+                      <td className="px-2 py-2.5">
+                        {/* The same height with or without a menu, so every row lines up. */}
+                        <span className="flex h-6 items-center justify-end">
+                          {actions && (
+                            <DropdownMenu modal={false}>
+                              <DropdownMenuTrigger asChild>
+                                <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${row.name}`}>
+                                  <MoreHorizontal />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                {row.run && <DropdownMenuItem disabled={running !== null} onSelect={row.run}>Run now</DropdownMenuItem>}
+                                {row.edit && <DropdownMenuItem disabled={opening || running !== null} onSelect={row.edit}>Edit</DropdownMenuItem>}
+                                {row.duplicate && <DropdownMenuItem disabled={opening || running !== null} onSelect={row.duplicate}>Duplicate</DropdownMenuItem>}
+                                {row.link && <DropdownMenuItem onSelect={row.link}>Copy link</DropdownMenuItem>}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {loading && <SkeletonRows rows={rows.length ? 1 : 4} className="mt-2" />}
+        {rows.length === 0 && !loading && hasFilters && allRows.length > 0 && (
+          <div className="mt-4 flex min-h-40 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-hairline bg-card/40 px-6 py-8 text-center">
+            <p className="text-sm font-medium text-foreground">No matching automations</p>
+            <p className="text-xs text-muted-foreground">Try clearing your search or status filter.</p>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="mt-1 rounded-full"
+              onClick={() => {
+                setSearch("");
+                setStatusFilter("all");
+              }}
+            >
+              Clear filters
+            </Button>
+          </div>
+        )}
+        {allRows.length === 0 && (!displayLocal || !localLoading) && (!displayCloud || loaded) && (
+          <SurfaceState
+            status="empty"
+            icon={CalendarClock}
+            title="No automations yet"
+            description="Run an agent on a schedule, on a GitHub event or from a webhook."
+          />
+        )}
+      </div>
     </div>
   );
 }

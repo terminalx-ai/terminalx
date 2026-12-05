@@ -1,0 +1,293 @@
+#!/usr/bin/env node
+// Left Sidebar AntiMatter parity & zero-hover-shift regression check in real WebKit:
+// - 0px vertical and horizontal layout shift on session row hover/focus (wide 268px & narrow 200px, Dark & Light)
+// - 0px vertical and horizontal layout shift on project header hover (Dark & Light)
+// - Absolute right-aligned RowActions overlay with opaque scrim and opacity-yielding row metadata
+// - Unclipped sidebar resize handle and keyboard resize
+// - Keyboard navigation (ArrowDown/ArrowUp/Home/End) in Destinations and Conversation List
+// - Zero horizontal overflow at narrow SIDEBAR_MIN (200px)
+// - Scroll position preserved across sidebar collapse/reopen
+// - Consistent click-to-open row menu (useRowMenu) without pointerdown-vs-hover races
+//
+// Usage:
+//   pnpm build && node scripts/webkit/sidebar-hover-stability.mjs
+
+import { launch, open, report, serve, sidebar } from "./harness.mjs";
+
+function setup({ mode, sidebarWidth }) {
+  localStorage.setItem("raccoon.mode", mode);
+  localStorage.setItem(
+    "raccoon.prefs",
+    JSON.stringify({
+      sidebarOpen: true,
+      sidebarWidth,
+      sidebarLayout: "simple",
+      panelOpen: false,
+      lastAgent: "claude",
+      branchSessions: "sidebar",
+      animations: false,
+    }),
+  );
+  const now = Date.now();
+  const at = (mins) => new Date(now - mins * 60_000).toISOString();
+  const makeSession = (id, title, projectPath, branch, mins) => ({
+    id,
+    title,
+    projectPath,
+    cwd: `${projectPath}/.raccoon/worktrees/${id}`,
+    worktreeName: id,
+    branch,
+    worktreeRemoved: false,
+    created: at(mins + 30),
+    modified: at(mins),
+    lastMessageAt: at(mins),
+    hasMessages: true,
+    archived: false,
+    pinned: false,
+    activeTab: `${id}-tab`,
+    tabs: [
+      {
+        id: `${id}-tab`,
+        title,
+        titlePinned: true,
+        harness: "claude",
+        model: "claude-opus-5-5",
+        permissionMode: "default",
+        status: "idle",
+        created: at(mins + 10),
+        modified: at(mins),
+      },
+    ],
+  });
+  const sessions = [
+    makeSession("s1", "Show the diff inside edit approvals and stabilize hover geometry", "/repos/terminalx", "raccoon/approval-diff", 1),
+    makeSession("s2", "Fix duplicate permission cards in streaming transcript", "/repos/terminalx", "raccoon/dedupe-permission-cards", 5),
+    makeSession("s3", "Per-project setup and run scripts configuration", "/repos/terminalx", "raccoon/project-scripts", 18),
+    ...Array.from({ length: 18 }, (_, i) =>
+      makeSession(`extra-${i}`, `Long regression session title number ${i + 1} for scroll testing`, "/repos/server", `raccoon/scroll-${i}`, 30 + i * 5),
+    ),
+  ];
+  Object.assign(window.__PW_STUB__.answers, {
+    list_projects: {
+      projects: [
+        { path: "/repos/terminalx", name: "terminalx", kind: "git" },
+        { path: "/repos/server", name: "terminalx-server", kind: "git" },
+      ],
+      lastSelected: "/repos/terminalx",
+    },
+    list_sessions: sessions,
+    list_workspaces: ({ projectPath }) =>
+      sessions
+        .filter((s) => s.projectPath === projectPath)
+        .map((s) => ({
+          path: s.cwd,
+          name: s.worktreeName,
+          branch: s.branch,
+          head: "41f0b7d",
+          isMain: false,
+          managed: true,
+          uncommitted: 0,
+          additions: 0,
+          deletions: 0,
+          unpushed: 0,
+          ahead: 0,
+          behind: 0,
+        })),
+    session_summaries: [],
+    chats_dir: "/Chats",
+    local_sections: { revision: 1, sections: [] },
+    load_tab_events: [],
+    tab_pane: null,
+    pty_shells: [],
+    pty_detach_all: null,
+    browser_pages: [],
+  });
+}
+
+async function settle(page, ms = 180) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  if (ms > 0) await page.waitForTimeout(ms);
+}
+
+const measureSession = (page, id) =>
+  page.evaluate((sessionId) => {
+    const r = (n) => Math.round(n * 100) / 100;
+    const rect = (el) => {
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return { x: r(b.x), y: r(b.y), width: r(b.width), height: r(b.height), top: r(b.top), bottom: r(b.bottom), right: r(b.right) };
+    };
+    const row = document.querySelector(`[data-row-sessions~="${sessionId}"]`);
+    const nextLi = row?.closest("li")?.nextElementSibling;
+    const nextRow = nextLi?.querySelector("[data-row-sessions]") ?? nextLi;
+    const title = row?.querySelector("[data-row-title]");
+    const meta = row?.querySelector("[data-row-meta]");
+    const actions = row?.querySelector("[data-row-actions]");
+    const metaStyle = meta ? getComputedStyle(meta) : null;
+    const actionsStyle = actions ? getComputedStyle(actions) : null;
+    const nav = document.querySelector('[data-testid="conversation-list"]');
+    return {
+      row: rect(row),
+      title: rect(title),
+      meta: meta ? { ...rect(meta), opacity: metaStyle.opacity, display: metaStyle.display } : null,
+      actions: actions ? { ...rect(actions), position: actionsStyle.position, opacity: actionsStyle.opacity, visibility: actionsStyle.visibility, pointerEvents: actionsStyle.pointerEvents, zIndex: Number(actionsStyle.zIndex) || 0 } : null,
+      nextSibling: rect(nextRow),
+      navOverflowX: nav ? nav.scrollWidth > nav.clientWidth + 1 : null,
+    };
+  }, id);
+
+const measureProject = (page, name) =>
+  page.evaluate((projectName) => {
+    const r = (n) => Math.round(n * 100) / 100;
+    const rect = (el) => {
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return { x: r(b.x), y: r(b.y), width: r(b.width), height: r(b.height), top: r(b.top), bottom: r(b.bottom) };
+    };
+    const group = document.querySelector(`[role="group"][aria-label="${projectName}"]`);
+    const header = group?.querySelector("div.group\\/row");
+    const label = header?.querySelector("button span.truncate");
+    const firstSession = group?.querySelector("[data-row-sessions]");
+    return { header: rect(header), label: rect(label), firstSession: rect(firstSession) };
+  }, name);
+
+const server = await serve();
+const browser = await launch();
+let failed = 0;
+
+try {
+  for (const { mode, sidebarWidth, viewport } of [
+    { mode: "dark", sidebarWidth: 268, viewport: { width: 1440, height: 700 } },
+    { mode: "light", sidebarWidth: 200, viewport: { width: 1280, height: 700 } },
+  ]) {
+    const label = `sidebar-hover-stability (${mode}, ${sidebarWidth}px)`;
+    const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, viewport, {
+      extra: `(${setup})(${JSON.stringify({ mode, sidebarWidth })});`,
+      colorScheme: mode,
+    });
+    page.setDefaultTimeout(20_000);
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+
+    const rail = await sidebar(page);
+    const list = rail.getByTestId("conversation-list");
+    const row = list.locator('[data-row-sessions~="s2"]');
+    await row.waitFor();
+    await page.mouse.move(1100, 600);
+    await settle(page);
+
+    // 1. Session row hover shift = 0px
+    const rest = await measureSession(page, "s2");
+    await row.hover();
+    await settle(page);
+    const hov = await measureSession(page, "s2");
+
+    // 2. Project header hover shift = 0px
+    await page.mouse.move(1100, 600);
+    await settle(page);
+    const projRest = await measureProject(page, "terminalx");
+    const projHeader = rail.locator('[role="group"][aria-label="terminalx"] > div.group\\/row').first();
+    await projHeader.hover();
+    await settle(page);
+    const projHov = await measureProject(page, "terminalx");
+
+    // 3. Resize handle unclipped & destination labels truncate without overflow
+    const chrome = await page.evaluate(() => {
+      const aside = document.querySelector("[data-sidebar]");
+      const handle = document.querySelector('[data-testid="sidebar-resize"]');
+      const destList = document.querySelector('[data-testid="destination-list"]');
+      const destButtons = [...(destList?.querySelectorAll("button") ?? [])];
+      const asideRect = aside?.getBoundingClientRect();
+      const handleRect = handle?.getBoundingClientRect();
+      return {
+        asideOverflow: aside ? getComputedStyle(aside).overflow : null,
+        handleExtendsPastEdge: !!asideRect && !!handleRect && handleRect.right > asideRect.right,
+        destNoOverflow: destButtons.every((b) => b.scrollWidth <= b.clientWidth + 1),
+      };
+    });
+
+    // 4. Clicking the midpoint of a session row (including narrow 200px) selects it without [data-row-actions] intercepting
+    const s2Button = list.locator('[data-row-sessions~="s2"] button[data-row-trigger]').first();
+    await s2Button.click();
+    const s2SelectedOnClick = (await s2Button.getAttribute("aria-current")) === "true";
+
+    // 5. Click-to-open row menu via useRowMenu
+    await row.hover();
+    await settle(page, 120);
+    await row.getByRole("button", { name: /^Menu for / }).click();
+    const menu = page.getByRole("menu").first();
+    await menu.waitFor();
+    const menuOpenVisible = await menu.isVisible();
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+
+    // 6. Keyboard nav in conversation list + unbroken full-row ::after focus ring above [data-row-actions]
+    // Ensure keyboard focus modality after step 4/5 pointer clicks and Radix menu close-focus restoration.
+    await settle(page, 60);
+    await page.keyboard.press("Tab");
+    const s1Button = list.locator('[data-row-sessions~="s1"] button[data-row-trigger]').first();
+    await s1Button.focus();
+    await page.keyboard.press("ArrowDown");
+    await settle(page, 60);
+    const movedToS2 = await page.evaluate(() => !!document.activeElement?.closest('[data-row-sessions~="s2"]'));
+    const focusRing = await page.evaluate(() => {
+      const host = document.querySelector('[data-row-sessions~="s2"]');
+      const actions = host?.querySelector("[data-row-actions]");
+      if (!host || !actions) return null;
+      const after = getComputedStyle(host, "::after");
+      const act = getComputedStyle(actions);
+      return {
+        content: after.content,
+        zIndex: Number(after.zIndex) || 0,
+        actionsZIndex: Number(act.zIndex) || 0,
+        boxShadow: after.boxShadow,
+      };
+    });
+
+    // 7. Scroll position preserved across sidebar collapse & reopen
+    const scrolledTo = await list.evaluate((el) => {
+      el.scrollTop = 140;
+      el.dispatchEvent(new Event("scroll"));
+      return el.scrollTop;
+    });
+    await rail.getByRole("button", { name: "Hide sidebar" }).click();
+    await page.getByRole("button", { name: "Show sidebar" }).waitFor();
+    await page.getByRole("button", { name: "Show sidebar" }).click();
+    await sidebar(page);
+    await settle(page);
+    const restoredScroll = await page.getByTestId("conversation-list").evaluate((el) => el.scrollTop);
+
+    failed += report(
+      label,
+      {
+        "session row height delta is 0px on hover": rest.row.height === hov.row.height,
+        "next sibling Y delta is 0px on hover": rest.nextSibling.top === hov.nextSibling.top,
+        "session title X and width delta are 0px on hover": rest.title.x === hov.title.x && rest.title.width === hov.title.width,
+        "row meta X delta is 0px and fades via opacity": rest.meta.x === hov.meta.x && parseFloat(rest.meta.opacity) === 1 && parseFloat(hov.meta.opacity) === 0,
+        "RowActions is an absolute overlay with click-through scrim":
+          hov.actions.position === "absolute" && parseFloat(hov.actions.opacity) === 1 && hov.actions.pointerEvents === "none",
+        "clicking session row midpoint selects cleanly even at narrow width": s2SelectedOnClick,
+        "project header height and label width delta are 0px on hover":
+          projRest.header.height === projHov.header.height &&
+          projRest.firstSession.top === projHov.firstSession.top &&
+          projRest.label.width === projHov.label.width,
+        "sidebar resize handle is not clipped": chrome.asideOverflow === "visible" && chrome.handleExtendsPastEdge,
+        "no horizontal overflow in nav or destinations": !rest.navOverflowX && !hov.navOverflowX && chrome.destNoOverflow,
+        "row menu opens cleanly on click": menuOpenVisible,
+        "ArrowDown moves focus between session rows": movedToS2,
+        "keyboard focus ring renders on outer row above RowActions":
+          !!focusRing && focusRing.content !== "none" && focusRing.zIndex > focusRing.actionsZIndex && focusRing.boxShadow !== "none",
+        "scrollTop is preserved across sidebar collapse/reopen": scrolledTo > 0 && restoredScroll === scrolledTo,
+        "no browser errors": errors.length === 0,
+      },
+      { rest, hov, s2SelectedOnClick, projRest, projHov, chrome, menuOpenVisible, movedToS2, focusRing, scrolledTo, restoredScroll, errors },
+    );
+
+    await page.close();
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
+
+process.exit(failed ? 1 : 0);

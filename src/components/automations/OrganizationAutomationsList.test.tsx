@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 
@@ -133,5 +133,29 @@ describe("Organization automations list", () => {
     expect(screen.queryByText("Cloud check")).toBeNull();
     expect(screen.getByText("Cloud automations unavailable.")).toBeTruthy();
     expect(cloudAutomations).toHaveBeenCalledTimes(1);
+  });
+
+  it("filters organization rows by search query and active/paused status with reset", async () => {
+    cloudAutomations.mockResolvedValue({
+      schedules: [
+        cloudRow,
+        { ...cloudRow, id: "schedule-2", name: "Paused nightly", state: "paused" },
+      ],
+    });
+    render(<OrganizationAutomationsList {...props} />);
+    await screen.findByText("Paused nightly");
+
+    fireEvent.click(screen.getByRole("radio", { name: "Paused" }));
+    expect(screen.getByText("Paused nightly")).toBeTruthy();
+    expect(screen.queryByText("Cloud check")).toBeNull();
+
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Filter organization automations by status" })).getByRole("radio", { name: "All" }));
+    const search = screen.getByRole("searchbox", { name: "Search organization automations" });
+    fireEvent.change(search, { target: { value: "nothing-matches" } });
+    expect(screen.getByText("No matching automations")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("Cloud check")).toBeTruthy();
+    expect(screen.getByText("Local check")).toBeTruthy();
   });
 });

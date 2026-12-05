@@ -20,6 +20,7 @@ import {
   ChevronRight,
   Circle,
   CircleDot,
+  Columns2,
   Copy,
   EllipsisVertical,
   FileCode2,
@@ -33,6 +34,7 @@ import {
   Monitor,
   Network,
   Plug,
+  Plus,
   Puzzle,
   RefreshCw,
   Search,
@@ -55,7 +57,7 @@ import { cn } from "@/lib/cn";
 import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import type { PanelTab } from "@/lib/panelTab";
-import { dockPanes, useTerminals } from "@/lib/terminal";
+import { closeTerminal, dockPanes, useTerminals } from "@/lib/terminal";
 
 const LazyTerminalView = lazy(() =>
   import("@/components/terminal/TerminalView").then((m) => ({ default: m.TerminalView })),
@@ -209,10 +211,10 @@ interface LauncherActionRow {
 }
 
 const ACTION_ROW_CLASS =
-  "flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
+  "flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
 
 const ITEM_ROW_CLASS =
-  "flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs text-foreground/85 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-1 focus-visible:ring-ring/50";
+  "flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs text-foreground/85 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
 
 function SectionHeader({ label, count }: { label: string; count: number }) {
   return (
@@ -751,22 +753,25 @@ export function RightPanelNewTabHub({
   );
 }
 
-/** First-class right-panel Terminal tab with embedded shell view. */
+/** First-class right-panel Terminal tab with embedded shell view, + New, Split, and Close controls. */
 export function RightPanelTerminalTab({
   cwd,
   sessionId,
   canOpenLocalShell,
+  active = true,
   onOpenFiles,
 }: {
   cwd: string;
   sessionId?: string;
   canOpenLocalShell: boolean;
+  active?: boolean;
   onExpandDock?: () => void;
   onOpenFiles: () => void;
 }) {
   const terminals = useTerminals();
   const [busy, setBusy] = useState(false);
   const [activePaneId, setActivePaneId] = useState<string | null>(null);
+  const [split, setSplit] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const sessionShells = useMemo(
@@ -777,8 +782,12 @@ export function RightPanelTerminalTab({
     (activePaneId ? sessionShells.find((pane) => pane.id === activePaneId) : undefined) ??
     sessionShells.at(-1) ??
     null;
+  const secondaryPane =
+    split && sessionShells.length > 1 && currentPane
+      ? (sessionShells.find((pane) => pane.id !== currentPane.id) ?? null)
+      : null;
 
-  const handleLaunchShell = () => {
+  const handleLaunchShell = (enableSplit = false) => {
     if (!sessionId || !canOpenLocalShell) {
       setNotice("Local shell terminals are available for interactive workspace sessions.");
       return;
@@ -789,40 +798,106 @@ export function RightPanelTerminalTab({
       .then((m) => m.openDockTerminal?.(sessionId, cwd))
       .then((pane) => {
         if (pane?.id) setActivePaneId(pane.id);
+        if (enableSplit && sessionShells.length >= 1) setSplit(true);
       })
       .catch(() => setNotice("Could not start a shell terminal in this workspace."))
       .finally(() => setBusy(false));
+  };
+
+  const handleToggleSplit = () => {
+    if (sessionShells.length >= 2) {
+      setSplit((prev) => !prev);
+      return;
+    }
+    handleLaunchShell(true);
+  };
+
+  const handleCloseShell = (paneId: string) => {
+    void closeTerminal(paneId);
+    if (activePaneId === paneId) setActivePaneId(null);
+    if (sessionShells.length <= 2) setSplit(false);
   };
 
   if (currentPane) {
     return (
       <div
         data-testid="panel-hub-terminal"
-        className="flex h-full min-h-0 flex-col bg-terminal"
+        className="flex h-full min-h-0 flex-col bg-card"
       >
-        {sessionShells.length > 1 && (
-          <div className="flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline px-2 scrollbar-thin">
+        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-hairline bg-card px-2">
+          <div className="scrollbar-none flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5">
             {sessionShells.map((pane, idx) => {
               const selected = pane.id === currentPane.id;
+              const isSecondary = pane.id === secondaryPane?.id;
+              const label = pane.title || `Terminal ${idx + 1}`;
               return (
-                <button
+                <span
                   key={pane.id}
-                  type="button"
-                  onClick={() => setActivePaneId(pane.id)}
                   className={cn(
-                    "h-6 shrink-0 rounded-md px-2 text-2xs font-medium transition-colors",
+                    "group/shell inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md pl-2 pr-1 text-2xs font-medium transition-colors",
                     selected
                       ? "bg-veil-strong text-foreground"
-                      : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                      : isSecondary
+                        ? "bg-veil-raised text-foreground"
+                        : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                   )}
                 >
-                  {pane.title || `Terminal ${idx + 1}`}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setActivePaneId(pane.id)}
+                    className="rounded px-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    {label}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Close ${label}`}
+                    data-testid={`hub-terminal-close-${pane.id}`}
+                    onClick={() => handleCloseShell(pane.id)}
+                    className={cn(
+                      "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                      selected
+                        ? "opacity-75 hover:opacity-100"
+                        : "opacity-0 group-hover/shell:opacity-100 group-focus-within/shell:opacity-100",
+                    )}
+                  >
+                    <X aria-hidden className="size-2.5" />
+                  </button>
+                </span>
               );
             })}
           </div>
-        )}
-        <div className="relative min-h-0 flex-1">
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="New shell terminal"
+              title="New shell terminal"
+              data-testid="hub-terminal-new"
+              disabled={busy || !canOpenLocalShell}
+              onClick={() => handleLaunchShell(false)}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Plus />
+            </Button>
+            <Button
+              type="button"
+              variant={secondaryPane ? "secondary" : "ghost"}
+              size="icon-xs"
+              aria-label={secondaryPane ? "Unsplit terminal" : "Split terminal"}
+              aria-pressed={Boolean(secondaryPane)}
+              title={secondaryPane ? "Unsplit terminal" : "Split terminal"}
+              data-testid="hub-terminal-split"
+              disabled={busy || !canOpenLocalShell}
+              onClick={handleToggleSplit}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Columns2 />
+            </Button>
+          </div>
+        </div>
+        <div className="relative min-h-0 flex-1 bg-card">
           <Suspense
             fallback={
               <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
@@ -830,7 +905,18 @@ export function RightPanelTerminalTab({
               </div>
             }
           >
-            <LazyTerminalView id={currentPane.id} visible focused shell />
+            {secondaryPane ? (
+              <div className="grid h-full min-h-0 grid-cols-1 divide-y divide-hairline @[520px]:grid-cols-2 @[520px]:divide-x @[520px]:divide-y-0">
+                <div className="min-h-0 min-w-0">
+                  <LazyTerminalView id={currentPane.id} visible={active} focused={active} shell />
+                </div>
+                <div className="min-h-0 min-w-0">
+                  <LazyTerminalView id={secondaryPane.id} visible={active} focused={false} shell />
+                </div>
+              </div>
+            ) : (
+              <LazyTerminalView id={currentPane.id} visible={active} focused={active} shell />
+            )}
           </Suspense>
         </div>
       </div>
@@ -862,7 +948,7 @@ export function RightPanelTerminalTab({
           variant="accent"
           disabled={busy}
           data-testid="hub-terminal-launch"
-          onClick={handleLaunchShell}
+          onClick={() => handleLaunchShell(false)}
         >
           <SquareTerminal aria-hidden />
           {busy ? "Opening shell…" : "Open shell terminal"}
@@ -935,7 +1021,7 @@ export function RightPanelSideQuestionTab({
         </div>
         <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
           Capture quick questions or follow-ups for{" "}
-          <span className="font-mono text-foreground">{cwd.split("/").pop() || cwd}</span> without
+          <span className="font-mono text-foreground">{cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}</span> without
           interrupting your active turn.
         </p>
       </div>
@@ -991,6 +1077,12 @@ export function RightPanelSideQuestionTab({
             rows={2}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && draft.trim()) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
             placeholder="Write a side question…"
             aria-label="Side question input"
             data-testid="side-question-input"

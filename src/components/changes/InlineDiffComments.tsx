@@ -266,7 +266,7 @@ export function InlineCommentComposer({
         />
 
         <div className="mt-2 flex items-center justify-between gap-2">
-          <span className="hidden text-2xs text-faint sm:inline">
+          <span className="hidden text-2xs text-faint @[460px]:inline">
             <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs">⌘/Ctrl+↵</kbd>{" "}
             save ·{" "}
             <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs">Esc</kbd>{" "}
@@ -478,7 +478,7 @@ export function PendingReviewCommentsBar({
           </span>
         </span>
         {pendingFiles > 1 && (
-          <span className="hidden text-2xs text-muted-foreground tabular-nums sm:inline">
+          <span className="hidden text-2xs text-muted-foreground tabular-nums @[460px]:inline">
             across {pendingFiles} files
           </span>
         )}

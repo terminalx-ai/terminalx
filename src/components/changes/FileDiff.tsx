@@ -182,9 +182,11 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       .catch(() => setCopyStatus("Could not copy file. Try again."));
   } : undefined;
   return <div className="flex h-full min-h-0 min-w-0 flex-col">
-    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline bg-card/85 px-3 text-xs scrollbar-thin">
-      <PathChip path={path} size={pair?.kind === "large" ? pair.size ?? size : undefined} />
-      {stats && <DiffStats {...stats} pill />}
+    {chrome && <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card/85 px-2.5 text-xs">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+        <PathChip path={path} size={pair?.kind === "large" ? pair.size ?? size : undefined} />
+        {stats && <DiffStats {...stats} pill />}
+      </div>
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {staging && source.applyHunk && Array.from({ length: hunks }, (_, index) => <Button key={index} size="xs" variant="ghost" disabled={staging.disabled} onClick={() => staging.onHunk(index)}>{staging.staged ? "Unstage" : "Stage"} hunk {index + 1}</Button>)}
         {kind === "svg" && pair?.kind === "text" && <Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button>}

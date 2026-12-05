@@ -24,7 +24,7 @@ import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { useShortcut } from "@/lib/hotkeys";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { checkoutLabel, rootCheckout, worktreeCheckout } from "@/lib/checkout";
-import { openAutomations, openHome, renameWorkspace, selectSession, useSessionStore } from "@/lib/sessions";
+import { openAutomation, openHome, renameWorkspace, selectSession, useSessionStore } from "@/lib/sessions";
 import { cn } from "@/lib/cn";
 import type { SessionEntry } from "@/types/session";
 import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/lib/tabLayouts";
@@ -1016,7 +1016,7 @@ export const SessionView = memo(function SessionView({
               <WithTooltip label={`Open ${session.automation.name} in Automations`}>
                 <button
                   type="button"
-                  onClick={openAutomations}
+                  onClick={() => openAutomation(session.automation!.id)}
                   className={cn("ml-1 flex max-w-40 items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground", HEADER_CHIP_YIELDS, HEADER_TIGHT)}
                   data-testid="session-automation"
                 >
@@ -1177,7 +1177,7 @@ export const SessionView = memo(function SessionView({
                 </Button>
               </WithTooltip>
             )}
-            {!calmLocalHeader && tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
+            {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
               <SplitPaneMenuButton
                 workspace={paneLayout.row.workspace}
                 initialKind={selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat"}
@@ -1197,7 +1197,7 @@ export const SessionView = memo(function SessionView({
                         ? { pageId: selected.id }
                         : undefined
                 }
-                className={cn("size-7 px-0", cloud && "@max-[560px]/session-header:hidden")}
+                className={cn(calmLocalHeader ? "size-6 px-0 text-muted-foreground hover:text-foreground" : "size-7 px-0", cloud && "@max-[560px]/session-header:hidden")}
               />
             )}
             {calmLocalHeader && !session.worktreeRemoved && (
@@ -1223,7 +1223,7 @@ export const SessionView = memo(function SessionView({
             )}
             {chrome?.trailing}
           </div>
-          <WindowControls />
+          {!(!compact && !zenMode && prefs.panelOpen) && <WindowControls />}
         </header>
         )}
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
@@ -1426,7 +1426,9 @@ export const SessionView = memo(function SessionView({
       <PanelPresence side="right" open={!compact && !zenMode && prefs.panelOpen}>
       {!compact && !zenMode && prefs.panelOpen && cloud && (start ? (
         <aside className="flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline" data-testid="cloud-start-panel">
-          <div data-tauri-drag-region="deep" className="h-(--titlebar-h) shrink-0" />
+          <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center justify-end pr-2">
+            <WindowControls />
+          </div>
           <div className="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
             <p className="text-sm">Nothing to show yet</p>
             <p className="text-xs text-muted-foreground">Changes, checks and files appear once the workspace is connected.</p>

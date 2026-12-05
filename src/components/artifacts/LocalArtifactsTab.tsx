@@ -176,7 +176,7 @@ export function LocalArtifactsTab({
 
   return (
     <div
-      className="flex h-full flex-col overflow-y-auto scrollbar-thin p-3"
+      className="@container flex h-full flex-col overflow-y-auto scrollbar-thin p-3"
       data-testid="panel-artifacts"
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -220,7 +220,26 @@ export function LocalArtifactsTab({
         </p>
       )}
 
-      {!loading && artifacts.length === 0 ? (
+      {loading && artifacts.length === 0 ? (
+        <div
+          role="status"
+          data-testid="artifacts-loading"
+          className="mt-3 grid grid-cols-1 gap-2.5 @[480px]:grid-cols-2"
+        >
+          {[0, 1].map((slot) => (
+            <div
+              key={slot}
+              className="overflow-hidden rounded-xl border border-hairline bg-card shadow-surface"
+            >
+              <div className="h-28 w-full animate-pulse border-b border-hairline bg-well" />
+              <div className="space-y-1.5 p-2.5">
+                <div className="h-3 w-2/3 animate-pulse rounded bg-well" />
+                <div className="h-2.5 w-1/3 animate-pulse rounded bg-well" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : !loading && artifacts.length === 0 ? (
         <div
           className="flex flex-1 flex-col items-center justify-center px-3 py-8 text-center"
           data-testid="artifacts-empty"
@@ -244,7 +263,7 @@ export function LocalArtifactsTab({
         </div>
       ) : (
         <div
-          className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+          className="mt-3 grid grid-cols-1 gap-2.5 @[480px]:grid-cols-2"
           data-testid="artifacts-grid"
         >
           {artifacts.map((artifact) => (

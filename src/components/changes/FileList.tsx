@@ -21,6 +21,7 @@ export function FileList({
   onSelect,
   empty,
   trailing,
+  overlayTrailing,
   leading,
   base,
   folders = false,
@@ -32,6 +33,8 @@ export function FileList({
   onSelect: (path: string) => void;
   empty: string;
   trailing?: (f: ChangedFile) => React.ReactNode;
+  /** Zero-layout-shift right-aligned hover/focus-within overlay actions (e.g. Discard/Stage/Unstage). */
+  overlayTrailing?: (f: ChangedFile) => React.ReactNode;
   /** Ahead of the row's button: the Viewed box. */
   leading?: (f: ChangedFile) => React.ReactNode;
   folders?: boolean;
@@ -46,10 +49,12 @@ export function FileList({
   if (!files.length) return <div className="px-3 py-4 text-xs text-muted-foreground">{empty}</div>;
   const row = (f: ChangedFile) => {
     const status = STATUS_LETTER[f.status];
-    return <div key={f.path} className={cn("group flex h-8 min-w-0 items-center rounded-md", leading && "pl-2", selected === f.path ? "bg-selected" : "hover:bg-selected/50")}>
+    const isSelected = selected === f.path;
+    const overlay = overlayTrailing?.(f);
+    return <div key={f.path} className={cn("group relative flex h-8 min-w-0 items-center rounded-md transition-colors", leading && "pl-2", isSelected ? "bg-selected" : "hover:bg-raised")}>
       {leading?.(f)}
       <button type="button" title={`${status.word} · ${f.path}`} onClick={() => onSelect(f.path)}
-        className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+        className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
         <span className={cn("w-3 shrink-0 font-mono text-2xs", status.tone)} data-status={f.status}>
           <span aria-hidden>{status.letter}</span><span className="sr-only">{status.word}</span>
         </span>
@@ -62,6 +67,19 @@ export function FileList({
         </span>
       </button>
       {trailing?.(f)}
+      {overlay && (
+        <div
+          data-file-row-actions=""
+          className={cn(
+            "pointer-events-none invisible absolute inset-y-0.5 right-0.5 z-10 flex items-center rounded-r-md pl-6 pr-1 opacity-0 transition-opacity group-hover:visible group-hover:opacity-100 group-hover:[&>*]:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 group-focus-within:[&>*]:pointer-events-auto",
+            isSelected
+              ? "bg-gradient-to-l from-selected via-selected to-transparent"
+              : "bg-gradient-to-l from-raised via-raised to-transparent",
+          )}
+        >
+          {overlay}
+        </div>
+      )}
     </div>;
   };
   return <div className="flex flex-col px-1.5 py-1">
@@ -96,8 +114,8 @@ function Folder({ name, path, expandAll, children }: { name: string; path: strin
   const expanded = expandAll || open;
   return <div>
     <button type="button" aria-label={`Folder ${path}`} aria-expanded={expanded} onClick={() => setOpen(!open)}
-      className="flex w-full items-center gap-1 rounded px-2 py-1 text-left text-xs text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
-      <ChevronRight className={cn("size-3 shrink-0", expanded && "rotate-90")} />
+      className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-xs text-muted-foreground outline-none transition-colors hover:bg-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
+      <ChevronRight className={cn("size-3 shrink-0 transition-transform", expanded && "rotate-90")} />
       <FileTypeIcon name={name} isDir size={14} /><span className="truncate">{name}</span>
     </button>
     {expanded && <div className="ml-3 border-l border-hairline">{children}</div>}

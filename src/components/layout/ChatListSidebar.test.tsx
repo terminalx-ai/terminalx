@@ -141,7 +141,7 @@ it("offers conversation-preserving cleanup in the list view and marks kept histo
   const kept = screen.getByRole("button", { name: "Talk kept (workspace removed)" });
   expect(within(kept).getByText("removed")).toBeTruthy();
   expect(kept.closest("div[title]")?.getAttribute("title")).toContain("/repos/web/.raccoon/worktrees/old · workspace removed · resumes in /repos/web");
-  fireEvent.pointerDown(screen.getByRole("button", { name: "Menu for Talk live" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(screen.getByRole("button", { name: "Menu for Talk live" }));
   expect(await screen.findByRole("menuitem", { name: /^Remove workspace…/ })).toBeTruthy();
   expect(screen.getByRole("menuitem", { name: "Delete session…" })).toBeTruthy();
 });

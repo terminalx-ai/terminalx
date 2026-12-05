@@ -70,7 +70,7 @@ import {
   addTab,
   archiveSession,
   forkSession,
-  openAutomations,
+  openAutomation,
   pinSession,
   refreshWorkspaces,
   renameWorkspace,
@@ -390,7 +390,7 @@ export function SessionNode({
         {session.automation ? (
           <button
             type="button"
-            onClick={openAutomations}
+            onClick={() => openAutomation(session.automation!.id)}
             className="ml-7 flex max-w-[calc(100%-1.75rem)] items-center gap-1 truncate text-2xs text-faint hover:text-muted-foreground"
           >
             <CalendarClock className="size-3 shrink-0" />

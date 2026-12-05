@@ -228,7 +228,7 @@ describe("project context menus (PRO-187)", () => {
     const items = (menu: HTMLElement) => [...menu.querySelectorAll('[role^="menuitem"]')].map((item) => ({
       role: item.getAttribute("role"), label: item.textContent?.trim(), checked: item.getAttribute("aria-checked"),
     }));
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Menu for Talk here" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("button", { name: "Menu for Talk here" }));
     let menu = await screen.findByRole("menu");
     const expected = items(menu);
     expect(within(menu).getByRole("menuitem", { name: /^Remove workspace…/ })).toBeTruthy();
@@ -578,7 +578,9 @@ describe("the conversation list", () => {
     await boot([]);
     mount();
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });
-    const ownText = (button: HTMLElement) => [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
+    const ownText = (button: HTMLElement) =>
+      button.querySelector("[data-destination-label]")?.textContent ??
+      [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
     expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Home", "Search", "Automations", "Customizations"]);
     // Boxed shortcut keycaps are hidden on default top nav rows; aria-keyshortcuts remain wired.
     expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false, false]);
@@ -593,7 +595,9 @@ describe("the conversation list", () => {
     await boot([]);
     mount({ showOverview: true, showIssues: true });
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });
-    const ownText = (button: HTMLElement) => [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
+    const ownText = (button: HTMLElement) =>
+      button.querySelector("[data-destination-label]")?.textContent ??
+      [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
     expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Home", "Overview", "Search", "Automations", "Customizations", "Issues"]);
   });
 
@@ -899,7 +903,7 @@ it("orders by messages through background updates, metadata edits, persistence, 
 it("offers checkout cleanup separately from conversation deletion in the active sidebar", async () => {
   await boot([session("cleanup", "/repos/web", new Date().toISOString(), { cwd: "/repos/web/.raccoon/worktrees/cleanup", worktreeName: "cleanup" })]);
   mount();
-  fireEvent.pointerDown(screen.getByRole("button", { name: "Menu for Talk cleanup" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(screen.getByRole("button", { name: "Menu for Talk cleanup" }));
   const item = await screen.findByRole("menuitem", { name: /^Remove workspace…/ });
   expect(screen.getByRole("menuitem", { name: "Delete session…" })).toBeTruthy();
   fireEvent.click(item);
@@ -934,7 +938,7 @@ it.each(["simple", "list"] as const)("offers Restore workspace for a removed con
   })]);
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
-  fireEvent.pointerDown(screen.getByRole("button", { name: "Menu for Talk restore" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(screen.getByRole("button", { name: "Menu for Talk restore" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Restore workspace…" }));
   const dialogs = await import("@/lib/dialogs");
   const Probe = () => <div data-testid="restore-request">{dialogs.useDialogs().workspaceRestore}</div>;
@@ -1494,7 +1498,7 @@ describe("calm sidebar status pills", () => {
     expect(pill.getAttribute("aria-hidden")).toBe("true");
     expect(pill.className).toContain("tx-status-pill");
     expect(pill.className).toContain("tx-pill-working");
-    expect(pill.className).toContain("group-hover/row:hidden");
+    expect(pill.className).toContain("group-hover/row:opacity-0");
     expect(within(workingRow).getByRole("button", { name: "feat/tokens, Ship tokens" })).toBeTruthy();
 
     // Waiting row WITH git diff stats suppresses the redundant text pill so the title keeps horizontal room,
@@ -1512,5 +1516,94 @@ describe("calm sidebar status pills", () => {
 
     expect(within(idleRow).queryByTestId("row-status-pill")).toBeNull();
     expect(within(idleRow).getByRole("button", { name: "feat/quiet, Quiet chat" })).toBeTruthy();
+  });
+});
+
+describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () => {
+  it("renders RowActions as an absolute overlay with surface-matched scrim attributes and opacity-yielding row meta", async () => {
+    const at = new Date().toISOString();
+    await boot([
+      session("s1", "/repos/web", at, { branch: "main" }),
+      session("s2", "/repos/web", at, { branch: "feat/hover" }),
+    ]);
+    act(() => store.selectSession("s1"));
+    mount();
+
+    const list = screen.getByTestId("conversation-list");
+    expect(list.className).toContain("scrollbar-gutter-stable");
+
+    const selectedRow = list.querySelector('[data-row-sessions="s1"]') as HTMLElement;
+    const idleRow = list.querySelector('[data-row-sessions="s2"]') as HTMLElement;
+    expect(selectedRow.getAttribute("data-row-selected")).toBe("true");
+    expect(idleRow.getAttribute("data-row-selected")).toBeNull();
+
+    const rowActions = idleRow.querySelector("[data-row-actions]") as HTMLElement;
+    expect(rowActions.className).toContain("absolute");
+    expect(rowActions.className).toContain("right-1");
+    expect(rowActions.className).not.toContain("hidden");
+
+    const rowMeta = idleRow.querySelector('[data-row-meta="time"]') as HTMLElement;
+    expect(rowMeta.className).toContain("group-hover/row:opacity-0");
+    expect(rowMeta.className).toContain("empty:hidden");
+
+    // Project header RowActions reserves space for the trailing fold chevron without layout shift.
+    const web = screen.getByRole("group", { name: "web" });
+    const projectHeader = within(web).getByRole("button", { name: "web" }).parentElement!;
+    const projectActions = projectHeader.querySelector("[data-row-actions]") as HTMLElement;
+    expect(projectActions.className).toContain("absolute");
+    expect(projectActions.className).toContain("right-6");
+  });
+
+  it("supports ArrowDown/ArrowUp/Home/End/Escape keyboard navigation and skips collapsed project rows", async () => {
+    const at = new Date().toISOString();
+    await boot([
+      session("s1", "/repos/web", at, { branch: "main" }),
+      session("s2", "/repos/web", at, { branch: "feat/nav" }),
+    ]);
+    mount();
+
+    const projectBtn = screen.getByRole("button", { name: "web" });
+    const s1Btn = screen.getByRole("button", { name: "main, Talk s1" });
+    const s2Btn = screen.getByRole("button", { name: "feat/nav, Talk s2" });
+
+    projectBtn.focus();
+    fireEvent.keyDown(projectBtn, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(s1Btn);
+    fireEvent.keyDown(s1Btn, { key: "End" });
+    expect(document.activeElement).toBe(s2Btn);
+    fireEvent.keyDown(s2Btn, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(s1Btn);
+    fireEvent.keyDown(s1Btn, { key: "Home" });
+    expect(document.activeElement).toBe(projectBtn);
+
+    // Escape clears picked sessions when bulk picking is active.
+    act(() => selection.togglePicked(["s1"]));
+    expect(selection.getPickedSessions()).toEqual(["s1"]);
+    fireEvent.keyDown(projectBtn, { key: "Escape" });
+    expect(selection.getPickedSessions()).toEqual([]);
+
+    // Collapsing the project marks its rows inert so ArrowDown skips them cleanly.
+    fireEvent.click(projectBtn);
+    projectBtn.focus();
+    fireEvent.keyDown(projectBtn, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(projectBtn);
+  });
+
+  it("preserves conversation-list scrollTop across sidebar collapse/remount", async () => {
+    const { resetSavedSidebarScrollTop } = await import("./SessionSidebar");
+    resetSavedSidebarScrollTop();
+    const at = new Date().toISOString();
+    await boot([session("s1", "/repos/web", at, { branch: "main" })]);
+
+    const first = mount();
+    const list1 = screen.getByTestId("conversation-list");
+    list1.scrollTop = 180;
+    fireEvent.scroll(list1);
+    first.unmount();
+
+    mount();
+    const list2 = screen.getByTestId("conversation-list");
+    expect(list2.scrollTop).toBe(180);
+    resetSavedSidebarScrollTop();
   });
 });

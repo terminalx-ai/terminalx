@@ -125,6 +125,7 @@ export function CombinedDiffView({
   const [loadedMap, setLoadedMap] = useState<
     Record<string, { before: string; after: string; isTooLarge?: boolean; error?: string }>
   >({});
+  const [loadingContents, setLoadingContents] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [sendNotice, setSendNotice] = useState<string | null>(null);
@@ -133,8 +134,12 @@ export function CombinedDiffView({
 
   // Load file contents when driven by GitSource + ChangedFile[].
   useEffect(() => {
-    if (preloadedFiles || !source || !changedFiles || !base) return;
+    if (preloadedFiles || !source || !changedFiles || !base) {
+      setLoadingContents(false);
+      return;
+    }
     let cancelled = false;
+    setLoadingContents(true);
     const filesToLoad = [...changedFiles];
 
     void Promise.all(
@@ -160,6 +165,7 @@ export function CombinedDiffView({
     ).then((entries) => {
       if (cancelled) return;
       setLoadedMap(Object.fromEntries(entries));
+      setLoadingContents(false);
     });
 
     return () => {
@@ -302,15 +308,15 @@ export function CombinedDiffView({
       tabIndex={-1}
       onKeyDown={handleKeyDown}
       data-testid="combined-diff-view"
-      className={cn("flex h-full min-h-0 flex-col bg-background outline-none", className)}
+      className={cn("@container flex h-full min-h-0 flex-col bg-background outline-none", className)}
     >
       {/* Top toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-card/85 px-3 py-2 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-card/85 px-3 py-1.5 text-xs">
         <span className="font-medium text-foreground tabular-nums">
           {model.totalFiles} {model.totalFiles === 1 ? "file" : "files"}
         </span>
         <DiffStats additions={model.totalAdditions} deletions={model.totalDeletions} pill />
-        <span className="hidden items-center gap-1 text-2xs text-faint sm:inline-flex">
+        <span className="hidden items-center gap-1 text-2xs text-faint @[540px]:inline-flex">
           Press{" "}
           <kbd className="rounded border border-hairline-strong bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground shadow-surface">
             j
@@ -478,6 +484,7 @@ export function CombinedDiffView({
                 reducedMotion={reducedMotion}
                 reviewedStatus={fileStatus}
                 fileComments={fileComments}
+                loading={loadingContents && !loadedMap[file.path]}
                 loadError={loadError}
                 selection={rangeSelection}
                 onFocusFile={() => setActiveIndex(fileIdx)}
@@ -523,6 +530,7 @@ interface CombinedFileSectionProps {
   reducedMotion: boolean;
   reviewedStatus: ReturnType<ReturnType<typeof useReviewedFiles>["getStatus"]>;
   fileComments: readonly InlineDiffComment[];
+  loading?: boolean;
   loadError?: string;
   selection: ReturnType<typeof useLineRangeSelection>;
   onFocusFile: () => void;
@@ -550,6 +558,7 @@ function CombinedFileSection({
   reducedMotion,
   reviewedStatus,
   fileComments,
+  loading = false,
   loadError,
   selection,
   onFocusFile,
@@ -716,7 +725,12 @@ function CombinedFileSection({
       {/* File body */}
       {!collapsed && (
         <div className="overflow-x-auto font-mono text-xs scrollbar-thin">
-          {loadError ? (
+          {loading ? (
+            <div role="status" data-testid={`combined-file-loading-${file.path}`} className="space-y-1.5 p-3 font-sans text-xs text-muted-foreground">
+              <div className="h-3 w-3/4 animate-pulse rounded bg-well" />
+              <div className="h-3 w-1/2 animate-pulse rounded bg-well" />
+            </div>
+          ) : loadError ? (
             <p role="alert" className="p-3 font-sans text-xs text-destructive">
               {loadError}
             </p>
@@ -823,7 +837,7 @@ function CombinedFileSection({
               ))}
             </div>
           ) : (
-            <div data-testid={`split-diff-${file.path}`}>
+            <div data-testid={`split-diff-${file.path}`} className="min-w-[540px]">
               {file.hunks.map((hunk, hunkIdx) => {
                 const splitRows = buildSplitRows(hunk);
                 return (

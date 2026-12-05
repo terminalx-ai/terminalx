@@ -33,7 +33,7 @@ export function SidebarTitlebar({ onHide }: { onHide: () => void }) {
             if (event.detail > 0) event.currentTarget.blur();
             onHide();
           }}
-          className="text-faint hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="text-faint hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         >
           <PanelLeft />
         </Button>
@@ -75,7 +75,7 @@ export function ViewMenu() {
           size="icon-xs"
           aria-label={label}
           title={label}
-          className={cn("rounded-md focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40", filter.active || showArchived ? "bg-veil-raised text-foreground" : "text-faint hover:text-foreground")}
+          className={cn("rounded-md focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", filter.active || showArchived ? "bg-veil-raised text-foreground" : "text-faint hover:text-foreground")}
           data-testid="sidebar-filter"
           data-filter={filter.filter}
         >

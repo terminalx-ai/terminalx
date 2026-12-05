@@ -750,7 +750,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
           className={cn(
             "group/pane flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
             ctx.totalLeaves > 1 && ctx.isFocused
-              ? "border-accent/40 ring-1 ring-accent/15"
+              ? "border-accent/45 ring-1 ring-inset ring-accent/25"
               : "border-hairline",
           )}
         >
@@ -1053,6 +1053,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
           state={splitTree}
           onChange={(next) => setWorkspaceSplitTree(row.workspace, next)}
           renderPane={renderSplitLeaf}
+          showFocusRing={false}
           className="min-h-0 flex-1"
         />
       </div>

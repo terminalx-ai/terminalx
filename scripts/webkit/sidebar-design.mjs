@@ -125,7 +125,7 @@ try {
 
     // The destinations, then Home selected: an inset, rounded pill.
     const destinations = rail.getByTestId("destination-list");
-    const names = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("")));
+    const names = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.querySelector("[data-destination-label]")?.textContent ?? [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("")));
     const chips = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.querySelector("kbd")?.textContent ?? null));
     await destinations.getByRole("button", { name: /^Home/ }).click();
     const selected = await destinations.locator('[aria-pressed="true"]').evaluate((button) => {

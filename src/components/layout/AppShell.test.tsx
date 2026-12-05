@@ -520,13 +520,14 @@ describe("start screen", () => {
 });
 
 describe("automation navigation", () => {
-  it("opens the requested automation in the dedicated detail surface", async () => {
+  it("opens the requested automation in the dedicated detail surface without duplicating the Automations titlebar label", async () => {
     sessionStore.view = "automations";
     sessionStore.selectedAutomationId = "automation-99";
 
-    render(<AppShell />);
+    const { container } = render(<AppShell />);
 
     expect((await screen.findByTestId("automations")).getAttribute("data-automation-id")).toBe("automation-99");
+    expect(container.querySelector("header")?.textContent ?? "").not.toContain("Automations");
   });
 });
 

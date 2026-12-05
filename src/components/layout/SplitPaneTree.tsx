@@ -57,6 +57,8 @@ export interface SplitPaneTreeProps {
   readonly keyboardStep?: number;
   readonly keyboardLargeStep?: number;
   readonly showZoomBanner?: boolean;
+  /** Render SplitPaneTree's own inset focus ring on focused leaves (set false when `renderPane` draws its own focused card border). */
+  readonly showFocusRing?: boolean;
   readonly className?: string;
 }
 
@@ -74,6 +76,7 @@ interface SplitBranchProps {
   readonly bounds?: SplitBounds;
   readonly keyboardStep: number;
   readonly keyboardLargeStep: number;
+  readonly showFocusRing: boolean;
 }
 
 interface ResizeHandleProps {
@@ -265,6 +268,7 @@ function SplitContainer({
   bounds,
   keyboardStep,
   keyboardLargeStep,
+  showFocusRing,
 }: {
   readonly split: PaneSplitNode;
   readonly state: PaneTreeState;
@@ -276,6 +280,7 @@ function SplitContainer({
   readonly bounds?: SplitBounds;
   readonly keyboardStep: number;
   readonly keyboardLargeStep: number;
+  readonly showFocusRing: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isHorizontal = split.direction === "horizontal";
@@ -316,6 +321,7 @@ function SplitContainer({
           bounds={bounds}
           keyboardStep={keyboardStep}
           keyboardLargeStep={keyboardLargeStep}
+          showFocusRing={showFocusRing}
         />
       </div>
       <ResizeHandle
@@ -341,6 +347,7 @@ function SplitContainer({
           bounds={bounds}
           keyboardStep={keyboardStep}
           keyboardLargeStep={keyboardLargeStep}
+          showFocusRing={showFocusRing}
         />
       </div>
     </div>
@@ -355,6 +362,7 @@ function LeafSlot({
   focusFlashKey,
   onChange,
   renderPane,
+  showFocusRing,
 }: {
   readonly leaf: PaneLeafNode;
   readonly state: PaneTreeState;
@@ -363,6 +371,7 @@ function LeafSlot({
   readonly focusFlashKey: number;
   readonly onChange: (nextState: PaneTreeState | null) => void;
   readonly renderPane: (leaf: PaneLeafNode, context: SplitPaneRenderContext) => ReactNode;
+  readonly showFocusRing: boolean;
 }) {
   const isFocused = state.focusedPaneId === leaf.id;
   const isZoomed = state.zoomedPaneId === leaf.id;
@@ -429,7 +438,7 @@ function LeafSlot({
       onMouseDown={handleFocus}
       className={cn(
         "relative flex h-full w-full min-h-0 min-w-0 flex-col",
-        showFocusFrame && "ring-1 ring-inset ring-accent/45",
+        showFocusRing && showFocusFrame && "ring-1 ring-inset ring-accent/45",
       )}
     >
       {renderPane(leaf, {
@@ -470,6 +479,7 @@ function SplitBranch({
   bounds,
   keyboardStep,
   keyboardLargeStep,
+  showFocusRing,
 }: SplitBranchProps) {
   if (node.type === "leaf") {
     return (
@@ -481,6 +491,7 @@ function SplitBranch({
         focusFlashKey={focusFlashKey}
         onChange={onChange}
         renderPane={renderPane}
+        showFocusRing={showFocusRing}
       />
     );
   }
@@ -497,6 +508,7 @@ function SplitBranch({
       bounds={bounds}
       keyboardStep={keyboardStep}
       keyboardLargeStep={keyboardLargeStep}
+      showFocusRing={showFocusRing}
     />
   );
 }
@@ -515,6 +527,7 @@ export function SplitPaneTree({
   keyboardStep = DEFAULT_KEYBOARD_STEP,
   keyboardLargeStep = DEFAULT_KEYBOARD_LARGE_STEP,
   showZoomBanner = true,
+  showFocusRing = true,
   className,
 }: SplitPaneTreeProps) {
   const allLeaves = getPaneLeaves(state.root);
@@ -581,6 +594,7 @@ export function SplitPaneTree({
             focusFlashKey={focusFlashKey}
             onChange={onChange}
             renderPane={renderPane}
+            showFocusRing={showFocusRing}
           />
         ) : (
           <SplitBranch
@@ -594,6 +608,7 @@ export function SplitPaneTree({
             bounds={bounds}
             keyboardStep={keyboardStep}
             keyboardLargeStep={keyboardLargeStep}
+            showFocusRing={showFocusRing}
           />
         )}
       </div>

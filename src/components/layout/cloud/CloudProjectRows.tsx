@@ -216,16 +216,18 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
   return (
     <div role="group" aria-label={project.fullName} className="mb-2" data-testid="cloud-project-group" data-project={project.key}>
       <div
-        className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-2 rounded-md pl-2.5 pr-1", drafting ? "bg-selected" : "hover:bg-selected/50")}
+        data-row-selected={drafting ? "true" : undefined}
+        className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-2 rounded-lg pl-2.5 pr-1 transition-colors duration-150", drafting ? "bg-selected" : "hover:bg-surface-hover")}
         title={[project.blank ? `${project.fullName} · no repository` : project.identity, extra?.card].filter(Boolean).join("\n")}
         {...menu.surface}
       >
         <button
           type="button"
+          data-row-trigger
           onClick={toggle}
           aria-expanded={open}
           aria-label={open ? `Collapse ${project.fullName}` : `Expand ${project.fullName}`}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
           {/* The project's picture stays (PRO-373); its fold is the chevron at the row's end. A project with no repository says so in its tooltip. */}
           <span aria-hidden className="flex shrink-0">{project.blank ? <Folder className="size-3.5 text-muted-foreground" /> : <FolderGit2 className="size-3.5 text-muted-foreground" />}</span>
@@ -248,7 +250,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         </button>
         {only && <ShareBadge you={only.item.workspace.you} sharedWith={only.item.workspace.sharedWith} className={yieldsToRowActions} />}
         {only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact />}
-        <RowActions persistent className={menu.open ? "not-sr-only" : undefined}>
+        <RowActions persistent open={menu.open} trailingInset="chevron">
           {/* A member is not shown a + that could only be refused; the menu's "New session" says why. */}
           {mayStart === true && (
             <WithTooltip label={`New session in ${project.fullName}`}>
@@ -488,15 +490,17 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
   return (
     <li data-testid="cloud-workspace-group" data-workspace={workspace.id}>
       <div
-        className={cn(actionRow, "relative flex h-[30px] min-w-0 items-center gap-2 rounded-md pl-[26px] pr-1 text-foreground/85", selected ? "bg-selected text-foreground" : "hover:bg-selected/50")}
+        data-row-selected={selected ? "true" : undefined}
+        className={cn(actionRow, "relative flex h-[30px] min-w-0 items-center gap-2 rounded-lg pl-[26px] pr-1 text-foreground/85 transition-colors duration-150", selected ? "bg-selected text-foreground" : "hover:bg-surface-hover")}
         title={[workspaceCard(node.item, activity), extra?.card].filter(Boolean).join("\n")}
         {...menu.surface}
       >
         <button
           type="button"
+          data-row-trigger
           onClick={() => selectCloudWorkspace(node.key)}
           aria-current={selected ? "true" : undefined}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
           <GitBranch className="size-3.5 shrink-0 text-faint" />
           <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
@@ -509,7 +513,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
         </button>
         <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact />
         <ShareBadge you={workspace.you} sharedWith={workspace.sharedWith} className={yieldsToRowActions} />
-        <RowActions persistent className={menu.open ? "not-sr-only" : undefined}>
+        <RowActions persistent open={menu.open}>
           <DropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${workspace.name}`}>
@@ -616,7 +620,8 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
   return (
     <li>
       <div
-        className={cn(actionRow, "relative flex h-[30px] items-center gap-2 rounded-md pl-[calc(1rem+var(--indent,0px))] pr-1", selected ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-selected/50")}
+        data-row-selected={selected ? "true" : undefined}
+        className={cn(actionRow, "relative flex h-[30px] items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-1 transition-colors duration-150", selected ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover")}
         title={[row.branch ? `${row.branch} · ${row.title}` : row.title, workspaceCard(node.item, activity)].join("\n")}
         data-testid="cloud-session-row"
         data-session={row.key}
@@ -642,10 +647,11 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
         ) : (
           <button
             type="button"
+            data-row-trigger
             onClick={() => selectCloudSession(row.key)}
             aria-describedby={statusDescriptionId}
             aria-current={selected ? "true" : undefined}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
           >
             {/* As local rows (02.04): the status mark leads; the PR number or the time follows the title. */}
             <StatusMarkIcon status={rowStatus} decorative /><span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(row.manualStatus)}</span>
@@ -660,14 +666,14 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
             {rowStatus.pr ? (
               <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{rowStatus.pr}</span>
             ) : (
-              <span data-row-meta="time" className="font-mono text-xs"><RowTime at={row.modified} className="text-xs" /></span>
+              <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}><RowTime at={row.modified} className="text-xs" yields={false} /></span>
             )}
           </button>
         )}
         <PresenceFaces orgId={node.item.workspace.orgId} workspaceId={node.item.workspace.id} othersOnly compact quiet />
         <CloudSessionOwner node={node} />
         {manage && !renaming && (
-          <RowActions persistent className={menu.open ? "not-sr-only" : undefined}>
+          <RowActions persistent open={menu.open}>
             <AsyncDropdownMenu {...menu.root}>
               <DropdownMenuTrigger asChild {...menu.trigger}>
                 <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>

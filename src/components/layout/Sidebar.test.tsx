@@ -27,7 +27,10 @@ describe("Sidebar", () => {
 
     expect(screen.getByTestId("project-tree")).toBeTruthy();
     expect(container.querySelectorAll("aside")).toHaveLength(1);
-    expect(container.querySelector("aside")?.className).toContain("w-(--sidebar-w)");
+    const aside = container.querySelector("aside");
+    expect(aside?.className).toContain("w-(--sidebar-w)");
+    expect(aside?.className).toContain("overflow-visible");
+    expect(aside?.firstElementChild?.className).toContain("overflow-hidden");
   });
 });
 

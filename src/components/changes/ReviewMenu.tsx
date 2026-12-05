@@ -98,7 +98,7 @@ export function ReviewMenu({
           disabled={!sessionId || disabled}
           aria-label="Review"
           data-testid="changes-review-menu"
-          className="ml-auto h-7 shrink-0 gap-1 px-2 text-xs"
+          className="h-7 shrink-0 gap-1 px-2 text-xs"
         >
           <Sparkles aria-hidden className="size-3" />
           <span>Review</span>

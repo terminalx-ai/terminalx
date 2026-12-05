@@ -29,7 +29,7 @@ export function FileTree({
     <FileTreeView
       sessionId={sessionId}
       root={root}
-      rootName={rootName ?? root.split("/").pop() ?? "project"}
+      rootName={rootName ?? root.split(/[\\/]/).filter(Boolean).pop() ?? "project"}
       branch={branch}
       active={active}
       isGit={isGit}

@@ -493,34 +493,39 @@ export function TerminalView({
   const header = redraw || !!actions || moveToDock || moveToTab;
 
   return (
-    <div ref={frame} className="group/terminal relative flex h-full w-full flex-col overflow-hidden bg-card" data-testid="terminal-drop-target" {...drop.zoneProps}>
+    <div ref={frame} className="@container group/terminal relative flex h-full w-full flex-col overflow-hidden bg-card" data-testid="terminal-drop-target" {...drop.zoneProps}>
       {/* A row of its own above the output, so no control is ever drawn over a line of it. */}
       {header && (
-        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card pr-2.5 pl-3.5 text-xs" data-testid="terminal-header">
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card pr-2.5 pl-3 text-xs" data-testid="terminal-header">
           <TerminalTitle id={id} />
-          <div className="ml-auto flex shrink-0 items-center gap-1.5" data-testid="terminal-toolbar">
+          <div className="ml-auto flex shrink-0 items-center gap-1" data-testid="terminal-toolbar">
             {actions}
             {(moveToDock || moveToTab) && <TerminalMoveButton id={id} docked={moveToTab} />}
             {redraw && (
               <button
                 type="button"
-                className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border-control bg-card px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground shadow-hairline transition-colors hover:bg-veil-raised hover:text-foreground"
+                aria-label="Redraw terminal"
+                className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border-control bg-card px-2 text-xs font-medium whitespace-nowrap text-muted-foreground shadow-hairline outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 @[420px]:px-2.5"
                 onClick={recover}
                 title="Redraw the terminal without restarting its process"
                 tabIndex={visible ? 0 : -1}
               >
-                Redraw terminal
+                <span className="inline-flex items-center">
+                  Redraw<span className="hidden @[420px]:inline"> terminal</span>
+                </span>
               </button>
             )}
             {shell && <button
               type="button"
-              className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border-control bg-card px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground shadow-hairline transition-colors hover:bg-veil-raised hover:text-foreground"
+              className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border-control bg-card px-2 text-xs font-medium whitespace-nowrap text-muted-foreground shadow-hairline outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 @[420px]:px-2.5"
               onClick={clear}
               aria-keyshortcuts={TERMINAL_KEYS.clear.aria}
               title="Clear the terminal's output and scrollback"
               tabIndex={visible ? 0 : -1}
             >
-              <Eraser className="size-3.5" aria-hidden />Clear <kbd aria-hidden className="rounded-full bg-veil-strong px-1.5 py-px font-sans text-2xs font-medium text-foreground/80">{TERMINAL_KEYS.clear.label}</kbd>
+              <Eraser className="size-3.5" aria-hidden />
+              <span className="hidden @[340px]:inline">Clear</span>
+              <kbd aria-hidden className="hidden rounded-full bg-veil-strong px-1.5 py-px font-sans text-2xs font-medium text-foreground/80 @[440px]:inline">{TERMINAL_KEYS.clear.label}</kbd>
             </button>}
           </div>
         </div>

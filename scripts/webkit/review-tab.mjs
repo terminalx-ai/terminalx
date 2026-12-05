@@ -114,7 +114,7 @@ try {
     await stack.locator(".cm-content").first().waitFor();
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const panel = {
-      changesSelected: (await page.getByTestId("panel-core-tab-changes").getAttribute("aria-pressed")) === "true",
+      changesSelected: (await page.getByTestId("panel-core-tab-changes").getAttribute("aria-selected")) === "true",
       // PRO-393: the scope is a button naming the scope it shows, not a select.
       scope: (await scope.innerText()).trim(),
       noTurnError: (await page.getByText("No turn snapshots are available").count()) === 0,

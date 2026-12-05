@@ -58,6 +58,8 @@ export const ChangesPanel = memo(function ChangesPanel(props: {
   active: boolean;
   live: boolean;
   workingTree?: boolean;
+  /** Programmatic request (e.g. from RightPanelNewTabHub Modified Files) to select/open a specific changed file. */
+  selectedFileRequest?: { path: string; seq: number } | null;
 }) {
   const source = useMemo(() => props.source ?? localGitSource(props.cwd ?? ""), [props.source, props.cwd]);
   const root = !source.cloud ? props.cwd ?? (source.key.startsWith("local:") ? source.key.slice(6) : undefined) : undefined;
@@ -69,7 +71,7 @@ export const ChangesPanel = memo(function ChangesPanel(props: {
   return effectiveReviewTabId ? <ReviewCommentsProvider key={source.key} source={source} active={props.active} tabId={effectiveReviewTabId}>{panel}</ReviewCommentsProvider> : panel;
 });
 
-function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, version, active, live, workingTree, editor, sessionId, reviewTabId, onSendCommentsToChat, onSendImageAnnotationsToChat }: {
+function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, version, active, live, workingTree, editor, sessionId, reviewTabId, onSendCommentsToChat, onSendImageAnnotationsToChat, selectedFileRequest }: {
   openFileAction?: (path: string) => (() => void) | undefined;
   editor?: { root: string; sessionId: string };
   /** The session whose agent tab the merge card asks; none for a checkout without one. */
@@ -83,6 +85,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   active: boolean;
   live: boolean;
   workingTree?: boolean;
+  selectedFileRequest?: { path: string; seq: number } | null;
 }) {
   const openFileAction = hostOpenFileAction ?? (editor ? (path: string) => () => openFile(editor.sessionId, editor.root, path) : undefined);
   const review = useReviewComments();
@@ -402,44 +405,48 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-background px-3 py-1.5">
-        <ScopePicker source={source} choice={choice} onChoose={choose} checkpoints={checkpoints} showTurn={showTurn} live={live} open={scopeOpen} onOpenChange={setScopeOpen}
-          currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
-        {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}
-          branches={branches} busy={switching} onApply={(target) => void applyTarget(target)} inputRef={targetInput} />}
-        {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && (
-          <Segmented<"single" | "combined">
-            aria-label="Diff view mode"
-            value={diffViewMode}
-            onChange={setDiffViewMode}
-            className="ml-auto h-6 border border-hairline text-2xs"
-            options={[
-              {
-                value: "single",
-                "aria-label": "Single",
-                title: "Single-file diff view",
-                label: (
-                  <span className="inline-flex items-center gap-1">
-                    <DiffSingle aria-hidden className="size-3" />
-                    Single
-                  </span>
-                ),
-              },
-              {
-                value: "combined",
-                "aria-label": "Combined",
-                title: "Combined multi-file diff view",
-                label: (
-                  <span className="inline-flex items-center gap-1">
-                    <DiffMultiple aria-hidden className="size-3" />
-                    Combined
-                  </span>
-                ),
-              },
-            ]}
-          />
-        )}
-        {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <ScopePicker source={source} choice={choice} onChoose={choose} checkpoints={checkpoints} showTurn={showTurn} live={live} open={scopeOpen} onOpenChange={setScopeOpen}
+            currentBranch={currentBranch} target={comparedWith} onPickTarget={() => setTargetOpen(true)} hideWhitespace={hideWhitespace} />
+          {choice.scope === "all" && <TargetPicker open={targetOpen} onOpenChange={setTargetOpen} label={(comparedWith ?? "base").replace(/^origin\//, "")} value={choice.target}
+            branches={branches} busy={switching} onApply={(target) => void applyTarget(target)} inputRef={targetInput} />}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && (
+            <Segmented<"single" | "combined">
+              aria-label="Diff view mode"
+              value={diffViewMode}
+              onChange={setDiffViewMode}
+              className="h-6 border border-hairline text-2xs"
+              options={[
+                {
+                  value: "single",
+                  "aria-label": "Single",
+                  title: "Single-file diff view",
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <DiffSingle aria-hidden className="size-3" />
+                      <span className="hidden @[440px]:inline">Single</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: "combined",
+                  "aria-label": "Combined",
+                  title: "Combined multi-file diff view",
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <DiffMultiple aria-hidden className="size-3" />
+                      <span className="hidden @[440px]:inline">Combined</span>
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          )}
+          {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
+        </div>
       </div>
       {behindTotal > 0 && source.canWrite && (
         <div data-testid="pull-latest-banner" className="flex shrink-0 items-center gap-2 border-b border-hairline bg-card/70 px-3 py-1.5 text-xs">
@@ -488,6 +495,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             allowDiscard={choice.scope !== "commit" && choice.scope !== "checkpoint"}
             reviewTabId={reviewTabId}
             onSendImageAnnotationsToChat={onSendImageAnnotationsToChat}
+            selectedFileRequest={selectedFileRequest}
             empty={emptyState} unavailable={unavailable} onChanged={() => setTick((t) => t + 1)} />
         )}
       </div>}
@@ -536,6 +544,7 @@ function ChangesBody({
   allowDiscard,
   reviewTabId,
   onSendImageAnnotationsToChat,
+  selectedFileRequest,
 }: {
   openFileAction?: (path: string) => (() => void) | undefined;
   onOpenDiff?: (file: ChangedFile, range: ChangeRange) => void;
@@ -552,12 +561,23 @@ function ChangesBody({
   allowDiscard: boolean;
   reviewTabId?: string | null;
   onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
+  selectedFileRequest?: { path: string; seq: number } | null;
 }) {
   const [discarding, setDiscarding] = useState<ChangedFile | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const lastHandledRequestSeq = useRef(0);
   const bodyRef = useRef<HTMLDivElement>(null);
   const viewed = useViewedChanges(source.key);
   const current = files.find((f) => f.path === selected) ?? null;
+
+  useEffect(() => {
+    if (!selectedFileRequest || selectedFileRequest.seq === lastHandledRequestSeq.current) return;
+    const match = files.find((f) => f.path === selectedFileRequest.path);
+    if (!match || !range) return;
+    lastHandledRequestSeq.current = selectedFileRequest.seq;
+    setSelected(match.path);
+    if (onOpenDiff) onOpenDiff(match, range);
+  }, [selectedFileRequest, files, range, onOpenDiff]);
 
   const select = (path: string) => {
     const file = files.find((f) => f.path === path);
