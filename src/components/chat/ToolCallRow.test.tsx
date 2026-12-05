@@ -64,7 +64,7 @@ it("counts and displays increment/decrement statements and Markdown separators a
 });
 
 // PRO-378: what each kind of row says after its target.
-import { cleanShellCommandLabel, commitLine, exitCodeOf, gitStep, humanizeStreamingTool, readLineCount, searchCounts, stepDuration, toolVerb } from "./ToolCallRow";
+import { cleanShellCommandLabel, commitLine, shellCommandParts, exitCodeOf, gitStep, humanizeStreamingTool, readLineCount, searchCounts, stepDuration, toolVerb } from "./ToolCallRow";
 import { DiffBlock, UnifiedBlock, removedFirst, snippetStart, unifiedRows } from "./DiffBlock";
 import { fireEvent } from "@testing-library/react";
 
@@ -170,13 +170,35 @@ it("strips leading cd wrapper prefixes from shell row labels while preserving th
     input: { command: fullCmd },
     result: { text: "total 8", isError: false },
   };
-  render(<ToolCallRow call={call} />);
+  const { unmount } = render(<ToolCallRow call={call} />);
   const row = screen.getByTestId("tool-row");
   expect(row.textContent).toContain("ls -la && git log --oneline | head");
   expect(row.textContent).not.toContain("/Users/developer/code/");
+  // The folder is not dropped: it stays as a quiet suffix.
+  expect(screen.getByTestId("tool-shell-dir").textContent).toBe("in ~/code/my-project-6/.raccoon/worktrees/hi");
 
   fireEvent.click(screen.getByRole("button", { name: /^Expand Ran/ }));
   expect(screen.getByText(fullCmd)).toBeDefined();
+  unmount();
+
+  // In the session's own folder the suffix says nothing new, so it is left out.
+  render(<ToolCallRow call={call} cwd="/Users/developer/code/my-project-6/.raccoon/worktrees/hi" />);
+  expect(screen.queryByTestId("tool-shell-dir")).toBeNull();
+});
+
+it("joins backslash-newline continuations and keeps the cd target", () => {
+  expect(shellCommandParts("cd /repo && \\\n  pnpm test --run")).toEqual({ label: "pnpm test --run", dir: "/repo" });
+  expect(cleanShellCommandLabel("cd /repo && \\\npnpm test")).toBe("pnpm test");
+  expect(shellCommandParts("cd /a; cd 'b c' && make \\\n  all\nnext line")).toEqual({ label: "make all", dir: "b c" });
+  expect(shellCommandParts("cd /only/a/cd")).toEqual({ label: "cd /only/a/cd", dir: null });
+  expect(shellCommandParts("\n\n  ls")).toEqual({ label: "ls", dir: null });
+
+  render(<ToolCallRow call={{ callId: "sh-cont", name: "Bash", toolType: "shell", seq: 3, input: { command: "cd /repo && \\\n  pnpm test" }, result: { text: "ok", isError: false } }} cwd="/elsewhere" />);
+  const row = screen.getByTestId("tool-row");
+  expect(row.textContent).toContain("Ran");
+  expect(row.textContent).toContain("pnpm test");
+  expect(row.textContent).not.toContain("\\");
+  expect(screen.getByTestId("tool-shell-dir").textContent).toBe("in /repo");
 });
 
 it("humanizes MCP tool verbs and streaming tool previews", () => {

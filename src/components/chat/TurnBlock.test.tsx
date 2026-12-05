@@ -556,6 +556,10 @@ describe("a turn's order and its failure", () => {
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     expect(fold.textContent).toBe("Working · 13s");
     expect(screen.queryByTestId("working-line")).toBeNull();
+    // The fold button is no live region, so a screen reader still gets a status while the turn runs.
+    const live = screen.getByRole("status");
+    expect(live.getAttribute("data-testid")).toBe("working-live-status");
+    expect(live.textContent).toBe("Working");
     expect(screen.queryByTestId("tool-search-card")).toBeNull();
     expect(screen.queryByTestId("swarm-manage-tool-card")).toBeNull();
     expect(screen.queryByTestId("streaming-tool")).toBeNull();
@@ -728,5 +732,21 @@ describe("message lifecycle states", () => {
     expect(onSendNow).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByTestId("queued-cancel"));
     expect(onCancel).toHaveBeenCalledOnce();
+  });
+});
+
+describe("copying or saving a /swarm prompt", () => {
+  const swarmTurn = (text: string): Turn =>
+    ({ key: "t-sw", prompt: { text, ts: "2026-10-03T00:00:00Z", seq: 1 }, work: [], live: false }) as unknown as Turn;
+
+  it("keeps the typed command whole: flags, quotes and new lines", () => {
+    const typed = '/swarm Ship the "Onyx" timeline --workers 3 --model claude-sonnet-4-6\n--title "Timeline polish"';
+    const onSaveSnippet = vi.fn();
+    copyText.mockClear();
+    render(<TurnBlock turn={swarmTurn(typed)} sessionId="s" stream={[]} working={false} onSaveSnippet={onSaveSnippet} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+    expect(copyText).toHaveBeenCalledWith(typed);
+    fireEvent.click(screen.getByRole("button", { name: "Save as snippet" }));
+    expect(onSaveSnippet).toHaveBeenCalledWith(typed);
   });
 });
