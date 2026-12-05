@@ -65,7 +65,7 @@ export function useAgentExecutable(harness: string, onChanged?: () => void) {
  * The path field with Browse… inside it and Reset beside it (10.01), and under it what new tabs run and its version,
  * or why the chosen program was refused. `resetLabel` is Advanced's "Use system Claude Code" (09.29).
  */
-export function AgentExecutableRow({ harness, agentName, title = "Executable", resetLabel = "Reset", description, onChanged, last }: {
+export function AgentExecutableRow({ harness, agentName, title = "Executable", resetLabel = "Reset", description, onChanged, last, inCard }: {
   harness: string;
   agentName: string;
   title?: string;
@@ -73,6 +73,7 @@ export function AgentExecutableRow({ harness, agentName, title = "Executable", r
   description?: string;
   onChanged?: () => void;
   last?: boolean;
+  inCard?: boolean;
 }) {
   const { value, error, busy, choose, reset } = useAgentExecutable(harness, onChanged);
   const shown = shortPath(value?.chosen) ?? "";
@@ -89,15 +90,15 @@ export function AgentExecutableRow({ harness, agentName, title = "Executable", r
     if (typeof picked === "string") { setDraft(shortPath(picked) ?? picked); await commit(picked); }
   };
   const label = `${agentName} executable`;
-  return <div className={cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-executable-${harness}`}>
+  return <div className={inCard ? "flex flex-col gap-2 px-4 py-3.5" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-executable-${harness}`}>
     <div className="min-w-0">
-      <div className="text-xs font-medium">{title}</div>
+      <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium"}>{title}</div>
       <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">
         {description ?? "Leave empty to use the version TerminalX finds on your PATH. TerminalX checks it with --version."}
       </div>
     </div>
     <div className="flex gap-2">
-      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-hairline bg-card px-2.5 focus-within:ring-2 focus-within:ring-ring/40">
+      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-hairline bg-well px-2.5 focus-within:ring-2 focus-within:ring-ring/40">
         <input aria-label={label} value={draft} spellCheck={false} autoComplete="off" disabled={!value || busy}
           placeholder={shortPath(value?.system) ?? `${agentName} isn’t on your PATH`}
           onChange={(event) => setDraft(event.target.value)}
@@ -143,7 +144,7 @@ const OPEN_IN = [
 ] as const;
 
 /** "Claude settings file ~/.claude/settings.json · Open in" (10.01), "Codex config" (10.02), "Config" (10.14). */
-export function AgentConfigFileRow({ harness, title, last }: { harness: string; title: string; last?: boolean }) {
+export function AgentConfigFileRow({ harness, title, last, inCard }: { harness: string; title: string; last?: boolean; inCard?: boolean }) {
   const [file, setFile] = useState<AgentConfigFile | null>(null);
   const [menu, setMenu] = useState(false);
   useEffect(() => {
@@ -155,10 +156,10 @@ export function AgentConfigFileRow({ harness, title, last }: { harness: string; 
   const open = (editor: "cursor" | "vscode" | "zed" | null, label?: string) => void agentConfigFiles.open(harness, editor)
     .then(() => agentConfigFiles.get(harness).then(setFile), (e: unknown) => showError(label ? `Couldn’t open ${file.displayPath} in ${label}` : `Couldn’t open ${file.displayPath}`, e));
   const reveal = () => void agentConfigFiles.reveal(harness).catch((e: unknown) => showError(`Couldn’t show ${file.displayPath} in ${fileManager}`, e));
-  return <div className={cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-config-${harness}`}>
+  return <div className={inCard ? "flex flex-col gap-1.5 border-t border-hairline px-4 py-3.5" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-config-${harness}`}>
     <div className="flex items-center gap-6">
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium">{title}</div>
+        <div className={inCard ? "text-sm font-medium text-foreground" : "text-xs font-medium"}>{title}</div>
         <div className="mt-0.5 text-xs leading-[18px] text-muted-foreground">
           <span className="font-mono text-xs">{file.displayPath}</span>{!file.exists && <span className="text-faint"> · not made yet; opening it makes an empty one</span>}
         </div>

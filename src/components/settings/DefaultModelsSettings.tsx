@@ -136,12 +136,12 @@ function SlotEditorRow({
       onDragEnd={onDragEnd}
       data-testid={`favourite-slot-${index}`}
       className={cn(
-        "flex items-center gap-3 rounded-lg bg-veil-raised px-3 py-2.5 hairline transition-colors",
-        dragActive && "ring-1 ring-accent",
+        "flex items-center gap-3 px-4 py-3 transition-colors hover:bg-veil-raised/40",
+        dragActive && "bg-selected ring-1 ring-inset ring-accent",
       )}
     >
       <Gripper aria-hidden className="size-3.5 shrink-0 cursor-grab text-faint" />
-      <span className="inline-flex min-w-12 shrink-0 items-center justify-center rounded bg-veil px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+      <span className="inline-flex min-w-12 shrink-0 items-center justify-center rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
         {shortcutText || `Slot ${index + 1}`}
       </span>
       <div className="min-w-0 flex-1">
@@ -408,16 +408,17 @@ export function DefaultModelsSettings() {
   const activeCodexPersonality = CODEX_PERSONALITY_OPTIONS.find((o) => o.id === codexPersonality) ?? CODEX_PERSONALITY_OPTIONS[0];
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-6">
       <RegisteredSetting setting="defaultModels.slots">
-        <section className="space-y-2.5" aria-label="Favourite model slots">
-          <div>
-            <h3 className="text-xs font-medium text-foreground">Favourite model slots</h3>
-            <p className="text-xs text-muted-foreground">
-              Save up to five agent, model, effort and Fast combinations. Drag to reorder; Slot 1 starts new chats.
-            </p>
-          </div>
-          <div className="space-y-2">
+        <section aria-label="Default & Favourite Models">
+          <h3 className="mb-2 text-xs font-medium text-foreground">Default &amp; Favourite Models</h3>
+          <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+            <div className="px-4 py-3.5">
+              <div className="text-sm font-medium text-foreground">Favourite model slots</div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Save up to five agent, model, effort and Fast combinations. Drag to reorder; Slot 1 starts new chats.
+              </p>
+            </div>
             {slots.map((slot, index) => (
               <SlotEditorRow
                 key={index}
@@ -455,164 +456,178 @@ export function DefaultModelsSettings() {
                 }}
               />
             ))}
-          </div>
-          <div className="flex items-center gap-3 border-t border-hairline pt-3">
-            {org && (
-              <label className="flex items-center gap-2 text-xs">
-                <Switch aria-label={`Share with ${org.name}`} checked={!!shared} disabled={shareBusy || shared === null || !hasShareableSlots} onCheckedChange={(on) => void toggleShare(on)} />
-                Share with {org.name}
-              </label>
-            )}
-            <Button className="ml-auto" size="xs" variant="outline" disabled={!hasShareableSlots} onClick={() => void copyLink()}><Copy />Copy link</Button>
+            <div className="flex items-center gap-3 px-4 py-3">
+              {org && (
+                <label className="flex items-center gap-2 text-xs text-foreground">
+                  <Switch aria-label={`Share with ${org.name}`} checked={!!shared} disabled={shareBusy || shared === null || !hasShareableSlots} onCheckedChange={(on) => void toggleShare(on)} />
+                  Share with {org.name}
+                </label>
+              )}
+              <Button className="ml-auto rounded-full" size="xs" variant="outline" disabled={!hasShareableSlots} onClick={() => void copyLink()}><Copy />Copy link</Button>
+            </div>
           </div>
         </section>
       </RegisteredSetting>
 
-      <div className="space-y-1">
-        <RegisteredSetting
-          setting="defaultModels.reviewModel"
-          control={
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="min-w-[12rem] justify-between gap-2" data-testid="review-model-trigger">
-                  <span className="flex min-w-0 items-center gap-1.5 truncate">
-                    {reviewModel && <AgentMark id={reviewModel.agent} decorative className="size-3.5 shrink-0" />}
-                    <span className="truncate">{activeReviewLabel}</span>
-                  </span>
-                  <ChevronDown className="size-3.5 shrink-0 text-faint" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[16rem]">
-                <DropdownMenuLabel>Review model</DropdownMenuLabel>
-                <DropdownMenuItem
-                  onSelect={() => setReviewModel(null)}
-                  data-testid="review-model-option-default"
-                  className="flex items-center gap-2 py-1.5"
-                >
-                  <span className="flex size-3.5 shrink-0 items-center justify-center">
-                    {!reviewModel && <Check className="size-3.5 text-accent" />}
-                  </span>
-                  <span className="text-xs text-foreground">Same as default</span>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>Claude Code</DropdownMenuLabel>
-                {claudeChoices.map((model) => {
-                  const selected = reviewModel?.agent === "claude" && reviewModel.model === model.id;
-                  return (
+      <section aria-label="Review Model">
+        <h3 className="mb-2 text-xs font-medium text-foreground">Review Model</h3>
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+          <div className="px-4 [&>.group\/setting>div]:border-b-0 [&>.group\/setting>div]:py-3.5">
+            <RegisteredSetting
+              setting="defaultModels.reviewModel"
+              control={
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="sm" className="min-w-[12rem] justify-between gap-2 rounded-full border-hairline-strong bg-well hover:bg-surface-hover" data-testid="review-model-trigger">
+                      <span className="flex min-w-0 items-center gap-1.5 truncate">
+                        {reviewModel && <AgentMark id={reviewModel.agent} decorative className="size-3.5 shrink-0" />}
+                        <span className="truncate">{activeReviewLabel}</span>
+                      </span>
+                      <ChevronDown className="size-3.5 shrink-0 text-faint" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-[16rem]">
+                    <DropdownMenuLabel>Review model</DropdownMenuLabel>
                     <DropdownMenuItem
-                      key={`claude:${model.id}`}
-                      onSelect={() =>
-                        setReviewModel({
-                          agent: "claude",
-                          model: model.id,
-                          effort: model.defaultEffort ?? model.efforts[0] ?? null,
-                        })
-                      }
-                      data-testid={`review-model-option-claude-${model.id}`}
+                      onSelect={() => setReviewModel(null)}
+                      data-testid="review-model-option-default"
                       className="flex items-center gap-2 py-1.5"
                     >
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
-                        {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="claude" decorative className="size-3" />}
+                        {!reviewModel && <Check className="size-3.5 text-accent" />}
                       </span>
-                      <span className="text-xs text-foreground">{model.label}</span>
+                      <span className="text-xs text-foreground">Same as default</span>
                     </DropdownMenuItem>
-                  );
-                })}
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>Codex</DropdownMenuLabel>
-                {codexChoices.map((model) => {
-                  const selected = reviewModel?.agent === "codex" && reviewModel.model === model.id;
-                  return (
-                    <DropdownMenuItem
-                      key={`codex:${model.id}`}
-                      onSelect={() =>
-                        setReviewModel({
-                          agent: "codex",
-                          model: model.id,
-                          effort: model.defaultEffort ?? model.efforts[0] ?? null,
-                        })
-                      }
-                      data-testid={`review-model-option-codex-${model.id}`}
-                      className="flex items-center gap-2 py-1.5"
-                    >
-                      <span className="flex size-3.5 shrink-0 items-center justify-center">
-                        {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="codex" decorative className="size-3" />}
-                      </span>
-                      <span className="text-xs text-foreground">{model.label}</span>
-                    </DropdownMenuItem>
-                  );
-                })}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          }
-        />
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel>Claude Code</DropdownMenuLabel>
+                    {claudeChoices.map((model) => {
+                      const selected = reviewModel?.agent === "claude" && reviewModel.model === model.id;
+                      return (
+                        <DropdownMenuItem
+                          key={`claude:${model.id}`}
+                          onSelect={() =>
+                            setReviewModel({
+                              agent: "claude",
+                              model: model.id,
+                              effort: model.defaultEffort ?? model.efforts[0] ?? null,
+                            })
+                          }
+                          data-testid={`review-model-option-claude-${model.id}`}
+                          className="flex items-center gap-2 py-1.5"
+                        >
+                          <span className="flex size-3.5 shrink-0 items-center justify-center">
+                            {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="claude" decorative className="size-3" />}
+                          </span>
+                          <span className="text-xs text-foreground">{model.label}</span>
+                        </DropdownMenuItem>
+                      );
+                    })}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel>Codex</DropdownMenuLabel>
+                    {codexChoices.map((model) => {
+                      const selected = reviewModel?.agent === "codex" && reviewModel.model === model.id;
+                      return (
+                        <DropdownMenuItem
+                          key={`codex:${model.id}`}
+                          onSelect={() =>
+                            setReviewModel({
+                              agent: "codex",
+                              model: model.id,
+                              effort: model.defaultEffort ?? model.efforts[0] ?? null,
+                            })
+                          }
+                          data-testid={`review-model-option-codex-${model.id}`}
+                          className="flex items-center gap-2 py-1.5"
+                        >
+                          <span className="flex size-3.5 shrink-0 items-center justify-center">
+                            {selected ? <Check className="size-3.5 text-accent" /> : <AgentMark id="codex" decorative className="size-3" />}
+                          </span>
+                          <span className="text-xs text-foreground">{model.label}</span>
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              }
+            />
+          </div>
+        </div>
+      </section>
 
-        <RegisteredSetting
-          setting="defaultModels.claudeOutputStyle"
-          control={
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="min-w-[10rem] justify-between gap-2" data-testid="claude-output-style-trigger">
-                  <span>{activeClaudeStyle.label}</span>
-                  <ChevronDown className="size-3.5 text-faint" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[16rem]">
-                <DropdownMenuLabel>Claude output style</DropdownMenuLabel>
-                {CLAUDE_OUTPUT_STYLE_OPTIONS.map((opt) => (
-                  <DropdownMenuItem
-                    key={opt.id}
-                    onSelect={() => chooseClaudeStyle(opt.id)}
-                    data-testid={`claude-output-style-${opt.id}`}
-                    className="flex items-start gap-2 py-1.5"
-                  >
-                    <span className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center">
-                      {claudeStyle === opt.id && <Check className="size-3.5 text-accent" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-xs text-foreground">{opt.label}</span>
-                      <span className="block text-2xs text-faint">{opt.hint}</span>
-                    </span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          }
-        />
+      <section aria-label="Agent Defaults">
+        <h3 className="mb-2 text-xs font-medium text-foreground">Agent Defaults</h3>
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+          <div className="px-4 [&>.group\/setting>div]:border-b-0 [&>.group\/setting>div]:py-3.5">
+            <RegisteredSetting
+              setting="defaultModels.claudeOutputStyle"
+              control={
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="sm" className="min-w-[10rem] justify-between gap-2 rounded-full border-hairline-strong bg-well hover:bg-surface-hover" data-testid="claude-output-style-trigger">
+                      <span>{activeClaudeStyle.label}</span>
+                      <ChevronDown className="size-3.5 text-faint" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-[16rem]">
+                    <DropdownMenuLabel>Claude output style</DropdownMenuLabel>
+                    {CLAUDE_OUTPUT_STYLE_OPTIONS.map((opt) => (
+                      <DropdownMenuItem
+                        key={opt.id}
+                        onSelect={() => chooseClaudeStyle(opt.id)}
+                        data-testid={`claude-output-style-${opt.id}`}
+                        className="flex items-start gap-2 py-1.5"
+                      >
+                        <span className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center">
+                          {claudeStyle === opt.id && <Check className="size-3.5 text-accent" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs text-foreground">{opt.label}</span>
+                          <span className="block text-2xs text-faint">{opt.hint}</span>
+                        </span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              }
+            />
+          </div>
 
-        <RegisteredSetting
-          setting="defaultModels.codexPersonality"
-          control={
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="min-w-[10rem] justify-between gap-2" data-testid="codex-personality-trigger">
-                  <span>{activeCodexPersonality.label}</span>
-                  <ChevronDown className="size-3.5 text-faint" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[16rem]">
-                <DropdownMenuLabel>Codex personality</DropdownMenuLabel>
-                {CODEX_PERSONALITY_OPTIONS.map((opt) => (
-                  <DropdownMenuItem
-                    key={opt.id}
-                    onSelect={() => chooseCodexPersonality(opt.id)}
-                    data-testid={`codex-personality-${opt.id}`}
-                    className="flex items-start gap-2 py-1.5"
-                  >
-                    <span className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center">
-                      {codexPersonality === opt.id && <Check className="size-3.5 text-accent" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-xs text-foreground">{opt.label}</span>
-                      <span className="block text-2xs text-faint">{opt.hint}</span>
-                    </span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          }
-        />
-      </div>
+          <div className="px-4 [&>.group\/setting>div]:border-b-0 [&>.group\/setting>div]:py-3.5">
+            <RegisteredSetting
+              setting="defaultModels.codexPersonality"
+              control={
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="sm" className="min-w-[10rem] justify-between gap-2 rounded-full border-hairline-strong bg-well hover:bg-surface-hover" data-testid="codex-personality-trigger">
+                      <span>{activeCodexPersonality.label}</span>
+                      <ChevronDown className="size-3.5 text-faint" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-[16rem]">
+                    <DropdownMenuLabel>Codex personality</DropdownMenuLabel>
+                    {CODEX_PERSONALITY_OPTIONS.map((opt) => (
+                      <DropdownMenuItem
+                        key={opt.id}
+                        onSelect={() => chooseCodexPersonality(opt.id)}
+                        data-testid={`codex-personality-${opt.id}`}
+                        className="flex items-start gap-2 py-1.5"
+                      >
+                        <span className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center">
+                          {codexPersonality === opt.id && <Check className="size-3.5 text-accent" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs text-foreground">{opt.label}</span>
+                          <span className="block text-2xs text-faint">{opt.hint}</span>
+                        </span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              }
+            />
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

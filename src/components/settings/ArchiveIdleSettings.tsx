@@ -46,7 +46,10 @@ export function ArchiveIdleSettings() {
   };
 
   return (
-    <div className="mt-3 rounded-lg border border-hairline px-3 py-2" data-testid="archive-idle-settings">
+    <div
+      className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_.group\/setting>div]:border-b-0 [&_.group\/setting>div]:py-3.5"
+      data-testid="archive-idle-settings"
+    >
       <RegisteredSetting setting="agents.archiveIdle"
         stacked
         control={
@@ -59,7 +62,7 @@ export function ArchiveIdleSettings() {
           />
         }
       />
-      {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="pb-3 text-xs text-destructive">{error}</p>}
     </div>
   );
 }

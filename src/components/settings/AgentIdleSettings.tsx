@@ -46,7 +46,10 @@ export function AgentIdleSettings() {
   };
 
   return (
-    <div className="rounded-lg border border-hairline px-3 py-2" data-testid="agent-idle-settings">
+    <div
+      className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_.group\/setting>div]:border-b-0 [&_.group\/setting>div]:py-3.5"
+      data-testid="agent-idle-settings"
+    >
       <RegisteredSetting setting="agents.idleStop"
         stacked
         control={
@@ -59,7 +62,7 @@ export function AgentIdleSettings() {
           />
         }
       />
-      {error && <p role="alert" className="pb-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="pb-3 text-xs text-destructive">{error}</p>}
     </div>
   );
 }

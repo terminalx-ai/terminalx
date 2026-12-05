@@ -242,18 +242,20 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
   if (harness.id === "antigravity") return <AntigravityAgent harness={harness} readiness={value} checking={checking} recheck={recheck} />;
   if (takesApiKey(harness.id)) return <KeyedAgent harness={harness} checkRun={checkRun} readiness={value} checking={checking} refresh={readiness?.refresh} recheck={recheck} onLogin={onLogin} />;
   const custom = isCustomAgent(harness.id);
-  return <div>
-    <StatusLine dot={value?.state === "ready" ? "ok" : checking ? "busy" : "off"} onRefresh={recheck} refreshing={checking}>
-      {checking ? "Checking…" : custom ? CUSTOM_BADGES[value?.state ?? "unknown"] : BADGES[value?.state ?? "unknown"]}
-    </StatusLine>
-    {/* A custom ACP agent (Settings → Experimental): its own program, arguments and variables, with Edit and Remove. */}
-    {custom ? <CustomAgentDetails harness={harness} /> : <>
-      <Details rows={[
+  return <div className="mt-4 flex flex-col gap-5">
+    <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+      <StatusLine dot={value?.state === "ready" ? "ok" : checking ? "busy" : "off"} onRefresh={recheck} refreshing={checking}>
+        {checking ? "Checking…" : custom ? CUSTOM_BADGES[value?.state ?? "unknown"] : BADGES[value?.state ?? "unknown"]}
+      </StatusLine>
+      {!custom && <Details rows={[
         ["Version", value?.version ?? null],
         ["Login", value?.state === "ready" ? (value.loginMethod ?? "Local login found") : null],
         ["Executable", harness.path ? <Mono>{shortPath(harness.path)}</Mono> : null],
-      ]} />
-      {value?.state !== "ready" && <div className="mt-3"><AgentSetup harness={harness} value={value} checking={checking} onRefresh={recheck} headless /></div>}
+      ]} />}
+    </div>
+    {/* A custom ACP agent (Settings → Experimental): its own program, arguments and variables, with Edit and Remove. */}
+    {custom ? <CustomAgentDetails harness={harness} /> : <>
+      {value?.state !== "ready" && <div><AgentSetup harness={harness} value={value} checking={checking} onRefresh={recheck} headless /></div>}
       <AgentFiles harness={harness} onChanged={recheck} />
     </>}
   </div>;
@@ -264,14 +266,19 @@ const CONFIG_TITLES: Record<string, string> = { claude: "Claude settings file", 
 
 /** The program an agent runs as and its own settings file (PRO-157). A change re-checks the agent. */
 function AgentFiles({ harness, onChanged }: { harness: HarnessInfo; onChanged: () => void }) {
-  return <div className="mt-2" data-testid="agent-files">
-    <RegisteredSetting setting="agents.executable" instance={harness.id}>
-      <div><AgentExecutableRow harness={harness.id} agentName={harness.name} onChanged={onChanged} /></div>
-    </RegisteredSetting>
-    <RegisteredSetting setting="agents.settingsFile" instance={harness.id}>
-      <div><AgentConfigFileRow harness={harness.id} title={CONFIG_TITLES[harness.id] ?? `${harness.name} settings file`} last /></div>
-    </RegisteredSetting>
-  </div>;
+  return (
+    <section aria-label="Agent Setup & Executable" data-testid="agent-files">
+      <h3 className="mb-2 text-xs font-medium text-foreground">Agent Setup &amp; Executable</h3>
+      <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+        <RegisteredSetting setting="agents.executable" instance={harness.id}>
+          <div><AgentExecutableRow harness={harness.id} agentName={harness.name} onChanged={onChanged} inCard /></div>
+        </RegisteredSetting>
+        <RegisteredSetting setting="agents.settingsFile" instance={harness.id}>
+          <div><AgentConfigFileRow harness={harness.id} title={CONFIG_TITLES[harness.id] ?? `${harness.name} settings file`} inCard last /></div>
+        </RegisteredSetting>
+      </div>
+    </section>
+  );
 }
 
 /** Claude Code and Codex: a subscription login or an API key kept in the Keychain. */
@@ -424,37 +431,45 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
     : own?.state === "signed_out" ? "None · sign in required" : null;
   const needsSetup = !usingKey && (own?.state === "missing" || own?.state === "signed_out" || own?.state === "unknown" || setupActive(flow));
 
-  return <div>
-    {harness.id === "codex"
-      ? <CodexChoice harness={harness} status={status} readiness={own} chosen={chosen} usingKey={usingKey} onChoose={(mode) => void choose(mode)} busy={busy}
-          keyArea={<>{keyField}{shellNote}</>} onBaseUrl={async (url) => { const next = await act("mode", () => agentLogins.setBaseUrl(harness.id, url)); if (next) { login.take(next); if (next.saved) void verify(); } return !!next; }} />
-      : <>
-        <div className="mt-4 text-xs font-medium" id={`${harness.id}-sign-in`}>Sign-in</div>
-        <div role="radiogroup" aria-labelledby={`${harness.id}-sign-in`} className="mt-2 grid grid-cols-2 gap-2.5">
-          <ChoiceCard selected={chosen === "subscription"} icon={<SquareTerminal />} title={subscription.title} hint={subscription.hint} disabled={!!busy} onSelect={() => void choose("subscription")} />
-          <ChoiceCard selected={chosen === "api_key"} icon={<KeyRound />} title="API key" hint={status?.variable ?? "ANTHROPIC_API_KEY"} disabled={!!busy} onSelect={() => void choose("api_key")} />
-        </div>
-        {chosen === "api_key" && <div className="mt-3">
-          <div className="mb-1.5 flex items-center text-xs font-medium">
-            {KEY_LABEL[harness.id]}
-            <GetKey harness={harness.id} label="Get a key" />
+  return <div className="mt-4 flex flex-col gap-5">
+    <section aria-label="Sign-in">
+      {harness.id === "codex"
+        ? <CodexChoice harness={harness} status={status} readiness={own} chosen={chosen} usingKey={usingKey} onChoose={(mode) => void choose(mode)} busy={busy}
+            keyArea={<>{keyField}{shellNote}</>} onBaseUrl={async (url) => { const next = await act("mode", () => agentLogins.setBaseUrl(harness.id, url)); if (next) { login.take(next); if (next.saved) void verify(); } return !!next; }} />
+        : <>
+          <h3 className="mb-2 text-xs font-medium text-foreground" id={`${harness.id}-sign-in`}>Sign-in</h3>
+          <div role="radiogroup" aria-labelledby={`${harness.id}-sign-in`} className="grid grid-cols-2 gap-2.5">
+            <ChoiceCard selected={chosen === "subscription"} icon={<SquareTerminal />} title={subscription.title} hint={subscription.hint} disabled={!!busy} onSelect={() => void choose("subscription")} />
+            <ChoiceCard selected={chosen === "api_key"} icon={<KeyRound />} title="API key" hint={status?.variable ?? "ANTHROPIC_API_KEY"} disabled={!!busy} onSelect={() => void choose("api_key")} />
           </div>
-          {keyField}
-          {!saved?.fromShell && <p className="mt-1 text-xs text-faint">Kept in {secretStoreShort}. TerminalX passes it to {harness.name} when a tab starts, in place of {status?.variable ?? "ANTHROPIC_API_KEY"}.</p>}
-          {shellNote}
-        </div>}
-      </>}
-    {offerNote}
-    {(error || login.error) && <p role="alert" className="mt-2 text-xs text-destructive">{error ?? login.error}</p>}
-    <StatusLine dot={dot} onRefresh={() => { recheck(); if (usingKey) void verify(); }} refreshing={checking || busy === "verify"}>{statusLine}</StatusLine>
-    <Details rows={[
-      ["Version", readiness?.version ? <VersionLine version={readiness.version} latest={latest} /> : null],
-      ...(harness.id === "codex" ? [] : [["Login", loginRow] as [string, ReactNode]]),
-      ...(harness.id === "claude" && own?.organization ? [["Organization", own.organization] as [string, ReactNode]] : []),
-      ...(harness.id === "codex" && status?.config ? [["Config", <Mono key="config">{status.config}</Mono>] as [string, ReactNode]] : []),
-      ["Executable", harness.path ? <Mono>{shortPath(harness.path)}</Mono> : null],
-    ]} />
-    {needsSetup && <div className="mt-3"><AgentSetup harness={harness} value={own} checking={checking} onRefresh={recheck} headless /></div>}
+          {chosen === "api_key" && <div className="mt-3 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+            <div className="mb-1.5 flex items-center text-xs font-medium text-foreground">
+              {KEY_LABEL[harness.id]}
+              <GetKey harness={harness.id} label="Get a key" />
+            </div>
+            {keyField}
+            {!saved?.fromShell && <p className="mt-1.5 text-xs text-faint">Kept in {secretStoreShort}. TerminalX passes it to {harness.name} when a tab starts, in place of {status?.variable ?? "ANTHROPIC_API_KEY"}.</p>}
+            {shellNote}
+          </div>}
+        </>}
+      {offerNote}
+      {(error || login.error) && <p role="alert" className="mt-2 text-xs text-destructive">{error ?? login.error}</p>}
+    </section>
+
+    <div>
+      <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+        <StatusLine dot={dot} onRefresh={() => { recheck(); if (usingKey) void verify(); }} refreshing={checking || busy === "verify"}>{statusLine}</StatusLine>
+        <Details rows={[
+          ["Version", readiness?.version ? <VersionLine version={readiness.version} latest={latest} /> : null],
+          ...(harness.id === "codex" ? [] : [["Login", loginRow] as [string, ReactNode]]),
+          ...(harness.id === "claude" && own?.organization ? [["Organization", own.organization] as [string, ReactNode]] : []),
+          ...(harness.id === "codex" && status?.config ? [["Config", <Mono key="config">{status.config}</Mono>] as [string, ReactNode]] : []),
+          ["Executable", harness.path ? <Mono>{shortPath(harness.path)}</Mono> : null],
+        ]} />
+      </div>
+      {needsSetup && <div className="mt-3"><AgentSetup harness={harness} value={own} checking={checking} onRefresh={recheck} headless /></div>}
+    </div>
+
     {takesAccounts(harness.id) && <AgentAccountsSection harness={harness.id} agentName={harness.name} accounts={accounts} localReadiness={own} login={status}
       onChanged={() => { void login.refresh(); void refresh?.(); }} />}
     <AgentFiles harness={harness} onChanged={recheck} />
@@ -546,12 +561,12 @@ function KeyField({ harness, status, busy, onSave, onRemove }: {
 
 function ChoiceCard({ selected, icon, title, hint, disabled, onSelect }: { selected: boolean; icon: ReactNode; title: string; hint: string; disabled: boolean; onSelect: () => void }) {
   return <button type="button" role="radio" aria-checked={selected} disabled={disabled} onClick={onSelect}
-    className={cn("relative grid h-[86px] place-items-center rounded-lg border text-center outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default",
-      selected ? "border-accent/60 bg-accent/5" : "border-hairline hover:bg-veil-card")}>
-    {selected && <CircleCheck aria-hidden className="absolute right-2 top-2 size-[15px] text-accent" />}
+    className={cn("relative grid h-[86px] place-items-center rounded-xl border text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default",
+      selected ? "border-accent/50 bg-accent/[0.06]" : "border-hairline bg-veil-card/40 hover:bg-veil-raised/60")}>
+    {selected && <CircleCheck aria-hidden className="absolute right-2.5 top-2.5 size-[15px] text-accent" />}
     <div>
       <span className={cn("inline-flex [&_svg]:size-[18px]", selected ? "text-foreground" : "text-muted-foreground")}>{icon}</span>
-      <div className="mt-1 text-xs font-medium">{title}</div>
+      <div className="mt-1 text-xs font-medium text-foreground">{title}</div>
       <div className="text-xs text-faint">{hint}</div>
     </div>
   </button>;
@@ -577,49 +592,52 @@ function CodexChoice({ harness, status, readiness, chosen, usingKey, onChoose, b
   const plan = readiness?.plan ? PLANS[readiness.plan] : null;
   const account = readiness?.state === "ready" ? [readiness.account, plan].filter(Boolean).join(" · ") : readiness?.state === "signed_out" ? "Not signed in" : "";
   const verified = status?.mode === "api_key" && status.saved && status.verified?.ok;
-  return <div role="radiogroup" aria-label={`${harness.name} sign-in`} className="mt-4 rounded-lg border border-hairline">
-    <button type="button" role="radio" aria-checked={chosen === "subscription"} disabled={!!busy} onClick={() => onChoose("subscription")}
-      className="flex h-11 w-full items-center gap-2.5 border-b border-hairline px-3.5 text-left text-xs outline-none focus-visible:bg-veil-card">
-      <Radio on={chosen === "subscription"} /><span className="font-medium">ChatGPT</span>{account && <span className="truncate text-xs text-muted-foreground">{account}</span>}
-    </button>
-    <div className={cn("flex h-11 items-center gap-2.5 px-3.5 text-xs", "border-b border-hairline")}>
-      <button type="button" role="radio" aria-checked={chosen === "api_key"} disabled={!!busy} onClick={() => onChoose("api_key")}
-        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-left outline-none focus-visible:bg-veil-card">
-        <Radio on={chosen === "api_key"} /><span className="font-medium">API key</span>
-        <span className="font-mono text-xs text-faint">{status?.variable ?? "OPENAI_API_KEY"}</span>
-        {verified && <Check aria-label="Verified" className="size-3.5 text-add" />}
+  return <>
+    <h3 className="mb-2 text-xs font-medium text-foreground">Sign-in</h3>
+    <div role="radiogroup" aria-label={`${harness.name} sign-in`} className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+      <button type="button" role="radio" aria-checked={chosen === "subscription"} disabled={!!busy} onClick={() => onChoose("subscription")}
+        className="flex h-11 w-full items-center gap-2.5 border-b border-hairline px-4 text-left text-xs transition-colors outline-none hover:bg-veil-raised/40 focus-visible:bg-veil-card">
+        <Radio on={chosen === "subscription"} /><span className="font-medium text-foreground">ChatGPT</span>{account && <span className="truncate text-xs text-muted-foreground">{account}</span>}
       </button>
-      <GetKey harness={harness.id} label="Get key" />
-    </div>
-    {chosen === "api_key" && <div className="border-b border-hairline bg-accent/[.03] px-3.5 pb-3 pt-0.5">
-      <div className="ml-[26px] grid gap-1.5">
-        {keyArea}
-        {/* An imported key has its shell note above, which says this already (PRO-377). */}
-        {!status?.saved?.fromShell && <p className="text-xs text-faint">Kept in {secretStoreShort}. TerminalX passes it to Codex when a tab starts, in place of {status?.variable ?? "OPENAI_API_KEY"}.</p>}
+      <div className={cn("flex h-11 items-center gap-2.5 px-4 text-xs transition-colors hover:bg-veil-raised/40", "border-b border-hairline")}>
+        <button type="button" role="radio" aria-checked={chosen === "api_key"} disabled={!!busy} onClick={() => onChoose("api_key")}
+          className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-left outline-none focus-visible:bg-veil-card">
+          <Radio on={chosen === "api_key"} /><span className="font-medium text-foreground">API key</span>
+          <span className="font-mono text-xs text-faint">{status?.variable ?? "OPENAI_API_KEY"}</span>
+          {verified && <Check aria-label="Verified" className="size-3.5 text-add" />}
+        </button>
+        <GetKey harness={harness.id} label="Get key" />
       </div>
-    </div>}
-    <button type="button" aria-expanded={custom} onClick={() => setCustom(!custom)}
-      className="flex h-11 w-full items-center gap-2.5 px-3.5 text-left text-xs outline-none focus-visible:bg-veil-card">
-      <ServerCog aria-hidden className="size-3.5 text-muted-foreground" />
-      <span className="shrink-0 font-medium">Custom provider</span>
-      <span className="min-w-0 truncate text-xs text-faint">{status?.baseUrl ? (usingKey ? status.baseUrl : `${status.baseUrl} · not in use with ChatGPT`) : "Any OpenAI-compatible endpoint, set with OPENAI_BASE_URL"}</span>
-      <ChevronRight aria-hidden className={cn("ml-auto size-3.5 shrink-0 text-faint transition-transform", custom && "rotate-90")} />
-    </button>
-    {custom && <div className="border-t border-hairline px-3.5 pb-3 pt-2.5">
-      <div className="ml-[26px] grid gap-1.5">
-        <label className="text-xs font-medium" htmlFor="codex-base-url">Base URL</label>
-        <div className="flex gap-2">
-          <input id="codex-base-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://llm.example.com/v1" spellCheck={false}
-            className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-card px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
-          <Button size="sm" variant="outline" className="shrink-0 whitespace-nowrap" disabled={!!busy || chosen !== "api_key" || !url.trim() || url.trim() === status?.baseUrl} onClick={() => void onBaseUrl(url)}>Save</Button>
-          {status?.baseUrl && <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap text-muted-foreground" disabled={!!busy} onClick={() => void onBaseUrl(null)}>Use OpenAI</Button>}
+      {chosen === "api_key" && <div className="border-b border-hairline bg-accent/[.03] px-4 pb-3.5 pt-2">
+        <div className="ml-[26px] grid gap-1.5">
+          {keyArea}
+          {/* An imported key has its shell note above, which says this already (PRO-377). */}
+          {!status?.saved?.fromShell && <p className="text-xs text-faint">Kept in {secretStoreShort}. TerminalX passes it to Codex when a tab starts, in place of {status?.variable ?? "OPENAI_API_KEY"}.</p>}
         </div>
-        {chosen === "api_key"
-          ? <p className="text-xs text-faint">Codex sends the API key above to this address instead of OpenAI&apos;s, as it would with OPENAI_BASE_URL.</p>
-          : <p role="note" className="text-xs text-warning">A custom provider is used only with an API key: ChatGPT always signs in at OpenAI. Choose API key above to set one.</p>}
-      </div>
-    </div>}
-  </div>;
+      </div>}
+      <button type="button" aria-expanded={custom} onClick={() => setCustom(!custom)}
+        className="flex h-11 w-full items-center gap-2.5 px-4 text-left text-xs transition-colors outline-none hover:bg-veil-raised/40 focus-visible:bg-veil-card">
+        <ServerCog aria-hidden className="size-3.5 text-muted-foreground" />
+        <span className="shrink-0 font-medium text-foreground">Custom provider</span>
+        <span className="min-w-0 truncate text-xs text-faint">{status?.baseUrl ? (usingKey ? status.baseUrl : `${status.baseUrl} · not in use with ChatGPT`) : "Any OpenAI-compatible endpoint, set with OPENAI_BASE_URL"}</span>
+        <ChevronRight aria-hidden className={cn("ml-auto size-3.5 shrink-0 text-faint transition-transform", custom && "rotate-90")} />
+      </button>
+      {custom && <div className="border-t border-hairline px-4 pb-3.5 pt-2.5">
+        <div className="ml-[26px] grid gap-1.5">
+          <label className="text-xs font-medium text-foreground" htmlFor="codex-base-url">Base URL</label>
+          <div className="flex gap-2">
+            <input id="codex-base-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://llm.example.com/v1" spellCheck={false}
+              className="h-8 min-w-0 flex-1 rounded-lg border border-hairline bg-well px-2.5 font-mono text-xs outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40" />
+            <Button size="sm" variant="outline" className="shrink-0 whitespace-nowrap" disabled={!!busy || chosen !== "api_key" || !url.trim() || url.trim() === status?.baseUrl} onClick={() => void onBaseUrl(url)}>Save</Button>
+            {status?.baseUrl && <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap text-muted-foreground" disabled={!!busy} onClick={() => void onBaseUrl(null)}>Use OpenAI</Button>}
+          </div>
+          {chosen === "api_key"
+            ? <p className="text-xs text-faint">Codex sends the API key above to this address instead of OpenAI&apos;s, as it would with OPENAI_BASE_URL.</p>
+            : <p role="note" className="text-xs text-warning">A custom provider is used only with an API key: ChatGPT always signs in at OpenAI. Choose API key above to set one.</p>}
+        </div>
+      </div>}
+    </div>
+  </>;
 }
 
 function Radio({ on }: { on: boolean }) {
@@ -647,9 +665,9 @@ function ShellNote({ children }: { children: ReactNode }) {
 }
 
 function StatusLine({ dot, children, onRefresh, refreshing }: { dot: "ok" | "bad" | "busy" | "off"; children: ReactNode; onRefresh: () => void; refreshing: boolean }) {
-  return <div className="mt-4 flex items-center gap-2 text-xs">
+  return <div className="flex items-center gap-2 px-4 py-3 text-xs">
     <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot === "ok" ? "bg-add" : dot === "bad" ? "bg-warning" : dot === "busy" ? "bg-faint animate-pulse" : "bg-faint")} />
-    <span role="status" className="min-w-0">{children}</span>
+    <span role="status" className="min-w-0 text-foreground">{children}</span>
     <span className="ml-auto shrink-0">
       <Button size="xs" variant="ghost" className="text-xs" disabled={refreshing} onClick={onRefresh}>{refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />} Refresh</Button>
     </span>
@@ -659,10 +677,10 @@ function StatusLine({ dot, children, onRefresh, refreshing }: { dot: "ok" | "bad
 function Details({ rows }: { rows: [string, ReactNode][] }) {
   const shown = rows.filter(([, value]) => value !== null && value !== undefined && value !== "");
   if (!shown.length) return null;
-  return <dl className="mt-2 rounded-lg border border-hairline">
-    {shown.map(([label, value]) => <div key={label} className="grid h-8 grid-cols-[150px_1fr] items-center border-b border-hairline px-3 text-xs last:border-0">
+  return <dl className="divide-y divide-hairline">
+    {shown.map(([label, value]) => <div key={label} className="grid min-h-[38px] grid-cols-[150px_1fr] items-center px-4 py-2 text-xs">
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="truncate">{value}</dd>
+      <dd className="truncate text-foreground">{value}</dd>
     </div>)}
   </dl>;
 }

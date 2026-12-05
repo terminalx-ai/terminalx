@@ -110,43 +110,59 @@ export function StorageTab() {
   }, [items]);
 
   return (
-    <RegisteredSetting setting="storage.leftovers"><div className="flex flex-col gap-4">
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        Deleting a session or workspace can leave things behind: a workspace no session uses, an agent's conversations for a workspace that is gone, a
-        branch with no workspace. They are listed here with what they take on disk. Only what is clean and merged into the default branch can be
-        deleted from here; the rest says why it is kept, and can still be deleted from the sidebar, which asks a second time. Deleting is permanent;
-        nothing is moved to the Trash.
-      </p>
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        Agent conversations are matched to a removed workspace by the folder they say they were written in. If another install of the app (a
-        development build, for example) still has a session from that workspace, its conversations are among them.
-      </p>
+    <RegisteredSetting setting="storage.leftovers"><div className="flex flex-col gap-6">
+      <section aria-label="Worktree clean-up">
+        <h3 className="mb-2 text-xs font-medium text-foreground">Worktrees</h3>
+        <div className="flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-foreground">Worktree clean-up</div>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              Worktrees that still have sessions are not leftovers. To review and remove the safe ones across all open projects, on this computer and on
+              connected cloud workspaces, use the worktree clean-up.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" className="shrink-0" onClick={() => openWorktreeCleanup()}>
+            Clean up worktrees…
+          </Button>
+        </div>
+      </section>
 
-      <div className="flex flex-wrap items-center gap-3 rounded-lg bg-well px-3 py-2">
-        <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-          Worktrees that still have sessions are not leftovers. To review and remove the safe ones across all open projects, on this computer and on
-          connected cloud workspaces, use the worktree clean-up.
-        </p>
-        <Button variant="secondary" size="sm" onClick={() => openWorktreeCleanup()}>
-          Clean up worktrees…
-        </Button>
-      </div>
+      <section aria-label="Leftovers">
+        <h3 className="mb-2 text-xs font-medium text-foreground">Leftovers</h3>
+        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+          <div className="space-y-2 px-4 py-3.5">
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Deleting a session or workspace can leave things behind: a workspace no session uses, an agent's conversations for a workspace that is gone, a
+              branch with no workspace. They are listed here with what they take on disk. Only what is clean and merged into the default branch can be
+              deleted from here; the rest says why it is kept, and can still be deleted from the sidebar, which asks a second time. Deleting is permanent;
+              nothing is moved to the Trash.
+            </p>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Agent conversations are matched to a removed workspace by the folder they say they were written in. If another install of the app (a
+              development build, for example) still has a session from that workspace, its conversations are among them.
+            </p>
+          </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="secondary" size="sm" disabled={busy} onClick={() => void scan()}>
-          {scanning ? <Loader2 className="animate-spin" /> : <RefreshCw />} Scan again
-        </Button>
-        <Button variant="secondary" size="sm" disabled={busy || !removable.length} onClick={() => setSelected(new Set(removable.map((item) => item.id)))}>
-          Select all removable
-        </Button>
-        <Button variant="destructive" size="sm" disabled={busy || !chosen.length} onClick={() => setConfirming(true)}>
-          <Trash2 /> Delete selected{chosen.length ? ` (${formatSize(chosenBytes)})` : ""}
-        </Button>
-        {items && items.length > 0 && <span className="text-xs text-muted-foreground tabular-nums">{formatSize(totalBytes)} in total</span>}
-      </div>
+          <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => void scan()}>
+              {scanning ? <Loader2 className="animate-spin" /> : <RefreshCw />} Scan again
+            </Button>
+            <Button variant="outline" size="sm" disabled={busy || !removable.length} onClick={() => setSelected(new Set(removable.map((item) => item.id)))}>
+              Select all removable
+            </Button>
+            <Button variant="destructive" size="sm" disabled={busy || !chosen.length} onClick={() => setConfirming(true)}>
+              <Trash2 /> Delete selected{chosen.length ? ` (${formatSize(chosenBytes)})` : ""}
+            </Button>
+            {items && items.length > 0 && <span className="ml-auto text-xs text-muted-foreground tabular-nums">{formatSize(totalBytes)} in total</span>}
+          </div>
+
+          {items === null && !error && !removing && <div className="px-4 py-3 text-xs text-muted-foreground">Looking for leftovers…</div>}
+          {items?.length === 0 && <div className="px-4 py-3 text-xs text-muted-foreground">Nothing left behind.</div>}
+        </div>
+      </section>
 
       {progress && (
-        <div className="rounded-lg bg-well px-3 py-2.5" aria-label="Deleting leftovers">
+        <div className="rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5" aria-label="Deleting leftovers">
           <div
             role="progressbar"
             aria-label="Leftovers deleted"
@@ -189,20 +205,19 @@ export function StorageTab() {
         </div>
       )}
 
-      {items === null && !error && !removing && <div className="text-xs text-muted-foreground">Looking for leftovers…</div>}
-      {items?.length === 0 && <div className="text-xs text-muted-foreground">Nothing left behind.</div>}
-
       {projects.map(([path, group]) => (
-        <section key={path} aria-label={group.name} className="flex flex-col gap-1">
-          <h3 className="text-xs font-medium">{group.name}</h3>
-          <div className="truncate font-mono text-2xs text-faint">{path}</div>
-          <ul className="mt-1 flex flex-col divide-y divide-hairline rounded-lg bg-well">
+        <section key={path} aria-label={group.name} className="flex flex-col">
+          <div className="mb-2">
+            <h3 className="text-xs font-medium text-foreground">{group.name}</h3>
+            <div className="truncate font-mono text-2xs text-faint">{path}</div>
+          </div>
+          <ul className="flex flex-col divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
             {group.items.map((item) => {
               const reason = failures[item.id] ?? item.keptBecause;
               const failure = reason ? archiveFailure(reason) : null;
               const inputId = `leftover-${item.id}`;
               return (
-                <li key={item.id} className="flex items-start gap-3 px-3 py-2">
+                <li key={item.id} className="flex items-start gap-3 px-4 py-3">
                   <input
                     id={inputId}
                     type="checkbox"
@@ -249,9 +264,9 @@ export function StorageTab() {
             </DialogDescription>
           </DialogHeader>
           <DialogScrollArea aria-label="Items to delete, scrollable">
-            <ul aria-label="Items to delete" className="flex flex-col divide-y divide-hairline rounded-lg bg-well">
+            <ul aria-label="Items to delete" className="flex flex-col divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
               {chosen.map((item) => (
-                <li key={item.id} className="flex items-start gap-3 px-3 py-2">
+                <li key={item.id} className="flex items-start gap-3 px-4 py-2.5">
                   <div className="min-w-0 flex-1">
                     <div className="break-words text-xs text-foreground">{describe(item)}</div>
                     <div className="break-words text-2xs text-muted-foreground">
