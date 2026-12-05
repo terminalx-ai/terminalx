@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AccountStatus } from "@/lib/api";
 import { phase2Features } from "@/lib/phase2Readiness";
+import { invalidateMcpStatus } from "@/lib/startupCache";
 
 /** Settings › MCP (PRO-239). Secrets go from the form to the Keychain and are never read back here. */
 export type McpAuth = "oauth" | "bearer" | "headers" | "none";
@@ -54,17 +55,25 @@ export interface McpImportSource { files: McpImportFile[]; new: string[] }
 export interface McpImportScan { claudeCode: McpImportSource; codex: McpImportSource }
 export interface McpImported { added: string[]; skipped: [string, string][]; listing: McpListing }
 
+/** A change to the servers: the composer's cached MCP status is stale once it lands. */
+function changed<T>(request: Promise<T>): Promise<T> {
+  return request.then((value) => {
+    invalidateMcpStatus();
+    return value;
+  });
+}
+
 export const mcp = {
   list: () => invoke<McpListing>("mcp_servers"),
-  save: (input: McpServerInput) => invoke<McpListing>("mcp_server_save", { input }),
-  remove: (key: string) => invoke<McpListing>("mcp_server_remove", { key }),
-  setOff: (key: string, off: boolean) => invoke<McpListing>("mcp_server_set_off", { key, off }),
-  addShared: (key: string) => invoke<McpListing>("mcp_server_add_shared", { key }),
+  save: (input: McpServerInput) => changed(invoke<McpListing>("mcp_server_save", { input })),
+  remove: (key: string) => changed(invoke<McpListing>("mcp_server_remove", { key })),
+  setOff: (key: string, off: boolean) => changed(invoke<McpListing>("mcp_server_set_off", { key, off })),
+  addShared: (key: string) => changed(invoke<McpListing>("mcp_server_add_shared", { key })),
   check: (key: string) => invoke<McpStatus>("mcp_server_check", { key }),
-  signIn: (key: string) => invoke<McpListing>("mcp_server_sign_in", { key }),
-  signOut: (key: string) => invoke<McpListing>("mcp_server_sign_out", { key }),
+  signIn: (key: string) => changed(invoke<McpListing>("mcp_server_sign_in", { key })),
+  signOut: (key: string) => changed(invoke<McpListing>("mcp_server_sign_out", { key })),
   importScan: () => invoke<McpImportScan>("mcp_import_scan"),
-  import: (agent: "claudeCode" | "codex") => invoke<McpImported>("mcp_import", { agent }),
+  import: (agent: "claudeCode" | "codex") => changed(invoke<McpImported>("mcp_import", { agent })),
 };
 
 /** The page is offered while an organization the person belongs to reports `organization.mcp-servers.v1`. */

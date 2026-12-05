@@ -7,7 +7,7 @@ import type { FileRef } from "@/types/events";
 import type { WorkspaceStatus } from "@/lib/cloudPendingMessages";
 import { showError } from "@/lib/errorToasts";
 import { applyEvent, getTabLog, loadTab, markOptimisticTabLoaded, reloadTabHistory, setTabStatus, showFirstMessage } from "@/lib/agentEvents";
-import { isOptimisticSessionId } from "@/lib/optimisticSession";
+import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
 import { forkTurn, patchTab, refreshSessions, selectCloudSession } from "@/lib/sessions";
 import {
   attachCloudAgentTab,
@@ -451,43 +451,49 @@ const localBackends = new Map<string, SessionBackend>();
 export function localSessionBackend(sessionId: string): SessionBackend {
   const known = localBackends.get(sessionId);
   if (known) return known;
+  // A session still being created has only this window's id: nothing may reach
+  // the backend under it. The composer keeps what is typed (`sendHeldReason`)
+  // and it moves to the real tab once the session exists.
+  const starting = isOptimisticSessionId(sessionId);
+  const whenStarted = <T>(run: () => Promise<T>): Promise<T> => (starting ? Promise.reject(new Error(SESSION_STARTING_REASON)) : run());
   const backend: SessionBackend = {
     kind: "local",
     key: sessionId,
     generation: "local",
     caps: LOCAL_CAPS,
     readOnlyReason: null,
+    ...(starting ? { sendHeldReason: SESSION_STARTING_REASON } : {}),
     logSessionId: sessionId,
     openTab: (tabId, onError) => {
-      if (isOptimisticSessionId(sessionId)) {
+      if (starting) {
         markOptimisticTabLoaded(sessionId, tabId);
         return;
       }
       void loadTab(sessionId, tabId).catch(onError);
     },
-    send: async (tabId, text, images, options) => {
+    send: (tabId, text, images, options) => whenStarted(async () => {
       if (!options?.files?.length) return agent.send(sessionId, tabId, text, images, false, options?.pressedAt);
       const stored = await storeOnce(sessionId, options.files);
       return agent.send(sessionId, tabId, text, images, false, options.pressedAt, stored);
-    },
-    steer: (tabId, text) => agent.send(sessionId, tabId, text, []).then(() => undefined),
-    changeHeldQueue: (tabId, change) => agent.changeHeldQueue(sessionId, tabId, change),
-    storeFiles: (files) => storeOnce(sessionId, files),
-    sendQueuedNow: (tabId, seq) => agent.sendQueuedNow(sessionId, tabId, seq),
-    resendUnsent: (tabId) => agent.resendUnsent(sessionId, tabId),
-    resendMessage: (tabId, seq) => agent.resendMessage(sessionId, tabId, seq),
-    interrupt: (tabId) => agent.interrupt(sessionId, tabId).then(() => undefined),
-    stop: (tabId) => agent.stop(sessionId, tabId),
-    respondPermission: (tabId, requestId, optionId, message) => agent.respondPermission(sessionId, tabId, requestId, optionId, message),
-    answerQuestions: (tabId, requestId, answers) => agent.answerQuestions(sessionId, tabId, requestId, answers),
-    answerTerminalPrompt: (tabId, promptId, choice) => agent.answerTerminalPrompt(sessionId, tabId, promptId, choice),
-    setModel: (tabId, model) => agent.setModel(sessionId, tabId, model),
-    setEffort: (tabId, effort) => agent.setEffort(sessionId, tabId, effort),
-    setPermissionMode: (tabId, mode) => agent.setPermissionMode(sessionId, tabId, mode),
-    cyclePermissionMode: (tabId) => agent.cyclePermissionMode(sessionId, tabId),
-    setFastMode: (tabId, enabled) => agent.setFastMode(sessionId, tabId, enabled),
-    dismissFastModeNotice: (tabId) => agent.dismissFastModeNotice(sessionId, tabId),
-    markRead: (tabId) => (isOptimisticSessionId(sessionId) ? Promise.resolve() : agent.markRead(sessionId, tabId)),
+    }),
+    steer: (tabId, text) => whenStarted(() => agent.send(sessionId, tabId, text, []).then(() => undefined)),
+    changeHeldQueue: (tabId, change) => whenStarted(() => agent.changeHeldQueue(sessionId, tabId, change)),
+    storeFiles: (files) => whenStarted(() => storeOnce(sessionId, files)),
+    sendQueuedNow: (tabId, seq) => whenStarted(() => agent.sendQueuedNow(sessionId, tabId, seq)),
+    resendUnsent: (tabId) => whenStarted(() => agent.resendUnsent(sessionId, tabId)),
+    resendMessage: (tabId, seq) => whenStarted(() => agent.resendMessage(sessionId, tabId, seq)),
+    interrupt: (tabId) => whenStarted(() => agent.interrupt(sessionId, tabId).then(() => undefined)),
+    stop: (tabId) => whenStarted(() => agent.stop(sessionId, tabId)),
+    respondPermission: (tabId, requestId, optionId, message) => whenStarted(() => agent.respondPermission(sessionId, tabId, requestId, optionId, message)),
+    answerQuestions: (tabId, requestId, answers) => whenStarted(() => agent.answerQuestions(sessionId, tabId, requestId, answers)),
+    answerTerminalPrompt: (tabId, promptId, choice) => whenStarted(() => agent.answerTerminalPrompt(sessionId, tabId, promptId, choice)),
+    setModel: (tabId, model) => whenStarted(() => agent.setModel(sessionId, tabId, model)),
+    setEffort: (tabId, effort) => whenStarted(() => agent.setEffort(sessionId, tabId, effort)),
+    setPermissionMode: (tabId, mode) => whenStarted(() => agent.setPermissionMode(sessionId, tabId, mode)),
+    cyclePermissionMode: (tabId) => whenStarted(() => agent.cyclePermissionMode(sessionId, tabId)),
+    setFastMode: (tabId, enabled) => whenStarted(() => agent.setFastMode(sessionId, tabId, enabled)),
+    dismissFastModeNotice: (tabId) => whenStarted(() => agent.dismissFastModeNotice(sessionId, tabId)),
+    markRead: (tabId) => (starting ? Promise.resolve() : agent.markRead(sessionId, tabId)),
     patchTab: (tabId, patch) => patchTab(sessionId, tabId, patch),
     setTabStatus: (tabId, status) => setTabStatus(sessionId, tabId, status),
     terminalView: () => OFFERED,

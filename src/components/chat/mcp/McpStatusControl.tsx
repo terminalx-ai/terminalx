@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/clipboard";
 import { mcp as mcpApi, type McpServerInfo, type McpServerState, type McpStatusSnapshot } from "@/lib/api";
 import { scheduleIdle } from "@/lib/idle";
-import { fetchMcpStatus, isMcpStatusFresh, peekMcpStatus, storeMcpStatus } from "@/lib/startupCache";
+import { fetchMcpStatus, isMcpStatusFresh, peekMcpStatus, storeMcpStatus, subscribeMcpStatusInvalidation } from "@/lib/startupCache";
 import { McpServerBadge } from "./mcpIcons";
 
 function formatClock(iso?: string | null): string | null {
@@ -143,6 +143,12 @@ export function McpStatusControl({
       void load(false);
     }, 150);
   }, [cwd, harness, customFetcher, load]);
+
+  // Servers added, removed, turned off or signed in to in Settings: the shown status is stale, so ask again.
+  useEffect(() => {
+    if (!cwd || (harness !== "claude" && harness !== "codex")) return;
+    return subscribeMcpStatusInvalidation(() => void load(true));
+  }, [cwd, harness, load]);
 
   useEffect(() => {
     if (!copiedKey) return;

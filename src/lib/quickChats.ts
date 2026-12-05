@@ -74,20 +74,20 @@ export function useSessionIsGit(session: Pick<SessionEntry, "kind" | "projectPat
   useEffect(() => {
     if (!probe) return;
     let cancelled = false;
+    // Stale-while-revalidate: the last answer draws at once, and the folder is
+    // asked again every time a view opens on it, so a folder that became a
+    // repository since (the agent ran `git init`) gets its Git panels.
     const cached = repositories.get(cwd) ?? peekWorkStatus(cwd)?.isRepo;
-    if (cached !== undefined) {
-      repositories.set(cwd, cached);
-      setKnown({ cwd, isRepo: cached });
-      return;
-    }
-    setKnown({ cwd, isRepo: undefined });
+    if (cached !== undefined) repositories.set(cwd, cached);
+    setKnown({ cwd, isRepo: cached });
     fetchWorkStatus(cwd, api.workStatus)
       .then((status) => {
         repositories.set(cwd, status.isRepo);
         if (!cancelled) setKnown({ cwd, isRepo: status.isRepo });
       })
       .catch(() => {
-        if (!cancelled) setKnown({ cwd, isRepo: false });
+        // A failed re-check keeps the last answer; with none, there is no repository to show.
+        if (!cancelled) setKnown({ cwd, isRepo: cached ?? false });
       });
     return () => {
       cancelled = true;

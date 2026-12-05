@@ -125,3 +125,16 @@ it("shows terminalx built-in server with its tools and icon/letter badges for co
   expect(screen.getByTestId("mcp-server-badge-figma").textContent).toBe("FG");
   expect(screen.getByTestId("mcp-server-badge-acme-internal").textContent).toBe("AI");
 });
+
+it("asks again when MCP servers change in Settings, instead of keeping the cached list for the folder and agent", async () => {
+  const { invalidateMcpStatus } = await import("@/lib/startupCache");
+  const fetchStatus = vi.fn().mockResolvedValueOnce(SAMPLE_SNAPSHOT).mockResolvedValue({ ...SAMPLE_SNAPSHOT, servers: SAMPLE_SNAPSHOT.servers.slice(0, 1) });
+  renderControl({ fetchStatus });
+  await waitFor(() => expect(screen.getByTestId("mcp-server-count").textContent).toBe("5"));
+  expect(fetchStatus).toHaveBeenCalledTimes(1);
+
+  invalidateMcpStatus();
+
+  await waitFor(() => expect(screen.getByTestId("mcp-server-count").textContent).toBe("1"));
+  expect(fetchStatus).toHaveBeenLastCalledWith("/repo/demo", "claude", true);
+});
