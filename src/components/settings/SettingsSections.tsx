@@ -6,7 +6,7 @@ import { saveSidebarOrder, useSidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarOrderError } from "@/components/layout/SidebarSort";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, ChevronsUpDown, ExternalLink, Loader2, Monitor, Moon, RefreshCw, Sun } from "@/icons";
+import { Check, ChevronRight, ChevronsUpDown, ExternalLink, Loader2, Monitor, Moon, RefreshCw, Search, Sun } from "@/icons";
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 import { isMac, profile } from "@/lib/platform";
 import { getVersion } from "@tauri-apps/api/app";
@@ -17,7 +17,10 @@ import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/chang
 import { AgentsPanel } from "./AgentsPanel";
 import { Markdown } from "@/components/chat/Markdown";
 import { cn } from "@/lib/cn";
-import { THEMES, hasLightMode, setMode, setTheme, useTheme, type Mode, type ThemeId } from "@/lib/theme";
+import { ACCENTS, THEMES, THEME_DEFAULT_ACCENT, effectiveAccent, hasLightMode, setAccent, setLowContrast, setMode, setTheme, useTheme, type AccentSwatchId, type Mode, type ThemeId } from "@/lib/theme";
+import { codeThemeTokens } from "@/lib/codeThemes";
+import { resolveCodeFont } from "@/lib/fonts";
+import { OpenSettingsFileButton } from "./SettingSources";
 import { CLOUD_CONTROL_HAS_SETTING, CLOUD_CONTROL_POLICY, CLOUD_CONTROL_SETTING, cloudControlEnabled, loadCloudControlSetting, requestCloudControlSetting, subscribeCloudControlSetting } from "@/lib/cloudControl";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { repoFile } from "@/lib/repo";
@@ -303,79 +306,476 @@ function ThemePreview({ theme, mode }: { theme: ThemeId; mode: "light" | "dark" 
   );
 }
 
-export function AppearanceTab() {
-  const { theme, mode, resolvedMode } = useTheme();
+const UI_FONTS = [
+  { id: "inter", label: "Inter", stack: '"Inter Variable", "Inter", "Plus Jakarta Sans", "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
+  { id: "geist", label: "Geist Sans", stack: '"Geist Variable", "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
+  { id: "system", label: "System UI", stack: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' },
+] as const;
+
+type UiFontId = (typeof UI_FONTS)[number]["id"];
+type ContrastLevel = "default" | "strong";
+
+const UI_FONT_STORAGE_KEY = "raccoon.uiFont";
+const CONTRAST_STORAGE_KEY = "raccoon.contrast";
+
+const THEME_PALETTE_HEX: Record<ThemeId, {
+  dark: { background: string; foreground: string; accent: string };
+  light: { background: string; foreground: string; accent: string };
+}> = {
+  den: {
+    dark: { background: "#070708", foreground: "#FFFFFF", accent: "#2F71E3" },
+    light: { background: "#FFFFFF", foreground: "#111114", accent: "#2F71E3" },
+  },
+  slate: {
+    dark: { background: "#14171C", foreground: "#F4F6FA", accent: "#6CA6F8" },
+    light: { background: "#F5F7FA", foreground: "#151922", accent: "#2F6CE5" },
+  },
+  moss: {
+    dark: { background: "#111613", foreground: "#F2F7F4", accent: "#5EC98E" },
+    light: { background: "#F4F7F5", foreground: "#141D18", accent: "#257A4E" },
+  },
+  ember: {
+    dark: { background: "#171012", foreground: "#FAF3F4", accent: "#EE7D6E" },
+    light: { background: "#171012", foreground: "#FAF3F4", accent: "#EE7D6E" },
+  },
+};
+
+const ACCENT_HEX: Record<AccentSwatchId, { dark: string; light: string }> = {
+  amber: { dark: "#E5A54B", light: "#9E6200" },
+  blue: { dark: "#2F71E3", light: "#2B66D1" },
+  emerald: { dark: "#58C688", light: "#1F7A4D" },
+  coral: { dark: "#EE7A64", light: "#B8422B" },
+  violet: { dark: "#A98AF8", light: "#6A42C6" },
+  teal: { dark: "#4EBFC2", light: "#1A767A" },
+  rose: { dark: "#EC7A9A", light: "#B2375B" },
+};
+
+function readLocalOption<T extends string>(key: string, valid: readonly T[], fallback: T): T {
+  try {
+    const value = localStorage.getItem(key);
+    return value && valid.includes(value as T) ? (value as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function PillToggle<T extends string>({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  disabled,
+}: {
+  value: T;
+  onChange: (next: T) => void;
+  options: readonly { value: T; label: string }[];
+  ariaLabel: string;
+  disabled?: boolean;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className="inline-flex h-8 items-center rounded-full border border-hairline bg-well p-0.5"
+    >
+      {options.map((option) => {
+        const selected = value === option.value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            disabled={disabled}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              "inline-flex h-7 items-center rounded-full px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50",
+              selected
+                ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function SwatchPill({ color, hex, interactive, onClick, ariaLabel, ariaExpanded }: {
+  color: string;
+  hex: string;
+  interactive?: boolean;
+  onClick?: () => void;
+  ariaLabel?: string;
+  ariaExpanded?: boolean;
+}) {
+  const inner = (
+    <>
+      <span
+        aria-hidden
+        className="size-3.5 shrink-0 rounded-[4px] border border-hairline-strong"
+        style={{ backgroundColor: color }}
+      />
+      <span className="font-mono text-xs uppercase tracking-tight text-foreground">{hex}</span>
+    </>
+  );
+  if (interactive && onClick) {
+    return (
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        aria-expanded={ariaExpanded}
+        onClick={onClick}
+        className="inline-flex h-8 min-w-[7.25rem] items-center gap-2 rounded-full border border-hairline-strong bg-well px-3 text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        {inner}
+      </button>
+    );
+  }
+  return (
+    <span className="inline-flex h-8 min-w-[7.25rem] items-center gap-2 rounded-full border border-hairline-strong bg-well px-3 text-xs">
+      {inner}
+    </span>
+  );
+}
+
+export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = {}) {
+  const { theme, mode, resolvedMode, accent } = useTheme();
   const prefs = usePrefs();
+  const status = useStatus();
   const light = hasLightMode(theme);
   const toggleKeys = useKeymap()["app.toggleMode"][0];
+  const [uiFont, setUiFont] = useState<UiFontId>(() => readLocalOption(UI_FONT_STORAGE_KEY, ["inter", "geist", "system"], "inter"));
+  const [contrast, setContrast] = useState<ContrastLevel>(() => readLocalOption(CONTRAST_STORAGE_KEY, ["default", "strong"], "default"));
+  const [accentPickerOpen, setAccentPickerOpen] = useState(false);
+
+  const changeUiFont = (next: UiFontId) => {
+    setUiFont(next);
+    try { localStorage.setItem(UI_FONT_STORAGE_KEY, next); } catch { /* ignore */ }
+    const entry = UI_FONTS.find((font) => font.id === next);
+    if (entry && typeof document !== "undefined") {
+      document.documentElement.style.setProperty("--font-sans", entry.stack);
+    }
+  };
+
+  const changeContrast = (next: ContrastLevel) => {
+    setContrast(next);
+    try { localStorage.setItem(CONTRAST_STORAGE_KEY, next); } catch { /* ignore */ }
+    if (next === "strong") {
+      setLowContrast(false);
+      if (typeof document !== "undefined") document.documentElement.setAttribute("data-contrast", "strong");
+    } else if (typeof document !== "undefined") {
+      document.documentElement.removeAttribute("data-contrast");
+    }
+  };
+
+  const palette = THEME_PALETTE_HEX[theme][resolvedMode];
+  const activeAccentSwatch = effectiveAccent(theme, accent);
+  const activeAccentHex = accent === "default" ? palette.accent : ACCENT_HEX[activeAccentSwatch][resolvedMode];
+  const activeAccentColor = accent === "default"
+    ? palette.accent
+    : (ACCENTS.find((item) => item.id === activeAccentSwatch)?.[resolvedMode === "dark" ? "swatchDark" : "swatchLight"] ?? palette.accent);
+  const codeTokens = codeThemeTokens(prefs.codeTheme, resolvedMode);
+  const codeFont = resolveCodeFont(prefs.codeFont, prefs.codeFontCustom);
+
   return (
-    <div className="flex flex-col">
-      <RegisteredSetting setting="appearance.theme"
-        id="theme-label"
-        stacked
-        control={
-          // Design 17.07: each card is a 200 by 124 drawing of the window in that theme, then its name and a caption.
-          // The cards keep that size and wrap where the column is narrower than four of them.
-          <div role="radiogroup" aria-labelledby="theme-label" className="-m-1.5 flex flex-wrap gap-x-0.5 gap-y-2">
-            {THEMES.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                role="radio"
-                aria-checked={theme === t.id}
-                data-theme-card={t.id}
-                onClick={() => setTheme(t.id as ThemeId)}
-                className={cn(
-                  "group grid gap-1.5 rounded-xl border p-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                  theme === t.id ? "border-ring" : "border-transparent hover:border-border",
-                )}
+    <div className="flex flex-col" data-testid="appearance-tab">
+      <div className="flex flex-col gap-6">
+        {/* Chat */}
+        <section aria-label="Chat appearance">
+          <h3 className="mb-2 text-xs font-medium text-foreground">Chat</h3>
+          <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+            <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-foreground">Conversation steps</div>
+                <p className="mt-0.5 text-xs text-muted-foreground">Choose how much detail is shown during a conversation.</p>
+              </div>
+              <PillToggle<"default" | "verbose">
+                ariaLabel="Conversation steps"
+                value={prefs.foldToolCalls ? "default" : "verbose"}
+                onChange={(next) => setPrefs({ foldToolCalls: next === "default" })}
+                options={[
+                  { value: "default", label: "Default" },
+                  { value: "verbose", label: "Verbose" },
+                ]}
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Appearance */}
+        <section aria-label="Display appearance">
+          <h3 className="mb-2 text-xs font-medium text-foreground">Appearance</h3>
+          <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="text-sm font-medium text-foreground">Theme</div>
+              <div
+                role="radiogroup"
+                aria-label="Theme mode"
+                className="inline-flex h-8 items-center rounded-full border border-hairline bg-well p-0.5"
               >
-                <ThemePreview theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
-                <span className="px-0.5 text-xs font-medium leading-4">{t.name}</span>
-                <span className="-mt-1 px-0.5 text-xs leading-4 text-faint">{t.caption}</span>
-              </button>
-            ))}
+                {([
+                  { value: "system", label: "System", icon: Monitor },
+                  { value: "light", label: "Light", icon: Sun },
+                  { value: "dark", label: "Dark", icon: Moon },
+                ] as const).map((item) => {
+                  const Icon = item.icon;
+                  const activeMode = light ? mode : "dark";
+                  const selected = activeMode === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      role="radio"
+                      aria-label={item.label}
+                      aria-checked={selected}
+                      title={item.label}
+                      disabled={!light}
+                      onClick={() => setMode(item.value)}
+                      className={cn(
+                        "inline-flex size-7 items-center justify-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50",
+                        selected
+                          ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <Icon aria-hidden className="size-3.5" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="text-sm font-medium text-foreground">Contrast</div>
+              <PillToggle<ContrastLevel>
+                ariaLabel="Contrast"
+                value={contrast}
+                onChange={changeContrast}
+                options={[
+                  { value: "default", label: "Default" },
+                  { value: "strong", label: "Strong" },
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="text-sm font-medium text-foreground">Font</div>
+              <span className="relative inline-flex h-8 min-w-[8.75rem] items-center rounded-full border border-hairline-strong bg-well text-xs transition-colors hover:bg-surface-hover focus-within:ring-2 focus-within:ring-ring/40">
+                <select
+                  aria-label="Interface font"
+                  value={uiFont}
+                  onChange={(event) => changeUiFont(event.target.value as UiFontId)}
+                  className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs text-foreground outline-none"
+                >
+                  {UI_FONTS.map((font) => (
+                    <option key={font.id} value={font.id}>{font.label}</option>
+                  ))}
+                </select>
+                <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="text-sm font-medium text-foreground">Font size</div>
+              <span className="relative inline-flex h-8 min-w-[8.75rem] items-center rounded-full border border-hairline-strong bg-well text-xs transition-colors hover:bg-surface-hover focus-within:ring-2 focus-within:ring-ring/40">
+                <select
+                  aria-label="Font size"
+                  value={prefs.fontScale}
+                  onChange={(event) => setPrefs({ fontScale: event.target.value as "sm" | "md" | "lg" })}
+                  className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs tabular-nums text-foreground outline-none"
+                >
+                  <option value="sm">13px</option>
+                  <option value="md">14px</option>
+                  <option value="lg">15px</option>
+                </select>
+                <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
+              </span>
+            </div>
           </div>
-        }
-      />
-      <RegisteredSetting setting="appearance.mode"
-        description={light ? <>
-          System follows {profile.osName}.
-          {toggleKeys && <span className="mt-0.5 block text-faint">{bindingText(toggleKeys)} switches light and dark</span>}
-        </> : "This theme has no light palette, so the mode control is disabled."}
-        disabled={!light}
-        stacked
-        control={<ModeCards value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
-      />
-      <AppearanceAccentRow />
-      <div className="flex flex-col gap-2 border-b border-hairline-strong py-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-foreground">Font scale</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              Adjusts the reading scale for conversations and the workbench composer.
-            </p>
+        </section>
+
+        {/* Dark Theme / Light Theme */}
+        <section aria-label={resolvedMode === "dark" ? "Dark Theme" : "Light Theme"}>
+          <h3 className="mb-2 text-xs font-medium text-foreground">{resolvedMode === "dark" ? "Dark Theme" : "Light Theme"}</h3>
+          <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="text-sm font-medium text-foreground">Preset</div>
+              <span className="relative inline-flex h-8 min-w-[8.75rem] items-center rounded-full border border-hairline-strong bg-well text-xs transition-colors hover:bg-surface-hover focus-within:ring-2 focus-within:ring-ring/40">
+                <select
+                  aria-label="Theme preset"
+                  value={theme}
+                  onChange={(event) => setTheme(event.target.value as ThemeId)}
+                  className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs text-foreground outline-none"
+                >
+                  <option value="den">{resolvedMode === "dark" ? "Default Dark" : "Default Light"}</option>
+                  <option value="slate">Slate</option>
+                  <option value="moss">Moss</option>
+                  <option value="ember">Ember</option>
+                </select>
+                <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="text-sm font-medium text-foreground">Background</div>
+              <SwatchPill color={palette.background} hex={palette.background} />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="text-sm font-medium text-foreground">Foreground</div>
+              <SwatchPill color={palette.foreground} hex={palette.foreground} />
+            </div>
+
+            <div className="flex flex-col">
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <div className="text-sm font-medium text-foreground">Accent</div>
+                <SwatchPill
+                  color={activeAccentColor}
+                  hex={activeAccentHex}
+                  interactive
+                  ariaLabel="Choose accent color"
+                  ariaExpanded={accentPickerOpen}
+                  onClick={() => setAccentPickerOpen((open) => !open)}
+                />
+              </div>
+              {accentPickerOpen && (
+                <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-hairline/60 bg-well/40 px-4 py-2.5">
+                  {ACCENTS.map((item) => {
+                    const isDefault = item.id === THEME_DEFAULT_ACCENT[theme];
+                    const selected = activeAccentSwatch === item.id;
+                    const swatch = resolvedMode === "dark" ? item.swatchDark : item.swatchLight;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={isDefault ? `${item.name} (Theme default)` : item.name}
+                        aria-label={`Select ${item.name} accent`}
+                        aria-pressed={selected}
+                        onClick={() => setAccent(isDefault ? "default" : item.id)}
+                        className={cn(
+                          "inline-flex size-6 items-center justify-center rounded-full border transition-transform outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                          selected ? "scale-105 border-foreground" : "border-hairline-strong hover:scale-105",
+                        )}
+                        style={{ backgroundColor: swatch }}
+                      >
+                        {selected && <Check aria-hidden className={cn("size-3", resolvedMode === "dark" ? "text-black" : "text-white")} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <details className="group/preview px-4 py-2.5">
+              <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <span>Code Preview</span>
+                <ChevronRight aria-hidden className="size-3 transition-transform group-open/preview:rotate-90" />
+              </summary>
+              <pre
+                className="mt-2.5 overflow-x-auto rounded-lg border border-hairline px-3 py-2 text-xs leading-relaxed"
+                style={{
+                  backgroundColor: codeTokens.background,
+                  color: codeTokens.foreground,
+                  fontFamily: codeFont.fontFamily,
+                }}
+              >
+                <code>
+                  <span style={{ color: codeTokens.keyword }}>export function</span>{" "}
+                  <span style={{ color: codeTokens.function }}>resolveTheme</span>
+                  {"("}
+                  <span style={{ color: codeTokens.property }}>mode</span>
+                  {") { "}
+                  <span style={{ color: codeTokens.keyword }}>return</span>{" "}
+                  <span style={{ color: codeTokens.string }}>&quot;{theme}&quot;</span>
+                  {"; }"}
+                </code>
+              </pre>
+            </details>
           </div>
-          <div className="shrink-0">
-            <Segmented
-              aria-label="Font scale"
-              value={prefs.fontScale}
-              onChange={(fontScale) => setPrefs({ fontScale })}
-              options={[
-                { value: "sm", label: "Small" },
-                { value: "md", label: "Default" },
-                { value: "lg", label: "Large" },
-              ]}
-            />
+        </section>
+      </div>
+
+      {/* Collapsible Advanced Settings fold — keeps every legacy theme card, accessibility, typography, sidebar/status bar toggle, and settings.json intact */}
+      <details data-testid="appearance-advanced-settings" className="group mt-6">
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <span>Advanced Settings</span>
+          <ChevronRight aria-hidden className="size-3.5 transition-transform group-open:rotate-90" />
+        </summary>
+
+        <div className="mt-4 flex flex-col border-t border-hairline pt-2">
+          <RegisteredSetting setting="appearance.theme"
+            id="theme-label"
+            stacked
+            control={
+              <div role="radiogroup" aria-labelledby="theme-label" className="-m-1.5 flex flex-wrap gap-x-0.5 gap-y-2">
+                {THEMES.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={theme === t.id}
+                    data-theme-card={t.id}
+                    onClick={() => setTheme(t.id as ThemeId)}
+                    className={cn(
+                      "group grid gap-1.5 rounded-xl border p-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                      theme === t.id ? "border-ring" : "border-transparent hover:border-border",
+                    )}
+                  >
+                    <ThemePreview theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
+                    <span className="px-0.5 text-xs font-medium leading-4">{t.name}</span>
+                    <span className="-mt-1 px-0.5 text-xs leading-4 text-faint">{t.caption}</span>
+                  </button>
+                ))}
+              </div>
+            }
+          />
+          <RegisteredSetting setting="appearance.mode"
+            description={light ? <>
+              System follows {profile.osName}.
+              {toggleKeys && <span className="mt-0.5 block text-faint">{bindingText(toggleKeys)} switches light and dark</span>}
+            </> : "This theme has no light palette, so the mode control is disabled."}
+            disabled={!light}
+            stacked
+            control={<ModeCards value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
+          />
+          <AppearanceAccentRow />
+          <AppearanceAccessibilityRows />
+          <AppearanceTypographyRows />
+          <AppearanceCodeMarkdownRows />
+          <RegisteredSetting setting="appearance.colourLineCounts"
+            control={<Switch aria-label="Colored sidebar diffs" checked={prefs.colourLineCounts} onCheckedChange={(colourLineCounts) => setPrefs({ colourLineCounts })} />}
+          />
+
+          <div className="flex flex-col divide-y divide-hairline border-b border-hairline">
+            <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">Tab bar</div>
+                <p className="mt-0.5 text-xs text-muted-foreground">Show open agent and terminal tabs along the top of the workspace.</p>
+              </div>
+              <Switch aria-label="Appearance tab bar" checked={prefs.tabStrip} onCheckedChange={(tabStrip) => setPrefs({ tabStrip })} />
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">Status bar</div>
+                <p className="mt-0.5 text-xs text-muted-foreground">Show agent usage and resource meters along the bottom edge.</p>
+              </div>
+              <Switch aria-label="Appearance status bar" checked={status.settings.visible} onCheckedChange={(visible) => void setStatusSettings({ visible })} />
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <OpenSettingsFileButton />
+            {onOpenSearch && (
+              <Button type="button" variant="ghost" size="sm" className="rounded-full text-xs text-muted-foreground" onClick={onOpenSearch}>
+                <Search className="size-3.5" aria-hidden /> Search settings ({bindingText("mod+f")})
+              </Button>
+            )}
           </div>
         </div>
-      </div>
-      <AppearanceAccessibilityRows />
-      <AppearanceTypographyRows />
-      <AppearanceCodeMarkdownRows />
-      <RegisteredSetting setting="appearance.colourLineCounts"
-        control={<Switch aria-label="Colored sidebar diffs" checked={prefs.colourLineCounts} onCheckedChange={(colourLineCounts) => setPrefs({ colourLineCounts })} />}
-      />
+      </details>
     </div>
   );
 }

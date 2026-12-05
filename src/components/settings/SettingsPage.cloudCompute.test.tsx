@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsPage } from "./SettingsPage";
 import { OrganizationCloudCompute } from "./OrganizationCloudCompute";
+import { isMac } from "@/lib/hotkeys";
 
 vi.mock("@/lib/settingsFile", () => ({
   useSettingsFile: () => ({ error: null, file: null, revision: 0 }),
@@ -34,6 +35,7 @@ it.each(["link", "search"])("focuses a hidden cloud row only after its tab opens
   if (entry === "link") {
     view.rerender(<SettingsPage initialTab="organizations.compute" openRequest={1} onBack={vi.fn()} />);
   } else {
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "compute limits" } });
     fireEvent.click(document.getElementById("settings-result-organizations.compute")!);
   }

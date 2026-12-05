@@ -40,7 +40,12 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Settings search", () => {
-  const search = () => screen.getByRole("combobox", { name: "Search settings" }) as HTMLInputElement;
+  const search = () => {
+    const existing = screen.queryByRole("combobox", { name: "Search settings" }) as HTMLInputElement | null;
+    if (existing) return existing;
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
+    return screen.getByRole("combobox", { name: "Search settings" }) as HTMLInputElement;
+  };
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-setting-id="${id}"]`);
 
   it("keeps one invalid-file diagnostic visible while searching rows", () => {
@@ -168,8 +173,8 @@ describe("Settings search", () => {
     vi.useFakeTimers();
     try {
       render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
-      const input = search();
       fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
+      const input = screen.getByRole("combobox", { name: "Search settings" }) as HTMLInputElement;
       expect(document.activeElement).toBe(input);
       fireEvent.change(input, { target: { value: "text size" } });
       const result = screen.getByRole("row", { name: /Text size/ });
@@ -180,7 +185,7 @@ describe("Settings search", () => {
       fireEvent.keyDown(input, { key: "Enter" });
       expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("General");
       expect(screen.queryByRole("grid")).toBeNull();
-      expect(input.value).toBe("");
+      expect(screen.queryByRole("combobox", { name: "Search settings" })).toBeNull();
       const target = row("general.textSize")!;
       expect(document.activeElement).toBe(target);
       expect(scrolled.mock.contexts).toContain(target);
@@ -288,10 +293,13 @@ describe("Settings search", () => {
     expect(document.activeElement).toBe(input);
     expect(onBack).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("combobox", { name: "Search settings" })).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("clears a search with results on the first Escape and closes on the second", () => {
+  it("clears a search with results on the first Escape, closes search on the second, and closes Settings on the third", () => {
     const onBack = vi.fn();
     render(<SettingsPage initialTab="appearance" onBack={onBack} />);
     fireEvent.change(search(), { target: { value: "theme" } });
@@ -302,6 +310,9 @@ describe("Settings search", () => {
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Appearance");
     expect(onBack).not.toHaveBeenCalled();
     fireEvent.keyDown(search(), { key: "Escape" });
+    expect(screen.queryByRole("combobox", { name: "Search settings" })).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
@@ -319,7 +330,7 @@ describe("Settings search", () => {
     fireEvent.change(search(), { target: { value: "zzqx" } });
     fireEvent.click(screen.getByRole("button", { name: "search keyboard shortcuts" }));
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Keyboard shortcuts");
-    expect(search().value).toBe("");
+    expect(screen.queryByRole("combobox", { name: "Search settings" })).toBeNull();
   });
 
   it("lets overlays keep Escape and find while search is active", () => {
@@ -369,7 +380,7 @@ describe("Settings search", () => {
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(screen.getAllByRole("row")[0].textContent).toContain("Theme");
     rerender(<SettingsPage initialTab="general" openRequest={2} onBack={vi.fn()} />);
-    expect(input.value).toBe("");
+    expect(screen.queryByRole("combobox", { name: "Search settings" })).toBeNull();
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("General");
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 }));
   });
@@ -408,15 +419,13 @@ describe("Autocorrect (#525)", () => {
 });
 
 describe("Settings dismissal", () => {
-  it("leaves by one Back, at the head of its menu", () => {
+  it("leaves by one clean top-right close button without a noisy Back header", () => {
     const onBack = vi.fn();
     render(<SettingsPage initialTab="appearance" onBack={onBack} />);
 
-    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    const back = screen.getByRole("button", { name: "Back to app" });
-    expect(back.className).toContain("whitespace-nowrap");
-    expect(back.className).toContain("shrink-0");
-    fireEvent.click(back);
+    expect(screen.queryByRole("button", { name: "Back to app" })).toBeNull();
+    const closeBtn = screen.getByRole("button", { name: "Close Settings" });
+    fireEvent.click(closeBtn);
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
@@ -534,27 +543,33 @@ describe("Usage auto-refresh interval", () => {
   });
 });
 
-describe("9-tab centered Onyx Settings modal and row links", () => {
-  it("renders a centered 24px-radius modal with all 9 primary tabs and closes on backdrop click", () => {
+describe("Centered Onyx Settings modal and row links", () => {
+  it("renders a centered 24px-radius modal over a light dimmed scrim with grouped left nav and closes on backdrop click", () => {
     const onBack = vi.fn();
     render(<SettingsPage onBack={onBack} />);
+    const scrim = screen.getByRole("main", { name: "Settings" });
+    expect(scrim.className).toContain("bg-black/45");
     const modal = screen.getByTestId("settings-modal");
     expect(modal.className).toContain("rounded-[24px]");
-    expect(modal.className).toContain("max-w-[960px]");
+    expect(modal.className).toContain("max-w-[1040px]");
+    expect(modal.className).toContain("h-[min(740px,calc(100dvh-3.5rem))]");
 
     const nav = within(screen.getByRole("navigation", { name: "Settings sections" }));
-    const labels = nav.getAllByRole("button").map((button) => button.textContent);
-    expect(labels).toEqual([
+    const settingsGroup = within(nav.getByRole("group", { name: "Settings" }));
+    expect(settingsGroup.getAllByRole("button").map((button) => button.textContent)).toEqual([
       "General",
       "Application",
       "Appearance",
       "Shortcuts",
       "Models",
       "Browser",
-      "Project",
-      "Conversations",
-      "Account",
     ]);
+    expect(nav.getByRole("group", { name: "Projects" })).toBeTruthy();
+    expect(within(nav.getByRole("group", { name: "Not in Project" })).getByRole("button", { name: "Conversations" })).toBeTruthy();
+    expect(nav.getByRole("button", { name: "Give Feedback" })).toBeTruthy();
+    expect(nav.getByRole("button", { name: "Account" })).toBeTruthy();
+    // Bulky inline search input is hidden until Cmd+F is triggered.
+    expect(screen.queryByRole("combobox", { name: "Search settings" })).toBeNull();
 
     // Switching to Browser and Conversations renders their dedicated calm settings panes.
     fireEvent.click(nav.getByRole("button", { name: "Browser" }));
@@ -565,8 +580,19 @@ describe("9-tab centered Onyx Settings modal and row links", () => {
     expect(screen.getByRole("heading", { level: 2, name: "Conversations" })).toBeTruthy();
     expect(screen.getByTestId("conversations-settings-tab")).toBeTruthy();
 
+    // Switching to Appearance renders grouped pill-row cards and collapsed Advanced Settings fold.
+    fireEvent.click(nav.getByRole("button", { name: "Appearance" }));
+    expect(screen.getByRole("radiogroup", { name: "Conversation steps" })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Theme mode" })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Contrast" })).toBeTruthy();
+    expect(screen.getByLabelText("Interface font")).toBeTruthy();
+    expect(screen.getByLabelText("Font size")).toBeTruthy();
+    expect(screen.getByLabelText("Theme preset")).toBeTruthy();
+    const advanced = screen.getByTestId("appearance-advanced-settings") as HTMLDetailsElement;
+    expect(advanced.open).toBe(false);
+
     // Clicking the outer dimmed scrim closes the modal.
-    fireEvent.click(screen.getByRole("main", { name: "Settings" }));
+    fireEvent.click(scrim);
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
@@ -602,6 +628,7 @@ describe("9-tab centered Onyx Settings modal and row links", () => {
 
   it("clears an active search and focuses and highlights a repeated external row link", () => {
     const view = render(<SettingsPage initialTab="general.textSize" openRequest={1} onBack={vi.fn()} />);
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     const input = screen.getByRole("combobox", { name: "Search settings" });
     input.focus();
     fireEvent.change(input, { target: { value: "theme" } });
@@ -610,7 +637,7 @@ describe("9-tab centered Onyx Settings modal and row links", () => {
 
     view.rerender(<SettingsPage initialTab="general.textSize" openRequest={2} onBack={vi.fn()} />);
 
-    expect((input as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("combobox", { name: "Search settings" })).toBeNull();
     expect(screen.queryByRole("grid")).toBeNull();
     expect(document.activeElement).toBe(view.container.querySelector('[data-setting-id="general.textSize"]'));
     expect(view.container.querySelector<HTMLElement>('[data-setting-id="general.textSize"]')!.dataset.settingHighlight).toBe("on");

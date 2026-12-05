@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as settingsFile from "@/lib/settingsFile";
 import { configuration } from "@/lib/configuration";
 import type { Project } from "@/types/session";
+import { isMac } from "@/lib/hotkeys";
 import type { SettingId } from "./settingsRegistry";
 
 const mocks = vi.hoisted(() => ({
@@ -94,9 +95,8 @@ describe("registry navigation", () => {
     expect(screen.queryByRole("switch", { name: "Data privacy mode" })).toBeNull();
   });
 
-  it("opens a repository's cleanup controls, then saves its Scripts from the Scripts page", async () => {
+  it("opens a repository's cleanup controls directly from Projects in the left nav, then saves its Scripts from the Scripts page", async () => {
     render(<SettingsPage onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
     const group = within(screen.getByRole("group", { name: "Projects" }));
     fireEvent.click(group.getByRole("button", { name: "Two" }));
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
@@ -134,9 +134,8 @@ describe("registry navigation", () => {
     expect(screen.getByRole("heading", { name: "Environment" })).toBeTruthy();
   });
 
-  it("opens each repository's cleanup controls from the project switcher", () => {
+  it("opens each repository's cleanup controls from the Projects group in the left nav", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Project" }));
     const group = within(screen.getByRole("group", { name: "Projects" }));
     expect(group.queryByRole("button", { name: "Archived" })).toBeNull();
     expect(group.getByRole("button", { name: "Notes" })).toBeTruthy();
@@ -154,19 +153,19 @@ describe("registry navigation", () => {
     expect(screen.getByText("Choose a project to view its settings.")).toBeTruthy();
   });
 
-  it("opens Project and the named project when a project page is opened from outside", () => {
+  it("opens the named project when a project page is opened from outside", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
     view.rerender(<SettingsPage initialTab="repositories.scripts" initialProjectPath="/repos/two" openRequest={1} onBack={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Project" }).getAttribute("aria-current")).toBe("page");
     const group = within(screen.getByRole("group", { name: "Projects" }));
     expect(group.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
+    expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-current")).toBe("page");
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
     fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     expect(screen.getByRole("button", { name: "Appearance" }).getAttribute("aria-current")).toBe("page");
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     fireEvent.change(screen.getByRole("combobox", { name: "Search settings" }), { target: { value: "project templates" } });
     fireEvent.click(document.getElementById("settings-result-projects.templates")!);
-    expect(screen.getByRole("button", { name: "Project" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("tab", { name: "Templates" }).getAttribute("aria-selected")).toBe("true");
   });
 
@@ -297,6 +296,7 @@ it("follows an old terminalx://settings/repositories.filesToCopy or .previewUrls
 describe("row search over repository rows (PRO-127)", () => {
   it("opens a repository row on the repository already open, else the first listed, and highlights it", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     const input = screen.getByRole("combobox", { name: "Search settings" });
     fireEvent.change(input, { target: { value: "worktreeinclude" } });
     const result = screen.getByRole("row", { name: /Files to copy/ });
@@ -309,7 +309,8 @@ describe("row search over repository rows (PRO-127)", () => {
     expect(row?.dataset.settingHighlight).toBe("on");
 
     fireEvent.click(within(screen.getByRole("group", { name: "Projects" })).getByRole("button", { name: "Two" }));
-    fireEvent.change(input, { target: { value: "worktreeinclude" } });
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
+    fireEvent.change(screen.getByRole("combobox", { name: "Search settings" }), { target: { value: "worktreeinclude" } });
     fireEvent.click(screen.getByRole("row", { name: /Files to copy/ }));
     expect(screen.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     row = view.container.querySelector<HTMLElement>('[data-setting-id="repositories.filesToCopy"]');

@@ -17,6 +17,7 @@ import { getCloudCatalog } from "@/lib/cloudCatalog";
 import { api } from "@/lib/api";
 import { onOpenCloudSetup } from "@/lib/cloudSetupFlow";
 import { newSetup, saveSetup } from "@/lib/organizationSetup";
+import { isMac } from "@/lib/hotkeys";
 import { openAgentLogins, openOrganizationSettings, takeAgentLoginsRequest, takeOrganizationRequest } from "@/lib/settingsLinks";
 
 const mocks = vi.hoisted(() => ({ status: null as unknown as AccountStatus, ask: vi.fn(), refreshAccount: vi.fn(), signIn: vi.fn(), signInWithSso: vi.fn(), cancelSignIn: vi.fn(), signOut: vi.fn() }));
@@ -187,6 +188,7 @@ describe("Organizations in Account Settings", () => {
   it("offers a member no search results for the pages their menu leaves out", () => {
     render(<SettingsPage initialTab="organizations" onBack={vi.fn()} />);
     fireEvent.click(organizations().getByRole("button", { name: /^Beta/ }));
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     const search = screen.getByRole("combobox", { name: "Search settings" });
     for (const [query, id] of [["members", "organizations.members"], ["github", "organizations.github"], ["compute limits", "organizations.compute"], ["workspace settings", "organizations.workspace"]]) {
       fireEvent.change(search, { target: { value: query } });
@@ -196,8 +198,10 @@ describe("Organizations in Account Settings", () => {
     expect(document.getElementById("settings-result-organizations.agentRoutes")).toBeTruthy();
     fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(organizations().getByRole("button", { name: /^Acme/ }));
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
+    const acmeSearch = screen.getByRole("combobox", { name: "Search settings" });
     for (const [query, id] of [["members", "organizations.members"], ["github", "organizations.github"], ["compute limits", "organizations.compute"], ["workspace settings", "organizations.workspace"]]) {
-      fireEvent.change(search, { target: { value: query } });
+      fireEvent.change(acmeSearch, { target: { value: query } });
       expect(document.getElementById(`settings-result-${id}`)).toBeTruthy();
     }
   });
@@ -249,6 +253,7 @@ describe("Organizations in Account Settings", () => {
     fireEvent.click(organizations().getByRole("button", { name: /^Beta/ }));
     view.rerender(<SettingsPage initialTab="organizations.agentRoutes" openRequest={2} onBack={vi.fn()} />);
     expect(shown()?.dataset).toMatchObject({ organization: "b", organizationPage: "modelAccess" });
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     fireEvent.change(screen.getByRole("combobox", { name: "Search settings" }), { target: { value: "agent logins" } });
     fireEvent.click(document.getElementById("settings-result-organizations.agentLogins")!);
     expect(shown()?.dataset).toMatchObject({ organization: "b", organizationPage: "agentLogins" });
