@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, report, serve } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, report, serve } from "./harness.mjs";
 
 const stub = await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8");
 const shots = process.env.ISSUE_SESSION_SHOTS;
@@ -86,7 +86,7 @@ try {
           },
         });
       };
-      await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${stub}\n(${setup})(${JSON.stringify({ mode, provider })});`);
+      await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${LEGACY_SIDEBAR_SCRIPT}\n${stub}\n(${setup})(${JSON.stringify({ mode, provider })});`);
       await page.goto(server.url);
       await page.getByRole("button", { name: /^Issues/ }).click();
       await page.getByText("Add keyboard navigation to the demo list", { exact: true }).click();
@@ -447,7 +447,7 @@ try {
           list_models: [{ harness: "claude", id: "opus", label: "Opus", efforts: ["high"], defaultEffort: "high", isDefault: true, acceptsImages: true, upgrade: null, description: null }],
         });
       };
-      await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: true, localProjects: 1 };\n${stub}\n(${setup})(${JSON.stringify({ mode })});`);
+      await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: true, localProjects: 1 };\n${LEGACY_SIDEBAR_SCRIPT}\n${stub}\n(${setup})(${JSON.stringify({ mode })});`);
       await page.goto(server.url);
       await page.getByRole("button", { name: /^Issues/ }).click();
       // The cloud project is offered under its organization, beside this computer's.
@@ -527,7 +527,7 @@ try {
       send_message: (args) => { window.__BATCH_PROMPTS__.push(args); return { events: [] }; },
     });
   };
-  await batch.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${stub}\n(${setupBatch})();`);
+  await batch.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1 };\n${LEGACY_SIDEBAR_SCRIPT}\n${stub}\n(${setupBatch})();`);
   await batch.goto(server.url);
   await batch.getByRole("button", { name: /^Issues/ }).click();
   await batch.getByRole("textbox", { name: "Search issues", exact: true }).fill("batch");
@@ -568,8 +568,10 @@ try {
     const notice = batch.getByRole("status").filter({ hasText: `BATCH-${number} Batch issue ${number}` });
     await notice.click();
     await notice.waitFor({ state: "detached" });
-    await batch.getByTestId("session-branch").waitFor();
-    assert.ok((await batch.getByTestId("session-branch").getAttribute("title")).includes(`BATCH-${number} Batch issue ${number}`));
+    const headerTitle = batch.locator('main header [data-testid="session-title"], main header [data-testid="session-branch"]').first();
+    await headerTitle.waitFor();
+    const headerInfo = `${await headerTitle.textContent() ?? ""}\n${await headerTitle.getAttribute("title") ?? ""}`;
+    assert.ok(headerInfo.includes(`BATCH-${number} Batch issue ${number}`));
     await batch.getByRole("button", { name: /^Issues/ }).click();
   }
   failed += report("Linear batch", { "each notice opens its own session and disappears": true });
@@ -589,8 +591,9 @@ try {
   assert.equal(await batch.locator('[data-issue-row="linear:batch-30"]').count(), 0);
   const latestCwd = await batch.evaluate(() => window.__BATCH_CREATED__.at(-1).cwd);
   await batch.getByRole("button", { name: "Open session", exact: true }).click();
-  await batch.getByTestId("session-branch").waitFor();
-  assert.ok((await batch.getByTestId("session-branch").getAttribute("title")).includes(latestCwd));
+  const latestHeader = batch.locator('main header [data-testid="session-title"], main header [data-testid="session-branch"]').first();
+  await latestHeader.waitFor();
+  assert.ok((await latestHeader.getAttribute("title")).includes(latestCwd));
   failed += report("Linear batch", { "filter changes release retained rows and Open session targets Start anyway's newest local work after dismissing its notice": true });
 
   for (const pipelinesEnabled of [false, true]) {
@@ -626,13 +629,14 @@ try {
     const created = await batch.evaluate(() => window.__BATCH_CREATED__.at(-1));
     assert.equal(created.useWorktree, !pipelinesEnabled);
     await batch.getByRole("button", { name: "Open session", exact: true }).click();
-    await batch.getByTestId("session-branch").waitFor();
-    assert.ok((await batch.getByTestId("session-branch").getAttribute("title")).includes(created.cwd));
+    const openedHeader = batch.locator('main header [data-testid="session-title"], main header [data-testid="session-branch"]').first();
+    await openedHeader.waitFor();
+    assert.ok((await openedHeader.getAttribute("title")).includes(created.cwd));
     await batch.getByRole("button", { name: /^Issues/ }).click();
     await batch.locator('[data-issue-row="linear:batch-30"]').click();
     await batch.getByRole("button", { name: "Open session", exact: true }).click();
-    await batch.getByTestId("session-branch").waitFor();
-    assert.ok((await batch.getByTestId("session-branch").getAttribute("title")).includes(created.cwd));
+    await openedHeader.waitFor();
+    assert.ok((await openedHeader.getAttribute("title")).includes(created.cwd));
     failed += report(`Linear batch, ${pipelinesEnabled ? "worktrees off" : "pipelines disabled"}`, { "Open session prefers the new work over an older pipeline, including after returning to Issues": true });
   }
   await batch.close();

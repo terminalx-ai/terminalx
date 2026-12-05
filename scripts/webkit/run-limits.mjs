@@ -9,7 +9,7 @@
 // pnpm build && node scripts/webkit/run-limits.mjs
 // Set RUN_LIMITS_SHOTS to a directory to also save screenshots.
 import { join } from "node:path";
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { launch, open, openConversation, openSettingsSection, report, serve } from "./harness.mjs";
 
 const shots = process.env.RUN_LIMITS_SHOTS;
 const GOAL = "Move settings reads to the typed store";
@@ -287,13 +287,10 @@ try {
         await page.close();
       }
 
-      // Settings → Orchestrator: the worker limits, the budget and the stall time (design 18.05).
+      // Settings → Models → Orchestrator: the worker limits, the budget and the stall time (design 18.05).
       {
         const { page, errors } = await start("none");
-        await page.getByRole("button", { name: "Settings", exact: true }).click();
-        const settings = page.getByRole("main", { name: "Settings", exact: true });
-        const nav = settings.getByRole("navigation", { name: "Settings sections" });
-        await nav.getByRole("button", { name: "Orchestrator", exact: true }).click();
+        const { settings } = await openSettingsSection(page, "Models", { subTab: "Orchestrator" });
         const tab = settings.getByTestId("orchestrator-settings");
         await page.waitForFunction(() => document.querySelector('input[aria-label="Budget per run, subscription"]')?.disabled === false);
         if (shots) await page.waitForTimeout(300);
@@ -321,8 +318,7 @@ try {
         const calls = await page.evaluate(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").map((call) => call.args));
         checks["each changed limit is saved by itself, and a limit out of range is not"] = JSON.stringify(calls) === JSON.stringify([{ budgetPoints: 30 }, { windowCeiling: 90 }]);
         // A repository's own budget.
-        await nav.getByRole("button", { name: /^Projects \d+$/ }).click();
-        await nav.getByRole("button", { name: "local-0", exact: true }).click();
+        await openSettingsSection(page, "local-0", { group: "Projects" });
         const own = settings.getByTestId("repository-orchestrator-settings");
         await own.waitFor();
         checks["a repository's budget rows show the defaults they follow"] = (await own.getByRole("spinbutton", { name: "Budget per run, subscription in local-0" }).getAttribute("placeholder")) === "30";
@@ -331,7 +327,7 @@ try {
         const layout = await layoutOf(settings.locator("section").first());
         checks["nothing scrolls sideways or overlaps"] = !layout.scrolls && !layout.overlaps;
         // PRO-335: No limit for the dollar budget, and the window level off, app-wide.
-        await nav.getByRole("button", { name: "Orchestrator", exact: true }).click();
+        await openSettingsSection(page, "Models", { subTab: "Orchestrator" });
         await tab.getByRole("switch", { name: "Budget per run, API key: No limit" }).click();
         await tab.getByRole("switch", { name: "Pause when a window passes: Off" }).click();
         await tab.getByText("Off: a run can use the whole window").waitFor();

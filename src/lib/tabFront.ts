@@ -7,6 +7,18 @@ import type { PastConversation, SessionEntry, TabEntry } from "@/types/session";
  * are the questions the views ask of a tab about that, in one place.
  */
 
+const SWARM_WORKER_TAB_TITLE = /^@[a-z0-9][a-z0-9_-]*$/i;
+
+/**
+ * True for child tabs spawned by live Swarm Mode (`@worker-1`, `@verifier`, etc.).
+ * Worker tabs stay in `session.tabs` for the Swarm panel but are hidden from the
+ * main session tab strip unless explicitly focused by the user.
+ */
+export function isSwarmWorkerTab(tab: Pick<TabEntry, "title"> | null | undefined): boolean {
+  const title = tab?.title?.trim();
+  return !!title && SWARM_WORKER_TAB_TITLE.test(title);
+}
+
 /** No agent is in the tab's terminal: it is a shell. */
 export function isTerminalTab(tab: Pick<TabEntry, "front">): boolean {
   return tab.front === "terminal";

@@ -3,7 +3,7 @@
 // (`pnpm build` first). Never enables native production transport.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { launch, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, serve, sidebar } from "./harness.mjs";
 
 const fixture = (await Promise.all(["tauri-stub.js", "cloud-runtime-stub.js", "local-sharing-stub.js", "dashboard-stub.js"].map((file) => readFile(new URL(file, import.meta.url), "utf8")))).join("\n");
 const server = await serve();
@@ -106,7 +106,7 @@ async function fresh(width, options = {}) {
   if (process.env.WEBKIT_TIMEOUT_MS) page.setDefaultTimeout(Number(process.env.WEBKIT_TIMEOUT_MS));
   // Block before navigation, so startup and avatar requests are also local only.
   await page.route("**/*", (route) => new URL(route.request().url()).origin === new URL(server.url).origin ? route.continue() : route.abort());
-  await page.addInitScript(`window.__PW_FIXTURE__ = ${JSON.stringify({ cloud: true, localProjects: 1, dashboardCount: 0, teamOverview: true, ...options })};\n${fixture}
+  await page.addInitScript(`window.__PW_FIXTURE__ = ${JSON.stringify({ cloud: true, localProjects: 1, dashboardCount: 0, teamOverview: true, ...options })};\n${LEGACY_SIDEBAR_SCRIPT}\n${fixture}
     const answers = window.__PW_STUB__.answers;
     const nextInboxPage = answers.desktop_inbox;
     answers.desktop_inbox = (args) => args.waitMs === 0

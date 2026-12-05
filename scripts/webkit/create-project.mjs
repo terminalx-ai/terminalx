@@ -61,7 +61,8 @@ try {
   const openDialog = async (from) => {
     const start = page.getByTestId("start-screen");
     if (from === "start") {
-      await start.getByRole("button", { name: "Quick start", exact: true }).click();
+      await start.getByTestId("project-chip").click();
+      await page.getByRole("menuitem", { name: "Quick start…" }).click();
     } else {
       await start.waitFor({ state: "detached" });
       await page.keyboard.press(`${mod}+K`);
@@ -123,7 +124,7 @@ try {
   await page.evaluate(() => window.__FINISH_CREATE__());
   await dialog.waitFor({ state: "detached" });
   assert.deepEqual((await page.evaluate(() => window.__CREATE_CALLS__)).at(-1), { parent: "/Users/demo/TerminalX/Projects", name: "tx-review-lab-2", template: "agent-starter" });
-  assert.equal(await page.locator("textarea[data-new-session-prompt]").count(), 0, "with the checkbox off no new-session view opens");
+  assert.equal(await page.locator('[data-testid="session-title"]').count(), 0, "with the checkbox off no session opens");
   console.log("ok create a project: fields, templates, Esc, Cmd+Enter, failure, checkbox off");
 
   // The link opens Settings › Projects (its Project templates page), where a folder is added as a template.
@@ -141,7 +142,7 @@ try {
   await page.keyboard.press("Escape");
 
   // The template added there is offered in the dialog and is what the project is made from.
-  await page.getByRole("heading", { name: "Projects", exact: true }).waitFor({ state: "detached" });
+  await page.getByRole("main", { name: "Settings", exact: true }).waitFor({ state: "detached" });
   dialog = await openDialog("palette");
   await radio(dialog, "house-style").click();
   await capture("08-user-template");

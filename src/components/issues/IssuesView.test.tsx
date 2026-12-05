@@ -277,7 +277,7 @@ describe("issue session targets", () => {
   it("names a new session's worktree after what it is asked to do", async () => {
     render(<NewSessionView />);
     await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "preview_workspace_name")).toBe(true));
-    fireEvent.change(screen.getByPlaceholderText("What do you want to work on?"), { target: { value: "Build the checkout feature" } });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Build the checkout feature" } });
     await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
@@ -842,10 +842,12 @@ describe.each(["github", "linear"] as const)("%s issue agent choices", (provider
     view.unmount();
     render(<NewSessionView />);
     const agent = screen.getByTestId("agent-menu");
-    // The new-session box says the model and the permission mode on two chips.
+    // The new-session box says the model on its chip and keeps permissions in the + popover.
     await waitFor(() => expect(agent.getAttribute("aria-label")).toBe("GPT-6 Astra Medium"));
-    expect(screen.getByTestId("agent-mode").getAttribute("aria-label")).toBe("Permissions: Ask every time");
     expect(agent.getAttribute("title")).toMatch(/^Codex · /);
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    const plus = await screen.findByTestId("new-session-plus-popover");
+    expect(within(within(plus).getByTestId("agent-mode")).getByRole("radio", { name: /^Ask every time/ }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("switches agents using each provider's saved model and supported efforts", async () => {

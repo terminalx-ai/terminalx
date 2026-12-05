@@ -16,7 +16,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, report, serve, showLegacyBottomDock, sidebar } from "./harness.mjs";
 
 const shots = process.env.PAIR_PHONE_SHOTS ?? null;
 if (shots) await mkdir(shots, { recursive: true });
@@ -206,6 +206,8 @@ try {
 
       // Live remote access is discoverable and can be ended from the folded dock.
       await page.keyboard.press("Meta+E");
+      await page.locator("aside[data-right-panel]").waitFor();
+      await showLegacyBottomDock(page);
       const deviceTab = dock.getByRole("tab", { name: "Device · 1", exact: true });
       const toggle = dock.getByRole("button", { name: "Show Device tab (1 connected phone)", exact: true });
       await toggle.waitFor();

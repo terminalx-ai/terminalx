@@ -7,7 +7,7 @@
 // Remove naming the tabs that run on one. Each
 // state must fit the Settings column with nothing overlapping, and a
 // picture of each is written to $AGENT_LOGIN_SHOTS (default /tmp).
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve } from "./harness.mjs";
 
 const shots = process.env.AGENT_LOGIN_SHOTS ?? "/tmp";
 const caps = { images: true, steer: false, permissionModes: true, effort: true, slashCommands: true, atMentions: true, fork: true, resume: true };
@@ -108,9 +108,7 @@ const browser = await launch();
 let failed = 0;
 try {
   const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra: backend, colorScheme: "dark", locale: "en-US" });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const settings = page.getByRole("main", { name: "Settings", exact: true });
-  await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Agents", exact: true }).click();
+  await openSettingsSection(page, "Models", { subTab: "Agents" });
   await page.getByRole("tablist", { name: "Agents" }).waitFor();
   const shoot = async (name) => {
     await page.waitForTimeout(250);
@@ -284,11 +282,9 @@ try {
         });
       })();`,
     });
-    await cloud.getByRole("button", { name: "Settings", exact: true }).click();
-    const nav = cloud.getByRole("navigation", { name: "Settings sections" });
-    await nav.getByRole("button", { name: /^Organizations [0-9]+$/ }).click();
-    await nav.getByRole("group", { name: "Organizations", exact: true }).getByRole("button", { name: /^Demo/ }).click();
-    await nav.getByRole("button", { name: "Agent logins", exact: true }).click();
+    const { settings: cloudSettings } = await openSettingsSection(cloud, "Account", { subTab: "Organizations" });
+    await cloudSettings.getByRole("group", { name: "Organizations", exact: true }).getByRole("button", { name: /^Demo/ }).click();
+    await cloudSettings.getByRole("group", { name: "Demo settings", exact: true }).getByRole("button", { name: "Agent logins", exact: true }).click();
     await cloud.getByTestId("agent-logins").getByRole("button", { name: "Disconnect", exact: true }).click();
     if (!ready) {
       await cloud.getByTestId("agent-login-disconnect").waitFor();

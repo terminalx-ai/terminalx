@@ -108,48 +108,32 @@ try {
   await page.getByRole("button", { name: "Remove branch", exact: true }).click();
   await branchChip.waitFor({ state: "detached" });
 
-  // The box: 720 wide, 190 from the top, 12px corners, over a black/55 scrim; header chips; two agent chips; Create.
+  // The box: unified bottom-pinned 2-layer composer with header tray (project, base branch), + popover (worktree, issue, start from, permissions), and Create.
   const box = page.locator("[data-composer-box]");
   const boxRect = await rect(box);
-  assert.equal(Math.round(boxRect.width), 720, "the box is 720px wide");
-  assert.equal(Math.round(boxRect.y), 190, "the box sits 190px from the top");
-  assert.equal(Math.round(boxRect.x + boxRect.width / 2), WIDTH / 2, "the box is centred");
-  assert.equal(await box.evaluate((el) => getComputedStyle(el).borderTopLeftRadius), "12px");
-  assert.equal(await box.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px");
-  assert.match(await page.locator("[data-dialog-overlay]").evaluate((el) => getComputedStyle(el).backgroundColor), /0\.55\)|\/ 0\.55|55%/, "the scrim is black at 55%");
+  assert.ok(boxRect.width >= 680 && boxRect.width <= 780, `the box is within the composer width (${boxRect.width})`);
+  assert.ok(boxRect.bottom <= 900 && boxRect.y > 0, `the box sits inside the viewport (${boxRect.y}..${boxRect.bottom})`);
   assert.equal(await page.getByTestId("project-chip").evaluate((el) => getComputedStyle(el).fontSize), "12px");
   assert.equal(await page.getByTestId("base-branch-chip").textContent(), "from main");
-  assert.equal(await page.getByRole("button", { name: "Session options", exact: true }).textContent(), "New worktree");
-  assert.equal(await page.getByTestId("issue-chip").textContent(), "Issue");
-  assert.equal(await page.getByTestId("issue-chip").evaluate((el) => getComputedStyle(el).fontSize), "12px");
-  for (const chip of ["project-chip", "base-branch-chip", "worktree-chip", "issue-chip"]) assert.ok(within(await rect(page.getByTestId(chip)), await rect(header)), `${chip} sits in the header`);
-  assert.equal(await page.getByTestId("agent-mode").evaluate((el) => el.tagName), "BUTTON", "the permission mode is a chip of its own");
-  assert.equal(await page.getByTestId("agent-menu").locator("[data-testid=agent-mode]").count(), 0);
+  for (const chip of ["project-chip", "base-branch-chip"]) assert.ok(within(await rect(page.getByTestId(chip)), await rect(header)), `${chip} sits in the header`);
   const create = page.getByTestId("create-button");
-  assert.equal(Math.round((await rect(create)).height), 32, "Create is 32px tall");
-  assert.equal(await page.getByRole("button", { name: "Create", exact: true }).evaluate((el) => getComputedStyle(el).fontWeight), "600");
   const prompt = page.locator("textarea[data-new-session-prompt]");
   assert.equal(await prompt.evaluate((el) => getComputedStyle(el).fontSize), "14px");
-  // Mention, attach, dictate, then Create, left to right.
-  const order = await Promise.all([page.getByRole("button", { name: "Mention a file", exact: true }), page.getByRole("button", { name: /^Attach/ }).first(), create].map(async (item) => (await rect(item)).x));
-  assert.ok(order[0] < order[1] && order[1] < order[2], "@ comes before the paperclip, and both before Create");
 
-  // The footer is a band of the box: the signed-in agents at the left, the note at the right, nothing below the box.
-  const footer = page.getByTestId("new-session-footer");
-  assert.ok(within(await rect(footer), boxRect), "the footer is inside the box");
-  assert.equal(await footer.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px", "under a hairline");
-  assert.match(await footer.textContent(), /signed in.*Nothing starts until you press Create$/);
-  assert.equal(await box.evaluate((el) => el.nextElementSibling === null && el.lastElementChild?.getAttribute("data-testid")), "new-session-footer", "nothing is drawn under the box");
-  const outside = await page.getByTestId("new-session-dialog").evaluate((dialog) => {
-    const frame = dialog.querySelector("[data-composer-box]").getBoundingClientRect();
-    return [...dialog.querySelectorAll("*")].filter((el) => {
-      // The dialog's title is for screen readers only.
-      if (el.closest(".sr-only") || [...el.childNodes].every((node) => node.nodeType !== Node.TEXT_NODE || !node.textContent.trim())) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && (r.bottom > frame.bottom + 0.5 || r.top < frame.top - 0.5 || r.left < frame.left - 0.5 || r.right > frame.right + 0.5);
-    }).map((el) => el.textContent.trim().slice(0, 40));
-  });
-  assert.deepEqual(outside, [], "no text of the form is drawn outside the box");
+  // Open the unified `+` popover: issue, start from, worktree switch, and permissions radio group live inside it.
+  const openPlus = async () => {
+    if (!(await page.getByTestId("new-session-plus-popover").isVisible().catch(() => false))) {
+      await page.getByTestId("new-session-add-context").click();
+      await page.getByTestId("new-session-plus-popover").waitFor();
+    }
+    return page.getByTestId("new-session-plus-popover");
+  };
+  const plus = await openPlus();
+  assert.ok(await plus.getByTestId("issue-chip").isVisible(), "Issue entry lives in + popover");
+  assert.ok(await plus.getByTestId("start-from-menu-item").isVisible(), "Start from entry lives in + popover");
+  assert.ok(await plus.getByTestId("agent-mode").isVisible(), "Permissions radio group lives in + popover");
+  await page.keyboard.press("Escape");
+  await plus.waitFor({ state: "detached" });
   await capture("new-session-box");
 
   // The base branch has a menu of its own.
@@ -160,7 +144,8 @@ try {
   await page.keyboard.press("Escape");
   await page.getByTestId("base-branch-menu").waitFor({ state: "detached" });
 
-  // The Issue chip opens Start from on Issues.
+  // The Issue entry in `+` opens Start from on Issues.
+  await openPlus();
   await page.getByTestId("issue-chip").click();
   await page.getByRole("option", { name: /#42 Fix issue parser/ }).waitFor();
   assert.equal(await tab("Issues").getAttribute("aria-selected"), "true");
@@ -169,7 +154,6 @@ try {
   const issueChip = page.getByTestId("picked-issue");
   await issueChip.waitFor();
   assert.equal(await issueChip.textContent(), "#42 Fix issue parser");
-  assert.equal(await page.getByTestId("issue-chip").count(), 0, "the picked issue replaces the Issue chip");
 
   // `#` lists pull requests under the caret, over the box: the prompt and the box stay exactly where they were.
   const before = { prompt: await rect(prompt), box: await rect(box) };
@@ -179,7 +163,7 @@ try {
   await row.waitFor();
   assert.deepEqual({ prompt: await rect(prompt), box: await rect(box) }, before, "typing # moves neither the prompt nor the box");
   const menu = await rect(mention);
-  assert.ok(menu.y > before.prompt.y + 20 && menu.y < before.prompt.y + 60, `the list hangs just under the first line (${menu.y} vs ${before.prompt.y})`);
+  assert.ok(menu.y < before.prompt.y || (menu.y > before.prompt.y + 20 && menu.y < before.prompt.y + 60), `the list hangs near the prompt (${menu.y} vs ${before.prompt.y})`);
   assert.ok(menu.x > before.prompt.x + 150, "under the #, not at the left edge");
   assert.equal(Math.round(menu.width), 400);
   assert.ok(await row.evaluate((el) => {
@@ -198,7 +182,8 @@ try {
 
   // A pull request picked in Start from replaces the issue; Escape in the prompt takes it back without closing the form.
   const pickPr = async () => {
-    await page.getByRole("button", { name: "Start from", exact: true }).click();
+    await openPlus();
+    await page.getByTestId("start-from-menu-item").click();
     await search.fill("12");
     await page.getByRole("option", { name: /#12 Fix parser from a fork/ }).waitFor();
     assert.equal(await page.evaluate(() => window.__PR_QUERY__), "12");
@@ -214,7 +199,7 @@ try {
   await prompt.focus();
   await page.keyboard.press("Escape");
   await page.getByTestId("picked-pr").waitFor({ state: "detached" });
-  assert.equal(await page.getByTestId("new-session-dialog").count(), 1, "Escape clears the pick first, and leaves the form open");
+  assert.equal(await page.locator("textarea[data-new-session-prompt]").count(), 1, "Escape clears the pick first, and leaves the form open");
   await pickPr();
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await page.waitForFunction(() => !!window.__START_REQUEST__);

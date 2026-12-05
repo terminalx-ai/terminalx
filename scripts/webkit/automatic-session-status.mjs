@@ -59,6 +59,22 @@ const extra = `(() => {
 // The screens' row labels: none of them may appear on a sidebar row.
 const LABELS = ["Working", "Needs approval", "Needs you", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started"];
 
+const SIDEBAR_NO_PILLS = `localStorage.setItem("terminalx.sidebar.visibility", ${JSON.stringify(JSON.stringify({
+  showOverview: true,
+  showIssues: true,
+  showBots: true,
+  showCustomizations: false,
+  showWorkerSessions: true,
+  projectHeaderOpensOverview: true,
+  showStatusMarks: true,
+  showStatusPills: false,
+  showDraftPreview: true,
+  showRowExtras: true,
+  showNavKeycaps: true,
+  showPinnedHeader: true,
+  showAccountFooter: true,
+}))});`;
+
 const server = await serve();
 const browser = await launch();
 const screenshots = process.env.SESSION_STATUS_SCREENSHOTS;
@@ -68,7 +84,7 @@ const statusCases = screenshots
   : [["dark", 1440], ["light", 960]];
 try {
   for (const [colorScheme, width] of statusCases) {
-    const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height: 820 }, { extra, colorScheme });
+    const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height: 820 }, { extra: `${SIDEBAR_NO_PILLS}\n${extra}`, colorScheme });
     page.setDefaultTimeout(30_000);
     const sidebar = page.getByRole("navigation", { name: "Conversations" });
     for (const row of rows) {

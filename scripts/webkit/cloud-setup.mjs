@@ -6,7 +6,7 @@
 // agent and Copy logs with its exit status, invitations read as two lines
 // with two-letter initials, and the setup check's coach mark stays wholly
 // above the composer. Pictures go to $CLOUD_SETUP_SHOTS (default /tmp).
-import { launch, open, openCloudSession, report, serve } from "./harness.mjs";
+import { launch, open, openCloudSession, openSettingsSection, report, serve } from "./harness.mjs";
 
 const SHOTS = process.env.CLOUD_SETUP_SHOTS ?? null;
 const VIEWPORT = { width: 1440, height: 900 };
@@ -137,13 +137,11 @@ const fontSize = (locator) => locator.evaluate((node) => parseFloat(getComputedS
 async function flowAt(browser, server, step, colorScheme, envStatus = environment([failed, version(7, { publication: "published" })]), read = { logs: [{ phase: "install", content: SCRIPT_OUTPUT, occurredAt: 1 }] }) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, VIEWPORT, { colorScheme, locale: "en-US", extra: seed(step) });
   await page.evaluate(answers, { environment: envStatus, failed, read });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const { settings } = await openSettingsSection(page, "Account", { subTab: "Organizations" });
   const statusBarInSettings = await page.locator("[data-status-bar]").count();
   await page.evaluate(() => window.__PW_STUB__.emit?.("status_bar_settings", window.__PW_STUB__.answers.status_bar_settings));
-  // PRO-464: Organizations is one row in the menu; an organization's General offers to finish its setup.
-  const nav = page.getByRole("navigation", { name: "Settings sections" });
-  await nav.getByRole("button", { name: /^Organizations \d+$/ }).click();
-  await nav.getByRole("group", { name: "Organizations", exact: true }).getByRole("button", { name: /^Demo/ }).click();
+  // Organizations lives under Account -> Organizations; an organization's General offers to finish its setup.
+  await settings.getByRole("group", { name: "Organizations", exact: true }).getByRole("button", { name: /^Demo/ }).click();
   await page.getByRole("button", { name: "Finish setting up Demo" }).click();
   await page.locator(`[data-testid="cloud-setup-flow"][data-step="${step}"]`).waitFor();
   return { page, statusBarInSettings };

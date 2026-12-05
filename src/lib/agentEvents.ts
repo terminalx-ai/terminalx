@@ -155,7 +155,7 @@ function getLog(k: string): StoredLog {
     return l;
   }
   const events: AgentEvent[] = [];
-  l = { ...EMPTY, events, stream: [], admission: { generation: 0 }, eventsVersion: 0, eventsSnapshot: { events, version: 0 } };
+  l = { ...EMPTY, events, stream: [], admission: { generation: 0 }, eventsVersion: 0, eventsSnapshot: EMPTY_EVENTS };
   logs.set(k, l);
   evictInactiveLogs(k);
   return l;

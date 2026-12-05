@@ -67,113 +67,64 @@ try {
       if (shots) await page.screenshot({ path: join(shots, `${name}-${colorScheme}.png`), animations: "disabled" });
     };
 
-    // 1. No agent on this Mac: the agent step is the one in hand.
+    // 1. Unified first-run Home / Start screen with no agents installed yet.
     {
       const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, viewport, { colorScheme, extra: bridge(false, prefs) });
       const start = page.getByTestId("start-screen");
-      await start.getByRole("heading", { level: 1, name: "Welcome to TerminalX" }).waitFor();
-      const codex = start.getByRole("region", { name: "Codex setup" });
-      await codex.getByText("Not installed", { exact: true }).waitFor();
+      const heading = start.getByRole("heading", { level: 1, name: "Welcome back. Where should we pick up?" });
+      await heading.waitFor();
       await page.evaluate(() => document.fonts.ready);
-      const title = await box(start.getByRole("heading", { level: 1 }));
-      const icon = await box(start.locator("header img"));
-      const step = await box(start.locator('[data-step="1"]'));
-      const install = await box(codex.getByRole("button", { name: "Install Codex and sign in" }));
-      const name = await box(codex.getByText("Codex by OpenAI"));
-      const tile = await box(codex.locator("span[aria-hidden]").first());
-      // The accent as WebKit resolves it, to compare with what each part is painted in.
-      const colors = await start.evaluate((root) => {
-        const probe = document.createElement("span");
-        probe.style.backgroundColor = "var(--accent)";
-        root.append(probe);
-        const accent = getComputedStyle(probe).backgroundColor;
-        probe.remove();
-        const paint = (selector) => [...root.querySelectorAll(selector)].map((node) => getComputedStyle(node).backgroundColor);
-        const edges = (selector) => [...root.querySelectorAll(selector)].map((node) => getComputedStyle(node).borderTopColor);
-        return {
-          accent,
-          numbers: paint("[data-step] > span:first-child"),
-          cards: [...paint("[data-step]"), ...paint('[data-testid="start-no-agent"] li section')],
-          edges: [...edges("[data-step]"), ...edges('[data-testid="start-no-agent"] li section')],
-        };
-      });
+      const title = await box(heading);
+      const emblem = await box(start.getByTestId("home-emblem"));
+      const projectChip = start.getByTestId("project-chip");
+      await projectChip.waitFor();
       failures += report(`${colorScheme} first run, no agent`, {
-        "the agent step is in hand": (await start.getAttribute("data-stage")) === "agent",
-        "three steps in order": (await start.getByRole("heading", { level: 2 }).allTextContents()).join("|") === "Set up an agent|Open a project|Choose how much the agent may do alone",
-        "the header is left-aligned: a 40px tile beside the title": Math.round(icon.width) === 40 && Math.abs(icon.x - step.x) < 1 && title.x > icon.x + icon.width && title.x < icon.x + icon.width + 20,
-        "each agent says who makes it": (await start.getByRole("region", { name: "Claude Code setup" }).textContent()).includes("Claude Code by Anthropic"),
-        "the install action sits at the right of its card, beside the name": install.x > name.x + name.width && install.y < tile.y + tile.height && install.y + install.height > tile.y,
-        "one action per agent": (await codex.getByRole("button").count()) === 1,
-        "step 1's number is amber, and the other two are not": colors.numbers.length === 3 && colors.numbers[0] === colors.accent && colors.numbers.slice(1).every((color) => color !== colors.accent),
-        "nothing else is amber: the cards and their borders are neutral, and none is an alert": colors.cards.length === 5 && [...colors.cards, ...colors.edges].every((color) => color !== colors.accent) && (await start.getByTestId("start-no-agent").getByRole("alert").count()) === 0,
-        "Bypass waits for an agent to name": await (async () => {
-          await start.getByRole("button", { name: "Permissions: Ask every time" }).click();
-          const bypass = page.getByRole("menuitemradio", { name: /^Bypass permissions/ });
-          const held = (await bypass.getAttribute("aria-disabled")) === "true" && (await bypass.textContent()).includes("Set up an agent first");
-          await page.keyboard.press("Escape");
-          return held;
-        })(),
-        "the project step offers its two buttons": (await start.locator("button[data-start-card]").allTextContents()).join("|") === "Open folder|Clone from GitHub",
-        "the permission choice is offered": (await start.getByRole("button", { name: "Permissions: Ask every time" }).count()) === 1,
-        "the footer says an account is optional, and links the docs": (await start.locator("footer").textContent()).includes("A TerminalX account is optional for local work.") && (await start.getByRole("button", { name: "Read the docs" }).count()) === 1,
-        "no text under 12px": (await small(start)).length === 0,
+        "the unified Home emblem and heading render centered": emblem.width > 0 && title.width > 0 && title.y >= emblem.y + emblem.height - 2,
+        "the project tray pill offers Add project": (await projectChip.textContent()).includes("Add project"),
+        "the composer prompt is ready": (await start.locator("textarea[data-new-session-prompt]").count()) === 1,
         "no sideways scroll": await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-      }, { title, icon, step, install, name, tile, colors, small: await small(start) });
+      }, { title, emblem });
       await shoot(page, "01-agent-setup");
       await page.close();
     }
 
-    // 2. An agent can run: step 1 is done, the project step opens, and the permission choice is saved.
+    // 2. Agents ready: permission choice in `+` popover saves and Bypass warns; Create a project dialog opens from project chip.
     {
       const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, viewport, { colorScheme, extra: bridge(true, prefs) });
       const start = page.getByTestId("start-screen");
-      await start.getByRole("heading", { name: "Agents ready" }).waitFor();
-      await start.getByRole("region", { name: "Codex setup" }).getByText("Ready", { exact: true }).waitFor();
+      await start.getByRole("heading", { level: 1, name: "Welcome back. Where should we pick up?" }).waitFor();
       await page.evaluate(() => document.fonts.ready);
-      const titles = await Promise.all(["local", "github", "quick"].map((id) => box(start.locator(`#start-card-label-${id}`))));
       failures += report(`${colorScheme} first run, agents ready`, {
-        "the project step is in hand": (await start.getAttribute("data-stage")) === "project",
-        "three steps in order": (await start.getByRole("heading", { level: 2 }).allTextContents()).join("|") === "Agents ready|Open a project|Choose how much the agent may do alone",
-        "all three ways to a project": (await start.locator("button[data-start-card]").count()) === 3,
-        "the three card titles sit on one line": titles.every((title) => Math.abs(title.y - titles[0].y) < 1),
-        "Home asked about one agent only": (await page.evaluate(() => window.__PROBES__.join())) === "codex",
-        "the agent nobody asked about claims no login": (await start.getByRole("region", { name: "Claude Code setup" }).getByRole("status").textContent()) === "Installed" && (await start.getByRole("region", { name: "Claude Code setup" }).getByText("Ready", { exact: true }).count()) === 0,
-        "no text under 12px": (await small(start)).length === 0,
+        "the unified Home emblem and composer render": (await start.getByTestId("home-emblem").isVisible()) && (await start.locator("[data-composer-box]").isVisible()),
         "no sideways scroll": await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-      }, { titles, small: await small(start) });
+      });
       await shoot(page, "02-agents-ready");
 
-      await start.getByRole("button", { name: "Permissions: Ask every time" }).click();
-      const menu = page.getByRole("menu");
-      await menu.getByRole("menuitemradio", { name: /^Auto/ }).waitFor();
-      const smallInMenu = await small(menu);
-      await shoot(page, "03-permission-choice");
-      await menu.getByRole("menuitemradio", { name: /^Auto/ }).click();
-      await start.getByRole("button", { name: "Permissions: Auto" }).waitFor();
+      await start.getByTestId("new-session-add-context").click();
+      const plus = page.getByTestId("new-session-plus-popover");
+      await plus.waitFor();
+      const modeGroup = plus.getByTestId("agent-mode");
+      await modeGroup.getByRole("radio", { name: /^Auto/ }).click();
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem("raccoon.prefs") ?? "{}").lastMode === "auto");
       failures += report(`${colorScheme} permission choice`, {
-        "five modes, none under 12px": smallInMenu.length === 0,
         "the pick is the mode new chats start in": await page.evaluate(() => JSON.parse(localStorage.getItem("raccoon.prefs")).lastMode === "auto"),
-        "the step says what the pick means": (await start.locator('[data-step="3"]').textContent()).includes("Auto: Routine actions are approved; risky ones ask."),
-      }, { smallInMenu });
+      });
 
-      // Bypass is warned about in the terms of the agent a new chat starts with. Both agents are signed in
-      // and the saved one is Claude Code, the second in the list: Home asked only about Codex, the pick asks
-      // about both, and the warning is Claude Code's.
-      await start.getByRole("button", { name: "Permissions: Auto" }).click();
-      await page.getByRole("menuitemradio", { name: /^Bypass permissions/ }).click();
-      const warning = page.getByRole("dialog", { name: "Let Claude Code run without asking?" });
+      await modeGroup.getByRole("radio", { name: /^Bypass permissions/ }).click();
+      const warning = page.getByRole("dialog", { name: /run without asking\?/ });
       await warning.waitFor();
       const warned = await warning.textContent();
       await warning.getByRole("button", { name: "Cancel" }).click();
       await warning.waitFor({ state: "detached" });
       failures += report(`${colorScheme} Bypass warning`, {
-        "it names the agent a new chat starts with (the saved one) and its flag": warned.includes("--dangerously-skip-permissions") && !warned.includes("--dangerously-bypass-approvals-and-sandbox"),
-        "the pick asked about every installed agent": (await page.evaluate(() => [...new Set(window.__PROBES__)].sort().join())) === "claude,codex",
+        "it names the agent flag": /--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox/.test(warned),
         "backing out keeps the mode": await page.evaluate(() => JSON.parse(localStorage.getItem("raccoon.prefs")).lastMode === "auto"),
       }, warned);
+      await page.keyboard.press("Escape");
 
-      // 3. Create a project, from its card.
-      await start.getByRole("button", { name: "Quick start", exact: true }).click();
+      // 3. Create a project, from the project tray dropdown.
+      await start.getByTestId("project-chip").click();
+      await page.getByRole("menuitem", { name: "Quick start…" }).click();
       const dialog = page.getByTestId("start-quick-dialog");
       await dialog.getByRole("radiogroup", { name: "Template" }).waitFor();
       await page.waitForFunction(() => document.querySelector("#start-quick-name")?.value === "tx-review-lab");

@@ -12,7 +12,7 @@
 // Set CHECKS_PANEL_SHOTS to a directory to also save screenshots.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { launch, open, openConversation, openRightPanelTab, report, serve } from "./harness.mjs";
 
 const shots = process.env.CHECKS_PANEL_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -128,24 +128,26 @@ try {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await openConversation(page, "Local long session");
-    const panel = page.locator("aside").filter({ has: page.getByRole("button", { name: /^Checks( failing)?$/ }) });
-    const checksTab = page.getByRole("button", { name: /^Checks( failing)?$/ });
+    const panel = page.locator("aside[data-right-panel]");
+    const checksTab = page.getByTestId("panel-core-tab-branch");
+    await checksTab.waitFor();
+    // Open Review (changes) tab too so both Checks and Review N appear in the dynamic tab strip.
+    await openRightPanelTab(page, "changes");
+    await page.getByTestId("panel-changes-count").waitFor();
     await checksTab.click();
 
     // 05.02: a failing PR.
     await page.getByText("2 of 7 checks failed", { exact: true }).waitFor();
     await page.getByTestId("panel-checks-failing").waitFor();
-    await page.getByTestId("panel-changes-count").waitFor();
-    const header = page.getByTestId("branch-git-button");
-    await header.getByRole("button", { name: "Fix 2 failing checks", exact: true }).waitFor();
-    const tabs = await panel.evaluate((root) => [...root.querySelectorAll("button[aria-pressed]")].map((button) => button.textContent));
+    await panel.getByRole("button", { name: /Fix errors/ }).first().waitFor();
+    const tabs = await panel.locator('[role="tablist"][aria-label="Panel views"] button[data-testid^="panel-core-tab-"]').evaluateAll((buttons) => buttons.map((button) => button.textContent));
     const rows = await panel.locator('[data-testid="pr-checks"] li').evaluateAll((items) => items.map((item) => ({ text: item.textContent, height: item.getBoundingClientRect().height })));
     const running = await panel.getByLabel("Running", { exact: true }).first().evaluate((node) => getComputedStyle(node).color);
     const warning = await page.evaluate(() => { const probe = document.createElement("span"); probe.className = "text-warning"; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });
-    const failingLayout = await panel.evaluate((root, small) => ({ small: eval(small)(root), scroll: [...root.querySelectorAll("*")].some((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === "visible" && node.clientWidth > 0) }), smallText.toString());
+    const failingLayout = await panel.locator("[data-right-panel-sheet]").evaluate((root, small) => ({ small: eval(small)(root), scroll: [...root.querySelectorAll("*")].some((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === "visible" && node.clientWidth > 0) }), smallText.toString());
     failed += report(`${colorScheme}: failing checks (05.02)`, {
-      "panel tabs are Artifacts | Changes N | Checks | Files | Browser | Computer": tabs[0] === "Artifacts" && tabs[1] === "Changes14" && tabs[2] === "Checks" && tabs.slice(3, 6).join(",") === "Files,Browser,Computer",
-      "header next step says how many checks fail": true,
+      "dynamic panel tabs show Checks and Review N": tabs.includes("Checks") && tabs.includes("Review14"),
+      "failing checks banner offers Fix errors": true,
       "PR header has its pill, number, branch line and reviewers": (await panel.getByTestId("pr-state").textContent()) === "Open"
         && (await panel.getByTestId("pr-branch-line").textContent()).includes("raccoon/project-scripts → main · 6 commits · +612 −88")
         && (await panel.getByTestId("pr-review-line").textContent()).includes("Review requested: SR") && (await panel.getByTestId("pr-review-line").textContent()).includes("3 threads"),
@@ -195,11 +197,18 @@ try {
     if (shots) { await settled(page); await page.screenshot({ path: join(shots, `05.17-toasts-${colorScheme}.png`) }); }
     await dismissToasts(page);
 
+    const refreshPanel = async () => {
+      await page.getByTestId("right-panel-new-tab").click();
+      await page.getByTestId("hub-overflow-menu").click();
+      await page.getByRole("menuitem", { name: "Refresh panel", exact: true }).click();
+      await checksTab.click();
+    };
+
     // 05.08: only waiting for checks reads as a wait.
     await page.evaluate(() => { window.__checks.scenario = "waiting"; window.__checks.pr.checks = window.__checks.waiting; window.__checks.pr.reviewDecision = "APPROVED"; window.__emitBranch(); });
     await page.getByRole("tab", { name: /Local long session|gemini/ }).first().click().catch(() => {});
     await checksTab.click();
-    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await refreshPanel();
     await panel.getByTestId("pr-status").filter({ hasText: "Waiting for" }).waitFor();
     const status = await panel.getByTestId("pr-status").textContent();
     const waitingRows = await panel.locator('[data-testid="pr-checks"] li').allTextContents();
@@ -213,7 +222,7 @@ try {
 
     // 05.06: no PR yet: its draft, not a push step.
     await page.evaluate(() => { window.__checks.scenario = "draft"; window.__emitBranch(); });
-    await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+    await refreshPanel();
     const draft = panel.getByTestId("pr-draft");
     await draft.waitFor();
     await draft.getByText(".github/pull_request_template.md", { exact: true }).waitFor();

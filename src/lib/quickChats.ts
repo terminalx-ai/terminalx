@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { sortSessions, useSessionStore } from "@/lib/sessions";
-import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
+import { fetchWorkStatus, peekWorkStatus, resetStartupCachesForTests } from "@/lib/startupCache";
 import type { Project, SessionEntry } from "@/types/session";
 
 /**
@@ -101,4 +101,5 @@ export function useSessionIsGit(session: Pick<SessionEntry, "kind" | "projectPat
 /** Tests only. */
 export function resetQuickChatRepositories() {
   repositories.clear();
+  resetStartupCachesForTests();
 }

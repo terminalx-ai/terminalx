@@ -191,7 +191,7 @@ async function sweep(page, view, { narrow, shoot }) {
       const problems = [];
       for (const card of cards) {
         // The reader's message is a row as wide as the chat with its bubble inside: the bubble is what is measured.
-        const rect = (card.getAttribute("data-testid") === "reader-message" ? card.querySelector(".rounded-xl") ?? card : card).getBoundingClientRect();
+        const rect = (card.getAttribute("data-testid") === "reader-message" ? card.querySelector(".rounded-xl, .rounded-\\[16px\\]") ?? card.firstElementChild ?? card : card).getBoundingClientRect();
         if (rect.height === 0) continue;
         const name = card.textContent.trim().replace(/\\s+/g, " ").slice(0, 60);
         const kind = card.getAttribute("data-testid") + ":" + (card.getAttribute("data-service") ?? card.getAttribute("data-kind") ?? card.getAttribute("data-state") ?? "");

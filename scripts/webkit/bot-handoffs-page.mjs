@@ -15,7 +15,7 @@
 // deeper, and nothing is cut short (an ellipsis or a clamp) that the 1440 layout shows in full.
 // Run after pnpm build: node scripts/webkit/bot-handoffs-page.mjs
 // BOT_HANDOFFS_PAGE_SHOTS=<dir> saves a screenshot of each case.
-import { launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.BOT_HANDOFFS_PAGE_SHOTS;
 const server = await serve();
@@ -190,7 +190,7 @@ const handoffCases = shots
 try {
   for (const { viewport, colorScheme } of handoffCases) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${fixture}`, colorScheme });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       const shot = async (what) => { if (shots) await page.screenshot({ path: `${shots}/bot-handoffs-page-${what}-${viewport.width}-${colorScheme}.png` }); };

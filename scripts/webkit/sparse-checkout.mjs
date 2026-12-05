@@ -20,7 +20,7 @@ import { mkdir, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve } from "./harness.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 async function built() {
@@ -125,12 +125,8 @@ try {
     for (const mode of ["light", "dark"]) {
       const name = `${width}px ${mode}`;
       const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width, height }, { extra: `localStorage.setItem("raccoon.mode", ${JSON.stringify(mode)});\n${fixture}` });
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
-      await page.getByRole("button", { name: /^Projects \d+$/ }).click();
-      const repositories = page.getByRole("group", { name: "Projects", exact: true });
-      await repositories.waitFor();
-      await repositories.getByRole("button", { name: "local-0", exact: true }).click();
-      await page.getByRole("group", { name: "local-0 settings", exact: true }).getByRole("button", { name: "General", exact: true }).click();
+      const { settings } = await openSettingsSection(page, "local-0", { group: "Projects" });
+      await settings.getByRole("group", { name: "local-0 settings", exact: true }).getByRole("button", { name: "General", exact: true }).click();
       const row = page.locator('[data-setting-id="repositories.sparseCheckout"]');
       await row.waitFor();
       await page.waitForFunction(() => document.querySelector("[data-sparse-choice]")?.textContent === "2 of 19 folders");

@@ -192,6 +192,13 @@ describe("sending a message (#727)", () => {
     });
 
     render(<Tab />);
+    const openPlusMenu = async () => {
+      if (!screen.queryByTestId("composer-plus-popover")) {
+        fireEvent.click(screen.getByTestId("composer-options-menu"));
+      }
+      await screen.findByTestId("composer-plus-popover");
+    };
+    await openPlusMenu();
     fireEvent.click(screen.getByTestId("turn-track-queue"));
     fireEvent.change(field(), { target: { value: "First queued follow-up" } });
     fireEvent.keyDown(field(), { key: "Enter" });
@@ -211,6 +218,7 @@ describe("sending a message (#727)", () => {
     expect(tray.textContent).toContain("Second queued follow-up");
 
     // Switching to Interrupt dispatches sendNow: true.
+    await openPlusMenu();
     fireEvent.click(screen.getByTestId("turn-track-interrupt"));
     fireEvent.change(field(), { target: { value: "Urgent stop and fix" } });
     fireEvent.keyDown(field(), { key: "Enter" });

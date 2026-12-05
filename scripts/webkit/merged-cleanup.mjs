@@ -15,7 +15,7 @@
 // and has no workspace rows; what stands where is in Settings → Storage.
 //
 //   pnpm build && npx playwright install webkit && node scripts/webkit/merged-cleanup.mjs [screenshot-dir]
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.argv[2];
 const server = await serve();
@@ -65,8 +65,7 @@ for (const width of [960, 720]) {
     "its notice is withdrawn and the removal's stays": (await notices.count()) === 1 && (await notices.getByRole("button", { name: "Undo" }).count()) === 1,
   });
 
-  await page.locator('[data-testid="sidebar-rail"]').getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Storage", exact: true }).click();
+  await openSettingsSection(page, "Application", { subTab: "Storage" });
   const section = '[data-testid="merged-cleanup-settings"]';
   await page.locator(section).getByRole("list", { name: "Workspaces removed after their pull request merged" }).waitFor();
   await page.locator(section).getByRole("button", { name: /Automatically delete head branches/ }).waitFor();

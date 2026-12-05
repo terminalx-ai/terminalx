@@ -11,7 +11,7 @@
 // pnpm build && node scripts/webkit/orchestration.mjs
 // Set ORCHESTRATION_SHOTS to a directory to also save screenshots.
 import { join } from "node:path";
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { launch, open, openConversation, openSettingsSection, report, serve } from "./harness.mjs";
 
 const shots = process.env.ORCHESTRATION_SHOTS;
 const GOAL = "Move settings reads to the typed store";
@@ -345,19 +345,22 @@ const layoutOf = (view) => view.evaluate((node) => {
   };
 });
 
-/** Where the open piece sits (PRO-383): the window's right column, from the top, its header level with the title bar. */
+/** Where the open piece sits (PRO-383): the window's right column, from the top of the workbench sheet, its header level with the title bar. */
 const columnOf = (page) => page.evaluate(() => {
   const panel = document.querySelector('[data-testid="piece-detail"]');
   const bar = document.querySelector('[data-testid="session-breadcrumb"]')?.closest("header");
+  const main = panel?.closest("main");
   if (!panel) return null;
   const box = panel.getBoundingClientRect();
+  const mainBox = main?.getBoundingClientRect();
   return {
     left: Math.round(box.left), width: Math.round(box.width), top: Math.round(box.top), right: Math.round(window.innerWidth - box.right),
+    mainTop: mainBox ? Math.round(mainBox.top) : 0, mainRight: mainBox ? Math.round(window.innerWidth - mainBox.right) : 0,
     header: Math.round(panel.querySelector("header").getBoundingClientRect().height), bar: bar ? Math.round(bar.getBoundingClientRect().height) : null,
     inColumn: !!panel.closest('[data-testid="run-piece-column"]'), heading: panel.querySelector("header").textContent,
   };
 });
-const inColumn = (column) => !!column && column.inColumn && column.width === 420 && column.top === 0 && column.right === 0 && column.header === column.bar;
+const inColumn = (column) => !!column && column.inColumn && column.width === 420 && Math.abs(column.top - column.mainTop) <= 1 && Math.abs(column.right - column.mainRight) <= 1 && column.header === column.bar;
 
 /** The text in these elements wraps only after a `/` or at a space, never inside a name (PRO-383). */
 const breaksMidWord = (locator) => locator.evaluateAll((items) => items.some((item) => {
@@ -580,8 +583,8 @@ try {
           // PRO-383 (18.01): the subscription's points lead, the window under them, the dollars last.
           "the budget leads with the subscription's points, then the window, then the dollars, and the lead's model and effort beside it": (await view.getByTestId("run-budget").textContent()).startsWith("Budgetsubscription 9 of 25 points") && (await view.getByTestId("run-window").textContent()).startsWith("5h window at 41% · resets") && (await view.getByTestId("run-spend").textContent()) === "$4.13 API-equivalent, not billed" && (await view.getByTestId("run-lead").textContent()).includes("Fable 5.2 Medium"),
           "the open piece is the window's full-height 420px right column where there is room, its header the title alone": (size.width < 1200 ? !column.inColumn : inColumn(column)) && column.heading === "2Typed store module and migration",
-          // The sample's sixth title is two lines' worth at any width the design has.
-          "at 1440 every piece title fits one line and the Lead card's workers line is one line": size.width < 1440 || (layout.rows.slice(0, 5).every((row) => row.height <= 56) && workersLine <= 18),
+          // The sample's sixth title is two lines' worth at any width the design has; the inset sheet's 8px frame may wrap the Lead card's workers row cleanly to 2 lines.
+          "at 1440 every piece title fits one line and the Lead card's workers line stays compact": size.width < 1440 || (layout.rows.slice(0, 5).every((row) => row.height <= 56) && workersLine <= 38),
           "changed files keep each name whole, each on one line where it fits": pathsWhole && (size.width < 1200 || pathLines.every((height) => height <= 20)),
           "the panel itself does not scroll sideways or overlap": !panelLayout.scrolls && !panelLayout.overlaps,
           "no piece title is cut short": (await view.getByTestId("piece-title").evaluateAll((items) => items.every((item) => item.scrollWidth <= item.clientWidth + 1 && !getComputedStyle(item).textOverflow.includes("ellipsis")))),
@@ -753,13 +756,10 @@ try {
         await page.close();
       }
 
-      // Settings → Orchestrator and a repository's own answers (design 18.05, as far as this ticket goes).
+      // Settings → Models → Orchestrator and a repository's own answers (design 18.05, as far as this ticket goes).
       {
         const { page, errors } = await start("none");
-        await page.getByRole("button", { name: "Settings", exact: true }).click();
-        const settings = page.getByRole("main", { name: "Settings", exact: true });
-        const nav = settings.getByRole("navigation", { name: "Settings sections" });
-        await nav.getByRole("button", { name: "Orchestrator", exact: true }).click();
+        const { settings } = await openSettingsSection(page, "Models", { subTab: "Orchestrator" });
         const tab = settings.getByTestId("orchestrator-settings");
         await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Ask before a run starts"]')?.disabled === false);
         // The routing table names each tier by the model it runs on, once that is read.
@@ -797,8 +797,7 @@ try {
         let calls = await page.evaluate(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").map((call) => call.args));
         checks["each control saves its own setting, and a limit out of range is not saved"] = JSON.stringify(calls) === JSON.stringify([{ requireApproval: false }, { pieceLimit: 12 }, { workerMode: "acceptEdits" }]) && (await tab.getByRole("spinbutton", { name: "Pieces per run, at most" }).inputValue()) === "12";
         // A repository answers for itself, one setting at a time, and can follow the app again.
-        await nav.getByRole("button", { name: /^Projects \d+$/ }).click();
-        await nav.getByRole("button", { name: "local-0", exact: true }).click();
+        await openSettingsSection(page, "local-0", { group: "Projects" });
         const own = settings.getByTestId("repository-orchestrator-settings");
         await own.waitFor();
         const defaults = await own.textContent();
@@ -825,7 +824,7 @@ try {
         checks["a repository's routing row shows the tier it follows, saves its own by path, and null follows again"] = follows === "Default (Opus 5.5)"
           && JSON.stringify(await page.evaluate(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").map((call) => call.args).slice(6))) === JSON.stringify([{ project: "/repos/p0", routing: { code: { claude: { tier: "top", effort: "medium" } } } }, { project: "/repos/p0", routing: { code: { claude: null } } }]);
         // Back in the app's own table: one cell saved for one agent, and Reset puts it back.
-        await nav.getByRole("button", { name: "Orchestrator", exact: true }).click();
+        await openSettingsSection(page, "Models", { subTab: "Orchestrator" });
         await page.waitForFunction(() => document.querySelector('[data-testid="orchestrator-settings"] select[aria-label="Claude Code model for search"]')?.selectedOptions[0]?.textContent === "Haiku 5.5");
         // The table shows what the backend answered, set after the call returns: the stub has the call before the page
         // has its answer. Reset to defaults is drawn from the same answer (it is offered while a row is changed), so the
@@ -854,23 +853,23 @@ try {
       if (shots || configIndex === 0) {
         const { page, errors } = await start("approval", false);
         const checks = { "with the switch off a session has no Run tab": (await page.getByTestId("run-strip").count()) === 0 };
-        await page.getByRole("button", { name: "Settings", exact: true }).click();
-        const settings = page.getByRole("main", { name: "Settings", exact: true });
-        const nav = settings.getByRole("navigation", { name: "Settings sections" });
-        await nav.waitFor();
-        checks["and Settings lists no Orchestrator"] = (await nav.getByRole("button", { name: "Orchestrator", exact: true }).count()) === 0;
+        const { settings } = await openSettingsSection(page, "Models");
+        checks["and Settings lists no Orchestrator"] = (await settings.getByRole("tab", { name: "Orchestrator", exact: true }).count()) === 0;
+        await page.keyboard.press("Meta+f");
         await settings.getByRole("combobox", { name: "Search settings" }).fill("orchestrator");
         checks["nor finds it by search"] = (await settings.getByRole("option", { name: /^Orchestrator/ }).count()) === 0;
         await settings.getByRole("combobox", { name: "Search settings" }).fill("");
-        await nav.getByRole("button", { name: "Experimental", exact: true }).click();
+        await page.keyboard.press("Escape");
+        await openSettingsSection(page, "General", { subTab: "Experimental" });
         const toggle = settings.getByRole("switch", { name: "Orchestration runs" });
         await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Orchestration runs"]')?.disabled === false);
         if (shots) await page.waitForTimeout(300);
         checks["the switch is off until turned on"] = (await toggle.getAttribute("aria-checked")) === "false";
         await shot(page, "experimental");
         await toggle.click();
-        await nav.getByRole("button", { name: "Orchestrator", exact: true }).waitFor();
-        checks["turned on, Orchestrator is listed at once"] = (await toggle.getAttribute("aria-checked")) === "true";
+        await openSettingsSection(page, "Models");
+        await settings.getByRole("tab", { name: "Orchestrator", exact: true }).waitFor();
+        checks["turned on, Orchestrator is listed at once"] = true;
         await page.keyboard.press("Escape");
         await page.getByTestId("run-strip").waitFor();
         checks["and the session has its Run tab, flagged for the plan that waits"] = (await page.getByTestId("run-strip").getByRole("status", { name: "A plan waits for your approval" }).count()) === 1;

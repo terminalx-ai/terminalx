@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve } from "./harness.mjs";
 
 const shots = process.env.SCREENSHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -98,7 +98,7 @@ try {
   for (const [layout, colorScheme, reducedMotion] of markCases) {
     const still = reducedMotion === "reduce";
     const at = `${layout}, ${colorScheme}, ${still ? "Reduce motion on" : "Reduce motion off"}`;
-    const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1100, height: 760 }, { extra: `(${setup})(${JSON.stringify({ layout })});`, colorScheme, reducedMotion });
+    const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1100, height: 760 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n(${setup})(${JSON.stringify({ layout })});`, colorScheme, reducedMotion });
     page.setDefaultTimeout(30_000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));

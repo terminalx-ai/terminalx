@@ -110,9 +110,9 @@ try {
     const settings = page.getByRole("main", { name: "Settings", exact: true });
     const nav = settings.getByRole("navigation", { name: "Settings sections" });
     await nav.getByText("1 invite").first().waitFor();
-    const all = nav.getByRole("button", { name: /All organizations/ });
-    if (!(await all.count())) await nav.getByRole("button", { name: /^Organizations/ }).click();
-    await nav.getByRole("button", { name: /All organizations/ }).click();
+    await nav.getByRole("button", { name: /^Account\b/ }).click();
+    await settings.getByRole("tab", { name: /^Organizations\b/ }).click();
+    await settings.getByRole("button", { name: /^All organizations/ }).click();
     const list = page.getByRole("heading", { name: "Invitations" });
     await list.waitFor();
     await page.getByText(/are ready for you · Codex needs a login · The cloud computer is building/).waitFor();

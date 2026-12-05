@@ -33,6 +33,7 @@ function setup({ mode, branch, target }) {
   const cwd = `${root}/.raccoon/worktrees/Quiet-Amber-Fox`;
   const tab = { id: "first", title: "Fix login", harness: "claude", model: "", permissionMode: "default", status: "idle", created: at, modified: at };
   Object.assign(window.__PW_STUB__.answers, {
+    experimental_settings: { nativeCodex: false, experimentalChatTerminalHandoff: true },
     list_projects: { projects: [{ path: root, name: "terminalx-server", kind: "git" }], lastSelected: root },
     list_sessions: [{ id: "s1", projectPath: root, cwd, title: "Fix login", created: at, modified: at, archived: false, pinned: false, worktreeRemoved: false, branch, worktreeName: "Quiet-Amber-Fox", tabs: [tab], activeTab: "first" }],
     list_workspaces: [

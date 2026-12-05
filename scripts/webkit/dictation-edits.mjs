@@ -28,7 +28,7 @@
 // not listed in the sidebar, so it is opened from the Overview destination.
 //
 //   pnpm build && npx playwright install webkit && pnpm test:webkit-dictation-edits
-import { launch, open, openConversation, report, serve, sidebar, tab } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openConversation, report, serve, sidebar, tab } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -40,7 +40,7 @@ const VIEWPORT = { width: 1280, height: 760 };
 
 /** A page of the app with the recogniser stubbed: the microphone opens and closes, and the script says what is heard. */
 async function app(fixture, viewport = VIEWPORT) {
-  const page = await open(browser, server.url, fixture, viewport);
+  const page = await open(browser, server.url, fixture, viewport, { extra: LEGACY_SIDEBAR_SCRIPT });
   await page.evaluate(() => {
     const { answers, emit } = window.__PW_STUB__;
     answers.dictation_start = () => {
@@ -60,12 +60,12 @@ async function app(fixture, viewport = VIEWPORT) {
   return page;
 }
 
-/** The composer on screen, focused, with its mic there. */
+/** The composer on screen, focused, with its mic control mounted. */
 async function composer(page, selector) {
   const field = page.locator(`${selector}:visible`);
   await field.waitFor();
   await field.click();
-  await page.getByRole("button", { name: "Dictate", exact: true }).locator("visible=true").waitFor();
+  await page.locator('[data-testid="composer-options-menu"]:visible, [data-testid="new-session-add-context"]:visible, button[aria-label="Dictate"]:visible').first().waitFor();
   return field;
 }
 
@@ -78,8 +78,7 @@ const SURFACES = {
   },
   "the composer that starts a session": async () => {
     const page = await app({ cloud: false, localProjects: 1 });
-    // The main window rests at welcome until creation is explicitly requested.
-    await page.locator("main").getByRole("button", { name: "New session", exact: true }).click();
+    await (await sidebar(page)).getByRole("button", { name: "New session" }).click();
     return { page, field: await composer(page, "textarea[data-new-session-prompt]") };
   },
   "a cloud tab's composer": async () => {

@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { launch, open, openConversation, openRightPanelTab, report, serve } from "./harness.mjs";
 
 const shots = process.env.FILE_TREE_FILTER_SHOTS || join(tmpdir(), "terminalx-webkit-file-tree");
 await mkdir(shots, { recursive: true });
@@ -50,7 +50,7 @@ try {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await openConversation(page, "First conversation");
-    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await openRightPanelTab(page, "files");
     const header = page.getByTestId("file-tree-header");
     await header.waitFor();
     await page.getByRole("treeitem").first().waitFor();
@@ -161,7 +161,7 @@ try {
         "header: filter, new file and open-by-name buttons inside the panel": head.buttons.join() === "Filter,New file,Open file by name" && head.inside,
         "header: the open-by-name button reads its keys (⌘P)": /^(⌘P|Ctrl\+P)$/.test(head.quickOpen),
         "filter field hidden until the filter button is on": filterHiddenAtFirst,
-        "rows are 26px with mono names and folder icons": rowLook.length > 0 && rowLook.every((r) => r.height === 26 && /mono/i.test(r.font) && r.folderIcon),
+        "rows are 32px with mono names and folder icons": rowLook.length > 0 && rowLook.every((r) => r.height === 32 && /mono/i.test(r.font) && r.folderIcon),
         "no root row; the tree starts at the top-level entries": before[0] === "docs" && before.includes("src") && before.includes("README.md"),
         "file menu lists the design's items": items.map((i) => i.label).join("|") === expectedMenu.join("|"),
         "every menu item has an icon": items.every((i) => i.icon),

@@ -82,14 +82,15 @@ try {
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       const settings = page.getByRole("main", { name: "Settings", exact: true });
       const nav = settings.getByRole("navigation", { name: "Settings sections" });
-      await nav.getByRole("button", { name: "Agents", exact: true }).waitFor();
-      const offered = await nav.getByRole("button", { name: "MCP", exact: true }).count() === 1;
+      await nav.getByRole("button", { name: "Models", exact: true }).click();
+      await settings.getByRole("tab", { name: "Agents", exact: true }).waitFor();
+      const offered = await settings.getByRole("tab", { name: "MCP", exact: true }).count() === 1;
       if (!ready) {
         failed += report(`${mode}, 1440px, ${name}`, { "MCP is not in the menu while no organization is ready": !offered, "no browser errors": errors.length === 0 }, { errors });
         await page.close();
         continue;
       }
-      await nav.getByRole("button", { name: "MCP", exact: true }).click();
+      await settings.getByRole("tab", { name: "MCP", exact: true }).click();
       await settings.getByRole("heading", { name: "MCP", exact: true }).waitFor();
       if (installed.length) await settings.getByText(installed[0].name, { exact: true }).waitFor();
       // A local command is checked only when asked: ask, as the design shows it checked.

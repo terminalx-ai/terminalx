@@ -4,6 +4,7 @@ import { WorkspaceRpcError, type WorkspaceRpcClient } from "@terminalx/portable/
 import { cloudGitSource } from "@/lib/gitSource";
 import { useFixCheckErrors } from "@/lib/fixCheckErrors";
 import { closeWorkspaceRemove, useDialogs } from "@/lib/dialogs";
+import { showPanelTab } from "@/lib/panelTab";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render as rtlRender, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -368,7 +369,7 @@ it("pins inline publishing to the selected checkout and fixes checks through the
     return <RightPanel cwd={cwd} isGit sessionId={sessionId} key={repo} gitSource={repo === "." ? checkoutSource : pickerSource}
       onFixErrors={fix.fix} fixBusy={fix.busy} repositories={{ list: [".", otherRepo], selected: repo, onSelect: select }} />;
   }
-  const showChecks = () => fireEvent.click(screen.getByRole("button", { name: /^Checks/ }));
+  const showChecks = () => act(() => showPanelTab("branch"));
   const submit = async () => {
     fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "New PR" } });
     fireEvent.click(screen.getByRole("button", { name: "Push and create pull request" }));

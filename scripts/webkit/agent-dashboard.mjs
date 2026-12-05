@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { FOCUS_NEXT, launch, serve } from "./harness.mjs";
+import { FOCUS_NEXT, LEGACY_SIDEBAR_SCRIPT, launch, serve } from "./harness.mjs";
 
 const stub = `${await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8")}\n${await readFile(new URL("./dashboard-stub.js", import.meta.url), "utf8")}`;
 const labels = ["Needs you", "Working", "Done", "Not started"];
@@ -152,7 +152,7 @@ try {
         viewport: { width: Math.round(config.width / zoom), height: Math.round(config.height / zoom) },
         deviceScaleFactor: zoom,
       });
-      await page.addInitScript(`window.__PW_FIXTURE__ = ${JSON.stringify({ cloud: true, localProjects: 2, dashboardCount: count })};\n${stub}`);
+      await page.addInitScript(`window.__PW_FIXTURE__ = ${JSON.stringify({ cloud: true, localProjects: 2, dashboardCount: count })};\n${LEGACY_SIDEBAR_SCRIPT}\n${stub}`);
       await page.goto(server.url);
       // Check the bridge contract directly: do not depend on the 15s background
       // timer firing before this layout finishes to catch a bogus updater handle.

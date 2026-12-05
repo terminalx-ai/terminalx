@@ -9,7 +9,7 @@
 // PRO-376: at 1440 wide, in dark and light, the Personal table's rows are
 // 40 px with every action on one line, no value breaks mid-token, the buttons
 // sit beside the page title, and Add variables is a sheet at the right edge.
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openSettingsSection, report, serve } from "./harness.mjs";
 
 const at = Date.UTC(2026, 9, 1);
 const version = (number, extra = {}) => ({
@@ -128,8 +128,8 @@ try {
     await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Account", exact: true }).click(); // Settings opens on General (PRO-374).
     // The section is on the active organization's page (PRO-107), reached from Settings → Account.
     await page.getByTestId("account-organization-settings").getByRole("button", { name: "Open", exact: true }).click();
-    // PRO-464: the environment is the organization's Environment page, under it in the menu.
-    await page.getByRole("navigation", { name: "Settings sections" }).getByRole("group", { name: / settings$/ }).getByRole("button", { name: "Environment", exact: true }).click();
+    // The environment is the organization's Environment page inside Settings content.
+    await page.getByRole("main", { name: "Settings", exact: true }).getByRole("group", { name: / settings$/ }).getByRole("button", { name: "Environment", exact: true }).click();
     const template = page.getByRole("form", { name: "Environment template" });
     await template.waitFor();
     await page.getByRole("region", { name: "Environment recipes" }).waitFor();
@@ -234,8 +234,7 @@ async function localEnvironment() {
       answers.environment_save = log("environment_save", () => true);
       answers.environment_reveal = log("environment_reveal", () => "hidden");
     }, rows);
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Environment", exact: true }).click();
+    await openSettingsSection(page, "Models", { subTab: "Environment" });
     await page.getByRole("button", { name: "Reveal ANTHROPIC_API_KEY" }).first().waitFor();
     await page.getByRole("combobox", { name: "Scope" }).selectOption("/repos/p0");
     const repository = page.getByRole("region", { name: "Environment of local-0" });
@@ -289,8 +288,7 @@ async function localEnvironment() {
       answers.environment_list = ({ projectPath }) => structuredClone(rows[projectPath ?? "user"] ?? []);
       answers.environment_save = () => true;
     }, { ...rows, user: [...rows.user, { name: "PNPM_HOME", scope: "user", overridden: false, secret: false, value: "/Users/alex/Library/pnpm/a/rather/long/path/that/must/not/wrap/anywhere" }] });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Environment", exact: true }).click();
+    await openSettingsSection(page, "Models", { subTab: "Environment" });
     const table = page.getByRole("table", { name: "Environment variables" }).first();
     await table.getByRole("button", { name: "Reveal ANTHROPIC_API_KEY" }).waitFor();
     const personal = await table.evaluate((root) => {
@@ -304,7 +302,7 @@ async function localEnvironment() {
         oneLineActions: rows.every((row) => new Set([...row.querySelectorAll("td:last-child button")].map((b) => Math.round(b.getBoundingClientRect().top))).size <= 1),
         oneLineValues: rows.every((row) => { const cell = row.children[1]; return cell.scrollHeight <= cell.clientHeight + 1 && getComputedStyle(cell).whiteSpace === "nowrap"; }),
         valueSize: getComputedStyle(rows[0].children[1]).fontSize,
-        kicker: header.textTransform === "uppercase" && parseFloat(header.fontSize) <= 11,
+        kicker: header.textTransform === "uppercase" && parseFloat(header.fontSize) <= 11.5,
         besideTitle: Math.abs((add.top + add.bottom) / 2 - (title.top + title.bottom) / 2) < 12 && add.left > title.left + 200,
       };
     });

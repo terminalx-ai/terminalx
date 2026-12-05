@@ -33,13 +33,15 @@ try {
           })();`,
       });
       await page.getByRole("button", { name: "Settings", exact: true }).click();
-      await page.getByRole("button", { name: /^Projects \d+$/ }).click();
-      const repositories = page.getByRole("group", { name: "Projects", exact: true });
+      const settings = page.getByRole("main", { name: "Settings", exact: true });
+      const nav = settings.getByRole("navigation", { name: "Settings sections" });
+      const repositories = nav.getByRole("group", { name: "Projects", exact: true });
       await repositories.waitFor();
+      await page.keyboard.press("Meta+F");
       await page.getByRole("combobox", { name: "Search settings" }).fill("worktreeinclude");
       await page.getByRole("row", { name: /^Files to copy/ }).getByRole("button").first().click();
       await repositories.getByRole("button", { name: "local-0", exact: true }).click();
-      const projectNav = page.getByRole("group", { name: "local-0 settings", exact: true });
+      const projectNav = settings.getByRole("group", { name: "local-0 settings", exact: true });
       await projectNav.getByRole("button", { name: "General", exact: true }).click();
       await page.getByText("/repos/p0/.raccoon/worktrees", { exact: true }).waitFor();
       if (shots && width === 1100) await page.getByRole("main", { name: "Settings", exact: true }).screenshot({ path: join(shots, `general-${mode}.png`) });

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, serve } from "./harness.mjs";
+import { STATUS_BAR_SCRIPT, launch, serve } from "./harness.mjs";
 
 const stub = await readFile(new URL("./tauri-stub.js", import.meta.url), "utf8");
 const shots = process.env.USAGE_REFRESH_SHOTS;
@@ -81,7 +81,7 @@ try {
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => console.error(error.message));
   await page.clock.install({ time: new Date("2026-10-01T12:00:00Z") });
-  await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1, localSession: true };\n${stub}\n(${setup})();`);
+  await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1, localSession: true };\n${STATUS_BAR_SCRIPT}\n${stub}\n(${setup})();`);
   await page.goto(server.url);
   const refreshes = () => page.evaluate(() => window.__USAGE_FIXTURE__.refreshes.length);
   const bar = page.locator("[data-status-bar]");

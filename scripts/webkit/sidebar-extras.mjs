@@ -2,7 +2,7 @@
 // Run in the local VM after pnpm build. No host UI or real sessions are used.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { launch, open, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, serve, sidebar } from "./harness.mjs";
 
 const fixture = (layout) => `(() => {
   const { answers, emit } = window.__PW_STUB__;
@@ -38,7 +38,7 @@ const extraCases = process.env.SCREENSHOTS
 try {
   if (process.env.SCREENSHOTS) await mkdir(process.env.SCREENSHOTS, { recursive: true });
   for (const [layout, colorScheme] of extraCases) {
-    const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, { width: 1100, height: 760 }, { extra: fixture(layout), colorScheme });
+    const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, { width: 1100, height: 760 }, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${fixture(layout)}`, colorScheme });
     page.setDefaultTimeout(15_000);
     await sidebar(page);
     const row = (id) => page.locator(`[data-row-sessions="${id}"]`);

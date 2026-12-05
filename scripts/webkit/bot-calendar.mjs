@@ -7,7 +7,7 @@
 // focus, below the counted rows and above the two hints (PRO-511).
 // Run after pnpm build: node scripts/webkit/bot-calendar.mjs
 // BOT_CALENDAR_SHOTS=<dir> saves a screenshot of each case.
-import { launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.BOT_CALENDAR_SHOTS;
 const server = await serve();
@@ -177,7 +177,7 @@ const calCases = shots
 try {
   for (const { viewport, colorScheme } of calCases) {
       const name = `${viewport.width}×${viewport.height} ${colorScheme}`;
-      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: fixture, colorScheme, now: NOW });
+      const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, viewport, { extra: `${LEGACY_SIDEBAR_SCRIPT}\n${fixture}`, colorScheme, now: NOW });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
 

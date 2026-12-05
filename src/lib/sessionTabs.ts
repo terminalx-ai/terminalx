@@ -5,7 +5,7 @@ import { lastRunning, offerCloseUndo } from "@/lib/closeUndo";
 import type { BrowserPage, TabLayout, TabState } from "@/lib/api";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { getSessionStore, openWelcome, removeTab, selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
-import { followedSelection, isTerminalTab, tabLabel, tabPaneId } from "@/lib/tabFront";
+import { followedSelection, isSwarmWorkerTab, isTerminalTab, tabLabel, tabPaneId } from "@/lib/tabFront";
 import { closeTerminal, getTerminalState, setActiveTerminal, useTerminals, type SelectedSessionTab, type TerminalPane } from "@/lib/terminal";
 import { NO_LAYOUT, panesOf, selectPaneTab, branchSessionsAsTabs, followedLayout, getTabState, layoutOf, rememberClosed, saveTabLayout, settleLayout, sortByLayout, tabKey, useTabState, workspaceKey, workspaceSessions } from "@/lib/tabLayouts";
 import type { SessionEntry, TabEntry, TabStatus, Workspace } from "@/types/session";
@@ -52,6 +52,20 @@ export type PeerTab =
 export function fileTabEntry(file: FileEditorEntry): AttachmentEditorEntry {
   const { kind, attachment: _attachment, ...rest } = file;
   return { ...rest, kind: "attachment", media: kind, attachment: { path: `${file.root}/${file.rel}` } };
+}
+
+export { isSwarmWorkerTab };
+
+/**
+ * Filter background swarm worker tabs out of the visible session tab strip while keeping
+ * all non-worker tabs and, if explicitly focused from the Swarm panel, that single active worker.
+ */
+export function visibleSessionStripTabs(tabs: readonly PeerTab[], selectedKey: string | null): PeerTab[] {
+  return tabs.filter((tab) => {
+    if (tab.kind !== "agent") return true;
+    if (!isSwarmWorkerTab(tab.tab)) return true;
+    return tab.key === selectedKey;
+  });
 }
 
 /** The editor a review tab's panel draws: the file itself for a file tab. */

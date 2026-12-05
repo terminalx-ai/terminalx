@@ -108,7 +108,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   if (!kind && asks.length) {
     const stop = <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={pressed(onStop)}>Stop session</Button>;
     return <section aria-label="Session recovery" className={placement === "composer"
-      ? "mx-auto mb-2 flex max-h-[60vh] w-[calc(100%-2rem)] max-w-3xl shrink-0 flex-col gap-2.5 overflow-auto"
+      ? "mx-auto mb-2 flex max-h-[60vh] w-[calc(100%-2rem)] max-w-[780px] shrink-0 flex-col gap-2.5 overflow-auto"
       : "flex max-h-[50vh] shrink-0 flex-col gap-2.5 overflow-auto border-b border-border-subtle p-3.5"}>
       {asks.map((ask, i) => {
         const aside = i === asks.length - 1 ? stop : null;
@@ -179,5 +179,5 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   </section>
   );
   // The space under it is the wrapper's, on the chat's colour: a margin there was a gap the transcript showed through.
-  return placement === "composer" ? <div className="mx-auto w-full max-w-3xl shrink-0 bg-chat px-6 pb-2">{card}</div> : card;
+  return placement === "composer" ? <div className="relative z-10 mx-auto w-full max-w-[780px] shrink-0 bg-chat px-6 pb-2">{card}</div> : card;
 }

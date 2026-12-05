@@ -78,7 +78,7 @@ try {
   assert.equal(await preference.getByRole("radio", { name: "TerminalX Browser" }).getAttribute("aria-checked"), "true");
   await page.keyboard.press("ArrowRight"); // TerminalX -> Ask
   assert.equal(await preference.getByRole("radio", { name: "Ask every time" }).getAttribute("aria-checked"), "true");
-  await page.getByRole("button", { name: "Back to app", exact: true }).click(); // Settings leaves by its one Back.
+  await page.getByRole("button", { name: "Close Settings", exact: true }).click();
   await link.click();
   await chooser.waitFor();
   // Radix listens for a press outside the chooser from a zero-delay timer, set by the effect that runs before the one

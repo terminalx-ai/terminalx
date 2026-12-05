@@ -8,7 +8,7 @@
 // Set REVIEW_THREADS_SHOTS to a directory to also save screenshots.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openRightPanelTab, report, serve } from "./harness.mjs";
 
 const shots = process.env.REVIEW_THREADS_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -100,8 +100,8 @@ try {
     const addAll = await list.getByRole("button", { name: "Add all 1 to chat", exact: true }).count();
     if (shots) await page.screenshot({ path: join(shots, `review-threads-checks-${mode}.png`) });
 
-    // Changes: the footer counts the PR's threads under the file list.
-    await page.getByRole("button", { name: /^Changes\s*\d*$/ }).click();
+    // Changes (Review tab): the footer counts the PR's threads under the file list.
+    await openRightPanelTab(page, "changes");
     const footer = page.locator('[data-testid="changes-review-threads"]:visible');
     await footer.waitFor();
     const footerText = await footer.textContent();
@@ -114,7 +114,7 @@ try {
     if (shots) await page.screenshot({ path: join(shots, `review-threads-footer-${mode}.png`) });
 
     // A row opens its file's centre diff with the thread inline on its lines.
-    await page.getByRole("button", { name: "Checks", exact: true }).click();
+    await openRightPanelTab(page, "branch");
     await list.getByRole("button", { name: "Go to review thread src/slug.js:2-4 (head)", exact: true }).click();
     const card = page.locator('.diff-pane article[data-review-thread="t-open"]:visible');
     await card.waitFor();

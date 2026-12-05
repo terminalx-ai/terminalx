@@ -130,7 +130,7 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
     </div>
     <div className="@container overflow-x-auto rounded-lg border border-hairline">
       <table className="w-full table-fixed text-left text-xs" aria-label="Installed MCP servers">
-        <colgroup><col className="w-[36%]" /><col className="w-[14%]" /><col className="w-[18%]" /><col /><col className="w-10" /></colgroup>
+        <colgroup><col className="w-[28%]" /><col className="w-[15%]" /><col className="w-[16%]" /><col /><col className="w-10" /></colgroup>
         <thead className="border-b border-hairline"><tr>
           <th className={`h-8 px-3 ${kicker}`}>Server</th><th className={`h-8 px-2 ${kicker}`}>Auth</th><th className={`h-8 px-2 ${kicker}`}>Agents</th><th className={`h-8 px-2 ${kicker}`}>Status</th><th className="h-8"><span className="sr-only">Actions</span></th>
         </tr></thead>
@@ -179,15 +179,15 @@ function AgentsCell({ agents }: { agents: McpServerRow["agents"] }) {
 type StatusProps = { row: McpServerRow; status: McpStatus | "checking" | undefined; onCheck: () => void; onSignIn: () => void; onAddShared: () => void };
 
 function StatusCell(props: StatusProps) {
-  return <div className="whitespace-nowrap">{statusContent(props)}</div>;
+  return <div className="min-w-0 leading-tight">{statusContent(props)}</div>;
 }
 
 function statusContent({ row, status, onCheck, onSignIn, onAddShared }: StatusProps) {
   const dot = (color: string) => <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", color)} />;
   const action = (label: string, onClick: () => void) => <button type="button" onClick={onClick} className="shrink-0 font-medium text-accent hover:underline">{label}</button>;
-  if (row.shadowed) return <span className="flex items-center gap-2 text-muted-foreground" title="One of your own servers has this name.">{dot("bg-faint")}Name in use</span>;
-  if (row.offer === "new") return <span className="flex items-center gap-2 text-muted-foreground">{dot("bg-faint")}Not added{action("Add", onAddShared)}</span>;
-  if (row.offer === "changed") return <span className="flex items-center gap-2 text-muted-foreground" title="Its organization changed its URL. Your token or sign-in for the old one was removed.">{dot("bg-warning")}URL changed{action("Add again", onAddShared)}</span>;
+  if (row.shadowed) return <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground" title="One of your own servers has this name.">{dot("bg-faint")}Name in use</span>;
+  if (row.offer === "new") return <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">{dot("bg-faint")}Not added{action("Add", onAddShared)}</span>;
+  if (row.offer === "changed") return <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground" title="Its organization changed its URL. Your token or sign-in for the old one was removed.">{dot("bg-warning")}URL changed{action("Add again", onAddShared)}</span>;
   if (row.off) return <span className="flex items-center gap-2 text-muted-foreground">{dot("bg-faint")}Off</span>;
   if (row.clash) return <span className="flex min-w-0 items-center gap-2 whitespace-normal leading-tight text-muted-foreground" title="Claude Code or Codex already has a server of this name that you added yourself. Yours is kept; rename this one to use both.">{dot("bg-warning")}<span>Name already used on {thisComputer}</span></span>;
   if (!status && !isUrlTarget(row.target)) return <span className="flex items-center gap-2 text-muted-foreground">{dot("bg-faint")}Not checked{action("Check", onCheck)}</span>;

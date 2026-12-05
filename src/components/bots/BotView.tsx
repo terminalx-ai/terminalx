@@ -273,8 +273,8 @@ function BotHeader({ bot, working, asking, spent, busy, harnessName, onPause, on
   const held = usePauseHeld();
   const placeName = usePlaceName(bot.runsOn);
   return (
-    <div data-tauri-drag-region="deep" className="flex shrink-0 flex-wrap items-center gap-3 px-5 pt-4 pb-3 [@media(max-height:600px)]:gap-y-1.5 [@media(max-height:600px)]:py-1.5">
-      <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-well text-primary hairline [@media(max-height:600px)]:size-9"><BotIcon className="size-5 [@media(max-height:600px)]:size-4" /></span>
+    <div data-tauri-drag-region="deep" className="flex shrink-0 flex-wrap items-center gap-3 px-5 pt-4 pb-3 [@media(max-height:600px)]:flex-nowrap [@media(max-height:600px)]:gap-2 [@media(max-height:600px)]:py-1.5">
+      <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-well text-primary hairline [@media(max-height:600px)]:size-8"><BotIcon className="size-5 [@media(max-height:600px)]:size-4" /></span>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2">
           <h1 className="truncate text-lg font-semibold text-foreground">{bot.name}</h1>
@@ -285,11 +285,11 @@ function BotHeader({ bot, working, asking, spent, busy, harnessName, onPause, on
           <span className="truncate" data-testid="bot-work-line">{bot.paused ? pausedWorkLine(bot, held) : workLine(working, asking)}</span>
         </p>
       </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <Chip title="Agent and model"><Sparkles className="size-3" /> {harnessName}{bot.model ? ` · ${bot.model}` : ""}</Chip>
-        <Chip title="Where it runs"><RunsOnIcon runsOn={bot.runsOn} className="size-3" /> {placeName}</Chip>
-        <Chip title="What it may do without asking" className={cn(full && "text-warning")}><ShieldOff className="size-3" /> {accessLabel(bot)}</Chip>
-        <Chip title="What its sessions spent today, at Stats' prices, for information: bots have no budget">{spent}</Chip>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 [@media(max-height:600px)]:shrink-0 [@media(max-height:600px)]:flex-nowrap">
+        <Chip title="Agent and model" className="[@media(max-height:600px)]:hidden"><Sparkles className="size-3" /> {harnessName}{bot.model ? ` · ${bot.model}` : ""}</Chip>
+        <Chip title="Where it runs" className="[@media(max-height:600px)]:hidden"><RunsOnIcon runsOn={bot.runsOn} className="size-3" /> {placeName}</Chip>
+        <Chip title="What it may do without asking" className={cn("[@media(max-height:600px)]:hidden", full && "text-warning")}><ShieldOff className="size-3" /> {accessLabel(bot)}</Chip>
+        <Chip title="What its sessions spent today, at Stats' prices, for information: bots have no budget" className="[@media(max-height:600px)]:hidden">{spent}</Chip>
         {bot.paused ? (
           <Button size="xs" variant="outline" disabled={busy} onClick={onResume}><Play /> Resume</Button>
         ) : (
@@ -378,7 +378,7 @@ function ChatList({ bot, chats, startedBy, dutyRuns = [], openId, onOpen, onNewC
     return key === null ? "No longer works here" : places.find((place) => place.key === key)?.name;
   };
   return (
-    <nav aria-label={`${bot.name}'s chats`} className="flex max-h-[35%] w-full shrink-0 flex-col gap-4 overflow-y-auto border-b border-hairline px-2 py-3 @md/bot-chat:max-h-none @md/bot-chat:w-[236px] @md/bot-chat:border-r @md/bot-chat:border-b-0">
+    <nav aria-label={`${bot.name}'s chats`} className="flex max-h-[35%] w-full shrink-0 flex-col gap-4 overflow-y-auto border-b border-hairline px-2 py-3 @md/bot-chat:max-h-none @md/bot-chat:w-[172px] @lg/bot-chat:w-[236px] @md/bot-chat:border-r @md/bot-chat:border-b-0">
       <ChatGroup label={`Chats with ${bot.name}`} action={places.length > 1 ? <NewChatIn bot={bot} places={places} busy={busy} onNewChat={onNewChat} /> : (
         <WithTooltip label="New chat">
           <Button variant="ghost" size="icon-xs" aria-label={`New chat with ${bot.name}`} disabled={busy} onClick={() => onNewChat()}><MessageSquarePlus /></Button>
