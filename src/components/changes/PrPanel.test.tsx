@@ -336,6 +336,13 @@ it("pins inline publishing to the selected checkout and fixes checks through the
     { name: "build", state: "failure", url: "https://github.com/acme/widgets/actions/runs/12/job/34", actions: { runId: 12, jobId: 34 } },
   ] };
   const other = { ...own, number: 63, title: "Other worktree PR", url: "https://github.com/acme/widgets/pull/63", head: "picker-branch" };
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "work_status") return workStatus(own.head, 1);
+    if (command === "working_change_sets") return ["", "", [], []];
+    if (command === "list_dir") return [];
+    if (command === "pr_associations") return [];
+    throw new Error(`Unexpected command: ${command}`);
+  });
   let created = false;
   const call = vi.fn(async (method: string, params: { repo?: string; branch?: string; number?: number }) => {
     const sessionCheckout = params.repo === ".";

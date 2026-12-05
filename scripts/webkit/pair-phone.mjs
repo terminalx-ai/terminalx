@@ -25,6 +25,7 @@ const RELAY_DOWN = "TerminalX Relay service is temporarily unavailable. Retrying
 
 // Runs in the page, after the stub: the Mac's pairing status, and a way to change it as the Mac would.
 const fixture = `(() => {
+  localStorage.setItem("raccoon.prefs", JSON.stringify({ panelTerminalDock: true }));
   const answers = window.__PW_STUB__.answers;
   const offer = (mode) => ({
     pairingUrl: "terminalx://pair?v=2&code=" + "A1b2C3d4E5".repeat(mode === "automatic" ? 40 : 12),

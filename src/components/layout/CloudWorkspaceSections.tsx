@@ -115,7 +115,7 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
         <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint", !open && "-rotate-90")} />
         {section.icon ? <span aria-hidden className="shrink-0 text-xs">{section.icon}</span> : !builtIn && <Folder aria-hidden className="size-3 shrink-0 text-faint" />}
         <span data-testid="cloud-section-name" className={cn("min-w-0 flex-1 truncate text-muted-foreground", builtIn ? "text-2xs uppercase tracking-wide" : "text-xs font-medium")}>{section.name}</span>
-        <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-2xs tabular-nums text-faint", yieldsToRowActions)} aria-label={count === null ? "Workspace ownership unavailable" : `${count} workspaces`}>{count ?? "—"}</span>
+        <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-xs tabular-nums text-faint", yieldsToRowActions)} aria-label={count === null ? "Workspace ownership unavailable" : `${count} workspaces`}>{count ?? "—"}</span>
       </button>}
       {!renaming && <RowActions persistent open={menu.open}><DropdownMenu {...menu.root}>
         <DropdownMenuTrigger asChild {...menu.trigger}><Button variant="ghost" size="icon-xs" aria-label={`Menu for section ${section.name}`}><Ellipsis /></Button></DropdownMenuTrigger>
