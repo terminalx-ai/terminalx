@@ -206,7 +206,7 @@ export function ImageRegionAnnotator({
     <div
       data-testid="image-region-annotator"
       className={cn(
-        "overflow-hidden rounded-lg border border-hairline bg-card shadow-surface",
+        "@container overflow-hidden rounded-lg border border-hairline bg-card shadow-surface",
         className,
       )}
     >
@@ -336,9 +336,9 @@ export function ImageRegionAnnotator({
                   y={draftRect.y * 1000}
                   width={draftRect.width * 1000}
                   height={draftRect.height * 1000}
-                  fill="#f59e0b"
+                  fill="var(--warning, #b45309)"
                   fillOpacity={0.18}
-                  stroke="#f59e0b"
+                  stroke="var(--warning, #b45309)"
                   strokeWidth={2}
                   strokeDasharray="6 4"
                   vectorEffect="non-scaling-stroke"
@@ -470,7 +470,7 @@ export function ImageRegionAnnotator({
                       }
                       className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-xs text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                     />
-                    <span className="hidden shrink-0 rounded border border-hairline bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-faint tabular-nums sm:inline">
+                    <span className="hidden shrink-0 rounded border border-hairline bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-faint tabular-nums @[460px]:inline">
                       {formatRegionCoordinates(ann.rect, naturalSize)}
                     </span>
                     <div className="flex shrink-0 items-center gap-0.5">

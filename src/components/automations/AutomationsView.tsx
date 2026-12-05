@@ -1,22 +1,29 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { confirmInApp } from "@/lib/confirm";
+import { copyText } from "@/lib/clipboard";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import {
   ArrowLeft,
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronRight,
+  CircleAlert,
   CircleDot,
   Clock3,
+  Copy,
   ExternalLink,
   FolderGit2,
   GitBranch,
+  GitPullRequest,
   Loader2,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  Search,
   Trash2,
+  X,
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
@@ -26,7 +33,7 @@ import { useBotStore } from "@/lib/bots";
 import { eventTriggerSentence } from "@/components/automations/AutomationSourceFields";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/controls";
+import { Segmented, Switch } from "@/components/ui/controls";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { describeSchedule, nextWallTime, relativeNext } from "@/lib/automationSchedule";
@@ -39,9 +46,14 @@ import {
   useAutomationStore,
 } from "@/lib/automations";
 import { cn } from "@/lib/cn";
+import { PERMISSION_MODES } from "@/lib/models";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { formatDuration, relativeTime } from "@/lib/time";
 import type { Automation, AutomationInput, AutomationRun, AutomationRunStatus, PullRequestEvent } from "@/types/automations";
+
+type StatusFilter = "all" | "active" | "paused";
+type TriggerFilter = "all" | "schedule" | "issues" | "linear" | "pullRequests";
+type RunFilter = "all" | "active" | "failed" | "completed";
 
 const STATUS_LABEL: Record<AutomationRunStatus, string> = {
   pending: "Starting",
@@ -55,7 +67,8 @@ const STATUS_LABEL: Record<AutomationRunStatus, string> = {
   skippedUnavailable: "Unavailable",
 };
 
-function statusColor(status: AutomationRunStatus | null | undefined): string {
+function statusDotClass(status: AutomationRunStatus | null | undefined, waiting = false): string {
+  if (waiting) return "bg-warning";
   if (status === "completed") return "bg-add";
   // A first check that found nothing to do is a quiet success, not a warning.
   if (status === "skippedPrecheck") return "bg-faint";
@@ -65,8 +78,37 @@ function statusColor(status: AutomationRunStatus | null | undefined): string {
   return "bg-faint";
 }
 
+function statusPillTone(status: AutomationRunStatus | null | undefined, waiting = false): string {
+  if (waiting) return "tx-pill-waiting";
+  if (status === "completed") return "tx-pill-success";
+  if (status === "skippedPrecheck") return "tx-pill-neutral";
+  if (status === "pending" || status === "running") return "tx-pill-working";
+  if (status === "failed" || status === "timedOut") return "tx-pill-error";
+  if (status?.startsWith("skipped") || status === "cancelled") return "tx-pill-waiting";
+  return "tx-pill-neutral";
+}
+
 const PR_EVENT_LABEL: Record<PullRequestEvent, string> = { opened: "Opened", pushed: "Pushed", reviewRequested: "Review requested", checkFailed: "Check failed" };
 const TRIGGER_LABEL: Partial<Record<AutomationRun["trigger"], string>> = { linearIssue: "Linear issue", pullRequest: "Pull request" };
+
+function projectBasename(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+function automationTriggerKind(automation: Automation): Exclude<TriggerFilter, "all"> {
+  if (automation.issueTrigger) return "issues";
+  if (automation.eventTrigger?.source.kind === "linearIssue") return "linear";
+  if (automation.eventTrigger) return "pullRequests";
+  return "schedule";
+}
+
+function triggerBadgeMeta(automation: Automation): { label: string; Icon: typeof CalendarClock } {
+  const kind = automationTriggerKind(automation);
+  if (kind === "issues") return { label: "GitHub issues", Icon: CircleDot };
+  if (kind === "linear") return { label: "Linear", Icon: CircleDot };
+  if (kind === "pullRequests") return { label: "GitHub PR", Icon: GitPullRequest };
+  return { label: "Schedule", Icon: CalendarClock };
+}
 
 function toInput(automation: Automation): AutomationInput {
   return {
@@ -90,6 +132,7 @@ function toInput(automation: Automation): AutomationInput {
     runTimeoutMinutes: automation.runTimeoutMinutes ?? null,
     issueTrigger: automation.issueTrigger ?? null,
     eventTrigger: automation.eventTrigger ?? null,
+    pipeline: automation.pipeline,
   };
 }
 
@@ -98,6 +141,15 @@ function issueTriggerSentence(automation: Automation): string | null {
   const trigger = automation.issueTrigger;
   if (!trigger) return null;
   return `GitHub: ${trigger.query} in ${trigger.repo}, checked every ${trigger.pollIntervalMinutes} min`;
+}
+
+function permissionLabel(mode: string): string {
+  return PERMISSION_MODES.find((entry) => entry.id === mode)?.label ?? mode;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
 /** One full workspace surface at a time: list, selected automation, or editor. */
@@ -113,28 +165,89 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   const [expandedRun, setExpandedRun] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [listVersion, setListVersion] = useState(0);
-  const [running, setRunning] = useState(false);
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [triggerFilter, setTriggerFilter] = useState<TriggerFilter>("all");
+  const [runFilter, setRunFilter] = useState<RunFilter>("all");
+  const [promptOpen, setPromptOpen] = useState(true);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setSelectedId(initialAutomationId);
+    setExpandedRun(null);
+    setRunFilter("all");
+  }, [initialAutomationId]);
 
   const selected = automationStore.automations.find((automation) => automation.id === selectedId) ?? null;
   const runs = selected ? (automationStore.runs[selected.id] ?? []) : [];
+
+  const filteredRuns = useMemo(() => {
+    if (runFilter === "all") return runs;
+    if (runFilter === "active") return runs.filter((entry) => entry.status === "running" || entry.status === "pending");
+    if (runFilter === "failed") return runs.filter((entry) => entry.status === "failed" || entry.status === "timedOut");
+    return runs.filter((entry) => entry.status === "completed");
+  }, [runs, runFilter]);
+
+  const filteredAutomations = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return automationStore.automations.filter((automation) => {
+      if (statusFilter === "active" && !automation.enabled) return false;
+      if (statusFilter === "paused" && automation.enabled) return false;
+      if (triggerFilter !== "all" && automationTriggerKind(automation) !== triggerFilter) return false;
+      if (!query) return true;
+      const projectName = sessionStore.projects.find((project) => project.path === automation.projectPath)?.name ?? projectBasename(automation.projectPath);
+      const triggerText = issueTriggerSentence(automation) ?? describeSchedule(automation.schedule);
+      const haystack = `${automation.name} ${automation.prompt} ${triggerText} ${projectName}`.toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [automationStore.automations, search, statusFilter, triggerFilter, sessionStore.projects]);
+
   const groups = useMemo(() => {
     const map = new Map<string, Automation[]>();
-    for (const automation of automationStore.automations) {
+    for (const automation of filteredAutomations) {
       const values = map.get(automation.projectPath) ?? [];
       values.push(automation);
       map.set(automation.projectPath, values);
     }
     return [...map.entries()].map(([path, automations]) => ({
       path,
-      name: sessionStore.projects.find((project) => project.path === path)?.name ?? path.split("/").pop() ?? path,
+      name: sessionStore.projects.find((project) => project.path === path)?.name ?? projectBasename(path),
       automations: automations.sort((a, b) => a.name.localeCompare(b.name)),
     }));
-  }, [store.automations, botStore, sessionStore.projects]);
+  }, [filteredAutomations, sessionStore.projects]);
+
+  const activeCount = useMemo(() => automationStore.automations.filter((item) => item.enabled).length, [automationStore.automations]);
+  const pausedCount = automationStore.automations.length - activeCount;
+  const hasActiveFilters = search.trim().length > 0 || statusFilter !== "all" || triggerFilter !== "all";
 
   useEffect(() => {
     if (selected) void loadAutomationRuns(selected.id).catch((cause) => setError(errorMessage(cause)));
   }, [selected?.id]);
+
+  // Keyboard shortcuts: `/` focuses search in list; `Escape` returns from detail to list when no modal/menu is open.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (editing !== undefined || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      if (event.key === "Escape" && selected && !isEditableTarget(event.target)) {
+        event.preventDefault();
+        setSelectedId(null);
+        setExpandedRun(null);
+        return;
+      }
+      if (event.key === "/" && !selected && !organizationId && !event.metaKey && !event.ctrlKey && !event.altKey && !isEditableTarget(event.target)) {
+        if (searchInputRef.current) {
+          event.preventDefault();
+          searchInputRef.current.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editing, selected, organizationId]);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -150,43 +263,59 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     }
   };
 
-  const runNow = async () => {
-    if (!selected) return;
-    setRunning(true);
+  const runAutomation = async (automation: Automation, openDetail = false) => {
+    if (runningId) return;
+    setRunningId(automation.id);
     setError(null);
     try {
-      const run = await runAutomationNow(selected.id);
+      const run = await runAutomationNow(automation.id);
+      if (openDetail) setSelectedId(automation.id);
       setExpandedRun(run.runId);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
-      setRunning(false);
+      setRunningId(null);
     }
   };
 
-  const toggleEnabled = async (enabled: boolean) => {
-    if (!selected) return;
+  const toggleAutomationEnabled = async (automation: Automation, enabled: boolean) => {
+    setTogglingId(automation.id);
+    setError(null);
     try {
-      await updateAutomation(selected.id, { ...toInput(selected), enabled });
+      await updateAutomation(automation.id, { ...toInput(automation), enabled });
     } catch (cause) {
       setError(errorMessage(cause));
+    } finally {
+      setTogglingId(null);
     }
   };
 
-  const remove = async () => {
-    if (!selected) return;
+  const removeAutomation = async (automation: Automation) => {
     const yes = await confirmInApp({
-      title: `Delete “${selected.name}”?`,
+      title: `Delete “${automation.name}”?`,
       body: "Its run history is removed, but its sessions and worktrees stay available for inspection.",
       action: "Delete",
       destructive: true,
     });
     if (!yes) return;
     try {
-      await deleteAutomation(selected.id);
-      setSelectedId(null);
+      await deleteAutomation(automation.id);
+      if (selectedId === automation.id) {
+        setSelectedId(null);
+        setExpandedRun(null);
+      }
     } catch (cause) {
       setError(errorMessage(cause));
+    }
+  };
+
+  const copyPrompt = async (prompt: string) => {
+    try {
+      await copyText(prompt);
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch {
+      /* ignore clipboard error */
     }
   };
 
@@ -205,68 +334,138 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   ) : null;
 
   if (selected) {
+    const { Icon: TriggerIcon, label: triggerKindLabel } = triggerBadgeMeta(selected);
+    const projectLabel = sessionStore.projects.find((project) => project.path === selected.projectPath)?.name ?? projectBasename(selected.projectPath);
+    const harnessName = sessionStore.harnesses.find((harness) => harness.id === selected.harness)?.name ?? selected.harness;
+    const isRunningNow = runningId === selected.id;
+    const pollState = automationStore.issueStates[selected.id];
+
     return (
       <div className="automation-workspace flex h-full min-h-0 min-w-0 flex-col">
         <header className="shrink-0 border-b border-hairline px-6 py-4">
-          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="rounded-full"
-              aria-label="Back to automations"
-              onClick={() => {
-                setSelectedId(null);
-                setExpandedRun(null);
-              }}
-            >
-              <ArrowLeft /> Automations
-            </Button>
-            <div className="mx-1 h-5 w-px bg-hairline" />
-            <div className="flex min-w-48 flex-1 items-center gap-2.5">
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-veil-raised">
-                {selected.issueTrigger || selected.eventTrigger ? <CircleDot className="size-4 text-muted-foreground" /> : <CalendarClock className="size-4 text-muted-foreground" />}
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="shrink-0 rounded-full"
+                aria-label="Back to automations"
+                onClick={() => {
+                  setSelectedId(null);
+                  setExpandedRun(null);
+                  setRunFilter("all");
+                }}
+              >
+                <ArrowLeft /> Automations
+              </Button>
+              <div className="h-5 w-px shrink-0 bg-hairline" />
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-hairline bg-well/80">
+                <TriggerIcon className="size-4 text-muted-foreground" />
               </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h1 className="truncate text-base font-semibold tracking-tight">{selected.name}</h1>
-                  <Switch size="sm" checked={selected.enabled} onCheckedChange={(value) => void toggleEnabled(value)} aria-label={selected.enabled ? "Disable automation" : "Enable automation"} />
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h1 title={selected.name} className="truncate text-base font-semibold tracking-tight text-foreground">{selected.name}</h1>
+                  <Switch
+                    size="sm"
+                    checked={selected.enabled}
+                    disabled={togglingId === selected.id}
+                    onCheckedChange={(value) => void toggleAutomationEnabled(selected, value)}
+                    aria-label={selected.enabled ? "Disable automation" : "Enable automation"}
+                  />
+                  {!selected.enabled && <span className="tx-status-pill tx-pill-neutral shrink-0 text-2xs">Paused</span>}
                 </div>
-                <div className="truncate text-xs text-muted-foreground">
-                  {sessionStore.projects.find((project) => project.path === selected.projectPath)?.name ?? selected.projectPath}
+                <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  <FolderGit2 className="size-3 shrink-0 text-faint" />
+                  <span className="truncate">{projectLabel}</span>
+                  <span aria-hidden className="text-faint">·</span>
+                  <span className="shrink-0 text-faint">{triggerKindLabel}</span>
                 </div>
               </div>
             </div>
-            <Button variant="ghost" size="sm" className="rounded-full" onClick={() => setEditing(selected)}><Pencil /> Edit</Button>
-            <WithTooltip label="Delete automation"><Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Delete automation" onClick={() => void remove()}><Trash2 /></Button></WithTooltip>
-            <Button variant="accent" size="sm" className="rounded-full px-3.5" disabled={running} onClick={() => void runNow()}>{running ? <Loader2 className="animate-spin" /> : <Play />} Run now</Button>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <WithTooltip label="Refresh runs">
+                <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh runs" onClick={() => void refresh()}>
+                  <RefreshCw className={cn(refreshing && "animate-spin")} />
+                </Button>
+              </WithTooltip>
+              <Button variant="ghost" size="sm" className="rounded-full" onClick={() => setEditing(selected)}>
+                <Pencil /> Edit
+              </Button>
+              <WithTooltip label="Delete automation">
+                <Button variant="ghost" size="icon-sm" className="rounded-full hover:text-destructive" aria-label="Delete automation" onClick={() => void removeAutomation(selected)}>
+                  <Trash2 />
+                </Button>
+              </WithTooltip>
+              <Button variant="accent" size="sm" className="rounded-full px-3.5" disabled={isRunningNow} onClick={() => void runAutomation(selected)}>
+                {isRunningNow ? <Loader2 className="animate-spin" /> : <Play />} Run now
+              </Button>
+            </div>
           </div>
 
-          {error && <div className="mt-3 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{error}</div>}
-          <div className="mt-4 grid min-w-0 gap-3 automation-summary-grid">
-            <details open className="min-w-0 rounded-2xl border border-hairline bg-well px-4 py-3">
-              <summary className="cursor-default text-xs font-medium uppercase tracking-wide text-faint">Prompt</summary>
-              <p className="mt-1.5 max-h-24 overflow-y-auto whitespace-pre-wrap pr-2 text-sm leading-relaxed text-foreground scrollbar-thin">{selected.prompt}</p>
+          {error && <DismissibleError message={error} onDismiss={() => setError(null)} className="mt-3" />}
+
+          <div className="automation-summary-grid mt-4 grid min-w-0 gap-3">
+            <details
+              open={promptOpen}
+              onToggle={(event) => setPromptOpen(event.currentTarget.open)}
+              className="min-w-0 rounded-xl border border-hairline bg-well/80 px-4 py-3"
+            >
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-2xs font-semibold uppercase tracking-wide text-muted-foreground outline-none focus-visible:text-foreground [&::-webkit-details-marker]:hidden">
+                <span className="inline-flex items-center gap-1.5">
+                  {promptOpen ? <ChevronDown className="size-3.5 text-faint" /> : <ChevronRight className="size-3.5 text-faint" />}
+                  Prompt
+                </span>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void copyPrompt(selected.prompt);
+                  }}
+                  aria-label="Copy prompt"
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium normal-case tracking-normal text-faint outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  {copiedPrompt ? <><Check className="size-3 text-add" /> Copied</> : <><Copy className="size-3" /> Copy</>}
+                </button>
+              </summary>
+              <p className="mt-2 max-h-28 overflow-y-auto whitespace-pre-wrap break-words pr-2 text-sm leading-relaxed text-foreground scrollbar-thin">
+                {selected.prompt}
+              </p>
             </details>
-            <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2.5 rounded-2xl border border-hairline bg-card/70 px-4 py-3 text-xs">
-              <SummaryItem label="Agent" value={sessionStore.harnesses.find((harness) => harness.id === selected.harness)?.name ?? selected.harness} />
+
+            <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2.5 rounded-xl border border-hairline bg-card/80 px-4 py-3 text-xs">
+              <SummaryItem label="Agent" value={selected.model ? `${harnessName} · ${selected.model}` : harnessName} />
+              <SummaryItem label="Permissions" value={permissionLabel(selected.mode)} />
               <SummaryItem label="Workspace" value={selected.workspace === "newWorktree" ? "New worktree per run" : "Existing session"} />
-              <div className="col-span-2 flex min-w-0 items-start gap-2 text-muted-foreground">
-                {selected.issueTrigger || selected.eventTrigger ? <CircleDot className="mt-0.5 size-3.5 shrink-0" /> : <Clock3 className="mt-0.5 size-3.5 shrink-0" />}
-                <div className="min-w-0">
-                  <div className="truncate text-foreground">
+              <SummaryItem label="First check" value={selected.precheck ? `On (${selected.precheck.timeoutSeconds}s)` : "Off"} />
+              <div className="col-span-2 flex min-w-0 items-start gap-2 border-t border-hairline pt-2.5 text-muted-foreground">
+                {selected.issueTrigger || selected.eventTrigger ? <TriggerIcon className="mt-0.5 size-3.5 shrink-0 text-faint" /> : <Clock3 className="mt-0.5 size-3.5 shrink-0 text-faint" />}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-foreground" title={selected.issueTrigger || selected.eventTrigger ? (issueTriggerSentence(selected) ?? "") : describeSchedule(selected.schedule)}>
                     {selected.issueTrigger || selected.eventTrigger
                       ? issueTriggerSentence(selected)
                       : `${describeSchedule(selected.schedule)}, next ${nextWallTime(selected.nextRunAt, selected.schedule.timezone)} (${relativeNext(selected.nextRunAt)})`}
                   </div>
-                  <div className="mt-0.5 truncate text-xs text-faint">{selected.issueTrigger || selected.eventTrigger ? `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs per tick` : selected.schedule.timezone}</div>
-                  {(selected.issueTrigger || selected.eventTrigger) && automationStore.issueStates[selected.id]?.lastPollError && (
-                    <div className="mt-1 line-clamp-2 text-xs text-destructive">{automationStore.issueStates[selected.id].lastPollError}</div>
+                  <div className="mt-0.5 truncate text-2xs text-faint">
+                    {selected.issueTrigger || selected.eventTrigger
+                      ? `Up to ${(selected.eventTrigger ?? selected.issueTrigger)!.maxRunsPerTick} new runs per tick`
+                      : selected.schedule.timezone}
+                  </div>
+                  {(selected.issueTrigger || selected.eventTrigger) && pollState?.lastPollError && (
+                    <div className="mt-1.5 line-clamp-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2 py-1 text-2xs text-destructive">
+                      {pollState.lastPollError}
+                    </div>
                   )}
-                  {(selected.issueTrigger || selected.eventTrigger) && automationStore.issueStates[selected.id]?.notice && (
-                    <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">{automationStore.issueStates[selected.id].notice}</div>
+                  {(selected.issueTrigger || selected.eventTrigger) && pollState?.notice && (
+                    <div className="mt-1.5 line-clamp-2 rounded-lg border border-hairline bg-well/80 px-2 py-1 text-2xs text-muted-foreground">
+                      {pollState.notice}
+                    </div>
                   )}
                   {!selected.issueTrigger && !selected.eventTrigger && selected.schedule.kind === "cron" && (
-                    <code className="mt-1 block truncate font-mono text-xs text-faint">{selected.schedule.cron}</code>
+                    <code className="mt-1 inline-block max-w-full truncate rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+                      {selected.schedule.cron}
+                    </code>
                   )}
                 </div>
               </div>
@@ -275,12 +474,38 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
         </header>
 
         <section className="flex min-h-0 flex-1 flex-col px-6 pb-5 pt-4">
-          <div className="mb-2.5 flex shrink-0 items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Run history</h2>
-            <span className="text-xs tabular-nums text-faint">{runs.length} run{runs.length === 1 ? "" : "s"}</span>
+          <div className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Run history</h2>
+              <span className="tx-status-pill tx-pill-neutral text-2xs tabular-nums">
+                {filteredRuns.length === runs.length
+                  ? `${runs.length} run${runs.length === 1 ? "" : "s"}`
+                  : `${filteredRuns.length} of ${runs.length}`}
+              </span>
+            </div>
+            {runs.length > 0 && (
+              <Segmented<RunFilter>
+                aria-label="Filter runs by status"
+                value={runFilter}
+                onChange={setRunFilter}
+                options={[
+                  { value: "all", label: "All" },
+                  { value: "active", label: "In progress" },
+                  { value: "failed", label: "Errors" },
+                  { value: "completed", label: "Done" },
+                ]}
+              />
+            )}
           </div>
-          <div className="min-h-0 flex-1 overflow-auto rounded-2xl border border-hairline bg-card/50 scrollbar-thin">
-            <RunTable runs={runs} loading={!!automationStore.loadingRuns[selected.id]} expandedRun={expandedRun} onExpandedRunChange={setExpandedRun} />
+          <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-hairline bg-card/60 scrollbar-thin">
+            <RunTable
+              runs={filteredRuns}
+              totalCount={runs.length}
+              loading={!!automationStore.loadingRuns[selected.id]}
+              expandedRun={expandedRun}
+              onExpandedRunChange={setExpandedRun}
+              onResetFilter={() => setRunFilter("all")}
+            />
           </div>
         </section>
         {editorModal}
@@ -289,23 +514,32 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   }
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <header className="flex shrink-0 items-center gap-3 border-b border-hairline px-6 py-4">
+    <div className="automation-workspace flex h-full min-h-0 min-w-0 flex-col">
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-hairline px-6 py-4">
         <div className="min-w-0 flex-1">
-          <h1 className="text-lg font-semibold tracking-tight text-foreground">Automations</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">Automations</h1>
+            {!organizationId && automationStore.loaded && automationStore.automations.length > 0 && (
+              <span className="tx-status-pill tx-pill-neutral text-2xs tabular-nums">
+                {activeCount} active{pausedCount > 0 ? ` · ${pausedCount} paused` : ""}
+              </span>
+            )}
+          </div>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">Scheduled prompts and repository triggers running in isolated agent sessions.</p>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           <WithTooltip label="Refresh">
             <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Refresh automations" onClick={() => void refresh()}>
               <RefreshCw className={cn(refreshing && "animate-spin")} />
             </Button>
           </WithTooltip>
-          <Button variant="accent" size="sm" className="rounded-full px-3.5" onClick={() => setEditing(null)}><Plus /> New automation</Button>
+          <Button variant="accent" size="sm" className="rounded-full px-3.5" onClick={() => setEditing(null)}>
+            <Plus /> New automation
+          </Button>
         </div>
       </header>
 
-      {error && <div className="mx-6 mt-3 rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{error}</div>}
+      {error && <DismissibleError message={error} onDismiss={() => setError(null)} className="mx-6 mt-3" />}
       {organizationId ? (
         <OrganizationAutomationsList
           organizationId={organizationId}
@@ -319,58 +553,258 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
           localLoading={!automationStore.loaded}
           onSelectLocal={setSelectedId}
         />
-      ) : <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
-        <div className="mx-auto max-w-4xl">
-          {!automationStore.loaded ? (
-            <div className="flex items-center gap-2 px-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading automations…</div>
-          ) : automationStore.automations.length === 0 ? (
-            <div className="flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-hairline bg-veil-card/50 px-6 text-center text-sm text-muted-foreground">
-              <CalendarClock className="size-7 text-faint" />
-              <span>Save a prompt to run on a schedule or whenever you need it.</span>
-              <Button variant="secondary" size="sm" className="rounded-full px-4" onClick={() => setEditing(null)}><Plus /> Create your first automation</Button>
-            </div>
-          ) : groups.map((group) => (
-            <section key={group.path} className="mb-6">
-              <div className="mb-2 flex items-center gap-1.5 px-1 text-xs font-medium uppercase tracking-wide text-faint">
-                <FolderGit2 className="size-3.5" /> {group.name}
-                <span className="font-normal normal-case tabular-nums">· {group.automations.length}</span>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
+          <div className="mx-auto max-w-4xl">
+            {!automationStore.loaded ? (
+              <div className="flex items-center gap-2 px-2 py-6 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" /> Reading automations…
               </div>
-              <div className="flex flex-col gap-2">
-                {group.automations.map((automation) => (
-                  <button
-                    key={automation.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedId(automation.id);
-                      setExpandedRun(null);
-                    }}
-                    className={cn(
-                      "relative flex w-full min-w-0 items-center gap-3.5 overflow-hidden rounded-2xl border border-hairline bg-card/70 px-4 py-3.5 text-left shadow-[inset_0_0_0_0.5px_var(--border)] transition-colors outline-none hover:bg-selected/50 focus-visible:ring-2 focus-visible:ring-ring/40",
-                      !automation.enabled && "opacity-60",
+            ) : automationStore.automations.length === 0 ? (
+              <div className="flex min-h-60 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-hairline-strong bg-card/40 px-6 py-10 text-center">
+                <div className="flex size-11 items-center justify-center rounded-xl border border-hairline bg-well/80">
+                  <CalendarClock className="size-5 text-muted-foreground" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-foreground">No automations yet</p>
+                  <p className="max-w-sm text-xs text-muted-foreground">Save a prompt to run on a schedule or whenever you need it.</p>
+                </div>
+                <Button variant="secondary" size="sm" className="mt-1 rounded-full px-4" onClick={() => setEditing(null)}>
+                  <Plus /> Create your first automation
+                </Button>
+              </div>
+            ) : (
+              <>
+                <div className="mb-5 flex flex-wrap items-center gap-2.5">
+                  <div className="relative min-w-48 flex-1">
+                    <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
+                    <input
+                      ref={searchInputRef}
+                      type="search"
+                      aria-label="Search automations"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape" && search) {
+                          event.stopPropagation();
+                          setSearch("");
+                        }
+                      }}
+                      placeholder="Search automations… (/)"
+                      className="h-8 w-full rounded-full border border-hairline bg-well pl-8 pr-8 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
+                    />
+                    {search && (
+                      <button
+                        type="button"
+                        aria-label="Clear search"
+                        onClick={() => setSearch("")}
+                        className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                      >
+                        <X className="size-3" />
+                      </button>
                     )}
+                  </div>
+                  <Segmented<StatusFilter>
+                    aria-label="Filter automations by status"
+                    value={statusFilter}
+                    onChange={setStatusFilter}
+                    options={[
+                      { value: "all", label: "All" },
+                      { value: "active", label: "Active" },
+                      { value: "paused", label: "Paused" },
+                    ]}
+                  />
+                  <select
+                    aria-label="Filter automations by trigger"
+                    value={triggerFilter}
+                    onChange={(event) => setTriggerFilter(event.target.value as TriggerFilter)}
+                    className="h-7 rounded-full border border-hairline bg-well px-3 text-xs font-medium text-foreground outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20"
                   >
-                    <span aria-hidden className={cn("absolute bottom-3.5 left-0 top-3.5 w-0.5 rounded-full", statusColor(automation.lastOutcome))} />
-                    <AgentMark id={automation.harness} className="size-4 shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium text-foreground">{automation.name}</span>
-                        {!automation.enabled && <span className="rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-faint">Paused</span>}
+                    <option value="all">All triggers</option>
+                    <option value="schedule">Scheduled</option>
+                    <option value="issues">GitHub issues</option>
+                    <option value="linear">Linear issues</option>
+                    <option value="pullRequests">GitHub PRs</option>
+                  </select>
+                </div>
+
+                {groups.length === 0 ? (
+                  <div className="flex min-h-44 flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-hairline bg-card/40 px-6 py-8 text-center">
+                    <p className="text-sm font-medium text-foreground">No matching automations</p>
+                    <p className="text-xs text-muted-foreground">Try adjusting your search or filter criteria.</p>
+                    {hasActiveFilters && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="mt-1 rounded-full"
+                        onClick={() => {
+                          setSearch("");
+                          setStatusFilter("all");
+                          setTriggerFilter("all");
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  groups.map((group) => (
+                    <section key={group.path} className="mb-6 last:mb-0">
+                      <div className="mb-2 flex items-center gap-1.5 px-1 text-2xs font-semibold uppercase tracking-wide text-faint">
+                        <FolderGit2 className="size-3.5 shrink-0" />
+                        <span className="truncate">{group.name}</span>
+                        <span className="font-normal normal-case tabular-nums">· {group.automations.length}</span>
                       </div>
-                      <div className="mt-0.5 truncate text-xs text-muted-foreground">{issueTriggerSentence(automation) ?? describeSchedule(automation.schedule)}</div>
-                    </div>
-                    <div className="hidden shrink-0 text-right text-xs text-faint sm:block">
-                      <div>{automation.issueTrigger || automation.eventTrigger ? (automationStore.issueStates[automation.id]?.lastPolledAt ? `Checked ${relativeTime(automationStore.issueStates[automation.id].lastPolledAt!)}` : "Waiting for check") : `Next ${relativeNext(automation.nextRunAt)}`}</div>
-                      {automation.lastOutcome && <div className="text-2xs">{STATUS_LABEL[automation.lastOutcome]}</div>}
-                    </div>
-                    <ChevronRight className="size-4 shrink-0 text-faint" />
-                  </button>
-                ))}
-              </div>
-            </section>
-          ))}
+                      <div className="flex flex-col gap-2">
+                        {group.automations.map((automation) => {
+                          const triggerSentence = issueTriggerSentence(automation) ?? describeSchedule(automation.schedule);
+                          const { label: triggerLabel, Icon: TriggerIcon } = triggerBadgeMeta(automation);
+                          const pollState = automationStore.issueStates[automation.id];
+                          const timingText = automation.issueTrigger || automation.eventTrigger
+                            ? (pollState?.lastPolledAt ? `Checked ${relativeTime(pollState.lastPolledAt)}` : "Waiting for check")
+                            : `Next ${relativeNext(automation.nextRunAt)}`;
+                          const isBusy = runningId === automation.id;
+
+                          return (
+                            <div
+                              key={automation.id}
+                              data-automation-card={automation.id}
+                              className={cn(
+                                "group/card relative flex w-full min-w-0 items-center rounded-xl border transition-colors",
+                                automation.enabled
+                                  ? "border-hairline bg-card/80 hover:border-hairline-strong hover:bg-surface-hover"
+                                  : "border-hairline bg-well/50 hover:border-hairline-strong hover:bg-surface-hover",
+                              )}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedId(automation.id);
+                                  setExpandedRun(null);
+                                }}
+                                className="flex min-w-0 flex-1 items-center gap-3.5 rounded-l-xl px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                              >
+                                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-well/80">
+                                  <AgentMark id={automation.harness} className="size-4 shrink-0" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <span title={automation.name} className={cn("truncate text-sm font-medium", automation.enabled ? "text-foreground" : "text-muted-foreground")}>
+                                      {automation.name}
+                                    </span>
+                                    {!automation.enabled && (
+                                      <span className="tx-status-pill tx-pill-neutral shrink-0 text-2xs">Paused</span>
+                                    )}
+                                    <span className="hidden shrink-0 items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground sm:inline-flex">
+                                      <TriggerIcon className="size-2.5 text-faint" />
+                                      {triggerLabel}
+                                    </span>
+                                  </div>
+                                  <div title={triggerSentence} className="mt-0.5 truncate text-xs text-muted-foreground">
+                                    {triggerSentence}
+                                  </div>
+                                  {pollState?.lastPollError && (
+                                    <div className="mt-1 flex items-center gap-1 truncate text-2xs text-destructive">
+                                      <CircleAlert className="size-3 shrink-0" />
+                                      <span className="truncate">{pollState.lastPollError}</span>
+                                    </div>
+                                  )}
+                                  {!pollState?.lastPollError && pollState?.notice && (
+                                    <div className="mt-1 truncate text-2xs text-faint">{pollState.notice}</div>
+                                  )}
+                                </div>
+                              </button>
+
+                              {/* Right metadata + zero-shift hover/focus quick actions */}
+                              <div className="flex shrink-0 items-center gap-2.5 pr-3.5">
+                                <div className="relative hidden min-w-28 items-center justify-end sm:flex">
+                                  <div className="flex flex-col items-end gap-1 text-right transition-opacity group-hover/card:opacity-0 group-focus-within/card:opacity-0">
+                                    <span className="whitespace-nowrap text-2xs tabular-nums text-muted-foreground">{timingText}</span>
+                                    {automation.lastOutcome && (
+                                      <span className={cn("tx-status-pill text-2xs", statusPillTone(automation.lastOutcome))}>
+                                        <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass(automation.lastOutcome))} />
+                                        {STATUS_LABEL[automation.lastOutcome]}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div
+                                    role="group"
+                                    aria-label={`Actions for ${automation.name}`}
+                                    className="pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-1 opacity-0 transition-opacity group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100"
+                                  >
+                                    <WithTooltip label="Run now">
+                                      <Button
+                                        variant="secondary"
+                                        size="icon-xs"
+                                        aria-label="Run now"
+                                        disabled={isBusy}
+                                        onClick={() => void runAutomation(automation, true)}
+                                      >
+                                        {isBusy ? <Loader2 className="animate-spin" /> : <Play />}
+                                      </Button>
+                                    </WithTooltip>
+                                    <WithTooltip label="Edit">
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        aria-label="Edit"
+                                        onClick={() => setEditing(automation)}
+                                      >
+                                        <Pencil />
+                                      </Button>
+                                    </WithTooltip>
+                                    <WithTooltip label="Delete">
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        className="hover:text-destructive"
+                                        aria-label="Delete"
+                                        onClick={() => void removeAutomation(automation)}
+                                      >
+                                        <Trash2 />
+                                      </Button>
+                                    </WithTooltip>
+                                  </div>
+                                </div>
+                                <Switch
+                                  size="sm"
+                                  checked={automation.enabled}
+                                  disabled={togglingId === automation.id}
+                                  aria-label={automation.enabled ? `Pause ${automation.name}` : `Resume ${automation.name}`}
+                                  onCheckedChange={(value) => void toggleAutomationEnabled(automation, value)}
+                                />
+                                <ChevronRight aria-hidden className="size-4 shrink-0 text-faint transition-transform group-hover/card:translate-x-0.5" />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ))
+                )}
+              </>
+            )}
+          </div>
         </div>
-      </div>}
+      )}
       {editorModal}
+    </div>
+  );
+}
+
+function DismissibleError({ message, onDismiss, className }: { message: string; onDismiss: () => void; className?: string }) {
+  return (
+    <div role="alert" className={cn("flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive", className)}>
+      <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 break-words">{message}</span>
+      <button
+        type="button"
+        aria-label="Dismiss error"
+        onClick={onDismiss}
+        className="shrink-0 rounded-full p-0.5 text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <X className="size-3.5" />
+      </button>
     </div>
   );
 }
@@ -379,38 +813,61 @@ function SummaryItem({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
       <div className="text-2xs font-medium uppercase tracking-wide text-faint">{label}</div>
-      <div className="truncate text-xs text-foreground">{value}</div>
+      <div title={value} className="truncate text-xs text-foreground">{value}</div>
     </div>
   );
 }
 
-function RunTable({ runs, loading, expandedRun, onExpandedRunChange }: { runs: AutomationRun[]; loading: boolean; expandedRun: string | null; onExpandedRunChange: (id: string | null) => void }) {
+function RunTable({
+  runs,
+  totalCount,
+  loading,
+  expandedRun,
+  onExpandedRunChange,
+  onResetFilter,
+}: {
+  runs: AutomationRun[];
+  totalCount: number;
+  loading: boolean;
+  expandedRun: string | null;
+  onExpandedRunChange: (id: string | null) => void;
+  onResetFilter: () => void;
+}) {
   const sessionStore = useSessionStore();
   return (
     <table aria-label="Automation runs" className="automation-table w-full min-w-[42rem] table-fixed border-collapse text-left text-xs">
       <colgroup>
         <col className="w-[11%]" />
         <col className="w-[24%]" />
-        <col className="w-[13%]" />
-        <col className="automation-column-timing w-[17%]" />
+        <col className="w-[15%]" />
+        <col className="automation-column-timing w-[15%]" />
         <col className="automation-column-workspace w-[20%]" />
         <col className="automation-column-result w-[15%]" />
       </colgroup>
-      <thead className="sticky top-0 z-10 bg-background">
+      <thead className="sticky top-0 z-10 bg-card">
         <tr className="border-b border-hairline text-2xs font-medium uppercase tracking-wide text-faint">
-          <th scope="col" className="px-3 py-2">Run</th>
-          <th scope="col" className="px-3 py-2">Trigger or issue</th>
-          <th scope="col" className="px-3 py-2">Status</th>
-          <th scope="col" className="automation-column-timing px-3 py-2">Timing</th>
-          <th scope="col" className="automation-column-workspace px-3 py-2">Worktree or session</th>
-          <th scope="col" className="automation-column-result px-3 py-2">Result or PR</th>
+          <th scope="col" className="px-3 py-2.5">Run</th>
+          <th scope="col" className="px-3 py-2.5">Trigger or issue</th>
+          <th scope="col" className="px-3 py-2.5">Status</th>
+          <th scope="col" className="automation-column-timing px-3 py-2.5">Timing</th>
+          <th scope="col" className="automation-column-workspace px-3 py-2.5">Worktree or session</th>
+          <th scope="col" className="automation-column-result px-3 py-2.5">Result or PR</th>
         </tr>
       </thead>
       <tbody>
         {runs.length === 0 && (
           <tr>
             <td colSpan={6} className="h-36 px-4 text-center text-xs text-muted-foreground">
-              {loading ? <span className="inline-flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" /> Reading history…</span> : "No runs yet. Run it now to create an ordinary session."}
+              {loading ? (
+                <span className="inline-flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" /> Reading history…</span>
+              ) : totalCount > 0 ? (
+                <div className="flex flex-col items-center gap-2">
+                  <span>No runs match the selected status filter.</span>
+                  <Button variant="secondary" size="xs" onClick={onResetFilter}>Show all runs</Button>
+                </div>
+              ) : (
+                "No runs yet. Run it now to create an ordinary session."
+              )}
             </td>
           </tr>
         )}
@@ -421,20 +878,63 @@ function RunTable({ runs, loading, expandedRun, onExpandedRunChange }: { runs: A
           const duration = Number.isFinite(start) ? formatDuration(Math.max(0, end - start)) : null;
           const session = sessionStore.sessions.find((value) => value.id === run.sessionId);
           const waiting = (run.status === "running" || run.status === "pending") && session?.tabs?.find((tab) => tab.id === run.tabId)?.status === "waiting";
-          return <RunTableRows key={run.runId} run={run} waiting={waiting} expanded={expanded} duration={duration} sessionTitle={session?.title ?? null} sessionArchived={!!session?.archived} onToggle={() => onExpandedRunChange(expanded ? null : run.runId)} />;
+          return (
+            <RunTableRows
+              key={run.runId}
+              run={run}
+              waiting={waiting}
+              expanded={expanded}
+              duration={duration}
+              sessionTitle={session?.title ?? null}
+              sessionArchived={!!session?.archived}
+              onToggle={() => onExpandedRunChange(expanded ? null : run.runId)}
+            />
+          );
         })}
       </tbody>
     </table>
   );
 }
 
-function RunTableRows({ run, waiting, expanded, duration, sessionTitle, sessionArchived, onToggle }: { run: AutomationRun; waiting: boolean; expanded: boolean; duration: string | null; sessionTitle: string | null; sessionArchived: boolean; onToggle: () => void }) {
+function RunTableRows({
+  run,
+  waiting,
+  expanded,
+  duration,
+  sessionTitle,
+  sessionArchived,
+  onToggle,
+}: {
+  run: AutomationRun;
+  waiting: boolean;
+  expanded: boolean;
+  duration: string | null;
+  sessionTitle: string | null;
+  sessionArchived: boolean;
+  onToggle: () => void;
+}) {
   const repeated = run.repeatCount > 1 ? `${run.repeatCount}× · ${relativeTime(run.lastRepeatAt ?? run.endedAt ?? "")}` : null;
+  const statusText = waiting ? "Waiting" : STATUS_LABEL[run.status];
   return (
     <>
-      <tr className={cn("border-b border-hairline align-top transition-colors hover:bg-selected/30", expanded && "bg-selected/20")}>
+      <tr
+        onClick={onToggle}
+        className={cn(
+          "cursor-pointer border-b border-hairline align-top transition-colors hover:bg-surface-hover",
+          expanded && "bg-selected/25",
+        )}
+      >
         <td className="px-3 py-2.5">
-          <button type="button" aria-expanded={expanded} aria-label={`${expanded ? "Collapse" : "Expand"} run ${run.runNumber}`} onClick={onToggle} className="flex items-center gap-1.5 font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={`${expanded ? "Collapse" : "Expand"} run ${run.runNumber}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggle();
+            }}
+            className="flex items-center gap-1.5 rounded-md px-1 py-0.5 -ml-1 font-medium text-foreground outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
             {expanded ? <ChevronDown className="size-3.5 text-faint" /> : <ChevronRight className="size-3.5 text-faint" />}
             <span className="tabular-nums">#{run.runNumber}</span>
           </button>
@@ -442,45 +942,165 @@ function RunTableRows({ run, waiting, expanded, duration, sessionTitle, sessionA
         </td>
         <td className="px-3 py-2.5">
           {run.issue ? (
-            <button type="button" onClick={() => void openExternalWebUrl(run.issue!.url)} className="flex max-w-full items-start gap-1 text-left text-info hover:underline">
+            <button
+              type="button"
+              title={`${run.issue.identifier} ${run.issue.title}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                void openExternalWebUrl(run.issue!.url);
+              }}
+              className="flex max-w-full items-start gap-1 rounded text-left text-info outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
               <span className="shrink-0 font-mono">{run.issue.identifier}</span>
               <span className="truncate text-muted-foreground">{run.issue.title}</span>
               <ExternalLink className="mt-0.5 size-3 shrink-0" />
             </button>
           ) : run.pullRequest ? (
-            <button type="button" onClick={() => void openExternalWebUrl(run.pullRequest!.url)} className="flex max-w-full items-start gap-1 text-left text-info hover:underline">
+            <button
+              type="button"
+              title={`#${run.pullRequest.number} ${PR_EVENT_LABEL[run.pullRequest.event]} · ${run.pullRequest.title}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                void openExternalWebUrl(run.pullRequest!.url);
+              }}
+              className="flex max-w-full items-start gap-1 rounded text-left text-info outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
               <span className="shrink-0 font-mono">#{run.pullRequest.number}</span>
               <span className="truncate text-muted-foreground">{PR_EVENT_LABEL[run.pullRequest.event]} · {run.pullRequest.title}</span>
               <ExternalLink className="mt-0.5 size-3 shrink-0" />
             </button>
-          ) : <span className="capitalize text-muted-foreground">{TRIGGER_LABEL[run.trigger] ?? run.trigger}</span>}
+          ) : (
+            <span className="capitalize text-muted-foreground">{TRIGGER_LABEL[run.trigger] ?? run.trigger}</span>
+          )}
         </td>
-        <td className="px-3 py-2.5"><span className="inline-flex items-center gap-1.5 whitespace-nowrap"><span aria-hidden className={cn("size-1.5 rounded-full", waiting ? "bg-warning" : statusColor(run.status))} />{waiting ? "Waiting" : STATUS_LABEL[run.status]}</span></td>
-        <td className="automation-column-timing px-3 py-2.5 text-muted-foreground"><div>{relativeTime(run.startedAt ?? run.endedAt ?? "")}</div><div className="text-2xs text-faint">{duration ?? "—"}</div></td>
+        <td className="px-3 py-2.5">
+          <span className={cn("tx-status-pill whitespace-nowrap text-2xs", statusPillTone(run.status, waiting))}>
+            <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass(run.status, waiting))} />
+            {statusText}
+          </span>
+        </td>
+        <td className="automation-column-timing px-3 py-2.5 text-muted-foreground">
+          <div className="truncate">{relativeTime(run.startedAt ?? run.endedAt ?? "")}</div>
+          <div className="text-2xs tabular-nums text-faint">{duration ?? "—"}</div>
+        </td>
         <td className="automation-column-workspace px-3 py-2.5">
           {sessionArchived && <div className="mb-0.5 text-2xs text-faint">Archived</div>}
-          {run.worktreeName ? <span className="flex min-w-0 items-center gap-1.5"><GitBranch className="size-3 shrink-0 text-faint" /><span className="truncate font-mono text-2xs">{run.worktreeName}</span></span> : run.sessionId ? <span className="block truncate text-muted-foreground">{sessionTitle ?? "Session"}</span> : <span className="text-faint">—</span>}
+          {run.worktreeName ? (
+            <span title={run.worktreeName} className="flex min-w-0 items-center gap-1.5">
+              <GitBranch className="size-3 shrink-0 text-faint" />
+              <span className="truncate font-mono text-2xs text-foreground">{run.worktreeName}</span>
+            </span>
+          ) : run.sessionId ? (
+            <span title={sessionTitle ?? "Session"} className="block truncate text-muted-foreground">{sessionTitle ?? "Session"}</span>
+          ) : (
+            <span className="text-faint">—</span>
+          )}
         </td>
         <td className="automation-column-result px-3 py-2.5">
-          {run.reported?.prUrl ? <button type="button" onClick={() => void openExternalWebUrl(run.reported!.prUrl!)} className="inline-flex items-center gap-1 text-info hover:underline">Open PR <ExternalLink className="size-3" /></button> : run.error ? <span className="text-destructive">Error</span> : run.status === "skippedPrecheck" && run.precheck ? <button type="button" aria-expanded={expanded} onClick={onToggle} className="text-muted-foreground hover:text-foreground hover:underline">Check output</button> : run.finalMessage ? <span className="text-muted-foreground">Output</span> : <span className="text-faint">—</span>}
-          {run.changedFiles != null && <div className="text-2xs text-faint">{run.changedFiles} file{run.changedFiles === 1 ? "" : "s"} changed</div>}
+          {run.reported?.prUrl ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                void openExternalWebUrl(run.reported!.prUrl!);
+              }}
+              className="inline-flex items-center gap-1 rounded text-info outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              Open PR <ExternalLink className="size-3" />
+            </button>
+          ) : run.error ? (
+            <span className="font-medium text-destructive">Error</span>
+          ) : run.status === "skippedPrecheck" && run.precheck ? (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggle();
+              }}
+              className="rounded text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              Check output
+            </button>
+          ) : run.finalMessage ? (
+            <span className="text-muted-foreground">Output</span>
+          ) : (
+            <span className="text-faint">—</span>
+          )}
+          {run.changedFiles != null && (
+            <div className="text-2xs tabular-nums text-faint">
+              {run.changedFiles} file{run.changedFiles === 1 ? "" : "s"} changed
+            </div>
+          )}
         </td>
       </tr>
-      {expanded && <tr className="border-b border-hairline bg-well/60"><td colSpan={6} className="px-4 py-3"><RunDetails run={run} /></td></tr>}
+      {expanded && (
+        <tr className="border-b border-hairline bg-well/60">
+          <td colSpan={6} className="px-4 py-3.5">
+            <RunDetails run={run} />
+          </td>
+        </tr>
+      )}
     </>
   );
 }
 
 function RunDetails({ run }: { run: AutomationRun }) {
+  const usageParts = run.usage
+    ? [
+        run.usage.model,
+        run.usage.inputTokens != null ? `${run.usage.inputTokens.toLocaleString()} in` : null,
+        run.usage.outputTokens != null ? `${run.usage.outputTokens.toLocaleString()} out` : null,
+      ].filter(Boolean)
+    : [];
+
   return (
     <div className="min-w-0">
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        {run.sessionId && <Button variant="secondary" size="xs" onClick={() => selectSession(run.sessionId!)}>Open run session</Button>}
-        {run.reported?.comment && <button type="button" onClick={() => void openExternalWebUrl(run.reported!.comment!)} className="text-2xs text-info hover:underline">View comment</button>}
-        {run.reported?.prUrl && <button type="button" onClick={() => void openExternalWebUrl(run.reported!.prUrl!)} className="text-2xs text-info hover:underline">Open pull request</button>}
-        {(run.reported?.labels?.length ?? 0) > 0 && <span className="text-2xs text-faint">Labels: {run.reported!.labels!.join(", ")}</span>}
+        {run.sessionId && (
+          <Button variant="secondary" size="xs" onClick={() => selectSession(run.sessionId!)}>
+            Open run session
+          </Button>
+        )}
+        {run.reported?.comment && (
+          <button
+            type="button"
+            onClick={() => void openExternalWebUrl(run.reported!.comment!)}
+            className="rounded text-2xs text-info outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            View comment
+          </button>
+        )}
+        {run.reported?.prUrl && (
+          <button
+            type="button"
+            onClick={() => void openExternalWebUrl(run.reported!.prUrl!)}
+            className="rounded text-2xs text-info outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            Open pull request
+          </button>
+        )}
+        {(run.reported?.labels?.length ?? 0) > 0 && (
+          <span className="text-2xs text-faint">Labels: {run.reported!.labels!.join(", ")}</span>
+        )}
+        {usageParts.length > 0 && (
+          <span className="ml-auto text-2xs tabular-nums text-faint">{usageParts.join(" · ")}</span>
+        )}
       </div>
-      {run.status === "skippedPrecheck" ? <div className="text-xs text-muted-foreground">Nothing new: the first check printed nothing, so no session started and no model was called.</div> : run.finalMessage ? <div><div className="mb-1.5 text-2xs font-medium uppercase tracking-wide text-faint">Output snapshot</div><Markdown text={run.finalMessage} webLinksOnly remoteImages={false} /></div> : run.error ? <div className="text-xs leading-relaxed text-destructive">{run.error}</div> : <div className="text-xs text-muted-foreground">{run.status === "running" || run.status === "pending" ? "The agent is still working." : "This run did not produce an assistant message."}</div>}
+      {run.status === "skippedPrecheck" ? (
+        <div className="text-xs text-muted-foreground">Nothing new: the first check printed nothing, so no session started and no model was called.</div>
+      ) : run.finalMessage ? (
+        <div>
+          <div className="mb-1.5 text-2xs font-medium uppercase tracking-wide text-faint">Output snapshot</div>
+          <Markdown text={run.finalMessage} webLinksOnly remoteImages={false} />
+        </div>
+      ) : run.error ? (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-destructive">{run.error}</div>
+      ) : (
+        <div className="text-xs text-muted-foreground">
+          {run.status === "running" || run.status === "pending" ? "The agent is still working." : "This run did not produce an assistant message."}
+        </div>
+      )}
       {run.precheck && <PrecheckDetails run={run} />}
       {run.finalMessage && run.error && <div className="mt-2 text-2xs text-destructive">{run.error}</div>}
     </div>
@@ -496,9 +1116,19 @@ function PrecheckDetails({ run }: { run: AutomationRun }) {
   ].filter(Boolean).join(" · ");
   return (
     <div className="mt-3 border-t border-hairline pt-3">
-      <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-faint">First check · {facts}</div>
-      {precheck.stdoutTail.trim() ? <pre className="overflow-x-auto whitespace-pre-wrap text-2xs text-foreground">{precheck.stdoutTail}</pre> : <div className="text-2xs text-faint">It printed nothing.</div>}
-      {precheck.stderrTail && <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-2xs text-muted-foreground">{precheck.stderrTail}</pre>}
+      <div className="mb-1.5 text-2xs font-medium uppercase tracking-wide text-faint">First check · {facts}</div>
+      {precheck.stdoutTail.trim() ? (
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-hairline bg-background/60 px-2.5 py-2 font-mono text-2xs text-foreground scrollbar-thin">
+          {precheck.stdoutTail}
+        </pre>
+      ) : (
+        <div className="text-2xs text-faint">It printed nothing.</div>
+      )}
+      {precheck.stderrTail && (
+        <pre className="mt-1.5 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-hairline bg-background/40 px-2.5 py-2 font-mono text-2xs text-muted-foreground scrollbar-thin">
+          {precheck.stderrTail}
+        </pre>
+      )}
     </div>
   );
 }

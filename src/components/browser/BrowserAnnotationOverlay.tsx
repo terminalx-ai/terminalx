@@ -285,7 +285,7 @@ export function BrowserAnnotationOverlay({
             {hoveredSelector}
           </span>
         )}
-        <span className="ml-auto hidden text-2xs text-faint sm:inline">Esc to exit</span>
+        <span className="ml-auto hidden text-2xs text-faint @[460px]:inline">Esc to exit</span>
         <Button
           type="button"
           variant="ghost"
@@ -320,7 +320,7 @@ export function BrowserAnnotationOverlay({
                 draggable={false}
               />
             ) : (
-              <div className="flex h-64 w-96 items-center justify-center bg-well text-xs text-muted-foreground">
+              <div className="flex h-64 w-full max-w-96 min-w-48 items-center justify-center bg-well px-4 text-xs text-muted-foreground">
                 Capturing page frame…
               </div>
             )}
@@ -333,7 +333,7 @@ export function BrowserAnnotationOverlay({
             >
               <defs>
                 <marker id="tx-ann-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-                  <path d="M0,0 L6,3 L0,6 Z" fill="#e11d48" />
+                  <path d="M0,0 L6,3 L0,6 Z" fill="var(--destructive, #dc2626)" />
                 </marker>
               </defs>
               {notes.map((item) => (
@@ -406,7 +406,7 @@ export function BrowserAnnotationOverlay({
                   left: `${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.x, item.end.x) : item.start.x) * 100}%`,
                   top: `${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.y, item.end.y) : item.start.y) * 100}%`,
                 }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 grid size-5 place-items-center rounded-full border border-white bg-destructive font-mono text-2xs font-semibold text-white shadow-sm hover:scale-110"
+                className="absolute -translate-x-1/2 -translate-y-1/2 grid size-5 place-items-center rounded-full border border-background bg-destructive font-mono text-2xs font-semibold text-destructive-foreground shadow-sm hover:scale-110"
               >
                 {item.number}
               </button>
@@ -420,7 +420,7 @@ export function BrowserAnnotationOverlay({
               className="absolute inset-x-3 bottom-3 z-30 mx-auto max-w-md rounded-2xl border border-card-edge bg-popover/95 p-3.5 shadow-elevated backdrop-blur-md"
             >
               <div className="mb-1.5 flex items-center gap-2 text-xs">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-destructive font-mono text-2xs font-semibold text-white">
+                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-destructive font-mono text-2xs font-semibold text-destructive-foreground">
                   {draft.editingId ? notes.find((n) => n.id === draft.editingId)?.number ?? notes.length : notes.length + 1}
                 </span>
                 <span className="font-medium capitalize text-foreground">{draft.tool}</span>
@@ -505,7 +505,7 @@ export function BrowserAnnotationOverlay({
                     className="group rounded-xl border border-hairline bg-surface-subtle p-2.5 text-xs"
                   >
                     <div className="flex items-start gap-2">
-                      <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-destructive font-mono text-3xs font-semibold text-white">
+                      <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-destructive font-mono text-3xs font-semibold text-destructive-foreground">
                         {item.number}
                       </span>
                       <div className="min-w-0 flex-1">
@@ -586,8 +586,8 @@ function AnnotationSvgShape({ item, preview = false }: { item: BrowserAnnotation
         y={y}
         width={w}
         height={h}
-        fill="rgba(225, 29, 72, 0.12)"
-        stroke="#e11d48"
+        fill="color-mix(in oklab, var(--destructive, #dc2626) 14%, transparent)"
+        stroke="var(--destructive, #dc2626)"
         strokeWidth="0.6"
         strokeDasharray={preview ? "1.5 1" : undefined}
         vectorEffect="non-scaling-stroke"
@@ -601,7 +601,7 @@ function AnnotationSvgShape({ item, preview = false }: { item: BrowserAnnotation
         y1={y1}
         x2={x2}
         y2={y2}
-        stroke="#e11d48"
+        stroke="var(--destructive, #dc2626)"
         strokeWidth="0.6"
         strokeDasharray={preview ? "1.5 1" : undefined}
         markerEnd="url(#tx-ann-arrow)"
@@ -614,8 +614,8 @@ function AnnotationSvgShape({ item, preview = false }: { item: BrowserAnnotation
       cx={x1}
       cy={y1}
       r="1.2"
-      fill="rgba(225, 29, 72, 0.25)"
-      stroke="#e11d48"
+      fill="color-mix(in oklab, var(--destructive, #dc2626) 24%, transparent)"
+      stroke="var(--destructive, #dc2626)"
       strokeWidth="0.5"
       vectorEffect="non-scaling-stroke"
     />

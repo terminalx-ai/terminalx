@@ -3,6 +3,7 @@ import { Check, ChevronDown, Ellipsis, Folder, FolderInput, FolderMinus, FolderP
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuItemText } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
+import { RowActions, actionRow } from "./RowActions";
 import { useFold } from "./useFold";
 import { cn } from "@/lib/cn";
 import { holdMenuFocus, keepFocusForNameField } from "@/lib/cloudSidebarSections";
@@ -64,14 +65,14 @@ export function GroupHeader({ icon, name, count, open, onToggle, handle, actions
   surface?: Record<string, unknown>; headerRef?: (node: HTMLElement | null) => void; className?: string;
 }) {
   return (
-    <div ref={headerRef} className={cn("group/row relative mt-2 flex h-8 min-w-0 items-center gap-0.5 rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-hover", className)} {...surface}>
-      <button type="button" aria-expanded={open} aria-label={`${name} ${count}`} onClick={onToggle} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+    <div ref={headerRef} className={cn(actionRow, "relative mt-2 flex h-8 min-w-0 items-center gap-0.5 rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-hover", className)} {...surface}>
+      <button type="button" data-row-trigger aria-expanded={open} aria-label={`${name} ${count}`} onClick={onToggle} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left text-muted-foreground outline-none">
         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
         <span className="min-w-0 truncate text-sm font-medium text-foreground/85 group-hover/row:text-foreground">{name}</span>
         <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{count}</span>
       </button>
       {handle}
-      {actions && <span className="hidden shrink-0 items-center gap-0.5 group-hover/row:flex group-focus-within/row:flex group-has-[[data-state=open]]/row:flex">{actions}</span>}
+      {actions && <RowActions trailingInset="chevron">{actions}</RowActions>}
       <button type="button" aria-hidden tabIndex={-1} onClick={onToggle} className={cn("flex size-5 shrink-0 items-center justify-center rounded-sm text-faint outline-none hover:text-muted-foreground", open && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100")}>
         <ChevronDown className={cn("size-3.5 transition-transform", !open && "-rotate-90")} />
       </button>

@@ -143,7 +143,11 @@ export function SessionRowExtras({
   const { colourLineCounts } = usePrefs();
   const running = useContext(RunningSessions);
   if (mode === "age") {
-    return at ? <span data-row-meta="time" className="text-xs"><RowTime at={at} className="text-xs" /></span> : null;
+    return at ? (
+      <span data-row-meta="time" className={cn("shrink-0 text-xs empty:hidden", yieldsToRowActions)}>
+        <RowTime at={at} className="text-xs" yields={false} />
+      </span>
+    ) : null;
   }
   const byPath = getWorkspaceByPath(workspaces);
   const seen = new Set<string>();
@@ -164,9 +168,19 @@ export function SessionRowExtras({
   const activity = command && port ? "Running command and open port" : port ? "Open port" : "Running command";
   const meta = status ? rowMeta(status, { additions, deletions }) : { kind: "lines" as const };
   return <>
-    {meta.kind === "pr" ? <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{meta.number}</span>
-      : meta.kind === "time" ? (at ? <span data-row-meta="time" className="font-mono text-xs"><RowTime at={at} className="text-xs" /></span> : null)
-      : <span data-row-meta="lines" className="font-mono text-xs"><DiffStats additions={additions} deletions={deletions} unpushed={0} coloured={colourLineCounts || selected} /></span>}
+    {meta.kind === "pr" ? (
+      <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{meta.number}</span>
+    ) : meta.kind === "time" ? (
+      at ? (
+        <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}>
+          <RowTime at={at} className="text-xs" yields={false} />
+        </span>
+      ) : null
+    ) : (
+      <span data-row-meta="lines" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}>
+        <DiffStats additions={additions} deletions={deletions} unpushed={0} coloured={colourLineCounts || selected} yields={false} />
+      </span>
+    )}
     {(command || port) && <span role="img" aria-label={activity} title={activity} className="size-1.5 shrink-0 rounded-full bg-add" />}
   </>;
 }

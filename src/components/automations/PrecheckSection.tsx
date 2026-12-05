@@ -1,21 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "@/icons";
+import { Loader2, Play } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
+import { AUTOMATION_INPUT, AUTOMATION_LABEL, AUTOMATION_TEXTAREA, AUTOMATION_TOGGLE_ROW } from "@/components/automations/automationFormStyles";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { automationsApi, errorMessage } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import type { AutomationInput, AutomationPrecheck, PrecheckTrial } from "@/types/automations";
 
 export const PRECHECK_DEFAULT_TIMEOUT = 60;
 export const PRECHECK_MAX_TIMEOUT = 300;
 
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
-const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
-
 const VERDICT: Record<PrecheckTrial["outcome"], string> = {
   nothingNew: "Nothing new: the run would end here, with no session and no model call.",
   proceed: "The run would go ahead, with this output under the prompt.",
   failed: "The run would fail without starting the agent.",
+};
+
+const OUTCOME_PILL: Record<PrecheckTrial["outcome"], { label: string; tone: string }> = {
+  nothingNew: { label: "Nothing new", tone: "tx-pill-neutral" },
+  proceed: { label: "Proceeds", tone: "tx-pill-success" },
+  failed: { label: "Failed", tone: "tx-pill-error" },
 };
 
 /** A saved first check is usable only when it names a command. */
@@ -80,10 +85,10 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
   };
 
   return (
-    <div className="col-span-2 flex flex-col gap-3 border-t border-hairline pt-3" data-testid="automation-precheck">
-      <label className="flex items-center justify-between gap-3 text-xs">
+    <div className="col-span-2 flex flex-col gap-3 border-t border-hairline pt-3.5" data-testid="automation-precheck">
+      <label className={cn(AUTOMATION_TOGGLE_ROW, "col-span-1")}>
         <span className="min-w-0">
-          <span className="block font-medium">First check</span>
+          <span className="block font-medium text-foreground">First check</span>
           <span className="text-faint">A shell command run before the agent. Prints nothing: “nothing new”, no session. Prints something: the agent gets it with the prompt. Fails or times out: the run fails.</span>
         </span>
         <Switch
@@ -96,22 +101,23 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
         />
       </label>
       {precheck && (
-        <>
-          <label className={LABEL}>
+        <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-card/40 p-3.5">
+          <label className={AUTOMATION_LABEL}>
             Command
             <textarea
               value={precheck.command}
+              aria-invalid={!precheck.command.trim() || undefined}
               onChange={(event) => onChange({ ...precheck, command: event.target.value })}
               rows={2}
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
-              className="w-full resize-y rounded-lg bg-well px-3 py-2 font-mono text-xs leading-relaxed outline-none focus:ring-2 focus:ring-ring/30"
+              className={cn(AUTOMATION_TEXTAREA, "px-3 py-2 font-mono text-xs")}
               placeholder="gh pr list --search 'review-requested:@me' --json number,title --jq '.[] | .title'"
             />
           </label>
           <div className="flex flex-wrap items-end gap-3">
-            <label className={`${LABEL} w-40`}>
+            <label className={`${AUTOMATION_LABEL} w-40`}>
               Timeout (seconds)
               <input
                 type="number"
@@ -123,22 +129,28 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
                   setTimeoutFrom(event.target.value);
                 }}
                 onBlur={() => setTimeoutText(String(precheck.timeoutSeconds))}
-                className={INPUT}
+                className={AUTOMATION_INPUT}
               />
             </label>
-            <Button variant="secondary" size="sm" disabled={trying || !precheck.command.trim() || (!onTry && (!input.projectPath || !folderReady))} onClick={() => void tryIt()}>
-              {trying ? <><Loader2 className="size-3.5 animate-spin" /> Trying…</> : "Try it"}
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-9 rounded-full px-3.5"
+              disabled={trying || !precheck.command.trim() || (!onTry && (!input.projectPath || !folderReady))}
+              onClick={() => void tryIt()}
+            >
+              {trying ? <><Loader2 className="size-3.5 animate-spin" /> Trying…</> : <><Play className="size-3" /> Try it</>}
             </Button>
-            <span className="min-w-0 flex-1 text-2xs text-faint">
+            <span className="min-w-0 flex-1 pb-2 text-2xs text-faint">
               {where ?? (input.workspace === "session" ? "Runs in the chosen session's folder." : "Runs in the project folder, not in the run's new worktree.")}
             </span>
           </div>
           {/* A duty's Try it is guarded (PRO-471): its error can offer a restart, after which it is tried again. */}
           {error && (onTry
             ? <MachineHostError error={error} onRestarted={() => { setError(null); void tryIt(); }} onFailed={setError} />
-            : <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>)}
+            : <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>)}
           {trial && <PrecheckTrialResult trial={trial} />}
-        </>
+        </div>
       )}
     </div>
   );
@@ -146,18 +158,32 @@ export function PrecheckSection({ input, onChange, onTry, where }: {
 
 function PrecheckTrialResult({ trial }: { trial: PrecheckTrial }) {
   const { result } = trial;
+  const pill = OUTCOME_PILL[trial.outcome];
   const facts = [
     result.exitCode != null ? `exit ${result.exitCode}` : result.timedOut ? "timed out" : null,
     `${(result.durationMs / 1000).toFixed(1)} s`,
     result.truncated ? "output cut short" : null,
   ].filter(Boolean).join(" · ");
   return (
-    <div role="status" aria-label="First check result" className="min-w-0 rounded-lg bg-well px-3 py-2.5 text-xs">
-      <div className={trial.outcome === "failed" ? "font-medium text-destructive" : "font-medium text-foreground"}>{VERDICT[trial.outcome]}</div>
+    <div role="status" aria-label="First check result" className="min-w-0 rounded-xl border border-hairline bg-well/80 px-3.5 py-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={cn("tx-status-pill text-2xs", pill.tone)}>{pill.label}</span>
+        <span className="text-2xs tabular-nums text-faint">{facts}</span>
+      </div>
+      <div className={cn("mt-1.5 font-medium", trial.outcome === "failed" ? "text-destructive" : "text-foreground")}>{VERDICT[trial.outcome]}</div>
       {trial.reason && <div className="mt-0.5 text-destructive">{trial.reason}</div>}
-      <div className="mt-0.5 text-2xs text-faint">{facts}</div>
-      {result.stdoutTail.trim() ? <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-2xs text-foreground">{result.stdoutTail}</pre> : <div className="mt-2 text-2xs text-faint">It printed nothing.</div>}
-      {result.stderrTail.trim() && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-2xs text-muted-foreground">{result.stderrTail}</pre>}
+      {result.stdoutTail.trim() ? (
+        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-hairline bg-background/60 px-2.5 py-2 font-mono text-2xs text-foreground scrollbar-thin">
+          {result.stdoutTail}
+        </pre>
+      ) : (
+        <div className="mt-2 text-2xs text-faint">It printed nothing.</div>
+      )}
+      {result.stderrTail.trim() && (
+        <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-hairline bg-background/40 px-2.5 py-2 font-mono text-2xs text-muted-foreground scrollbar-thin">
+          {result.stderrTail}
+        </pre>
+      )}
     </div>
   );
 }

@@ -80,7 +80,7 @@ it("shows files without mounting Git panels or resolving branch labels for folde
 it("renders dynamic open-tabs-only header (never all 8 static legacy tabs) and opens tabs on demand", () => {
   const view = render(<RightPanel cwd="/tmp/folder" isGit={false} />);
   const tablist = screen.getByRole("tablist", { name: "Panel views" });
-  expect(within(tablist).getAllByRole("button", { pressed: true }).map((b) => b.textContent)).toEqual(["Files"]);
+  expect(within(tablist).getAllByRole("tab", { selected: true }).map((b) => b.textContent)).toEqual(["Files"]);
 
   // Switching to a Git repo automatically activates Checks alongside the already-open Files tab, never mounting all 8 static tabs.
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" computer browser sessionId="s1" />);
@@ -91,6 +91,17 @@ it("renders dynamic open-tabs-only header (never all 8 static legacy tabs) and o
   expect(screen.queryByTestId("panel-core-tab-browser")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-computer")).toBeNull();
   expect(screen.getByText("Branch overview")).toBeTruthy();
+
+  // Roving arrow-key navigation across open tabs inside the tablist.
+  const branchTab = screen.getByTestId("panel-core-tab-branch");
+  const filesTab = screen.getByTestId("panel-core-tab-files");
+  branchTab.focus();
+  fireEvent.keyDown(branchTab, { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(filesTab);
+  fireEvent.keyDown(filesTab, { key: "End" });
+  expect(document.activeElement).toBe(branchTab);
+  fireEvent.keyDown(branchTab, { key: "Home" });
+  expect(document.activeElement).toBe(filesTab);
 
   // Closing open tabs falls back cleanly to the + New Tab launcher when none remain.
   fireEvent.click(screen.getByTestId("panel-core-tab-close-branch"));
@@ -230,4 +241,42 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
   // Close right panel
   fireEvent.click(screen.getByTestId("right-panel-close"));
   expect(setPrefs).toHaveBeenCalledWith({ panelOpen: false });
+});
+
+it("pins + button outside scrollable tablist, clears maximized on resize, preserves Side Question state across tab switches, and scopes tabs per session", () => {
+  const view = render(<RightPanel cwd="/repo" isGit branch="main" terminals browser sessionId="session-a" />);
+
+  // + New Tab button sits outside the scrollable tablist so it never scrolls off-screen.
+  const tablist = screen.getByRole("tablist", { name: "Panel views" });
+  const newTabBtn = screen.getByTestId("right-panel-new-tab");
+  expect(tablist.contains(newTabBtn)).toBe(false);
+
+  // Sheet uses @container without redundant outer rounded inset card margins.
+  const sheet = document.querySelector("[data-right-panel-sheet]")!;
+  expect(sheet.className).toContain("@container");
+
+  // Keyboard resize clears maximized state cleanly.
+  const aside = document.querySelector("[data-right-panel]")!;
+  fireEvent.click(screen.getByTestId("right-panel-maximize"));
+  expect(aside.getAttribute("data-maximized")).toBe("true");
+  fireEvent.keyDown(screen.getByRole("separator", { name: "Resize right panel" }), { key: "ArrowRight" });
+  expect(aside.getAttribute("data-maximized")).toBe("false");
+
+  // Side Question scratch notes survive switching to another tab and back.
+  fireEvent.click(newTabBtn);
+  fireEvent.click(screen.getByTestId("hub-open-side-question"));
+  fireEvent.change(screen.getByTestId("side-question-input"), { target: { value: "Keep me alive" } });
+  fireEvent.click(screen.getByTestId("side-question-submit"));
+  expect(screen.getByTestId("panel-hub-side-question").textContent).toContain("Keep me alive");
+  fireEvent.click(screen.getByTestId("panel-core-tab-branch"));
+  fireEvent.click(screen.getByTestId("panel-hub-tab-side-question"));
+  expect(screen.getByTestId("panel-hub-side-question").textContent).toContain("Keep me alive");
+
+  // Switching to a different defined session scopes open tabs per session.
+  fireEvent.click(newTabBtn);
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals browser sessionId="session-b" />);
+  expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
+  expect(screen.queryByTestId("panel-hub-tab-side-question")).toBeNull();
 });

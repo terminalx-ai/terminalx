@@ -46,34 +46,31 @@ export function ReviewFileList({ workspace, base, files, groups, selected, onSel
     }}
     trailing={(file) => {
       const status = viewed.status(file);
-      const actions = trailing?.(file);
-      if (!status.changed && !actions) return null;
+      if (!status.changed) return null;
       return <div className="flex shrink-0 items-center gap-1 pr-1">
-        {status.changed && (
-          <span
-            title="Changed since viewed"
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-warning/30 bg-warning/12 px-1.5 py-0.5 text-2xs font-medium text-warning"
-            aria-label={`Changed since viewed: ${file.path}`}
-          >
-            <RotateCcw aria-hidden className="size-2.5 shrink-0" />
-            Changed since viewed
-          </span>
-        )}
-        {actions && <div className="hidden items-center group-focus-within:flex group-hover:flex">{actions}</div>}
+        <span
+          title="Changed since viewed"
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-warning/30 bg-warning/12 px-1.5 py-0.5 text-2xs font-medium text-warning"
+          aria-label={`Changed since viewed: ${file.path}`}
+        >
+          <RotateCcw aria-hidden className="size-2.5 shrink-0" />
+          Changed since viewed
+        </span>
       </div>;
-    }} />;
+    }}
+    overlayTrailing={trailing ? (file) => trailing(file) : undefined} />;
   return <>
     <div className="sticky top-0 z-10 bg-card/85 backdrop-blur-xs text-xs">
-      <div className="flex h-9 items-center gap-2 border-b border-hairline px-3 text-muted-foreground">
-        <span className="shrink-0 font-medium tabular-nums text-foreground/90">{count} of {files.length} viewed{query && ` · ${visible.length} matching`}</span>
+      <div className="flex h-9 min-w-0 items-center gap-2 border-b border-hairline px-2.5 text-muted-foreground">
+        <span className="min-w-0 truncate font-medium tabular-nums text-foreground/90">{count} of {files.length} viewed{query && ` · ${visible.length} matching`}</span>
         <div role="progressbar" aria-label="Files viewed" aria-valuemin={0} aria-valuemax={files.length} aria-valuenow={count} className="h-1.5 min-w-6 flex-1 overflow-hidden rounded-full bg-well ring-1 ring-inset ring-hairline">
           <div className={cn("h-full rounded-full", !reducedMotion && "transition-[width,background-color] duration-200", allViewed ? "bg-add" : "bg-accent")} style={{ width: `${files.length ? (count / files.length) * 100 : 0}%` }} />
         </div>
         {loading && <span aria-hidden className="text-faint">…</span>}
-        <Segmented value={view} onChange={setView} aria-label="File list view" className="h-6 border border-hairline"
+        <Segmented value={view} onChange={setView} aria-label="File list view" className="h-6 shrink-0 border border-hairline"
           options={[{ value: "flat", "aria-label": "Flat", title: "Flat list", label: <List aria-hidden className="size-3.5" /> }, { value: "folders", "aria-label": "Folders", title: "Folders", label: <ListTree aria-hidden className="size-3.5" /> }]} />
         <button type="button" aria-label="Filter files" aria-pressed={filtering || !!query} title="Filter files" onClick={() => { if (filtering) setFilter(""); setFiltering(!filtering); }}
-          className={cn("grid size-6 shrink-0 place-items-center rounded-md text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40", (filtering || query) && "bg-selected text-foreground")}>
+          className={cn("grid size-6 shrink-0 place-items-center rounded-md text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50", (filtering || query) && "bg-selected text-foreground")}>
           <ListFilter aria-hidden className="size-3.5" />
         </button>
       </div>

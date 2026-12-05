@@ -25,7 +25,7 @@ const clampHeight = (h: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h))
 /** Where the project's run actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
+export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
 
 export function DockDot({ label, className }: { label: string; className: string }) {
   return <span role="img" aria-label={label} title={label} className={cn("ml-1.5 inline-block size-1.5 shrink-0 rounded-full", className)} />;
@@ -215,7 +215,7 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
             </span>
           )}
         </Button>
-        <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-1 scrollbar-thin">
+        <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5 scrollbar-thin">
           <button type="button" role="tab" aria-selected={open && showingSetup} title={setup ? setupStatus(setup) : "Setup"} onClick={() => show("setup")} className={dockTabClass(open && showingSetup)}>
             Setup<DockDot {...setupMark} />
           </button>
@@ -257,8 +257,8 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
                   aria-label={`Close ${label}`}
                   onClick={() => void closeTerminal(pane.id)}
                   className={cn(
-                    "mr-1 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
-                    selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100",
+                    "mr-1 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
                   )}
                 >
                   <X className="size-3" />

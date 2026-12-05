@@ -168,6 +168,8 @@
   --surface-chrome: var(--surface-shell);
   --surface-subtle: color-mix(in oklab, var(--surface-card) 64%, transparent);
   --surface-hover: color-mix(in oklab, var(--ink-strong) 5.5%, transparent);
+  --surface-row-hover: color-mix(in oklab, var(--ink-strong) 5.5%, var(--surface-shell));
+  --surface-row-picked: color-mix(in oklab, var(--info) 14%, var(--surface-shell));
 
   --shadow-elevated: 0 12px 32px oklch(0 0 0 / 42%), 0 1px 2px oklch(0 0 0 / 28%);
   --shadow-composer: 0 4px 20px oklch(0 0 0 / 32%), inset 0 0 0 0.5px var(--card-edge);
@@ -197,6 +199,8 @@
   --surface-chrome: var(--surface-shell);
   --surface-subtle: color-mix(in oklab, var(--surface-card) 82%, var(--surface-raised));
   --surface-hover: color-mix(in oklab, var(--ink-strong) 4.5%, transparent);
+  --surface-row-hover: color-mix(in oklab, var(--ink-strong) 4.5%, var(--surface-shell));
+  --surface-row-picked: color-mix(in oklab, var(--info) 10%, var(--surface-shell));
 
   --shadow-elevated: 0 10px 28px oklch(0 0 0 / 8%), 0 1px 3px oklch(0 0 0 / 5%);
   --shadow-composer: 0 2px 12px oklch(0 0 0 / 6%), inset 0 0 0 0.5px var(--card-edge);
@@ -362,6 +366,9 @@
   .scrollbar-none::-webkit-scrollbar {
     display: none;
   }
+  .scrollbar-gutter-stable {
+    scrollbar-gutter: stable;
+  }
   .hairline {
     box-shadow: var(--shadow-hairline, inset 0 0 0 0.5px var(--card-edge, var(--hairline)));
   }
@@ -435,11 +442,49 @@
   }
 }
 
+/* Zero-layout-shift sidebar row actions overlay scrim (Dark & Light, all palettes). */
+.tx-row-actions-host {
+  --row-scrim: var(--surface-shell, var(--surface-chrome));
+}
+.tx-row-actions-host:hover {
+  --row-scrim: var(--surface-row-hover);
+}
+.tx-row-actions-host[data-row-selected="true"] {
+  --row-scrim: var(--surface-selected);
+}
+.tx-row-actions-host[data-row-picked="true"] {
+  --row-scrim: var(--surface-row-picked);
+}
+[data-row-actions] {
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    var(--row-scrim, var(--surface-row-hover)) 16px,
+    var(--row-scrim, var(--surface-row-hover)) 100%
+  );
+}
+/* Full-row unbroken focus ring on keyboard focus of a row's primary trigger,
+   drawn above [data-row-actions] so the opaque scrim never clips the ring's right edge. */
+.tx-row-actions-host:has([data-row-trigger]:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--ring) 55%, transparent);
+}
+
 /* Hovering a folded lead opens its card outside the sidebar (18.07): the row's
    actions stay away, so they take none of its title's room. Focus or an open
    menu still shows them. Unlayered, so it outranks RowActions' utilities. */
 [data-folded-lead]:hover:not(:focus-within):not(:has([data-state="open"])) > [data-row-actions] {
-  display: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+[data-folded-lead]:hover:not(:focus-within):not(:has([data-state="open"])) [data-row-meta] {
+  opacity: 1;
 }
 
 /* With Reduce transparency on (macOS Accessibility, Display) glass mode is off
@@ -523,12 +568,8 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 @container (max-width: 800px) {
-  .automation-summary-grid,
-  .automation-editor-grid {
+  .automation-summary-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .automation-editor-grid > .col-span-2 {
-    grid-column: 1 / -1;
   }
   .automation-table {
     min-width: 34rem;
@@ -536,6 +577,14 @@
   .automation-table .automation-column-workspace,
   .automation-table .automation-column-result {
     display: none;
+  }
+}
+@container (max-width: 560px) {
+  .automation-editor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .automation-editor-grid > .col-span-2 {
+    grid-column: 1 / -1;
   }
 }
 @container (max-width: 600px) {

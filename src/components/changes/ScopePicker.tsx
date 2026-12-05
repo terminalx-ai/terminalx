@@ -39,7 +39,7 @@ export function scopeName(choice: ChangesChoice, checkpoint: TurnCheckpoint | un
   }
 }
 
-const triggerClass = "flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-hairline px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-selected";
+const triggerClass = "flex h-7 min-w-0 max-w-full shrink items-center gap-1 rounded-md border border-hairline px-2 text-xs whitespace-nowrap outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-selected";
 const panelClass = "z-(--z-menu) max-h-[min(560px,var(--radix-popover-content-available-height))] overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-surface hairline animate-fade-in scrollbar-thin";
 
 type Summary = { count: number; additions: number; deletions: number };

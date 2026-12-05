@@ -21,7 +21,7 @@ function StatusGroup({ status, count, scope, onAdd, children }: { status: Manual
   const label = manualStatusLabel(status);
   return <li data-status-group={status}>
     <div className={cn(actionRow, "relative mt-2 flex h-8 min-w-0 items-center rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-hover")}>
-      <button type="button" onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+      <button type="button" data-row-trigger onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-muted-foreground outline-none">
         <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
         <ManualStatusIcon status={status} />
         <span className="truncate text-sm font-medium text-foreground/85">{label}</span>

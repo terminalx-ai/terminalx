@@ -5,7 +5,7 @@ import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
-import { createContext, memo, useContext, useId, useMemo, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { createContext, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
 import { Archive, ArchiveRestore, ChevronDown, CircleDot, Copy, Ellipsis, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitPullRequest, GitPullRequestArrow, Github, Laptop, Link, Mail, Palette, Pencil, PictureInPicture2, Pin, Plus, Settings, Share2, SquarePen, SquareTerminal, Trash2 } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
@@ -59,7 +59,7 @@ import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { addProject, archiveSession, archiveSessions, conversationTitle, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
 import { requestProjectSettings } from "@/lib/projectAdded";
-import { ROW_ATTRIBUTE, isPicked, pickOnClick, usePickedSessions } from "@/lib/rowSelection";
+import { ROW_ATTRIBUTE, clearPicked, getPickedSessions, isPicked, pickOnClick, usePickedSessions } from "@/lib/rowSelection";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { copyText } from "@/lib/clipboard";
 import { openRenameSession, openWorktreeCleanup } from "@/lib/dialogs";
@@ -371,6 +371,76 @@ export function rowStatusPill(
 
 const ShowAgents = createContext(false);
 
+/** Persisted scroll offset for the conversation list across sidebar collapse/expand toggles. */
+let savedConversationListScrollTop = 0;
+
+/** Reset persisted scroll position (used by tests). */
+export function resetSavedSidebarScrollTop() {
+  savedConversationListScrollTop = 0;
+}
+
+/** Restore and persist the sidebar list's vertical scroll position across unmounts (e.g. collapse/expand). */
+export function useSidebarScrollRestore(ref: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && savedConversationListScrollTop > 0) {
+      el.scrollTop = savedConversationListScrollTop;
+    }
+  }, [ref]);
+  return {
+    onScroll: (event: React.UIEvent<HTMLElement>) => {
+      savedConversationListScrollTop = event.currentTarget.scrollTop;
+    },
+  };
+}
+
+/**
+ * Keyboard navigation for the sidebar conversation list: ArrowUp/ArrowDown/Home/End move focus
+ * between visible primary row and group buttons (skipping collapsed/inert trees and hover action
+ * buttons), and Escape clears bulk-picked rows or blurs the focused row.
+ */
+export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  if (target.closest("input, textarea, select, [contenteditable=true], [role='menu'], [data-row-actions], [aria-roledescription='sortable']")) return;
+  if (event.key === "Escape") {
+    if (getPickedSessions().length > 0) {
+      event.preventDefault();
+      clearPicked();
+      return;
+    }
+    if (target instanceof HTMLElement && event.currentTarget.contains(target)) {
+      target.blur();
+    }
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")].filter((button) => {
+    if (button.tabIndex < 0) return false;
+    if (button.closest("[inert], [aria-hidden='true'], [data-row-actions], [data-testid='list-heading']")) return false;
+    if (button.getAttribute("data-testid") === "lead-fold") return false;
+    // Skip trailing project collapse buttons (the project name button already participates).
+    if (button.querySelector("[data-testid='project-fold']")) return false;
+    return true;
+  });
+  if (!items.length) return;
+  const index = items.indexOf(target as HTMLButtonElement);
+  if (index < 0) return;
+  event.preventDefault();
+  const nextIndex =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? items.length - 1
+        : Math.max(0, Math.min(items.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+  const next = items[nextIndex];
+  if (next && next !== target) {
+    next.focus();
+    if (typeof next.scrollIntoView === "function") next.scrollIntoView({ block: "nearest" });
+  }
+}
+
 /**
  * The sidebar as a chat app draws it: each project with its conversations
  * under it (a chat joins the project its agent works in), then the chats
@@ -473,6 +543,8 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     [sectionedSessions.sections, store.selectedSessionId, showArchived, sidebarSort, order],
   );
   const addProjectMenu = <AddProjectMenu run={(action) => run(async () => action.run())()} />;
+  const navRef = useRef<HTMLElement | null>(null);
+  const scrollRestore = useSidebarScrollRestore(navRef);
 
   return (
     <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden" data-testid="sidebar-rail">
@@ -496,7 +568,14 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       <SidebarOrderError />
       <SidebarVisibilityContext.Provider value={visibility}>
       <ShowAgents.Provider value={showAgents}>
-      <nav className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-visible px-2 pb-2" aria-label="Conversations" data-testid="conversation-list">
+      <nav
+        ref={navRef}
+        onScroll={scrollRestore.onScroll}
+        onKeyDown={handleSidebarListKeyDown}
+        className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-visible scrollbar-gutter-stable px-2 pb-2"
+        aria-label="Conversations"
+        data-testid="conversation-list"
+      >
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
         {visibility.showBots && <BotsSidebarSection />}
         <ListHeading label={hasSections ? "Sections" : "Projects"} actions={<><ViewMenu />{!sectioned && addProjectMenu}</>} />
@@ -602,13 +681,12 @@ export function SidebarFooter({
     return (
       <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2.5 py-2" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
-        <div className="min-w-0 max-w-[70%]">
+        <div className="min-w-0 flex-1">
           <AccountSidebarEntry onOpenAccount={onOpenAccount} />
         </div>
-        <div className="flex-1" />
         <UpdateButton />
         <WithTooltip label="Settings" shortcut="app.settings" side="top">
-          <Button variant="ghost" size="icon-sm" className="shrink-0" aria-label="Settings" onClick={() => onOpenSettings()}>
+          <Button variant="ghost" size="icon-sm" className="shrink-0 focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" aria-label="Settings" onClick={() => onOpenSettings()}>
             <Settings />
           </Button>
         </WithTooltip>
@@ -620,7 +698,7 @@ export function SidebarFooter({
       <WithTooltip label="Settings" shortcut="app.settings" side="top">
         <Button
           variant="ghost"
-          className="h-8 justify-start gap-2 rounded-lg px-2.5 text-sm font-normal text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40 [&_svg]:size-4"
+          className="h-8 min-w-0 justify-start gap-2 rounded-lg px-2.5 text-sm font-normal text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
           aria-label="Settings"
           onClick={(event) => {
             if (event.detail > 0) event.currentTarget.blur();
@@ -628,7 +706,7 @@ export function SidebarFooter({
           }}
         >
           <Settings />
-          <span>Settings</span>
+          <span className="truncate">Settings</span>
         </Button>
       </WithTooltip>
       <div className="flex-1" />
@@ -722,18 +800,19 @@ export function ListSection({
             <button
               type="button"
               id={`list-${id}`}
+              data-row-trigger
               onClick={toggle}
               aria-expanded={open}
               aria-label={label}
               aria-describedby={description ? descriptionId : undefined}
               title={title}
               className={cn(
-                "flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                "flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left outline-none",
                 !mark && "text-xs font-medium uppercase tracking-[.06em] text-faint hover:text-muted-foreground",
               )}
             >
               {mark}
-              <span data-list-name className={cn("min-w-0 shrink-0 truncate", mark && "max-w-[60%] text-sm font-medium text-foreground/90")}>{label}</span>
+              <span data-list-name className={cn("min-w-0 truncate", mark && "max-w-[60%] text-sm font-medium text-foreground/90")}>{label}</span>
               {note && <span className="min-w-0 truncate text-xs text-faint">{note}</span>}
             </button>
           </WithTooltip>
@@ -972,7 +1051,12 @@ function ProjectGroup({
   return (
     <div ref={sort.ref} style={sort.style} role="group" aria-label={group.name} className="mb-2.5 last:mb-0">
       <DropdownMenu {...menu.root}>
-        <div {...menu.surface} className={cn(actionRow, "relative flex h-8 items-center gap-2 rounded-lg pl-2.5 pr-1 transition-colors duration-150 hover:bg-surface-hover", openOverviewOnClick && overviewOpen && "bg-selected ring-1 ring-inset ring-hairline")} title={group.path}>
+        <div
+          {...menu.surface}
+          data-row-selected={openOverviewOnClick && overviewOpen ? "true" : undefined}
+          className={cn(actionRow, "relative flex h-8 items-center gap-2 rounded-lg pl-2.5 pr-1 transition-colors duration-150 hover:bg-surface-hover", openOverviewOnClick && overviewOpen && "bg-selected ring-1 ring-inset ring-hairline")}
+          title={group.path}
+        >
           {sort.handle}
           {/* The picture always tells projects apart (PRO-373): never swapped for the chevron. A click on it still folds
               the project, as before; the keyboard folds with the chevron at the row's end. */}
@@ -981,6 +1065,7 @@ function ProjectGroup({
           </span>
           <button
             type="button"
+            data-row-trigger
             onClick={(event) => {
               if (event.detail > 0) event.currentTarget.blur();
               if (openOverviewOnClick && group.project) openProjectOverview(group.path);
@@ -989,11 +1074,11 @@ function ProjectGroup({
             aria-current={openOverviewOnClick && overviewOpen ? "page" : undefined}
             aria-expanded={openOverviewOnClick && group.project ? undefined : open}
             aria-label={openOverviewOnClick && group.project ? `${group.name} overview` : group.name}
-            className="flex h-full min-w-0 flex-1 items-center rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex h-full min-w-0 flex-1 items-center rounded-sm text-left outline-none"
           >
             <span className={cn("min-w-0 flex-1 truncate text-sm font-medium transition-colors", openOverviewOnClick && overviewOpen ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{group.name}</span>
           </button>
-          <RowActions>
+          <RowActions trailingInset="chevron" open={menu.open}>
             <WithTooltip label={`New chat in ${group.name}`}>
               <Button variant="ghost" size="icon-xs" aria-label={`New chat in ${group.name}`} onClick={() => startSessionIn(group.path, null)}>
                 <Plus />
@@ -1013,7 +1098,7 @@ function ProjectGroup({
             aria-expanded={open}
             aria-label={open ? `Collapse ${group.name}` : `Expand ${group.name}`}
             className={cn(
-              "flex size-5 shrink-0 items-center justify-center rounded-sm text-faint outline-none transition-opacity duration-150 hover:text-muted-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
+              "flex size-5 shrink-0 items-center justify-center rounded-sm text-faint outline-none transition-opacity duration-150 hover:text-muted-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
               open && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 group-has-[[data-state=open]]/row:opacity-100",
             )}
           >
@@ -1112,7 +1197,7 @@ function ProjectGroup({
               onClick={() => setShowArchived(true)}
               title="Show archived"
               data-testid="only-archived"
-              className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               <Archive className="size-3.5 shrink-0" />
               <span className="min-w-0 truncate">{hiddenArchived === 1 ? "1 archived chat" : `${hiddenArchived} archived chats`}</span>
@@ -1263,10 +1348,11 @@ function BranchRow({
         {sort.handle}
         <button
           type="button"
+          data-row-trigger
           onClick={toggle}
           aria-expanded={expanded}
           title={named ? `${named} · ${branch}` : label}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm pl-[calc(1rem+var(--indent,0px))] pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm pl-[calc(1rem+var(--indent,0px))] pr-1 text-left outline-none"
         >
           <BranchGlyph merged={merged} cleanup={cleanup} />
           <span className="min-w-0 flex-1 truncate text-sm">{named ?? (branch || "No branch")}</span>
@@ -1340,7 +1426,7 @@ function HiddenProjects({ projects }: { projects: Project[] }) {
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className="-mx-2 flex h-8 w-[calc(100%+1rem)] items-center gap-2.5 px-4 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       >
         <EyeOff className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{projects.length === 1 ? "1 hidden project" : `${projects.length} hidden projects`}</span>
@@ -1349,7 +1435,7 @@ function HiddenProjects({ projects }: { projects: Project[] }) {
       {open && (
         <ul className="flex flex-col gap-0.5">
           {projects.map((project) => (
-            <li key={project.path} className={cn(actionRow, "relative -mx-2 flex h-8 items-center gap-2 pl-[calc(1rem+10px)] pr-3 text-muted-foreground transition-colors hover:bg-surface-hover")} title={project.path}>
+            <li key={project.path} className={cn(actionRow, "relative flex h-8 items-center gap-2 rounded-lg pl-[calc(0.5rem+10px)] pr-2 text-muted-foreground transition-colors hover:bg-surface-hover")} title={project.path}>
               <ProjectGlyph project={project} />
               <span className="min-w-0 flex-1 truncate text-xs">{project.name}</span>
               <Button variant="ghost" size="xs" aria-label={`Show ${project.name} in the sidebar`} onClick={() => void updateProject(project.path, { hidden: false }).catch(reportError(`Couldn't show “${project.name}”`))}>
@@ -1698,10 +1784,11 @@ export function ConversationRow({
   // The visible title belongs to the session, even when this row represents a branch.
   const rename = () => openRenameSession(session.id);
   const extrasMode = visibility.showRowExtras ? "full" : "age";
+  const menu = useRowMenu();
   return (
     <li ref={sort.ref} style={sort.style} className={family ? "[--own-indent:var(--indent,0px)]" : undefined} data-lead={family ? session.id : undefined} data-worker={worker ? session.id : undefined}
       data-try={worker && found ? found.number : undefined} data-earlier-try={earlierTry ? "" : undefined}>
-      <AsyncDropdownMenu>
+      <AsyncDropdownMenu {...menu.root}>
         <AsyncContextMenu>
         <ContextMenuTrigger asChild>
         <div
@@ -1716,6 +1803,8 @@ export function ConversationRow({
           // A folded lead's hover card says more than a title would.
           title={folded ? undefined : [location ?? (branchName ? `${branchName} · ${title}` : title), helper].filter(Boolean).join("\n")}
           data-folded-lead={folded ? "" : undefined}
+          data-row-selected={selected ? "true" : undefined}
+          data-row-picked={picked ? "true" : undefined}
           {...{ [ROW_ATTRIBUTE]: ids.join(" ") }}
         >
           {sort.handle}
@@ -1729,7 +1818,7 @@ export function ConversationRow({
               aria-expanded={leadExpanded}
               aria-label={leadExpanded ? `Fold the workers of ${title}` : `Unfold the workers of ${title}`}
               data-testid="lead-fold"
-              className="absolute inset-y-0 left-[calc(var(--indent,0px)+1px)] flex w-3.5 items-center justify-center rounded-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="absolute inset-y-0 left-[calc(var(--indent,0px)+1px)] flex w-3.5 items-center justify-center rounded-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               <ChevronDown aria-hidden className={cn("size-3 transition-transform", !leadExpanded && "-rotate-90")} />
             </button>
@@ -1737,6 +1826,7 @@ export function ConversationRow({
           {withLeadHover(
           <button
             type="button"
+            data-row-trigger
             onClick={(event) => {
               if (event.detail > 0) event.currentTarget.blur();
               if (pickOnClick(event, ids)) return;
@@ -1751,7 +1841,7 @@ export function ConversationRow({
             // Named by its title, without the PR, counts or age after it; a branch's row reads out its branch first,
             // as it is no longer drawn (PRO-384).
             aria-label={named === "branch" ? `${branchName ?? "No branch"}${removed ? " (workspace removed)" : merged ? " (merged)" : ""}, ${title}` : `${title}${removed ? " (workspace removed)" : session.archived && !inArchive ? " (archived)" : ""}`}
-            className="flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"
           >
             <span className="flex w-full min-w-0 items-center gap-2">
               {/* Leading status marks (spinners / dashed idle circles) stay intact behind visibility.showStatusMarks. */}
@@ -1780,11 +1870,11 @@ export function ConversationRow({
             </span>
             {visibility.showDraftPreview && <DraftPreview text={draft} />}
           </button>)}
-          <RowActions>
+          <RowActions open={menu.open}>
             <ArchiveRowButton session={session} title={title} />
             {session.archived && <UnarchiveButton session={session} title={title} />}
             {onNewSession && <NewSessionButton action={onNewSession} />}
-            <DropdownMenuTrigger asChild>
+            <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Menu for ${title}`}>
                 <Ellipsis />
               </Button>

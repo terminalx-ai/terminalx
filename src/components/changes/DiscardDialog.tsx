@@ -99,5 +99,5 @@ export function DiscardDialog({ source, file, base, onClose, onDiscarded }: {
 }
 
 export function DiscardButton({ path, onClick }: { path: string; onClick: () => void }) {
-  return <Button size="sm" variant="ghost" aria-label={`Discard changes to ${path}`} onClick={onClick}>Discard</Button>;
+  return <Button size="xs" variant="ghost" aria-label={`Discard changes to ${path}`} onClick={onClick}>Discard</Button>;
 }

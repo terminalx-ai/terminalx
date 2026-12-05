@@ -264,8 +264,31 @@ type Destination = { id: string; label: string; shortcut: ShortcutId; kbd?: bool
 function DestinationList({ active, destinations, showKeycaps = false }: { active: string | null; destinations: Destination[]; showKeycaps?: boolean }) {
   const keycaps = useShortcutKeycaps();
   const keymap = useKeymap();
+  const onToolbarKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    if (!buttons.length) return;
+    const index = buttons.indexOf(event.target as HTMLButtonElement);
+    if (index < 0) return;
+    event.preventDefault();
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? buttons.length - 1
+          : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+  };
   return (
-    <div className="flex flex-col gap-0.5" role="toolbar" aria-orientation="vertical" aria-label="Destinations" data-testid="destination-list">
+    <div
+      className="flex flex-col gap-0.5"
+      role="toolbar"
+      aria-orientation="vertical"
+      aria-label="Destinations"
+      data-testid="destination-list"
+      onKeyDown={onToolbarKeyDown}
+    >
       {destinations.map((destination) => {
         const status = destination.status ?? destination.dot?.label;
         const pressed = active === destination.id;
@@ -275,7 +298,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
             key={destination.id}
             variant="ghost"
             className={cn(
-              "justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40 [&_svg]:size-4",
+              "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
                 ? cn(
                     "mb-1 h-[34px] border border-border bg-raised/60 font-medium text-foreground/95 hover:bg-surface-hover hover:text-foreground",
@@ -298,9 +321,11 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
             }}
           >
             {destination.icon}
-            {destination.label}
+            <span data-destination-label className="min-w-0 flex-1 truncate text-left">
+              {destination.label}
+            </span>
             {(destination.count || destination.dot || keys.length > 0) && (
-              <span className="ml-auto flex items-center gap-2">
+              <span className="ml-auto flex shrink-0 items-center gap-1.5">
                 {destination.count ? (
                   <span
                     aria-hidden

@@ -49,13 +49,14 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
   const Glyph = node.project.kind === "git" ? FolderGit2 : Folder;
   return (
     <div role="group" aria-label={name} data-testid="machine-project" data-project={node.key}>
-      <div className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-2 rounded-md px-2 hover:bg-selected/50")} title={node.project.path}>
+      <div className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-2 rounded-lg px-2 transition-colors duration-150 hover:bg-surface-hover")} title={node.project.path}>
         <button
           type="button"
+          data-row-trigger
           onClick={toggle}
           aria-expanded={open}
           aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
           <span className="relative size-4 shrink-0">
             <span className={cn("absolute inset-0 transition-opacity duration-150", open ? "group-hover/row:opacity-0 group-focus-within/row:opacity-0" : "opacity-0")} aria-hidden>
@@ -129,7 +130,8 @@ export function MachineSessionItem({ row, reachable, selected }: { row: MachineS
   return (
     <li>
       <div
-        className={cn(actionRow, "relative flex h-8 items-center gap-2 rounded-md pl-2 pr-1", selected ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-selected/50")}
+        data-row-selected={selected ? "true" : undefined}
+        className={cn(actionRow, "relative flex h-8 items-center gap-2 rounded-lg pl-2 pr-1 transition-colors duration-150", selected ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover")}
         title={row.branch ? `${row.branch} · ${row.title}` : row.title}
         data-testid="machine-session-row"
         data-session={row.key}
@@ -156,10 +158,11 @@ export function MachineSessionItem({ row, reachable, selected }: { row: MachineS
         ) : (
           <button
             type="button"
+            data-row-trigger
             onClick={() => selectCloudSession(row.key)}
             aria-describedby={statusDescriptionId}
             aria-current={selected ? "true" : undefined}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
           >
             <StatusMarkIcon status={status} decorative />
             <span id={statusDescriptionId} hidden>
@@ -174,14 +177,14 @@ export function MachineSessionItem({ row, reachable, selected }: { row: MachineS
                 PR #{meta.number}
               </span>
             ) : (
-              <span data-row-meta="time" className="font-mono text-2xs">
-                <RowTime at={conversationTime(row)} />
+              <span data-row-meta="time" className={cn("shrink-0 font-mono text-2xs empty:hidden", yieldsToRowActions)}>
+                <RowTime at={conversationTime(row)} yields={false} />
               </span>
             )}
           </button>
         )}
         {!renaming && (
-          <RowActions persistent className={menu.open ? "not-sr-only" : undefined}>
+          <RowActions persistent open={menu.open}>
             <AsyncDropdownMenu {...menu.root}>
               <DropdownMenuTrigger asChild {...menu.trigger}>
                 <Button variant="ghost" size="icon-xs" aria-label={`Session menu for ${row.title}`}>

@@ -68,7 +68,7 @@ const TREE_ROW = {
 export function TreeRow({ level, selected, children, ...props }: { level: keyof typeof TREE_ROW; selected: boolean } & HTMLAttributes<HTMLDivElement>) {
   const style = TREE_ROW[level];
   return (
-    <div {...props} data-tree-row className={cn(actionRow, style.base, selected ? style.selected : style.idle)}>
+    <div {...props} data-tree-row data-row-selected={selected ? "true" : undefined} className={cn(actionRow, style.base, selected ? style.selected : style.idle)}>
       {children}
     </div>
   );
@@ -144,10 +144,10 @@ export function WorkspaceFacts({ state, bytes }: { state?: WorkspaceState; bytes
 }
 
 /** Added and deleted lines plus unpushed commits. Draws nothing when all are zero. */
-export function DiffStats({ additions, deletions, unpushed, coloured = true }: { additions: number; deletions: number; unpushed: number; coloured?: boolean }) {
+export function DiffStats({ additions, deletions, unpushed, coloured = true, yields = true }: { additions: number; deletions: number; unpushed: number; coloured?: boolean; yields?: boolean }) {
   if (!additions && !deletions && !unpushed) return null;
   return (
-    <span className={cn("flex shrink-0 items-center gap-1 tabular-nums", yieldsToRowActions)}>
+    <span className={cn("flex shrink-0 items-center gap-1 tabular-nums", yields && yieldsToRowActions)}>
       {additions > 0 ? <span className={coloured ? "text-add" : "text-faint"}>+{additions}</span> : null}
       {deletions > 0 ? <span className={coloured ? "text-destructive" : "text-faint"}>−{deletions}</span> : null}
       {unpushed > 0 ? (
@@ -161,11 +161,11 @@ export function DiffStats({ additions, deletions, unpushed, coloured = true }: {
 }
 
 /** Relative age of a row's last activity, up to six days, which gives way to the row's toolbar. Older rows show none. */
-export function RowTime({ at, className = "text-xs" }: { at: string; className?: string }) {
+export function RowTime({ at, className = "text-xs", yields = true }: { at: string; className?: string; yields?: boolean }) {
   const age = recentTime(at);
   if (!age) return null;
   return (
-    <span className={cn("shrink-0", className, "tabular-nums text-faint", yieldsToRowActions)}>
+    <span className={cn("shrink-0", className, "tabular-nums text-faint", yields && yieldsToRowActions)}>
       {age}
     </span>
   );
@@ -174,7 +174,7 @@ export function RowTime({ at, className = "text-xs" }: { at: string; className?:
 /** A group row's label as a plain button, for rows whose name cannot be edited. */
 export function GroupTitle({ label, onActivate }: { label: string; onActivate: () => void }) {
   return (
-    <button type="button" onClick={onActivate} className="min-w-0 flex-1 truncate rounded-sm text-left font-mono text-foreground/90 outline-none focus-visible:ring-2 focus-visible:ring-ring/40">{label}</button>
+    <button type="button" onClick={onActivate} className="min-w-0 flex-1 truncate rounded-sm text-left font-mono text-foreground/90 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">{label}</button>
   );
 }
 
@@ -232,7 +232,7 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
       ref={floor.holder}
       type="button"
       onClick={onActivate}
-      className="flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       title={title}
     >
       {pinned ? <Pin className="size-3 shrink-0 text-faint" /> : null}

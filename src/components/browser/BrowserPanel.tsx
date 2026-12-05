@@ -71,7 +71,7 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
   return (
     <div className="flex h-full min-h-0 flex-col bg-card" data-testid="panel-browser">
       {pages.length > 0 && (
-        <div role="tablist" aria-label="Pages" className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline bg-card px-2.5 scrollbar-thin">
+        <div role="tablist" aria-label="Pages" className="scrollbar-none flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline bg-card px-2.5">
           {pages.map((p) => {
             const selected = !showStart && p.id === page?.id;
             return (
@@ -84,15 +84,15 @@ export function BrowserPanel({ sessionId, cwd, active }: { sessionId: string; cw
                     : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                 )}
               >
-                <button type="button" role="tab" aria-selected={selected} className="min-w-0 truncate outline-none focus-visible:ring-2 focus-visible:ring-ring/40" title={p.url} onClick={() => opened(p.id)}>
+                <button type="button" role="tab" aria-selected={selected} className="min-w-0 truncate rounded px-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50" title={p.url} onClick={() => opened(p.id)}>
                   {p.title || hostOf(p.url) || "New page"}
                 </button>
                 <button
                   type="button"
                   aria-label={`Close ${p.title || p.url}`}
                   className={cn(
-                    "flex size-4 shrink-0 items-center justify-center rounded-full text-faint transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100",
-                    selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100",
+                    "flex size-4 shrink-0 items-center justify-center rounded-full text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
                   )}
                   onClick={() => closePage(p)}
                 >

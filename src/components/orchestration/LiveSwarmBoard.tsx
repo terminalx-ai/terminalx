@@ -22,6 +22,10 @@ export interface LiveSwarmBoardProps {
   currentHandle?: string;
   initialTab?: SwarmBoardTab;
   onSelectWorker?: (worker: SwarmWorker) => void;
+  /** Hide SwarmBoardView's own expand button when hosted inside RightPanel (which has its own maximize button). */
+  hideExpandToggle?: boolean;
+  /** Whether clicking a worker also opens SwarmBoardView's inline inspector drawer (default true). */
+  inlineWorkerInspector?: boolean;
   className?: string;
 }
 
@@ -30,6 +34,8 @@ export function LiveSwarmBoard({
   currentHandle = "coordinator",
   initialTab,
   onSelectWorker,
+  hideExpandToggle = false,
+  inlineWorkerInspector = true,
   className,
 }: LiveSwarmBoardProps) {
   const reduced = useReducedMotion();
@@ -156,6 +162,8 @@ export function LiveSwarmBoard({
       onAddWorker={handleAddWorker}
       onSwitchWorkerModel={switchWorkerModel}
       onKillWorker={killWorker}
+      hideExpandToggle={hideExpandToggle}
+      inlineWorkerInspector={inlineWorkerInspector}
       className={className}
     />
   );

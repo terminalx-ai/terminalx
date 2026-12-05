@@ -67,3 +67,37 @@ it("keeps Overview keycaps and ARIA in sync when Overview and nav keycaps visibi
     expect(overview.querySelector("kbd")).toBeNull();
   }
 });
+
+it("truncates destination labels for narrow widths and supports ArrowDown/ArrowUp/Home/End keyboard navigation", () => {
+  render(
+    <AppDestinations
+      onOpenHome={vi.fn()}
+      onNewSession={vi.fn()}
+      onSearch={vi.fn()}
+      onOpenIssues={vi.fn()}
+      onOpenAgents={vi.fn()}
+      onOpenAutomations={vi.fn()}
+      onOpenSkills={vi.fn()}
+    />,
+  );
+  const toolbar = screen.getByRole("toolbar", { name: "Destinations" });
+  const buttons = toolbar.querySelectorAll<HTMLButtonElement>("button");
+  expect(buttons).toHaveLength(5);
+  for (const button of buttons) {
+    const label = button.querySelector("[data-destination-label]");
+    expect(label).toBeTruthy();
+    expect(label?.className).toContain("min-w-0");
+    expect(label?.className).toContain("truncate");
+  }
+
+  buttons[0].focus();
+  expect(document.activeElement).toBe(buttons[0]);
+  fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
+  expect(document.activeElement).toBe(buttons[1]);
+  fireEvent.keyDown(buttons[1], { key: "End" });
+  expect(document.activeElement).toBe(buttons[4]);
+  fireEvent.keyDown(buttons[4], { key: "Home" });
+  expect(document.activeElement).toBe(buttons[0]);
+  fireEvent.keyDown(buttons[0], { key: "ArrowUp" });
+  expect(document.activeElement).toBe(buttons[4]);
+});

@@ -417,7 +417,7 @@ export function BrowserView({
             placeholder="Enter a URL"
           />
           {isArtifact && (
-            <span className="hidden shrink-0 rounded-full bg-selected px-2 py-0.5 text-2xs font-medium text-foreground shadow-hairline sm:inline-flex">
+            <span className="hidden shrink-0 rounded-full bg-selected px-2 py-0.5 text-2xs font-medium text-foreground shadow-hairline @[460px]:inline-flex">
               Artifact
             </span>
           )}
@@ -432,12 +432,13 @@ export function BrowserView({
             onClick={toggleInspect}
             data-testid="browser-inspect-button"
             className={cn(
-              "h-7 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium",
+              "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium",
+              compact ? "px-2 @[460px]:px-2.5" : "px-2.5",
               inspecting ? "bg-selected text-foreground shadow-hairline" : "shadow-hairline",
             )}
           >
             <Crosshair className="size-3.5" />
-            <span>Inspect</span>
+            <span className={cn(compact && "hidden @[460px]:inline")}>Inspect</span>
           </Button>
         </WithTooltip>
         <WithTooltip label="Annotate page and send notes to the agent">
@@ -450,12 +451,14 @@ export function BrowserView({
             onClick={toggleAnnotate}
             data-testid="browser-notes-button"
             className={cn(
-              "h-7 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium",
+              "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium",
+              compact ? "px-2 @[460px]:px-2.5" : "px-2.5",
               annotating && "bg-selected text-foreground shadow-hairline",
             )}
           >
             <MessageSquarePlus className="size-3.5" />
-            <span>Notes{notes.length > 0 ? ` ${notes.length}` : ""}</span>
+            <span className={cn(compact && "hidden @[460px]:inline")}>Notes{notes.length > 0 ? ` ${notes.length}` : ""}</span>
+            {compact && notes.length > 0 && <span className="@[460px]:hidden tabular-nums">{notes.length}</span>}
           </Button>
         </WithTooltip>
         <WithTooltip label={paused ? "Resume preview" : "Pause preview"}>

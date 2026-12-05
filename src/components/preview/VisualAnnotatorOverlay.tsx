@@ -348,7 +348,7 @@ export function VisualAnnotatorOverlay({
               {activeHeading}
             </span>
             {activeDimensions && (
-              <span className="hidden shrink-0 rounded bg-veil px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground md:inline">
+              <span className="hidden shrink-0 rounded bg-veil px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground @[540px]:inline">
                 {activeDimensions}
               </span>
             )}
@@ -359,7 +359,7 @@ export function VisualAnnotatorOverlay({
           </span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          <span className="hidden items-center gap-1 text-2xs text-faint sm:inline-flex">
+          <span className="hidden items-center gap-1 text-2xs text-faint @[460px]:inline-flex">
             <kbd className="rounded border border-hairline bg-well px-1 py-0.5 font-mono text-3xs text-muted-foreground">
               Esc
             </kbd>
@@ -554,7 +554,7 @@ export function VisualAnnotatorOverlay({
                 className="w-full resize-none rounded-lg border border-hairline-strong bg-composer px-2.5 py-2 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/25"
               />
               <div className="mt-2 flex items-center justify-between gap-2">
-                <span className="hidden text-3xs text-faint sm:inline">
+                <span className="hidden text-3xs text-faint @[460px]:inline">
                   Enter to save · Shift+Enter for newline
                 </span>
                 <div className="ml-auto flex items-center gap-1.5">

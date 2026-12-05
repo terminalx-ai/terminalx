@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
 import { LocalSidebarSections } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
@@ -11,7 +11,7 @@ import { conversationTitle, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, isHiddenWorkerSession, locationOf, orderConversations } from "./SessionSidebar";
+import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useSidebarScrollRestore } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -94,6 +94,8 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   };
   const newChat = run(() => startChat());
   const hasSections = localSections.length > 0;
+  const navRef = useRef<HTMLElement | null>(null);
+  const scrollRestore = useSidebarScrollRestore(navRef);
 
   return (
     <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden" data-testid="sidebar-rail">
@@ -112,11 +114,18 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         />
       </div>
 
-      {error && <div className="mx-2 mt-1 shrink-0 rounded-md bg-destructive/10 px-2 py-1 text-xs text-destructive">{error}</div>}
+      {error && <div className="mx-2 mt-1.5 shrink-0 rounded-control bg-pill-error-bg px-2.5 py-1.5 text-xs text-pill-error-fg ring-1 ring-inset ring-pill-error-border">{error}</div>}
 
       <SidebarOrderError />
       <SidebarVisibilityContext.Provider value={visibility}>
-      <nav className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-visible px-2 pb-2" aria-label="Conversations" data-testid="conversation-list">
+      <nav
+        ref={navRef}
+        onScroll={scrollRestore.onScroll}
+        onKeyDown={handleSidebarListKeyDown}
+        className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-visible scrollbar-gutter-stable px-2 pb-2"
+        aria-label="Conversations"
+        data-testid="conversation-list"
+      >
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
         {visibility.showBots && <BotsSidebarSection />}
         <ListHeading label="Sessions" note={byStatus ? "by status" : hasSections ? "sections" : undefined} actions={<ViewMenu />} />

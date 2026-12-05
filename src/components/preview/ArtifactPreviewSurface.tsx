@@ -97,6 +97,7 @@ export function ArtifactPreviewSurface({
 
   const [reloadNonce, setReloadNonce] = useState(0);
   const [frameState, setFrameState] = useState<"loading" | "ready" | "error">("loading");
+  const [timedOut, setTimedOut] = useState(false);
   const [copied, setCopied] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -104,7 +105,17 @@ export function ArtifactPreviewSurface({
   useEffect(() => {
     if (!parsed) return;
     setFrameState("loading");
+    setTimedOut(false);
   }, [parsed?.raw, reloadNonce]);
+
+  useEffect(() => {
+    if (!parsed || frameState !== "loading") {
+      setTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setTimedOut(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [parsed?.raw, reloadNonce, frameState]);
 
   useEffect(() => {
     const el = iframeRef.current;
@@ -296,17 +307,26 @@ export function ArtifactPreviewSurface({
               <div
                 role="status"
                 data-testid="artifact-loading-state"
-                className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/75 backdrop-blur-xs"
+                className={cn(
+                  "absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background/75 backdrop-blur-xs",
+                  !timedOut && "pointer-events-none",
+                )}
               >
                 <div
                   className={cn(
                     "inline-flex items-center gap-2 rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-surface",
-                    !reducedMotion && "animate-pulse-soft",
+                    !reducedMotion && !timedOut && "animate-pulse-soft",
                   )}
                 >
                   <FileCode2 aria-hidden className="size-3.5 text-accent" />
-                  <span>Loading artifact preview…</span>
+                  <span>{timedOut ? "Preview is taking longer than expected…" : "Loading artifact preview…"}</span>
                 </div>
+                {timedOut && (
+                  <Button type="button" variant="outline" size="xs" data-testid="artifact-timeout-retry" onClick={handleReload}>
+                    <RotateCw />
+                    <span>Retry</span>
+                  </Button>
+                )}
               </div>
             )}
 

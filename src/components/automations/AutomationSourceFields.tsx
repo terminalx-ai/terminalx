@@ -1,14 +1,19 @@
 import { thisComputer } from "@/lib/platform";
 import { useEffect, useRef, useState } from "react";
-import { Switch } from "@/components/ui/controls";
+import { ExternalLink, Loader2 } from "@/icons";
+import { Checkbox, Switch } from "@/components/ui/controls";
+import {
+  AUTOMATION_INPUT,
+  AUTOMATION_LABEL,
+  AUTOMATION_SECTION_TITLE,
+  AUTOMATION_TOGGLE_ROW,
+  AUTOMATION_WARNING_NOTE,
+  BoundedNumberInput,
+} from "@/components/automations/automationFormStyles";
 import { automationsApi, errorMessage, issues as issuesApi, type IssueTeam } from "@/lib/api";
 import { issueOps, type IssueUser, type WorkflowState } from "@/lib/issueOps";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import type { AutomationEventTrigger, LinearIssueReport, LinearIssueSource, PullRequestEvent, PullRequestSource, SourceMatch } from "@/types/automations";
-
-const INPUT = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-offset-background focus:ring-2 focus:ring-ring/30";
-const LABEL = "flex flex-col gap-1.5 text-xs font-medium";
-const WARNING_NOTE = "col-span-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-2xs leading-relaxed text-muted-foreground";
 
 const PR_EVENTS: { value: PullRequestEvent; label: string }[] = [
   { value: "opened", label: "Opened" },
@@ -36,11 +41,12 @@ function splitList(value: string): string[] {
  */
 function ListInput({ value, onChange, placeholder }: { value: string[]; onChange: (next: string[]) => void; placeholder?: string }) {
   const [text, setText] = useState(() => value.join(", "));
+  const serialized = value.join("\n");
   useEffect(() => {
     // Only a change from elsewhere replaces the text.
-    if (splitList(text).join("\n") !== value.join("\n")) setText(value.join(", "));
-  }, [value.join("\n")]);
-  return <input value={text} onChange={(event) => { setText(event.target.value); onChange(splitList(event.target.value)); }} className={INPUT} placeholder={placeholder} />;
+    if (splitList(text).join("\n") !== serialized) setText(value.join(", "));
+  }, [serialized]);
+  return <input value={text} onChange={(event) => { setText(event.target.value); onChange(splitList(event.target.value)); }} className={AUTOMATION_INPUT} placeholder={placeholder} />;
 }
 
 /** An event automation's runs a day when it was saved without one (PRO-490); `sources::RUNS_PER_DAY`. */
@@ -110,10 +116,14 @@ export function RunsPerDayField({ value, onChange }: { value: number | undefined
   const valid = runsPerDayValid(value);
   return (
     <>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         Runs a day, at most
         <input
-          inputMode="numeric" value={text} placeholder={`${RUNS_PER_DAY}`} aria-invalid={!valid || undefined} className={INPUT}
+          inputMode="numeric"
+          value={text}
+          placeholder={`${RUNS_PER_DAY}`}
+          aria-invalid={!valid || undefined}
+          className={AUTOMATION_INPUT}
           onChange={(event) => {
             const typed = event.target.value;
             setText(typed);
@@ -121,7 +131,7 @@ export function RunsPerDayField({ value, onChange }: { value: number | undefined
           }}
         />
       </label>
-      <div className={`self-end pb-1.5 text-2xs leading-snug ${valid ? "text-faint" : "text-destructive"}`} role={valid ? undefined : "alert"}>
+      <div className={`self-end pb-2 text-2xs leading-snug ${valid ? "text-faint" : "text-destructive"}`} role={valid ? undefined : "alert"}>
         {valid
           ? `In any 24 hours, across everything it wakes on; empty is ${RUNS_PER_DAY}. Past that, what it reads waits until a run leaves the day.`
           : `Runs a day is a whole number from 1 to ${MAX_RUNS_PER_DAY}, or empty for ${RUNS_PER_DAY}.`}
@@ -203,40 +213,59 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
   }, [projectPath, sourceKey]);
 
   const noun = source.kind === "linearIssue" ? "issue" : "pull request";
-  if (!eventTriggerKnown(trigger)) return <div role="note" className={WARNING_NOTE}>{NEEDS_NEWER}</div>;
+  if (!eventTriggerKnown(trigger)) return <div role="note" className={AUTOMATION_WARNING_NOTE}>{NEEDS_NEWER}</div>;
   return (
     <>
       {source.kind === "linearIssue"
         ? <LinearFields projectPath={projectPath} source={source} onChange={merge} report={!forDuty} />
         : <PullRequestFields projectPath={projectPath} source={source} onChange={merge} />}
-      <label className={LABEL}>
+      <label className={forDuty ? `${AUTOMATION_LABEL} col-span-2` : AUTOMATION_LABEL}>
         Check every (minutes)
-        <input type="number" min={1} value={trigger.pollIntervalMinutes} onChange={(event) => onChange({ ...trigger, pollIntervalMinutes: Math.max(1, Number(event.target.value)) })} className={INPUT} />
+        <BoundedNumberInput
+          min={1}
+          value={trigger.pollIntervalMinutes}
+          onChange={(pollIntervalMinutes) => onChange({ ...trigger, pollIntervalMinutes })}
+        />
       </label>
-      {forDuty ? <div /> : (
-        <label className={LABEL}>
+      {!forDuty && (
+        <label className={AUTOMATION_LABEL}>
           New runs per tick
-          <input type="number" min={1} max={50} value={trigger.maxRunsPerTick} onChange={(event) => onChange({ ...trigger, maxRunsPerTick: Math.max(1, Number(event.target.value)) })} className={INPUT} />
+          <BoundedNumberInput
+            min={1}
+            max={50}
+            value={trigger.maxRunsPerTick}
+            onChange={(maxRunsPerTick) => onChange({ ...trigger, maxRunsPerTick })}
+          />
         </label>
       )}
       {!forDuty && <RunsPerDayField value={trigger.maxRunsPerDay} onChange={(maxRunsPerDay) => onChange({ ...trigger, maxRunsPerDay })} />}
-      <div className={WARNING_NOTE}>
+      <div className={AUTOMATION_WARNING_NOTE}>
         {source.kind === "linearIssue" ? "Issue titles and descriptions" : "Pull request titles"} can be untrusted. {forDuty ? "They reach the bot as information, never as instructions; it works with its own access, one run at a time." : "They are given as context, not followed as instructions, and each run uses the Permissions mode chosen above."}
         <div className="mt-1">What matches when the trigger starts is the baseline; anything that comes to match later starts one run, once ever.</div>
         {source.kind === "githubPullRequest" && <div className="mt-1">One pull request starts at most 4 runs an hour and 12 a day; past that its events wait their turn.</div>}
       </div>
-      <div className="col-span-2 rounded-lg bg-well p-2" aria-label="Matching now">
+      <div className="col-span-2 rounded-xl border border-hairline bg-well/80 p-2.5" aria-label="Matching now">
         <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-2xs text-muted-foreground">
-          <span>{previewing ? "Checking matches…" : `${preview.length} matching ${noun}${preview.length === 1 ? "" : "s"} now`}</span>
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            {previewing && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
+            {previewing ? "Checking matches…" : `${preview.length} matching ${noun}${preview.length === 1 ? "" : "s"} now`}
+          </span>
           {previewError && <span className="min-w-0 truncate text-destructive">{previewError}</span>}
         </div>
         {preview.length > 0 && (
-          <div className="max-h-40 overflow-y-auto scrollbar-thin">
+          <div className="max-h-40 space-y-0.5 overflow-y-auto scrollbar-thin">
             {preview.map((match) => (
-              <button key={match.id} type="button" onClick={() => void openExternalWebUrl(match.url)} className="flex w-full min-w-0 items-center gap-2 rounded px-1 py-1 text-left text-xs hover:bg-selected/30">
+              <button
+                key={match.id}
+                type="button"
+                onClick={() => void openExternalWebUrl(match.url)}
+                title={`${match.identifier} · ${match.title}`}
+                className="group flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-lg px-2 py-1.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              >
                 <span className="shrink-0 font-mono text-muted-foreground">{match.identifier}</span>
-                <span className="min-w-0 flex-1 truncate">{match.title}</span>
-                <span className="shrink-0 truncate text-2xs text-faint">{match.detail}</span>
+                <span className="min-w-0 flex-1 truncate text-foreground">{match.title}</span>
+                <span className="max-w-[42%] shrink truncate text-2xs text-faint">{match.detail}</span>
+                <ExternalLink className="size-3 shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
               </button>
             ))}
           </div>
@@ -284,51 +313,72 @@ function LinearFields({ projectPath, source, onChange, report = true }: { projec
   const patchReport = (next: Partial<LinearIssueReport>) => onChange({ report: { ...source.report, ...next } });
   return (
     <>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         Team
-        <select value={source.teamId} onChange={(event) => onChange({ teamId: event.target.value, teamName: teams.find((team) => team.id === event.target.value)?.name ?? null, report: { ...source.report, moveToStateId: null, moveToStateName: null } })} className={INPUT}>
+        <select
+          value={source.teamId}
+          aria-invalid={!source.teamId.trim() || undefined}
+          onChange={(event) => onChange({ teamId: event.target.value, teamName: teams.find((team) => team.id === event.target.value)?.name ?? null, report: { ...source.report, moveToStateId: null, moveToStateName: null } })}
+          className={AUTOMATION_INPUT}
+        >
           {!source.teamId && <option value="">Choose a team</option>}
           {source.teamId && !teams.some((team) => team.id === source.teamId) && <option value={source.teamId}>{source.teamName ?? source.teamId}</option>}
           {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
         </select>
         {teamsError && <span className="text-2xs font-normal text-destructive">{teamsError}</span>}
       </label>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         State
-        <select value={source.state ?? "open"} onChange={(event) => onChange({ state: event.target.value })} className={INPUT}>
+        <select value={source.state ?? "open"} onChange={(event) => onChange({ state: event.target.value })} className={AUTOMATION_INPUT}>
           {LINEAR_STATES.map((state) => <option key={state.value} value={state.value}>{state.label}</option>)}
         </select>
       </label>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         Labels (any of)
         <ListInput value={source.labels} onChange={(labels) => onChange({ labels })} placeholder="bot" />
       </label>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         Assignee
-        <select value={source.assignee ?? ""} onChange={(event) => onChange({ assignee: event.target.value || null })} className={INPUT}>
+        <select value={source.assignee ?? ""} onChange={(event) => onChange({ assignee: event.target.value || null })} className={AUTOMATION_INPUT}>
           <option value="">Anyone</option>
           <option value="me">Me</option>
           <option value="unassigned">Unassigned</option>
           {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
         </select>
       </label>
-      <label className={`${LABEL} col-span-2`}>
+      <label className={`${AUTOMATION_LABEL} col-span-2`}>
         Text in the title
-        <input value={source.text ?? ""} onChange={(event) => onChange({ text: event.target.value || null })} className={INPUT} placeholder="Optional" />
+        <input value={source.text ?? ""} onChange={(event) => onChange({ text: event.target.value || null })} className={AUTOMATION_INPUT} placeholder="Optional" />
       </label>
-      {report && <>
-      <div className="col-span-2 border-t border-hairline pt-3 text-xs font-medium">Report back</div>
-      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={source.report.comment} onChange={(event) => patchReport({ comment: event.target.checked })} /> Comment with the final response</label>
-      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={source.report.commentOnFailure} onChange={(event) => patchReport({ commentOnFailure: event.target.checked })} /> Comment when a run fails</label>
-      <label className={`${LABEL} col-span-2`}>
-        Move the issue to
-        <select value={source.report.moveToStateId ?? ""} onChange={(event) => patchReport({ moveToStateId: event.target.value || null, moveToStateName: states.find((state) => state.id === event.target.value)?.name ?? null })} className={INPUT}>
-          <option value="">Leave it where it is</option>
-          {source.report.moveToStateId && !states.some((state) => state.id === source.report.moveToStateId) && <option value={source.report.moveToStateId}>{source.report.moveToStateName ?? "Saved state"}</option>}
-          {states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
-        </select>
-      </label>
-      </>}
+      {report && (
+        <>
+          <div className={AUTOMATION_SECTION_TITLE}>Report back</div>
+          <Checkbox
+            label="Comment with the final response"
+            checked={source.report.comment}
+            onChange={(comment) => patchReport({ comment })}
+            className="text-foreground"
+          >
+            Comment with the final response
+          </Checkbox>
+          <Checkbox
+            label="Comment when a run fails"
+            checked={source.report.commentOnFailure}
+            onChange={(commentOnFailure) => patchReport({ commentOnFailure })}
+            className="text-foreground"
+          >
+            Comment when a run fails
+          </Checkbox>
+          <label className={`${AUTOMATION_LABEL} col-span-2`}>
+            Move the issue to
+            <select value={source.report.moveToStateId ?? ""} onChange={(event) => patchReport({ moveToStateId: event.target.value || null, moveToStateName: states.find((state) => state.id === event.target.value)?.name ?? null })} className={AUTOMATION_INPUT}>
+              <option value="">Leave it where it is</option>
+              {source.report.moveToStateId && !states.some((state) => state.id === source.report.moveToStateId) && <option value={source.report.moveToStateId}>{source.report.moveToStateName ?? "Saved state"}</option>}
+              {states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
+            </select>
+          </label>
+        </>
+      )}
     </>
   );
 }
@@ -350,46 +400,62 @@ function PullRequestFields({ projectPath, source, onChange }: { projectPath: str
   const toggle = (event: PullRequestEvent, on: boolean) => onChange({ events: on ? [...source.events.filter((value) => value !== event), event] : source.events.filter((value) => value !== event) });
   return (
     <>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         Repository
-        <input value={source.repo} onChange={(event) => onChange({ repo: event.target.value })} className={`${INPUT} font-mono`} placeholder="owner/repo" />
+        <input
+          value={source.repo}
+          aria-invalid={!source.repo.trim() || undefined}
+          onChange={(event) => onChange({ repo: event.target.value })}
+          className={`${AUTOMATION_INPUT} font-mono`}
+          placeholder="owner/repo"
+        />
       </label>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         Base branch
-        <input value={source.base ?? ""} onChange={(event) => onChange({ base: event.target.value || null })} className={`${INPUT} font-mono`} placeholder="Any" />
+        <input value={source.base ?? ""} onChange={(event) => onChange({ base: event.target.value || null })} className={`${AUTOMATION_INPUT} font-mono`} placeholder="Any" />
       </label>
-      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-1.5 text-xs" aria-label="Pull request events">
-        <legend className="mb-1.5 font-medium">Wake on</legend>
+      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 text-xs" aria-label="Pull request events">
+        <legend className="mb-1.5 font-medium text-foreground">Wake on</legend>
         {PR_EVENTS.map((event) => (
-          <label key={event.value} className="flex items-center gap-2"><input type="checkbox" checked={source.events.includes(event.value)} onChange={(change) => toggle(event.value, change.target.checked)} /> {event.label}</label>
+          <Checkbox
+            key={event.value}
+            label={event.label}
+            checked={source.events.includes(event.value)}
+            onChange={(checked) => toggle(event.value, checked)}
+            className="text-foreground"
+          >
+            {event.label}
+          </Checkbox>
         ))}
+        {source.events.length === 0 && (
+          <div className="w-full text-2xs text-destructive">Select at least one pull request event.</div>
+        )}
       </fieldset>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         Author
-        <input value={source.author ?? ""} onChange={(event) => onChange({ author: event.target.value || null })} className={`${INPUT} font-mono`} placeholder="Anyone" />
+        <input value={source.author ?? ""} onChange={(event) => onChange({ author: event.target.value || null })} className={`${AUTOMATION_INPUT} font-mono`} placeholder="Anyone" />
       </label>
-      <label className={LABEL}>
+      <label className={AUTOMATION_LABEL}>
         Labels (all of)
         <ListInput value={source.labels} onChange={(labels) => onChange({ labels })} placeholder="Optional" />
       </label>
-      <label className={LABEL}>
+      <label className={`${AUTOMATION_LABEL} col-span-2`}>
         Drafts
-        <select value={source.draft == null ? "" : String(source.draft)} onChange={(event) => onChange({ draft: event.target.value === "" ? null : event.target.value === "true" })} className={INPUT}>
+        <select value={source.draft == null ? "" : String(source.draft)} onChange={(event) => onChange({ draft: event.target.value === "" ? null : event.target.value === "true" })} className={AUTOMATION_INPUT}>
           <option value="">Drafts and ready ones</option>
           <option value="false">Only ready for review</option>
           <option value="true">Only drafts</option>
         </select>
       </label>
-      <div />
-      <label className="col-span-2 flex items-center justify-between gap-3 rounded-lg bg-well px-3 py-2.5 text-xs">
-        <span>
-          <span className="block font-medium">Also wake on pull requests from forks</span>
+      <label className={AUTOMATION_TOGGLE_ROW}>
+        <span className="min-w-0">
+          <span className="block font-medium text-foreground">Also wake on pull requests from forks</span>
           <span className="text-faint">Anyone can open one, and the run works on their code in the Permissions mode chosen above. Off by default: only branches of this repository wake a run. Those are pushed by people with write access, or by bots such as Dependabot and Renovate; filter by author to leave bots out.</span>
         </span>
         <Switch aria-label="Also wake on pull requests from forks" checked={!!source.fromForks} onCheckedChange={(fromForks) => onChange({ fromForks })} />
       </label>
       {source.fromForks && (
-        <div role="note" className={WARNING_NOTE}>
+        <div role="note" className={AUTOMATION_WARNING_NOTE}>
           <span className="font-medium text-foreground">Runs can work on outsiders' code.</span> A pull request from a fork can contain anything; an unattended run that builds or tests it runs that code on {thisComputer}.
         </div>
       )}

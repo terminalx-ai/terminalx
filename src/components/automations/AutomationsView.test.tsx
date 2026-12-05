@@ -798,3 +798,157 @@ describe("an automation's first check", () => {
     expect(failureLabels.value).toBe("failed, needs-review");
   });
 });
+
+describe("Automations UX parity, validation & keyboard ergonomics", () => {
+  it("filters automations by search query, status, and trigger kind with a reset empty state", () => {
+    automationStore.automations = [
+      automation("automation-1", "Dependency audit"),
+      { ...automation("automation-2", "Paused digest"), enabled: false, projectPath: "/docs" },
+      {
+        ...automation("automation-3", "PR review bot"),
+        eventTrigger: {
+          source: { kind: "githubPullRequest", repo: "acme/widgets", events: ["opened"], base: null, author: null, labels: [], draft: null, fromForks: false },
+          pollIntervalMinutes: 10,
+          maxRunsPerTick: 2,
+        },
+      },
+    ];
+    render(<AutomationsView />);
+
+    // Status filter: Paused
+    fireEvent.click(screen.getByRole("radio", { name: "Paused" }));
+    expect(screen.getByText("Paused digest")).toBeTruthy();
+    expect(screen.queryByText("Dependency audit")).toBeNull();
+
+    // Status filter back to All + Trigger filter: GitHub PRs
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Filter automations by trigger" }), { target: { value: "pullRequests" } });
+    expect(screen.getByText("PR review bot")).toBeTruthy();
+    expect(screen.queryByText("Dependency audit")).toBeNull();
+
+    // Search query yields empty filter state, Clear filters restores all
+    const search = screen.getByRole("searchbox", { name: "Search automations" });
+    fireEvent.change(search, { target: { value: "nonexistent-query" } });
+    expect(screen.getByText("No matching automations")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("Dependency audit")).toBeTruthy();
+    expect(screen.getByText("Paused digest")).toBeTruthy();
+    expect(screen.getByText("PR review bot")).toBeTruthy();
+  });
+
+  it("preserves pipeline metadata on list toggle, surfaces poll errors on cards, and formats Windows basenames", async () => {
+    const pipeline = { resolveConflicts: true, mergeWhenGreen: false };
+    automationStore.automations = [
+      { ...automation("automation-1", "Dependency audit"), pipeline: pipeline as never },
+      { ...automation("automation-win", "Windows repo job"), projectPath: "C:\\Users\\Dev\\win-workbench" },
+    ];
+    automationStore.issueStates = {
+      "automation-1": { automationId: "automation-1", lastPollError: "GitHub API rate limit exceeded" },
+    };
+    render(<AutomationsView />);
+
+    expect(screen.getByText("win-workbench")).toBeTruthy();
+    expect(screen.getByText("GitHub API rate limit exceeded")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Pause Dependency audit" }));
+    await waitFor(() => expect(updateAutomation).toHaveBeenLastCalledWith("automation-1", expect.objectContaining({
+      enabled: false,
+      pipeline,
+    })));
+  });
+
+  it("syncs selectedId when initialAutomationId changes and returns to list on Escape", async () => {
+    const view = render(<AutomationsView initialAutomationId="automation-1" />);
+    expect(await screen.findByRole("heading", { name: "Dependency audit" })).toBeTruthy();
+
+    view.rerender(<AutomationsView initialAutomationId="automation-2" />);
+    expect(await screen.findByRole("heading", { name: "Release notes" })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(await screen.findByRole("heading", { name: "Automations" })).toBeTruthy();
+    expect(screen.queryByRole("table", { name: "Automation runs" })).toBeNull();
+  });
+
+  it("expands a run by clicking its table row, filters run history, and displays usage metrics", async () => {
+    automationStore.runs = {
+      "automation-1": [
+        run({ runId: "r-ok", runNumber: 10, status: "completed", finalMessage: "Summary output", usage: { model: "sonnet", inputTokens: 1200, outputTokens: 340 } }),
+        run({ runId: "r-fail", runNumber: 11, status: "failed", finalMessage: null, error: "Build exited 1" }),
+      ],
+    };
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    await screen.findByRole("table", { name: "Automation runs" });
+
+    // Click row directly to expand
+    fireEvent.click(screen.getByText("#10").closest("tr")!);
+    expect(screen.getByText("Summary output")).toBeTruthy();
+    expect(screen.getByText(/1,200 in/)).toBeTruthy();
+
+    // Filter runs to Errors
+    fireEvent.click(screen.getByRole("radio", { name: "Errors" }));
+    expect(screen.queryByText("#10")).toBeNull();
+    expect(screen.getByText("#11")).toBeTruthy();
+
+    // Filter to In progress (empty) and reset
+    fireEvent.click(screen.getByRole("radio", { name: "In progress" }));
+    expect(screen.getByText("No runs match the selected status filter.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show all runs" }));
+    expect(screen.getByText("#10")).toBeTruthy();
+  });
+
+  it("validates 5-field cron & timezone, inserts prompt tokens, supports Cmd/Ctrl+Enter, and guards dirty close", async () => {
+    const { confirmInApp } = await import("@/lib/confirm");
+    const confirmMock = vi.mocked(confirmInApp);
+    confirmMock.mockReset();
+
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    await screen.findByRole("heading", { name: "New automation" });
+
+    // Clean close does NOT prompt confirmInApp
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Reopen and validate cron + timezone + zero empty spacers
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    await screen.findByRole("heading", { name: "New automation" });
+    const grid = document.querySelector(".automation-editor-grid")!;
+    const emptySpacers = [...grid.children].filter((el) => el.tagName === "DIV" && el.children.length === 0 && (el.textContent?.trim() ?? "") === "");
+    expect(emptySpacers.length).toBe(0);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Cron test" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Check build" } });
+
+    // Switch to Cron and enter invalid 3-field cron
+    fireEvent.click(screen.getByRole("radio", { name: "Cron" }));
+    const cronInput = screen.getByRole("textbox", { name: "Five-field cron expression" });
+    fireEvent.change(cronInput, { target: { value: "* * *" } });
+    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Enter 5 space-separated fields/)).toBeTruthy();
+
+    fireEvent.change(cronInput, { target: { value: "*/15 * * * *" } });
+    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(false);
+
+    // Invalid timezone blocks save
+    const tzInput = screen.getByLabelText("Timezone");
+    fireEvent.change(tzInput, { target: { value: "Mars/Olympus" } });
+    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(tzInput, { target: { value: "UTC" } });
+    expect((screen.getByRole("button", { name: "Create automation" }) as HTMLButtonElement).disabled).toBe(false);
+
+    // Dirty cancel prompts confirmInApp; declining keeps modal open
+    confirmMock.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    // Ctrl+Enter submits the valid form
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", ctrlKey: true });
+    expect(await screen.findByRole("heading", { name: "Cron test" })).toBeTruthy();
+    expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
+      name: "Cron test",
+      schedule: expect.objectContaining({ kind: "cron", cron: "*/15 * * * *", timezone: "UTC" }),
+    }));
+  });
+});

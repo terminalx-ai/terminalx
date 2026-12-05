@@ -124,8 +124,8 @@ export const Sidebar = memo(function Sidebar({
   }, [sidebarWidth]);
 
   return (
-    <aside data-sidebar="" className="relative flex h-full min-h-0 w-(--sidebar-w) shrink-0 flex-col overflow-clip">
-      <div className="min-h-0 flex-1">
+    <aside data-sidebar="" className="relative flex h-full min-h-0 w-(--sidebar-w) shrink-0 flex-col overflow-visible">
+      <div className="min-h-0 flex-1 overflow-hidden">
         <ProjectRail
           onHide={onToggle}
           onOpenSettings={onOpenSettings}
@@ -156,9 +156,14 @@ export const Sidebar = memo(function Sidebar({
         onPointerCancel={onCancel}
         onKeyDown={onKeyDown}
         onDoubleClick={() => setPrefs({ sidebarWidth: clampSidebarWidth(SIDEBAR_DEFAULT) })}
-        className="absolute -right-1 top-0 z-20 h-full w-2 cursor-col-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-1 focus-visible:ring-ring"
+        className="group/resize absolute -right-1 top-0 z-20 flex h-full w-2 cursor-col-resize items-center justify-center outline-none focus-visible:ring-1 focus-visible:ring-ring"
         data-testid="sidebar-resize"
-      />
+      >
+        <span
+          aria-hidden
+          className="h-full w-0.5 rounded-full bg-transparent transition-colors group-hover/resize:bg-ring/50 group-focus-visible/resize:bg-ring"
+        />
+      </div>
     </aside>
   );
 });

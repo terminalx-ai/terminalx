@@ -349,7 +349,7 @@ export function WorkspaceTabStrip({
                       : "text-muted-foreground hover:text-foreground",
                     drag?.key === tab.key && "opacity-60",
                   )}
-                  // The open tab keeps room for its close button, shown on hover, so it allows that much more.
+                  // Keep generous minimum tab width; close button is an absolute overlay so inactive tab hover never shifts the title.
                   style={tab.pinned ? undefined : { width: `${TAB_MAX_REM}rem`, minWidth: `${TAB_MIN_REM + (isActive ? 1 : 0)}rem` }}
                 >
                   {isEditing ? (
@@ -392,8 +392,8 @@ export function WorkspaceTabStrip({
                           startRename(tab.key);
                         }}
                         className={cn(
-                          "flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                          tab.pinned ? "justify-center px-0" : "pl-3 pr-1",
+                          "flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                          tab.pinned ? "justify-center px-0" : "pl-3 pr-2.5",
                         )}
                       >
                         {tab.kind === "review" && tab.editor.dirty ? <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" /> : null}
@@ -421,13 +421,14 @@ export function WorkspaceTabStrip({
                       aria-label={failedClose ? `Close ${label} (closing failed)` : `Close ${label}`}
                       data-close-failed={failedClose || undefined}
                       onClick={() => void closeRowTabTelling(row, tab, selected, label)}
-                      // Shown only while the tab is pointed at or has the focus. The open tab keeps its room for it,
-                      // invisible, so its title does not shift as it appears; another tab takes no room until then, so a
-                      // narrow tab shows its title instead.
+                      // Absolute overlay so revealing the close button on hover/focus causes 0px horizontal shift on both active and inactive tabs.
                       className={cn(
-                        "mr-2 size-4 shrink-0 items-center justify-center rounded-sm outline-none transition-opacity hover:bg-veil-strong hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
-                        failedClose ? "flex size-5 bg-destructive/15 text-destructive opacity-100 hover:bg-destructive/25"
-                          : isActive ? "flex opacity-0 group-hover/tab:opacity-70 group-focus-within/tab:opacity-70" : "hidden opacity-70 group-focus-within/tab:flex group-hover/tab:flex",
+                        "absolute right-1.5 top-1/2 z-10 flex size-4 -translate-y-1/2 items-center justify-center rounded-sm bg-background/95 outline-none transition-opacity hover:bg-veil-strong hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                        failedClose
+                          ? "pointer-events-auto size-5 bg-destructive/15 text-destructive opacity-100 hover:bg-destructive/25"
+                          : isActive
+                            ? "pointer-events-auto opacity-0 group-hover/tab:opacity-80 group-focus-within/tab:opacity-80"
+                            : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-80 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-80",
                       )}
                     >
                       <X className="size-3" />
