@@ -18,6 +18,25 @@ const FILE: &str = "machines.json";
 const LOCK: &str = "machines.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
+fn default_ssh_remote_port() -> u16 {
+    crate::ssh_fleet::deploy::DEFAULT_REMOTE_SERVE_PORT
+}
+
+/// Persistent SSH transport details for a paired machine reached over a local SSH tunnel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshMachineTransport {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+    #[serde(default = "default_ssh_remote_port")]
+    pub remote_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<String>,
+}
+
 /// One paired machine (`PairedMachine` in src/types/machines.ts).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +63,9 @@ pub struct PairedMachine {
     /// the name the machine describes itself with no longer replaces it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named_here: bool,
+    /// Persistent SSH tunnel transport when paired over SSH (v1 backwards-compatible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshMachineTransport>,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }
@@ -177,6 +199,7 @@ mod tests {
             last_route: None,
             relay: None,
             named_here: false,
+            ssh: None,
             other: Default::default(),
         }
     }
@@ -275,5 +298,73 @@ mod connection_fields_tests {
         );
         assert!(!String::from_utf8(std::fs::read(dir.path().join(FILE)).unwrap()).unwrap().contains("resume"), "never a credential");
         assert!(store.update("m2", |_| {}).unwrap().is_none());
+    }
+
+    #[test]
+    fn ssh_transport_round_trips_and_remains_v1_backwards_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachineStore::in_dir(dir.path());
+        // Legacy v1 record without `ssh` deserializes cleanly.
+        std::fs::write(
+            dir.path().join(FILE),
+            json!({ "v": 1, "machines": [{
+                "machineId": "legacy-1",
+                "name": "Old Mac",
+                "os": { "family": "macos", "version": null },
+                "version": "0.2.46",
+                "publicKeyB64": "AAAA",
+                "directEndpoints": [],
+                "route": "relayAndNearby",
+                "pairedAt": 1,
+                "lastSeenAt": null
+            }] })
+            .to_string(),
+        )
+        .unwrap();
+        let legacy = store.get("legacy-1").unwrap().unwrap();
+        assert_eq!(legacy.ssh, None);
+        assert!(serde_json::to_value(&legacy).unwrap().get("ssh").is_none());
+
+        // SSH-backed record persists camelCase transport fields cleanly.
+        let mut ssh_machine = crate::machines::store::tests_support::machine("ssh-1");
+        ssh_machine.ssh = Some(SshMachineTransport {
+            target: "root@37.27.224.90".into(),
+            ssh_port: Some(2222),
+            identity_file: Some("~/.ssh/id_ed25519".into()),
+            remote_port: 6768,
+            config_path: Some("~/.ssh/config".into()),
+        });
+        store.put(ssh_machine.clone()).unwrap();
+        let loaded = store.get("ssh-1").unwrap().unwrap();
+        assert_eq!(loaded.ssh, ssh_machine.ssh);
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+        let ssh_json = written["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["machineId"] == "ssh-1")
+            .unwrap()["ssh"]
+            .clone();
+        assert_eq!(
+            ssh_json,
+            json!({
+                "target": "root@37.27.224.90",
+                "sshPort": 2222,
+                "identityFile": "~/.ssh/id_ed25519",
+                "remotePort": 6768,
+                "configPath": "~/.ssh/config"
+            })
+        );
+
+        // Missing optional fields and remotePort default cleanly.
+        let minimal: SshMachineTransport =
+            serde_json::from_value(json!({ "target": "gpu-box" })).unwrap();
+        assert_eq!(minimal.target, "gpu-box");
+        assert_eq!(minimal.ssh_port, None);
+        assert_eq!(minimal.identity_file, None);
+        assert_eq!(minimal.remote_port, 6768);
+        assert_eq!(minimal.config_path, None);
     }
 }

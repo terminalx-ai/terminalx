@@ -199,10 +199,35 @@ impl MachineEnv for StoreEnv {
             // Signed out: kept for when the same account signs in again.
             _ => None,
         };
+        let mut direct_endpoints = record.direct_endpoints;
+        if let Some(ssh) = &record.ssh {
+            let tunnel_req = crate::ssh_fleet::tunnel::StartSshTunnelRequest {
+                target: ssh.target.clone(),
+                ssh_port: ssh.ssh_port,
+                identity_file: ssh.identity_file.clone(),
+                config_path: ssh.config_path.clone(),
+                remote_port: ssh.remote_port,
+                local_port: None,
+            };
+            match crate::ssh_fleet::tunnel::start_ssh_tunnel(&tunnel_req) {
+                Ok(tunnel) => {
+                    direct_endpoints.retain(|ep| ep != &tunnel.endpoint);
+                    direct_endpoints.insert(0, tunnel.endpoint);
+                }
+                Err(error) => {
+                    let redacted = crate::ssh_fleet::deploy::redact_ssh_output(&error);
+                    log::warn!(
+                        "machines: SSH tunnel for {} ({}) unavailable; falling back to remaining routes/relay: {redacted}",
+                        record.machine_id,
+                        ssh.target
+                    );
+                }
+            }
+        }
         Ok(Target {
             machine_id: record.machine_id,
             public_key_b64: record.public_key_b64,
-            direct_endpoints: record.direct_endpoints,
+            direct_endpoints,
             route: record.route,
             last_route: record.last_route,
             last_seen_at: record.last_seen_at,
@@ -263,12 +288,14 @@ pub(crate) fn apply_described(machine: &mut super::store::PairedMachine, describ
     if let Some(version) = described["version"].as_str() {
         machine.version = version.to_string();
     }
-    let endpoints: Vec<String> = described["directEndpoints"]
-        .as_array()
-        .map(|endpoints| endpoints.iter().filter_map(Value::as_str).filter(|endpoint| endpoint.starts_with("ws://") && endpoint.len() <= 512).take(64).map(str::to_string).collect())
-        .unwrap_or_default();
-    if !endpoints.is_empty() {
-        machine.direct_endpoints = endpoints;
+    if machine.ssh.is_none() {
+        let endpoints: Vec<String> = described["directEndpoints"]
+            .as_array()
+            .map(|endpoints| endpoints.iter().filter_map(Value::as_str).filter(|endpoint| endpoint.starts_with("ws://") && endpoint.len() <= 512).take(64).map(str::to_string).collect())
+            .unwrap_or_default();
+        if !endpoints.is_empty() {
+            machine.direct_endpoints = endpoints;
+        }
     }
     // A desktop app, or headless (`hasWindow` in `PairedMachine`): kept with
     // the record's other fields, so Settings → Machines says "headless".
@@ -320,6 +347,13 @@ impl MachineConnections {
     fn remove(&self, machine_id: &str) -> Result<bool> {
         self.owners.remove(machine_id);
         let removed = self.machines.store()?.remove(machine_id)?;
+        if let Some(ssh) = removed.as_ref().and_then(|machine| machine.ssh.as_ref()) {
+            let _ = crate::ssh_fleet::tunnel::stop_ssh_tunnel_for_transport(
+                &ssh.target,
+                ssh.ssh_port,
+                ssh.remote_port,
+            );
+        }
         self.machines.secrets.delete_token(machine_id)?;
         self.machines.secrets.delete_relay_token(machine_id)?;
         if removed.is_some() {
@@ -411,5 +445,38 @@ mod tests {
         apply_described(&mut machine, &json!({ "machineId": "cs1uhCLEB_ttCYaQ", "directEndpoints": [] }), &route, 78);
         assert_eq!(machine.direct_endpoints.len(), 2, "kept");
         assert_eq!(machine.name, "Studio");
+    }
+
+    #[test]
+    fn apply_described_preserves_direct_endpoints_for_ssh_backed_machines() {
+        let mut machine = crate::machines::store::tests_support::machine("ssh-vm-1");
+        machine.direct_endpoints = vec!["ws://127.0.0.1:54321/machine/1".into()];
+        machine.ssh = Some(crate::machines::store::SshMachineTransport {
+            target: "root@37.27.224.90".into(),
+            ssh_port: Some(22),
+            identity_file: Some("~/.ssh/id_ed25519".into()),
+            remote_port: 6768,
+            config_path: None,
+        });
+        let route = RouteUsed {
+            kind: RouteKind::Lan,
+            endpoint: Some("ws://127.0.0.1:54321/machine/1".into()),
+        };
+        let described = json!({
+            "machineId": "ssh-vm-1",
+            "name": "Hetzner GPU",
+            "os": { "family": "linux", "version": "24.04" },
+            "version": "0.2.52",
+            "directEndpoints": ["ws://10.0.0.5:6768/machine/1"]
+        });
+        apply_described(&mut machine, &described, &route, 99);
+        assert_eq!(machine.name, "Hetzner GPU");
+        assert_eq!(machine.version, "0.2.52");
+        assert_eq!(
+            machine.direct_endpoints,
+            vec!["ws://127.0.0.1:54321/machine/1".to_string()],
+            "SSH-backed machine must not overwrite its tunnel directEndpoints with remote LAN addresses"
+        );
+        assert_eq!(machine.last_seen_at, Some(99));
     }
 }
