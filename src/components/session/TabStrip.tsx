@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
-import { closeEditor, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
+import { closeEditor, isPanelEditor, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, prettyModelId, useModels } from "@/lib/models";
 import { usePickerModels } from "@/lib/cloudModels";
@@ -151,8 +151,8 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
   const prefs = usePrefs();
   const editors = useEditors();
   // Files that are not tabs of the session (a cloud workspace's) are closed in their own pane.
-  const hasEditors = editors.editors.some((editor) => editor.sessionId === session.id && !isTabEditor(editor));
-  const activeEditor = editors.editors.find((e) => e.id === editors.active[session.id] && !isTabEditor(e))?.id ?? null;
+  const hasEditors = editors.editors.some((editor) => editor.sessionId === session.id && !isTabEditor(editor) && !isPanelEditor(editor));
+  const activeEditor = editors.editors.find((e) => e.id === editors.active[session.id] && !isTabEditor(e) && !isPanelEditor(e))?.id ?? null;
   useEffect(() => { if (selected?.kind !== "review") setLastFocused("chat"); }, [selected?.kind, selected?.id]);
   const picker = useRowMenu();
   const defaultTarget = resolveDefaultNewTab(prefs.defaultNewTab, store.harnesses, prefs.newTabPresets);

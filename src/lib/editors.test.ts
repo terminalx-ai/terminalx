@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { confirmInApp as ask } from "@/lib/confirm";
 import { getTerminalState, selectSessionTab } from "@/lib/terminal";
-import { conflictTabName, openConflict, setConflictCount, pruneReviewTabs, closeAllEditors, closeEditor, editorLinkContext, fileKind, flushReviewTabsPersistence, getEditors, openDiff, openPr, openReviewStack, setDiffMode, serializeReviewTabs, restoreReviewTabs, openAttachment, openFile, setEditorDirty, setPaneCollapsed, setViewMode, toggleViewMode, isFileTab, isTabEditor } from "./editors";
+import { conflictTabName, openConflict, setConflictCount, pruneReviewTabs, closeAllEditors, closeEditor, editorLinkContext, fileKind, flushReviewTabsPersistence, getEditors, openDiff, openPr, openReviewStack, setDiffMode, serializeReviewTabs, restoreReviewTabs, openAttachment, openFile, openPanelFile, setEditorDirty, setPaneCollapsed, setViewMode, toggleViewMode, isFileTab, isPanelEditor, isTabEditor } from "./editors";
 // Unsaved changes are asked about in the app's own dialog (PRO-400), not a system alert.
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn() }));
 
@@ -301,5 +301,48 @@ describe("review stack (PRO-392)", () => {
     expect(getEditors().editors.find((e) => e.id !== first && e.sessionId === "s")?.name).toBe("Review · All changes");
     const restored = restoreReviewTabs(serializeReviewTabs(getEditors())).editors.find((e) => e.id === first);
     expect(restored).toMatchObject({ kind: "diff", diff: { stack: true } });
+  });
+});
+
+describe("right-panel file editors (placement: panel)", () => {
+  it("keeps panel files out of center tabs and center selection while supporting dirty/viewMode and close", async () => {
+    const center = openFile("s1", "/repo", "center.ts");
+    const panel = openPanelFile("s1", "/repo", "docs/readme.md");
+    const panelEntry = getEditors().editors.find((e) => e.id === panel)!;
+
+    expect(isPanelEditor(panelEntry)).toBe(true);
+    expect(isFileTab(panelEntry)).toBe(false);
+    expect(isTabEditor(panelEntry)).toBe(false);
+    expect(panelEntry).toMatchObject({ rel: "docs/readme.md", viewMode: "preview", placement: "panel" });
+    // Center selection and active editor remain untouched.
+    expect(getEditors().active.s1).toBe(center);
+    expect(getTerminalState().selected.s1).toEqual({ kind: "review", id: center });
+    expect(JSON.parse(serializeReviewTabs(getEditors())).editors.some((e: { id: string }) => e.id === panel)).toBe(false);
+
+    // Reopening focuses/updates the existing panel entry without duplicating.
+    expect(openPanelFile("s1", "/repo", "docs/readme.md", { line: 12 })).toBe(panel);
+    expect(getEditors().editors.filter(isPanelEditor)).toHaveLength(1);
+    expect(getEditors().editors.find((e) => e.id === panel)).toMatchObject({ viewMode: "source", jump: { line: 12 } });
+
+    setEditorDirty(panel, true);
+    expect(getEditors().editors.find((e) => e.id === panel)?.dirty).toBe(true);
+    setEditorDirty(panel, false);
+    setViewMode(panel, "preview");
+    expect(getEditors().editors.find((e) => e.id === panel)?.viewMode).toBe("preview");
+
+    // Closing the panel file leaves center active/selected untouched.
+    expect(await closeEditor(panel)).toBe(true);
+    expect(getEditors().editors.some((e) => e.id === panel)).toBe(false);
+    expect(getEditors().active.s1).toBe(center);
+    expect(getTerminalState().selected.s1).toEqual({ kind: "review", id: center });
+  });
+
+  it("prunes right-panel file editors for deleted or worktree-removed sessions", () => {
+    const kept = openPanelFile("kept", "/repo", "a.ts");
+    const gone = openPanelFile("gone", "/repo", "b.ts");
+    const removed = openPanelFile("removed", "/repo", "c.ts");
+    pruneReviewTabs([{ id: "kept" }, { id: "removed", worktreeRemoved: true }]);
+    expect(getEditors().editors.map((e) => e.id)).toEqual([kept]);
+    expect(getEditors().editors.some((e) => e.id === gone || e.id === removed)).toBe(false);
   });
 });

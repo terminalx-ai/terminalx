@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { EditorSplit } from "@/components/editor/EditorSplit";
 import { SearchToggle } from "@/components/editor/SearchControls";
 import { FileTreeView } from "@/components/files/FileTreeView";
-import { openFile, useEditors } from "@/lib/editors";
+import { isPanelEditor, openFile, useEditors } from "@/lib/editors";
 import type { TextHit, TextSearch } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { cloudFileSource, fileErrorText, registerFileSource, StaleRequestError, type FileSource } from "@/lib/workspaceFiles";
@@ -70,7 +70,7 @@ export function CloudFilesView({
   const [panel, setPanel] = useState<"files" | "search">("files");
   const root = cloudRoot(workspaceKey);
   const editors = useEditors();
-  const open = editors.editors.some((entry) => entry.sessionId === workspaceKey);
+  const open = editors.editors.some((entry) => entry.sessionId === workspaceKey && !isPanelEditor(entry));
 
   return (
     <div className="flex min-h-0 flex-1" data-testid="cloud-files" data-unified-bridge={unifiedClient ? "active" : undefined}>

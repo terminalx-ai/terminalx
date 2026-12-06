@@ -103,7 +103,7 @@ import { DeviceStatus } from "@/components/pairing/DeviceStatus";
 import { bootTerminalPerf } from "@/lib/terminalPerf";
 import { bootCloudControl } from "@/lib/cloudControl";
 import { bootMachineControl } from "@/lib/machineControl";
-import { useEditors } from "@/lib/editors";
+import { isPanelEditor, useEditors } from "@/lib/editors";
 import { onTemplateSettingsRequest, openLocalProject } from "@/lib/projectStart";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { repoFile } from "@/lib/repo";
@@ -790,7 +790,7 @@ function UnselectedWorkspace({
   // A cloud or project-less draft has no local checkout to show.
   const panelAvailable = !!cwd && !!project && !(view === "new" && (store.cloudSessionPreset || store.machineSessionPreset || store.newSessionChat));
   const checkoutEditorId = cwd ? `checkout:${cwd}` : null;
-  const hasCheckoutEditors = !!checkoutEditorId && editors.editors.some((editor) => editor.sessionId === checkoutEditorId);
+  const hasCheckoutEditors = !!checkoutEditorId && editors.editors.some((editor) => editor.sessionId === checkoutEditorId && !isPanelEditor(editor));
   const labelMode = preset?.cwd && view === "new" ? "branch" : useWorktree ? "base" : "branch";
   // Home always offers the welcome actions, including after a project has been added.
   // With no local project there is nothing to start a session in: the start screen offers the ways to get one.

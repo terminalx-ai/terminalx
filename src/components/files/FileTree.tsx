@@ -13,6 +13,8 @@ export function FileTree({
   mentionTabId,
   statusKey,
   source,
+  activeRel,
+  onOpenFile,
 }: {
   sessionId: string;
   root: string;
@@ -23,6 +25,10 @@ export function FileTree({
   statusKey?: string;
   /** Where the files are read; the local checkout at `root` when absent. */
   source?: FileSource;
+  /** Relative path of the currently active file (e.g. an open right-panel file tab). */
+  activeRel?: string | null;
+  /** Optional handler when a file is opened from the tree (instead of opening in the center pane). */
+  onOpenFile?: (rel: string, line?: number) => void;
 }) {
   const branch = useCheckoutBranch(root, active && isGit && source?.kind !== "cloud", statusKey);
   return (
@@ -36,6 +42,8 @@ export function FileTree({
       mentionTabId={mentionTabId}
       statusKey={statusKey}
       source={source}
+      activeRel={activeRel}
+      onOpenFile={onOpenFile}
     />
   );
 }

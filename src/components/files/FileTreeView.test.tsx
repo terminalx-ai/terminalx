@@ -304,5 +304,35 @@ describe("FileTreeView", () => {
       expect(mounted.length).toBeLessThan(150);
       expect(mounted.length).toBeGreaterThan(10);
     });
+
+    it("delegates file activation to onOpenFile without calling openFile when provided", async () => {
+      const { openFile } = await import("@/lib/editors");
+      vi.mocked(openFile).mockClear();
+      const onOpenFile = vi.fn();
+      render(
+        <FileTreeView
+          sessionId="f"
+          root="/repos/alpha"
+          rootName="alpha"
+          active
+          activeRel="b.ts"
+          onOpenFile={onOpenFile}
+        />,
+      );
+      const rowA = (await screen.findByText("a.ts")).closest('[role="treeitem"]')!;
+      const rowB = screen.getByText("b.ts").closest('[role="treeitem"]')!;
+      expect(rowB.getAttribute("aria-selected")).toBe("true");
+      expect(rowA.getAttribute("aria-selected")).toBe("false");
+
+      fireEvent.click(rowA);
+      expect(onOpenFile).toHaveBeenCalledWith("a.ts");
+      expect(openFile).not.toHaveBeenCalled();
+
+      const tree = screen.getByRole("tree");
+      fireEvent.keyDown(tree, { key: "ArrowDown" });
+      fireEvent.keyDown(tree, { key: "Enter" });
+      expect(onOpenFile).toHaveBeenLastCalledWith("b.ts");
+      expect(openFile).not.toHaveBeenCalled();
+    });
   });
 });

@@ -510,7 +510,7 @@ export function TerminalView({
                 title="Redraw the terminal without restarting its process"
                 tabIndex={visible ? 0 : -1}
               >
-                <span className="inline-flex items-center">
+                <span>
                   Redraw<span className="hidden @[420px]:inline"> terminal</span>
                 </span>
               </button>

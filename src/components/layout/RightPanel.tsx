@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   FileDiff,
   FolderTree,
@@ -26,6 +26,7 @@ import { setPrefs, usePrefs } from "@/lib/prefs";
 import { ChangesPanel } from "@/components/changes/ChangesPanel";
 import { BranchTab } from "@/components/changes/BranchTab";
 import { FileTree } from "@/components/files/FileTree";
+import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { TerminalDock } from "@/components/terminal/TerminalDock";
 import { ComputerPanel } from "@/components/computer/ComputerPanel";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
@@ -47,14 +48,23 @@ import { openBrowserPage } from "@/lib/browser";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
 import { requestUncommittedScope } from "@/lib/onDemandReview";
-import { openFile, setActiveEditor, setPaneCollapsed, useEditors } from "@/lib/editors";
-import { useTerminals } from "@/lib/terminal";
+import {
+  closeEditor,
+  isPanelEditor,
+  isReviewEditor,
+  openPanelFile,
+  setActiveEditor,
+  setPaneCollapsed,
+  useEditors,
+  type FileEditorEntry,
+} from "@/lib/editors";
+import { closeTerminal, dockPanes, openDockTerminal, useTerminals } from "@/lib/terminal";
+import { showError } from "@/lib/errorToasts";
 import {
   RightPanelNewTabHub,
   RightPanelPluginsTab,
   RightPanelSideQuestionTab,
   RightPanelSubagentTab,
-  RightPanelTerminalTab,
   type RightPanelBackgroundTask,
   type RightPanelHubTabId,
   type RightPanelModifiedFile,
@@ -92,9 +102,26 @@ const KEY_STEP_LARGE = 40;
  */
 let normalizedInitialDockPref = false;
 
-/** Reset one-shot cold-boot dock normalization (for unit tests). */
+/**
+ * Module-level per-session persistence for right-panel terminal tab IDs and active
+ * file/terminal tab so unmounting RightPanel (closing/reopening the panel or switching
+ * sessions via AppShell's session-keyed tree) never orphans live right-panel PTYs or
+ * drops the active file/terminal view.
+ */
+const persistedPanelTerminalIdsBySession = new Map<string, string[]>();
+const persistedActiveAuxTabBySession = new Map<string, AuxPanelTab | null>();
+
+function savePersistedTerminalIds(sessionId: string | undefined, ids: string[]): void {
+  if (!sessionId) return;
+  if (ids.length === 0) persistedPanelTerminalIdsBySession.delete(sessionId);
+  else persistedPanelTerminalIdsBySession.set(sessionId, ids);
+}
+
+/** Reset one-shot cold-boot dock normalization and persisted panel tab maps (for unit tests). */
 export function resetRightPanelDockInit(): void {
   normalizedInitialDockPref = false;
+  persistedPanelTerminalIdsBySession.clear();
+  persistedActiveAuxTabBySession.clear();
 }
 
 function readSidebarWidth(): number {
@@ -122,13 +149,28 @@ export function clampPanelWidth(width: number, viewportWidth?: number, sidebarWi
 
 type OpenableHubTabId = Exclude<RightPanelHubTabId, "hub">;
 
-const HUB_TAB_META: Record<OpenableHubTabId, { label: string; icon: typeof SquareTerminal }> = {
-  terminal: { label: "Terminal", icon: SquareTerminal },
+const LazyFileViewer = lazy(() =>
+  import("@/components/editor/EditorSplit").then((m) => ({ default: m.FileViewer })),
+);
+
+const LazyTerminalView = lazy(() =>
+  import("@/components/terminal/TerminalView").then((m) => ({ default: m.TerminalView })),
+);
+
+const HUB_TAB_META: Record<OpenableHubTabId, { label: string; icon: typeof MessageCircleQuestion }> = {
   "side-question": { label: "Side Question", icon: MessageCircleQuestion },
   plugins: { label: "Plugins", icon: Puzzle },
 };
 
-type AuxPanelTab = RightPanelHubTabId | `subagent:${string}`;
+type AuxPanelTab =
+  | RightPanelHubTabId
+  | `file:${string}`
+  | `terminal:${string}`
+  | `subagent:${string}`;
+
+type NonHubPanelTab =
+  | { kind: "core"; id: PanelTab }
+  | { kind: "aux"; tab: Exclude<AuxPanelTab, "hub"> };
 
 const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: ShortcutId }[] = [
   { id: "artifacts", label: "Artifacts", icon: Sparkles },
@@ -261,6 +303,7 @@ export const RightPanel = memo(function RightPanel({
   // restores the user's explicitly opened tabs while fresh sessions open on the + launcher Hub.
   const openCoreTabsBySessionRef = useRef<Map<string, PanelTab[]>>(new Map());
   const activeCoreTabBySessionRef = useRef<Map<string, PanelTab | null>>(new Map());
+  const lastNonHubTabRef = useRef<NonHubPanelTab | null>(null);
 
   // On fresh mount, default to the + New Tab Hub with zero auto-opened tabs unless an explicit
   // panel tab was requested via `takePanelTab()` (e.g. /swarm, Review/Changes pill, Ports and
@@ -274,11 +317,52 @@ export const RightPanel = memo(function RightPanel({
   }
   const initialCoreTab = initialCoreTabRef.current;
 
-  const [openHubTabs, setOpenHubTabs] = useState<OpenableHubTabId[]>([]);
-  const [openSubagents, setOpenSubagents] = useState<SwarmWorker[]>([]);
-  const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(() =>
-    initialCoreTab ? null : "hub",
+  const canOpenLocalShell = Boolean(terminals && sessionId);
+  const editorScopeId = sessionId ?? `checkout:${cwd}`;
+  const openPanelFiles = useMemo(
+    () =>
+      editorsState.editors.filter(
+        (entry): entry is FileEditorEntry => entry.sessionId === editorScopeId && isPanelEditor(entry),
+      ),
+    [editorsState.editors, editorScopeId],
   );
+  const sessionDockPanes = useMemo(
+    () => (sessionId ? dockPanes(sessionId, terminalsState.panes) : []),
+    [terminalsState.panes, sessionId],
+  );
+
+  const [openHubTabs, setOpenHubTabs] = useState<OpenableHubTabId[]>([]);
+  const [openTerminalIds, setOpenTerminalIds] = useState<string[]>(() => {
+    if (!sessionId) return [];
+    const liveIds = new Set(dockPanes(sessionId, terminalsState.panes).map((pane) => pane.id));
+    return (persistedPanelTerminalIdsBySession.get(sessionId) ?? []).filter((id) => liveIds.has(id));
+  });
+  const [openSubagents, setOpenSubagents] = useState<SwarmWorker[]>([]);
+  const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(() => {
+    if (initialCoreTab) return null;
+    const saved = persistedActiveAuxTabBySession.get(editorScopeId);
+    if (saved?.startsWith("file:")) {
+      const targetId = saved.slice("file:".length);
+      if (editorsState.editors.some((entry) => entry.sessionId === editorScopeId && isPanelEditor(entry) && entry.id === targetId)) {
+        return saved;
+      }
+    }
+    if (saved?.startsWith("terminal:") && sessionId) {
+      const targetId = saved.slice("terminal:".length);
+      const liveIds = new Set(dockPanes(sessionId, terminalsState.panes).map((pane) => pane.id));
+      const persistedIds = persistedPanelTerminalIdsBySession.get(sessionId) ?? [];
+      if (liveIds.has(targetId) && persistedIds.includes(targetId)) {
+        return saved;
+      }
+    }
+    return "hub";
+  });
+  const visibleOpenTerminals = useMemo(() => {
+    const byId = new Map(sessionDockPanes.map((pane) => [pane.id, pane]));
+    return openTerminalIds
+      .map((id) => byId.get(id))
+      .filter((pane): pane is (typeof sessionDockPanes)[number] => Boolean(pane));
+  }, [openTerminalIds, sessionDockPanes]);
   const [maximized, setMaximized] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   // The bottom terminal dock stays hidden on cold session load unless `panelTerminalDock` is
@@ -387,24 +471,83 @@ export const RightPanel = memo(function RightPanel({
         ? choice.tab
         : openCoreTabs.at(-1) ?? null;
     activeCoreTabBySessionRef.current.set(prevId, prevActive);
+    savePersistedTerminalIds(prevId, openTerminalIds);
+    persistedActiveAuxTabBySession.set(prevId, activeAuxTab);
 
-    const restored = (openCoreTabsBySessionRef.current.get(sessionId) ?? []).filter((id) =>
+    const restoredCore = (openCoreTabsBySessionRef.current.get(sessionId) ?? []).filter((id) =>
       isCoreTabAvailable(id),
     );
+    const nextDockIds = new Set(dockPanes(sessionId, terminalsState.panes).map((pane) => pane.id));
+    const restoredTermIds = (persistedPanelTerminalIdsBySession.get(sessionId) ?? []).filter((id) =>
+      nextDockIds.has(id),
+    );
+    savePersistedTerminalIds(sessionId, restoredTermIds);
+    const restoredFiles = editorsState.editors.filter(
+      (entry): entry is FileEditorEntry => entry.sessionId === sessionId && isPanelEditor(entry),
+    );
+    const savedAux = persistedActiveAuxTabBySession.get(sessionId) ?? null;
+    const savedAuxValid =
+      savedAux !== null &&
+      ((savedAux.startsWith("file:") &&
+        restoredFiles.some((file) => file.id === savedAux.slice("file:".length))) ||
+        (savedAux.startsWith("terminal:") &&
+          restoredTermIds.includes(savedAux.slice("terminal:".length))));
+    const savedCoreActive = activeCoreTabBySessionRef.current.get(sessionId);
+    const nextCoreTab =
+      savedCoreActive && restoredCore.includes(savedCoreActive)
+        ? savedCoreActive
+        : (restoredCore.at(-1) ?? null);
+
     setOpenHubTabs([]);
     setOpenSubagents([]);
-    if (restored.length > 0) {
-      const savedActive = activeCoreTabBySessionRef.current.get(sessionId);
-      const nextTab = savedActive && restored.includes(savedActive) ? savedActive : restored.at(-1)!;
-      setOpenCoreTabs(restored);
-      setChoice({ sessionId, tab: nextTab });
+    setOpenCoreTabs(restoredCore);
+    setOpenTerminalIds(restoredTermIds);
+    lastNonHubTabRef.current = null;
+
+    if (savedAuxValid && savedAux) {
+      setChoice({ sessionId, tab: nextCoreTab });
+      setActiveAuxTab(savedAux);
+    } else if (restoredCore.length > 0 && nextCoreTab) {
+      setChoice({ sessionId, tab: nextCoreTab });
       setActiveAuxTab(null);
+    } else if (restoredFiles.length > 0) {
+      setChoice({ sessionId, tab: null });
+      setActiveAuxTab(`file:${restoredFiles[restoredFiles.length - 1].id}`);
+    } else if (restoredTermIds.length > 0) {
+      setChoice({ sessionId, tab: null });
+      setActiveAuxTab(`terminal:${restoredTermIds[restoredTermIds.length - 1]}`);
     } else {
-      setOpenCoreTabs([]);
       setChoice({ sessionId, tab: null });
       setActiveAuxTab("hub");
     }
   }, [sessionId]);
+
+  useEffect(() => {
+    if (isSwitchingSession) return;
+    if (sessionId) {
+      const liveIds = visibleOpenTerminals.map((pane) => pane.id);
+      savePersistedTerminalIds(sessionId, liveIds);
+      if (liveIds.length !== openTerminalIds.length) {
+        setOpenTerminalIds(liveIds);
+      }
+    }
+    if (activeAuxTab?.startsWith("file:") || activeAuxTab?.startsWith("terminal:")) {
+      persistedActiveAuxTabBySession.set(editorScopeId, activeAuxTab);
+    } else {
+      persistedActiveAuxTabBySession.delete(editorScopeId);
+    }
+  }, [isSwitchingSession, sessionId, editorScopeId, visibleOpenTerminals, openTerminalIds.length, activeAuxTab]);
+
+  const showOpenCoreTab = useCallback(() => {
+    if (visibleOpenCoreTabs.length === 0) {
+      setActiveAuxTab("hub");
+      return;
+    }
+    setActiveAuxTab(null);
+    if (tab !== null && visibleOpenCoreTabs.includes(tab)) return;
+    const last = visibleOpenCoreTabs.at(-1);
+    if (last) setChoice({ sessionId: current.current, tab: last });
+  }, [visibleOpenCoreTabs, tab]);
 
   useEffect(() => {
     if (isSwitchingSession) return;
@@ -415,8 +558,20 @@ export const RightPanel = memo(function RightPanel({
       }
       return filtered.length === prev.length ? prev : filtered;
     });
-    if (activeAuxTab === null && tab === null) {
-      if (openHubTabs.length > 0) {
+    const missingFile =
+      activeAuxTab?.startsWith("file:") &&
+      !openPanelFiles.some((entry) => entry.id === activeAuxTab.slice("file:".length));
+    const missingTerminal =
+      activeAuxTab?.startsWith("terminal:") &&
+      !visibleOpenTerminals.some((pane) => pane.id === activeAuxTab.slice("terminal:".length));
+    if ((activeAuxTab === null && tab === null) || missingFile || missingTerminal) {
+      if ((missingFile || missingTerminal) && visibleOpenCoreTabs.length > 0) {
+        showOpenCoreTab();
+      } else if (openPanelFiles.length > 0) {
+        setActiveAuxTab(`file:${openPanelFiles[openPanelFiles.length - 1].id}`);
+      } else if (visibleOpenTerminals.length > 0) {
+        setActiveAuxTab(`terminal:${visibleOpenTerminals[visibleOpenTerminals.length - 1].id}`);
+      } else if (openHubTabs.length > 0) {
         setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
       } else if (openSubagents.length > 0) {
         setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
@@ -424,7 +579,18 @@ export const RightPanel = memo(function RightPanel({
         setActiveAuxTab("hub");
       }
     }
-  }, [isSwitchingSession, tab, activeAuxTab, isCoreTabAvailable, openHubTabs, openSubagents]);
+  }, [
+    isSwitchingSession,
+    tab,
+    activeAuxTab,
+    isCoreTabAvailable,
+    visibleOpenCoreTabs,
+    openPanelFiles,
+    visibleOpenTerminals,
+    openHubTabs,
+    openSubagents,
+    showOpenCoreTab,
+  ]);
 
   const openCoreTab = useCallback(
     (nextTab: PanelTab) => {
@@ -439,18 +605,6 @@ export const RightPanel = memo(function RightPanel({
     [isCoreTabAvailable],
   );
 
-  /** Back from an auxiliary tab to the core tabs, on the picked one if still open, else the last one open. */
-  const showOpenCoreTab = useCallback(() => {
-    if (visibleOpenCoreTabs.length === 0) {
-      setActiveAuxTab("hub");
-      return;
-    }
-    setActiveAuxTab(null);
-    if (tab !== null && visibleOpenCoreTabs.includes(tab)) return;
-    const last = visibleOpenCoreTabs.at(-1);
-    if (last) setChoice({ sessionId: current.current, tab: last });
-  }, [visibleOpenCoreTabs, tab]);
-
   const openHubTab = useCallback((hubTab: RightPanelHubTabId) => {
     if (hubTab === "hub") {
       setActiveAuxTab("hub");
@@ -460,16 +614,36 @@ export const RightPanel = memo(function RightPanel({
     setActiveAuxTab(hubTab);
   }, []);
 
-  const closeCoreTab = useCallback(
-    (closing: PanelTab) => {
-      const remainingCore = visibleOpenCoreTabs.filter((item) => item !== closing);
-      setOpenCoreTabs(remainingCore);
-      const nextCore = remainingCore.at(-1);
-      // The closed tab is forgotten as the pick even while a Terminal, Side Question or subagent tab is
-      // shown, so closing that one later falls back to a core tab still open, never the closed one.
-      if (tab === closing) setChoice({ sessionId: current.current, tab: nextCore ?? null });
-      if (activeAuxTab === null && tab === closing && !nextCore) {
-        if (openHubTabs.length > 0) {
+  const handleOpenPanelFile = useCallback(
+    (rel: string, line?: number, sourceKey?: string) => {
+      const id = openPanelFile(
+        editorScopeId,
+        cwd,
+        rel,
+        line != null ? { line } : undefined,
+        cwd,
+        sourceKey ?? fileSource?.key,
+      );
+      setActiveAuxTab(`file:${id}`);
+    },
+    [editorScopeId, cwd, fileSource?.key],
+  );
+
+  const closePanelFileTab = useCallback(
+    async (fileId: string) => {
+      const closedIdx = openPanelFiles.findIndex((entry) => entry.id === fileId);
+      const closed = await closeEditor(fileId);
+      if (!closed) return;
+      if (activeAuxTab === `file:${fileId}`) {
+        const remainingFiles = openPanelFiles.filter((entry) => entry.id !== fileId);
+        if (remainingFiles.length > 0) {
+          const next = remainingFiles[Math.min(Math.max(closedIdx, 0), remainingFiles.length - 1)];
+          setActiveAuxTab(`file:${next.id}`);
+        } else if (visibleOpenCoreTabs.length > 0) {
+          showOpenCoreTab();
+        } else if (visibleOpenTerminals.length > 0) {
+          setActiveAuxTab(`terminal:${visibleOpenTerminals[visibleOpenTerminals.length - 1].id}`);
+        } else if (openHubTabs.length > 0) {
           setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
         } else if (openSubagents.length > 0) {
           setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
@@ -478,7 +652,95 @@ export const RightPanel = memo(function RightPanel({
         }
       }
     },
-    [visibleOpenCoreTabs, activeAuxTab, tab, openHubTabs, openSubagents],
+    [
+      openPanelFiles,
+      activeAuxTab,
+      visibleOpenCoreTabs,
+      visibleOpenTerminals,
+      openHubTabs,
+      openSubagents,
+      showOpenCoreTab,
+    ],
+  );
+
+  const handleOpenPanelTerminal = useCallback(() => {
+    const targetSessionId = sessionId;
+    if (!terminals || !targetSessionId) return;
+    void openDockTerminal(targetSessionId, cwd)
+      .then((pane) => {
+        const persisted = persistedPanelTerminalIdsBySession.get(targetSessionId) ?? [];
+        const nextIds = persisted.includes(pane.id) ? persisted : [...persisted, pane.id];
+        savePersistedTerminalIds(targetSessionId, nextIds);
+        persistedActiveAuxTabBySession.set(targetSessionId, `terminal:${pane.id}`);
+        if (current.current !== targetSessionId) return;
+        setOpenTerminalIds((prev) => (prev.includes(pane.id) ? prev : [...prev, pane.id]));
+        setActiveAuxTab(`terminal:${pane.id}`);
+      })
+      .catch((error) => {
+        showError("Couldn’t open terminal", error);
+      });
+  }, [terminals, sessionId, cwd]);
+
+  const closePanelTerminalTab = useCallback(
+    (paneId: string) => {
+      const closedIdx = visibleOpenTerminals.findIndex((pane) => pane.id === paneId);
+      const remainingTerminals = visibleOpenTerminals.filter((pane) => pane.id !== paneId);
+      const nextIds = openTerminalIds.filter((id) => id !== paneId);
+      savePersistedTerminalIds(current.current, nextIds);
+      setOpenTerminalIds(nextIds);
+      void closeTerminal(paneId);
+      if (activeAuxTab === `terminal:${paneId}`) {
+        if (remainingTerminals.length > 0) {
+          const next = remainingTerminals[Math.min(Math.max(closedIdx, 0), remainingTerminals.length - 1)];
+          setActiveAuxTab(`terminal:${next.id}`);
+        } else if (visibleOpenCoreTabs.length > 0) {
+          showOpenCoreTab();
+        } else if (openPanelFiles.length > 0) {
+          setActiveAuxTab(`file:${openPanelFiles[openPanelFiles.length - 1].id}`);
+        } else if (openHubTabs.length > 0) {
+          setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
+        } else if (openSubagents.length > 0) {
+          setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
+        } else {
+          setActiveAuxTab("hub");
+        }
+      }
+    },
+    [
+      visibleOpenTerminals,
+      openTerminalIds,
+      activeAuxTab,
+      visibleOpenCoreTabs,
+      openPanelFiles,
+      openHubTabs,
+      openSubagents,
+      showOpenCoreTab,
+    ],
+  );
+
+  const closeCoreTab = useCallback(
+    (closing: PanelTab) => {
+      const remainingCore = visibleOpenCoreTabs.filter((item) => item !== closing);
+      setOpenCoreTabs(remainingCore);
+      const nextCore = remainingCore.at(-1);
+      // The closed tab is forgotten as the pick even while a File, Terminal, Side Question or subagent
+      // tab is shown, so closing that one later falls back to a core tab still open, never the closed one.
+      if (tab === closing) setChoice({ sessionId: current.current, tab: nextCore ?? null });
+      if (activeAuxTab === null && tab === closing && !nextCore) {
+        if (openPanelFiles.length > 0) {
+          setActiveAuxTab(`file:${openPanelFiles[openPanelFiles.length - 1].id}`);
+        } else if (visibleOpenTerminals.length > 0) {
+          setActiveAuxTab(`terminal:${visibleOpenTerminals[visibleOpenTerminals.length - 1].id}`);
+        } else if (openHubTabs.length > 0) {
+          setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
+        } else if (openSubagents.length > 0) {
+          setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
+        } else {
+          setActiveAuxTab("hub");
+        }
+      }
+    },
+    [visibleOpenCoreTabs, activeAuxTab, tab, openPanelFiles, visibleOpenTerminals, openHubTabs, openSubagents],
   );
 
   const closeHubTab = useCallback(
@@ -490,6 +752,10 @@ export const RightPanel = memo(function RightPanel({
           setActiveAuxTab(remainingHub[remainingHub.length - 1]);
         } else if (visibleOpenCoreTabs.length > 0) {
           showOpenCoreTab();
+        } else if (openPanelFiles.length > 0) {
+          setActiveAuxTab(`file:${openPanelFiles[openPanelFiles.length - 1].id}`);
+        } else if (visibleOpenTerminals.length > 0) {
+          setActiveAuxTab(`terminal:${visibleOpenTerminals[visibleOpenTerminals.length - 1].id}`);
         } else if (openSubagents.length > 0) {
           setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
         } else {
@@ -497,7 +763,7 @@ export const RightPanel = memo(function RightPanel({
         }
       }
     },
-    [openHubTabs, activeAuxTab, visibleOpenCoreTabs, openSubagents, showOpenCoreTab],
+    [openHubTabs, activeAuxTab, visibleOpenCoreTabs, openPanelFiles, visibleOpenTerminals, openSubagents, showOpenCoreTab],
   );
 
   const openSubagentTab = useCallback((worker: SwarmWorker) => {
@@ -520,6 +786,10 @@ export const RightPanel = memo(function RightPanel({
           setActiveAuxTab(`subagent:${remainingSub[remainingSub.length - 1].name}`);
         } else if (visibleOpenCoreTabs.length > 0) {
           showOpenCoreTab();
+        } else if (openPanelFiles.length > 0) {
+          setActiveAuxTab(`file:${openPanelFiles[openPanelFiles.length - 1].id}`);
+        } else if (visibleOpenTerminals.length > 0) {
+          setActiveAuxTab(`terminal:${visibleOpenTerminals[visibleOpenTerminals.length - 1].id}`);
         } else if (openHubTabs.length > 0) {
           setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
         } else {
@@ -527,7 +797,7 @@ export const RightPanel = memo(function RightPanel({
         }
       }
     },
-    [openSubagents, activeAuxTab, visibleOpenCoreTabs, openHubTabs, showOpenCoreTab],
+    [openSubagents, activeAuxTab, visibleOpenCoreTabs, openPanelFiles, visibleOpenTerminals, openHubTabs, showOpenCoreTab],
   );
 
   const focusWorkerSession = useCallback(
@@ -783,14 +1053,21 @@ export const RightPanel = memo(function RightPanel({
     [prefs.panelWidth, maximized],
   );
 
-  const editorScopeId = sessionId ?? `checkout:${cwd}`;
-  const openCodeFiles = useMemo(
-    () =>
-      editorsState.editors
-        .filter((entry) => entry.sessionId === editorScopeId)
-        .map((entry) => ({ id: entry.id, name: entry.name, rel: entry.rel })),
-    [editorsState.editors, editorScopeId],
-  );
+  const openCodeFiles = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { id: string; name: string; rel: string }[] = [];
+    for (const entry of openPanelFiles) {
+      seen.add(entry.rel);
+      list.push({ id: entry.id, name: entry.name, rel: entry.rel });
+    }
+    for (const entry of editorsState.editors) {
+      if (entry.sessionId !== editorScopeId || isPanelEditor(entry) || isReviewEditor(entry)) continue;
+      if (seen.has(entry.rel)) continue;
+      seen.add(entry.rel);
+      list.push({ id: entry.id, name: entry.name, rel: entry.rel });
+    }
+    return list;
+  }, [openPanelFiles, editorsState.editors, editorScopeId]);
 
   const hubSubagents = useMemo(() => {
     const byName = new Map<string, SwarmWorker>();
@@ -810,6 +1087,12 @@ export const RightPanel = memo(function RightPanel({
       }));
   }, [terminalsState.panes, sessionId]);
 
+  const activePanelFile = useMemo(() => {
+    if (!activeAuxTab || !activeAuxTab.startsWith("file:")) return null;
+    const targetId = activeAuxTab.slice("file:".length);
+    return openPanelFiles.find((entry) => entry.id === targetId) ?? null;
+  }, [activeAuxTab, openPanelFiles]);
+
   const activeSubagent = useMemo(() => {
     if (!activeAuxTab || !activeAuxTab.startsWith("subagent:")) return null;
     const targetName = activeAuxTab.slice("subagent:".length);
@@ -823,6 +1106,12 @@ export const RightPanel = memo(function RightPanel({
   const hasAnySelectedTab =
     effectiveCoreTab !== null ||
     (activeAuxTab !== null && activeAuxTab !== "hub");
+
+  if (effectiveCoreTab !== null) {
+    lastNonHubTabRef.current = { kind: "core", id: effectiveCoreTab };
+  } else if (activeAuxTab !== null && activeAuxTab !== "hub") {
+    lastNonHubTabRef.current = { kind: "aux", tab: activeAuxTab };
+  }
 
   const onTabListKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -853,14 +1142,27 @@ export const RightPanel = memo(function RightPanel({
   useEffect(() => {
     const selectedEl = tabListRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     selectedEl?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
-  }, [effectiveCoreTab, activeAuxTab, visibleOpenCoreTabs.length, openHubTabs.length, openSubagents.length]);
+  }, [
+    effectiveCoreTab,
+    activeAuxTab,
+    visibleOpenCoreTabs.length,
+    openPanelFiles.length,
+    visibleOpenTerminals.length,
+    openHubTabs.length,
+    openSubagents.length,
+  ]);
 
   const handleOpenModifiedFileFromHub = useCallback(
     (path: string) => {
-      openCoreTab("changes");
-      setSelectedDiffRequest((prev) => ({ path, seq: (prev?.seq ?? 0) + 1 }));
+      const entry = modifiedFiles.find((file) => file.path === path);
+      if (entry?.status === "deleted") {
+        openCoreTab("changes");
+        setSelectedDiffRequest((prev) => ({ path, seq: (prev?.seq ?? 0) + 1 }));
+        return;
+      }
+      handleOpenPanelFile(path);
     },
-    [openCoreTab],
+    [modifiedFiles, openCoreTab, handleOpenPanelFile],
   );
 
   const handleOpenUrlFromHub = useCallback(
@@ -1029,11 +1331,123 @@ export const RightPanel = memo(function RightPanel({
             );
           })}
 
+          {openPanelFiles.map((entry, idx) => {
+            const key: AuxPanelTab = `file:${entry.id}`;
+            const active = activeAuxTab === key;
+            const tabStop = active || (!hasAnySelectedTab && visibleOpenCoreTabs.length === 0 && idx === 0);
+            return (
+              <span
+                key={entry.id}
+                onAuxClick={(event) => {
+                  if (event.button === 1) void closePanelFileTab(entry.id);
+                }}
+                className={cn(
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-veil-strong text-foreground"
+                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                )}
+              >
+                <WithTooltip label={entry.rel}>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid={`panel-file-tab-${entry.rel}`}
+                    aria-selected={active}
+                    tabIndex={tabStop ? 0 : -1}
+                    title={entry.rel}
+                    onClick={() => setActiveAuxTab(key)}
+                    className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <FileTypeIcon name={entry.name} isDir={false} size={14} className="shrink-0" />
+                    <span className="max-w-32 truncate">{entry.name}</span>
+                    {entry.dirty && (
+                      <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" />
+                    )}
+                  </button>
+                </WithTooltip>
+                <button
+                  type="button"
+                  data-testid={`panel-file-tab-close-${entry.rel}`}
+                  aria-label={`Close ${entry.name} tab`}
+                  onClick={() => void closePanelFileTab(entry.id)}
+                  className={cn(
+                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    active
+                      ? "opacity-75 hover:opacity-100"
+                      : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
+                  )}
+                >
+                  <X aria-hidden className="size-2.5" />
+                </button>
+              </span>
+            );
+          })}
+
+          {visibleOpenTerminals.map((pane, idx) => {
+            const key: AuxPanelTab = `terminal:${pane.id}`;
+            const active = activeAuxTab === key;
+            const label = pane.title || `Terminal ${idx + 1}`;
+            const tabStop =
+              active ||
+              (!hasAnySelectedTab &&
+                visibleOpenCoreTabs.length === 0 &&
+                openPanelFiles.length === 0 &&
+                idx === 0);
+            return (
+              <span
+                key={key}
+                onAuxClick={(event) => {
+                  if (event.button === 1) closePanelTerminalTab(pane.id);
+                }}
+                className={cn(
+                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-veil-strong text-foreground"
+                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                )}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid={`panel-terminal-tab-${pane.id}`}
+                  aria-selected={active}
+                  tabIndex={tabStop ? 0 : -1}
+                  onClick={() => setActiveAuxTab(key)}
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <SquareTerminal aria-hidden className="size-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid={`panel-terminal-tab-close-${pane.id}`}
+                  aria-label={`Close ${label} tab`}
+                  onClick={() => closePanelTerminalTab(pane.id)}
+                  className={cn(
+                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    active
+                      ? "opacity-75 hover:opacity-100"
+                      : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
+                  )}
+                >
+                  <X aria-hidden className="size-2.5" />
+                </button>
+              </span>
+            );
+          })}
+
           {openHubTabs.map((hubId, idx) => {
             const meta = HUB_TAB_META[hubId];
             const Icon = meta.icon;
             const active = activeAuxTab === hubId;
-            const tabStop = active || (!hasAnySelectedTab && visibleOpenCoreTabs.length === 0 && idx === 0);
+            const tabStop =
+              active ||
+              (!hasAnySelectedTab &&
+                visibleOpenCoreTabs.length === 0 &&
+                openPanelFiles.length === 0 &&
+                visibleOpenTerminals.length === 0 &&
+                idx === 0);
             return (
               <span
                 key={`hub-${hubId}`}
@@ -1081,6 +1495,8 @@ export const RightPanel = memo(function RightPanel({
               active ||
               (!hasAnySelectedTab &&
                 visibleOpenCoreTabs.length === 0 &&
+                openPanelFiles.length === 0 &&
+                visibleOpenTerminals.length === 0 &&
                 openHubTabs.length === 0 &&
                 idx === 0);
             return (
@@ -1150,8 +1566,32 @@ export const RightPanel = memo(function RightPanel({
             )}
             onClick={() => {
               if (activeAuxTab === "hub") {
+                const last = lastNonHubTabRef.current;
+                if (last?.kind === "core" && visibleOpenCoreTabs.includes(last.id)) {
+                  openCoreTab(last.id);
+                  return;
+                }
+                if (last?.kind === "aux") {
+                  const aux = last.tab;
+                  const stillOpen =
+                    (aux.startsWith("file:") &&
+                      openPanelFiles.some((entry) => entry.id === aux.slice("file:".length))) ||
+                    (aux.startsWith("terminal:") &&
+                      visibleOpenTerminals.some((pane) => pane.id === aux.slice("terminal:".length))) ||
+                    (aux.startsWith("subagent:") &&
+                      openSubagents.some((worker) => worker.name === aux.slice("subagent:".length))) ||
+                    ((aux === "side-question" || aux === "plugins") && openHubTabs.includes(aux));
+                  if (stillOpen) {
+                    setActiveAuxTab(aux);
+                    return;
+                  }
+                }
                 if (visibleOpenCoreTabs.length > 0) {
                   showOpenCoreTab();
+                } else if (openPanelFiles.length > 0) {
+                  setActiveAuxTab(`file:${openPanelFiles[openPanelFiles.length - 1].id}`);
+                } else if (visibleOpenTerminals.length > 0) {
+                  setActiveAuxTab(`terminal:${visibleOpenTerminals[visibleOpenTerminals.length - 1].id}`);
                 } else if (openHubTabs.length > 0) {
                   setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
                 } else if (openSubagents.length > 0) {
@@ -1255,6 +1695,7 @@ export const RightPanel = memo(function RightPanel({
               portsCount={portsCount}
               hasComputer={computer}
               hasTerminals={Boolean(terminals || dock)}
+              canOpenLocalShell={canOpenLocalShell}
               showLegacyBottomDock={showBottomDock}
               onToggleLegacyBottomDock={() => {
                 staleOpenOnMountRef.current = false;
@@ -1274,31 +1715,84 @@ export const RightPanel = memo(function RightPanel({
               backgroundTasks={backgroundTasks}
               onOpenCoreTab={(next) => openCoreTab(next)}
               onOpenHubTab={(next) => openHubTab(next)}
+              onOpenTerminal={handleOpenPanelTerminal}
+              onFocusBackgroundTask={(paneId) => {
+                if (visibleOpenTerminals.some((pane) => pane.id === paneId)) {
+                  setActiveAuxTab(`terminal:${paneId}`);
+                } else if (sessionDockPanes.some((pane) => pane.id === paneId)) {
+                  const nextIds = openTerminalIds.includes(paneId)
+                    ? openTerminalIds
+                    : [...openTerminalIds, paneId];
+                  savePersistedTerminalIds(sessionId, nextIds);
+                  setOpenTerminalIds(nextIds);
+                  setActiveAuxTab(`terminal:${paneId}`);
+                } else {
+                  handleOpenPanelTerminal();
+                }
+              }}
               onOpenSubagent={(worker) => openSubagentTab(worker)}
               onOpenUrl={handleOpenUrlFromHub}
               onFocusFile={(fileId) => {
+                const panelFile = openPanelFiles.find((entry) => entry.id === fileId);
+                if (panelFile) {
+                  setActiveAuxTab(`file:${panelFile.id}`);
+                  return;
+                }
+                const existing = editorsState.editors.find(
+                  (entry) => entry.id === fileId && entry.sessionId === editorScopeId,
+                );
+                if (existing && !isReviewEditor(existing)) {
+                  handleOpenPanelFile(existing.rel, undefined, existing.source);
+                  return;
+                }
                 setPaneCollapsed(editorScopeId, false);
                 setActiveEditor(editorScopeId, fileId);
               }}
               onOpenModifiedFile={handleOpenModifiedFileFromHub}
             />
           )}
-          {openHubTabs.includes("terminal") && (
-            <div className={cn("h-full", activeAuxTab !== "terminal" && "hidden")}>
-              <RightPanelTerminalTab
-                cwd={cwd}
-                sessionId={sessionId}
-                canOpenLocalShell={Boolean(terminals && sessionId)}
-                active={activeAuxTab === "terminal"}
-                onExpandDock={() => {
-                  staleOpenOnMountRef.current = false;
-                  setDockUnfoldedInSession(true);
-                  setPrefs({ panelTerminalDock: true, panelTerminalOpen: true });
-                }}
-                onOpenFiles={() => openCoreTab("files")}
-              />
-            </div>
-          )}
+          {openPanelFiles.map((entry) => {
+            const key: AuxPanelTab = `file:${entry.id}`;
+            const active = activeAuxTab === key;
+            return (
+              <div
+                key={entry.id}
+                data-testid={`panel-file-view-${entry.rel}`}
+                className={cn("h-full", !active && "hidden")}
+              >
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                      Loading file…
+                    </div>
+                  }
+                >
+                  <LazyFileViewer entry={entry} visible={active} />
+                </Suspense>
+              </div>
+            );
+          })}
+          {visibleOpenTerminals.map((pane) => {
+            const key: AuxPanelTab = `terminal:${pane.id}`;
+            const active = activeAuxTab === key;
+            return (
+              <div
+                key={key}
+                data-testid={`panel-terminal-view-${pane.id}`}
+                className={cn("h-full bg-card", !active && "hidden")}
+              >
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                      Loading terminal…
+                    </div>
+                  }
+                >
+                  <LazyTerminalView id={pane.id} visible={active} focused={active} shell />
+                </Suspense>
+              </div>
+            );
+          })}
           {openHubTabs.includes("side-question") && (
             <div className={cn("h-full", activeAuxTab !== "side-question" && "hidden")}>
               <RightPanelSideQuestionTab cwd={cwd} mentionTabId={mentionTabId} />
@@ -1365,14 +1859,18 @@ export const RightPanel = memo(function RightPanel({
                     source={gitSource}
                     selectedFileRequest={selectedDiffRequest}
                     openFileAction={
-                      fileSource && fileBase !== null && repository !== undefined
-                        ? (path) => {
-                            const relative = pathInFileRoot(fileBase, repository ? `${repository}/${path}` : path);
-                            return relative
-                              ? () => openFile(sessionId ?? `checkout:${cwd}`, cwd, relative, undefined, cwd, fileSource.key)
-                              : undefined;
-                          }
-                        : undefined
+                      fileSource
+                        ? fileBase !== null && repository !== undefined
+                          ? (path) => {
+                              const relative = pathInFileRoot(fileBase, repository ? `${repository}/${path}` : path);
+                              return relative
+                                ? () => handleOpenPanelFile(relative, undefined, fileSource.key)
+                                : undefined;
+                            }
+                          : undefined
+                        : !gitSource?.cloud
+                          ? (path) => () => handleOpenPanelFile(path)
+                          : undefined
                     }
                     events={events}
                     version={version}
@@ -1434,6 +1932,8 @@ export const RightPanel = memo(function RightPanel({
               mentionTabId={mentionTabId}
               statusKey={statusKey}
               source={fileSource}
+              activeRel={activePanelFile?.rel ?? null}
+              onOpenFile={handleOpenPanelFile}
             />
           </div>
         </div>

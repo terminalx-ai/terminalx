@@ -134,6 +134,10 @@ interface FileTreeViewProps {
   refreshTick?: number;
   /** Where the tree reads: the local checkout at `root` when absent, or a cloud workspace's files (PRO-24). */
   source?: FileSource;
+  /** Relative path of the currently active file when managed outside the center editor store. */
+  activeRel?: string | null;
+  /** Optional override when selecting/opening a file (e.g. opening inside the right side panel). */
+  onOpenFile?: (rel: string, line?: number) => void;
 }
 
 const BADGE: Record<ChangeStatus, string> = { added: "A", modified: "M", deleted: "D", renamed: "R" };
@@ -168,6 +172,8 @@ function RootedFileTreeView({
   statusKey = "",
   refreshTick = 0,
   source: given,
+  activeRel: givenActiveRel,
+  onOpenFile,
 }: FileTreeViewProps) {
   const reader = useMemo(() => given ?? localFileSource(root), [given, root]);
   // A cloud workspace: watched rather than polled, and never offered local-only actions.
@@ -200,7 +206,7 @@ function RootedFileTreeView({
   const searchKeys = keymap["files.search"][0];
   const quickOpenKeys = keymap["files.quickOpen"][0];
   const editors = useEditors();
-  const activeRel = editors.editors.find((e) => e.id === editors.active[sessionId])?.rel;
+  const activeRel = givenActiveRel !== undefined ? givenActiveRel : editors.editors.find((e) => e.id === editors.active[sessionId])?.rel;
 
   const readerRef = useRef(reader);
   readerRef.current = reader;
@@ -410,9 +416,10 @@ function RootedFileTreeView({
       setFocus(row.path);
       if (row.escapes) return;
       if (row.isDir) toggle(row.path);
+      else if (onOpenFile) onOpenFile(row.path);
       else openFile(sessionId, root, row.path, undefined, root, source?.key);
     },
-    [sessionId, root, toggle, source],
+    [sessionId, root, toggle, source, onOpenFile],
   );
 
   const abs = (rel: string) => (rel ? `${root}/${rel}` : root);
@@ -577,7 +584,8 @@ function RootedFileTreeView({
     for (const rel of ["", ...chain]) void load(rel);
     setFocus(rel);
     setTick((t) => t + 1);
-    openFile(sessionId, root, rel, undefined, root, source?.key);
+    if (onOpenFile) onOpenFile(rel);
+    else openFile(sessionId, root, rel, undefined, root, source?.key);
   };
 
   const headerButton = "grid h-6 min-w-6 shrink-0 place-items-center rounded-full px-1.5 text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50";

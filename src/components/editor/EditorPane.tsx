@@ -361,7 +361,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
     let unregister: (() => void) | undefined;
     (async () => {
       try {
-        const stash = source.kind === "cloud" || embedded ? takeStashedBuffer(entry.id) : undefined;
+        const stash = source.kind === "cloud" || embedded || entry.placement === "panel" ? takeStashedBuffer(entry.id) : undefined;
         let doc: string;
         if (stash) {
           doc = stash.text;
@@ -519,16 +519,16 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       window.clearTimeout(textTimer);
       unregister?.();
       const view = viewRef.current;
-      // A review can switch to another session through the workspace strip.
+      // A review or right-panel file can unmount when switching sessions or toggling the panel.
       // Like cloud buffers, its unsaved text must outlive that unmounted view.
-      if (view && (source.kind === "cloud" || embedded) && !docEqualsString(view.state.doc, savedDoc.current) && getEditors().editors.some((e) => e.id === entry.id)) {
+      if (view && (source.kind === "cloud" || embedded || entry.placement === "panel") && !docEqualsString(view.state.doc, savedDoc.current) && getEditors().editors.some((e) => e.id === entry.id)) {
         stashBuffer(entry.id, { text: view.state.doc.toString(), saved: savedDoc.current, state: fileState.current });
       }
       view?.destroy();
       viewRef.current = null;
       setFind(null);
     };
-  }, [abs, entry.id, entry.rel, entry.root, source, save, updateMarks, describeError, embedded, attachment, wrapSlot, whitespaceSlot, codeThemeSlot, tabSlot, flash]);
+  }, [abs, entry.id, entry.rel, entry.root, entry.placement, source, save, updateMarks, describeError, embedded, attachment, wrapSlot, whitespaceSlot, codeThemeSlot, tabSlot, flash]);
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: codeThemeSlot.reconfigure(codeMirrorThemeExtension(codeTheme, resolvedMode)) });

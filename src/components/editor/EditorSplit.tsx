@@ -15,8 +15,10 @@ import {
   setPaneCollapsed,
   toggleViewMode,
   useEditors,
+  isPanelEditor,
   isReviewEditor,
   isTabEditor,
+  type FileEditorEntry,
   type TabEditorEntry,
   type AttachmentEditorEntry,
   attachmentFile,
@@ -60,7 +62,7 @@ export const EditorSplit = memo(function EditorSplit({ sessionId, active, fill =
   const ed = useEditors();
   const requested = useTerminals().selected[sessionId];
   const selected = selectedTab === undefined ? requested : selectedTab;
-  const all = ed.editors.filter((e) => e.sessionId === sessionId);
+  const all = ed.editors.filter((e) => e.sessionId === sessionId && !isPanelEditor(e));
   // A checkout without a session has no workspace tab strip.
   const standalone = sessionId.startsWith("checkout:");
   const reviews = standalone ? [] : all.filter(isTabEditor);
@@ -297,4 +299,13 @@ export function ReviewTab({ entry, visible, focused = visible, embedded = false 
 function AttachmentPane({ entry, visible, embedded }: { entry: AttachmentEditorEntry; visible: boolean; embedded: boolean }) {
   const file = useMemo(() => attachmentFile(entry), [entry]);
   return file.kind === "text" ? <EditorPane entry={file} visible={visible} embedded={embedded} /> : <MediaPane entry={file} visible={visible} />;
+}
+
+/** Renders a text or media file entry (shared between EditorSplit and RightPanel file tabs). */
+export function FileViewer({ entry, visible }: { entry: FileEditorEntry; visible: boolean }) {
+  return entry.kind === "text" ? (
+    <EditorPane entry={entry} visible={visible} />
+  ) : (
+    <MediaPane entry={entry} visible={visible} />
+  );
 }
