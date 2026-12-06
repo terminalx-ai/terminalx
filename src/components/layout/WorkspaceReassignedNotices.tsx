@@ -24,7 +24,7 @@ export function WorkspaceReassignedNotices() {
     && visibleWorkspace(notice.organizationId, notice.workspaceId)?.createdBy === catalog.viewerUserId);
   const sentWorkspace = receipt && visibleWorkspace(receipt.orgId, receipt.workspaceId);
   if (!receipt && visible.length === 0) return null;
-  return <div className="flex flex-col gap-2">
+  return <>
     {receipt && <aside className="pointer-events-auto flex items-start gap-2.5 rounded-xl bg-popover p-3 text-sm shadow-surface hairline">
       <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-add" />
       <div role="status" className="min-w-0 flex-1 break-words font-medium">
@@ -39,5 +39,5 @@ export function WorkspaceReassignedNotices() {
       {notice.note && <p className="my-2 whitespace-pre-wrap break-words text-muted-foreground">{notice.note}</p>}
       <Button variant="ghost" size="sm" onClick={() => selectCloudWorkspace(`cloud:${notice.organizationId}:${notice.workspaceId}`)}>Open workspace</Button>
     </aside>)}
-  </div>;
+  </>;
 }

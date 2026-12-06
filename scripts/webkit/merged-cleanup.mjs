@@ -43,8 +43,11 @@ for (const width of [960, 720]) {
   await sidebar(page);
   const notices = page.locator('[data-testid="merged-notice"]');
   await notices.nth(1).waitFor();
-  // The notices fade in; measure and picture them once they have.
+  // The notices fade in; hover the clubbed deck to expand them before measuring and clicking.
   await page.waitForTimeout(400);
+  await page.locator("[data-notice-stack]").hover();
+  await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
+  await page.waitForTimeout(250);
   if (shots) await page.screenshot({ path: `${shots}/merged-${width}-notices.png` });
 
   const shown = await notices.evaluateAll((elements) => {

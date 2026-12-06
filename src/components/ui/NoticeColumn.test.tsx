@@ -1,5 +1,6 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isToastsHovered, setToastsHovered } from "@/lib/toastHover";
 import { InNoticeColumn, NoticeColumn } from "./NoticeColumn";
 
 type Box = { left: number; right: number; top: number; bottom: number };
@@ -8,8 +9,15 @@ const rect = (box: Box) => ({ ...box, x: box.left, y: box.top, width: box.right 
 beforeEach(() => {
   vi.stubGlobal("innerWidth", 1440);
   vi.stubGlobal("innerHeight", 900);
+  setToastsHovered(false);
 });
-afterEach(() => { cleanup(); document.body.innerHTML = ""; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => {
+  cleanup();
+  setToastsHovered(false);
+  document.body.innerHTML = "";
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function composer(box: Box) {
   const element = document.createElement("div");
@@ -20,82 +28,231 @@ function composer(box: Box) {
 
 const columnOf = (text: string) => screen.getByText(text).closest("[data-notice-column]")?.getAttribute("data-notice-column");
 
-function mount() {
+it("anchors the toast stack at the bottom-right and keeps waiting notices in the top slot, even when a composer is present", () => {
+  composer({ left: 494, right: 1214, top: 775, bottom: 860 });
   render(<NoticeColumn waiting={<div>Notifications are off</div>}><div>Claude Code finished</div></NoticeColumn>);
-}
 
-// #1499 at 1440×900 with the right panel closed: the chat's composer (x 494–1214) reaches under the corner (x 1044–1424).
-it("puts the toasts top right, with the notices that wait, when a composer reaches under the bottom corner", () => {
-  composer({ left: 494, right: 1214, top: 775, bottom: 860 });
-  mount();
-  expect(columnOf("Claude Code finished")).toBe("top");
+  expect(columnOf("Claude Code finished")).toBe("bottom");
   expect(columnOf("Notifications are off")).toBe("top");
+
+  const bottom = screen.getByText("Claude Code finished").closest<HTMLElement>('[data-notice-column="bottom"]')!;
+  expect(bottom.className).toContain("bottom-4");
+  expect(bottom.className).toContain("right-4");
 });
 
-// The notices that wait sit above the toasts: at 1440×900 the toasts start at y 204.
-function stackAt(top: number) {
-  const own = HTMLElement.prototype.getBoundingClientRect;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    return this.hasAttribute("data-notice-stack") ? rect({ left: 1044, right: 1424, top, bottom: top + 60 }) : own.call(this);
+it("uses compact bottom-3 right-3 placement in floating windows", () => {
+  render(<NoticeColumn window="floating"><div>Claude Code finished</div></NoticeColumn>);
+  const bottom = screen.getByText("Claude Code finished").closest<HTMLElement>('[data-notice-column="bottom"]')!;
+  expect(bottom.className).toContain("bottom-3");
+  expect(bottom.className).toContain("right-3");
+});
+
+it("keeps a single toast unstacked at full scale and opacity", () => {
+  render(<NoticeColumn><div role="status">Only toast</div></NoticeColumn>);
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  const toast = screen.getByRole("status");
+
+  expect(stack.dataset.noticeStackState).toBe("single");
+  expect(stack.dataset.noticeCount).toBe("1");
+  expect(toast.style.position).toBe("");
+  expect(toast.style.transform).toBe("");
+  expect(toast.style.opacity).toBe("");
+});
+
+it("clubs multiple mixed toasts into a layered deck by default with newest on front", () => {
+  render(
+    <>
+      <NoticeColumn>
+        <div role="status">Archive notice 1</div>
+        <aside role="status">Merged cleanup notice</aside>
+        <div className="contents">
+          <div role="status">Machine connected</div>
+        </div>
+      </NoticeColumn>
+      <main>
+        <InNoticeColumn>
+          <div role="alert">Error toast</div>
+        </InNoticeColumn>
+      </main>
+    </>,
+  );
+
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  expect(stack.dataset.noticeStackState).toBe("collapsed");
+  expect(stack.dataset.noticeCount).toBe("4");
+  expect(stack.style.paddingTop).toBe("30px");
+
+  const front = screen.getByRole("alert"); // Error toast (newest / last)
+  const behind1 = screen.getByText("Machine connected");
+  const behind2 = screen.getByText("Merged cleanup notice");
+  const behind3 = screen.getByText("Archive notice 1");
+
+  expect(front.dataset.noticeDepth).toBe("0");
+  expect(front.style.position).toBe("relative");
+  expect(front.style.transform).toBe("translateY(0px) scale(1)");
+  expect(front.style.opacity).toBe("1");
+  expect(Number(front.style.zIndex)).toBeGreaterThan(Number(behind1.style.zIndex));
+
+  expect(behind1.dataset.noticeDepth).toBe("1");
+  expect(behind1.style.position).toBe("absolute");
+  expect(behind1.style.transform).toBe("translateY(-10px) scale(0.95)");
+
+  expect(behind2.dataset.noticeDepth).toBe("2");
+  expect(behind2.style.position).toBe("absolute");
+  expect(behind2.style.transform).toBe("translateY(-20px) scale(0.9)");
+
+  expect(behind3.dataset.noticeDepth).toBe("3");
+  expect(behind3.style.position).toBe("absolute");
+  expect(behind3.style.transform).toBe("translateY(-30px) scale(0.85)");
+});
+
+it("expands upward into a scrollable list on hover and collapses back on mouse leave", () => {
+  render(
+    <NoticeColumn>
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i} role="status">Toast {i + 1}</div>
+      ))}
+    </NoticeColumn>,
+  );
+
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  expect(stack.dataset.noticeStackState).toBe("collapsed");
+  expect(stack.dataset.noticeCount).toBe("6");
+  // Overflow pill indicates cards tucked behind the 3 visible peeking cards.
+  const badge = document.querySelector<HTMLElement>("[data-notice-overflow-badge]");
+  expect(badge?.textContent).toBe("+2 more");
+  expect(isToastsHovered()).toBe(false);
+
+  // Hovering expands all cards into a vertical scrollable container.
+  fireEvent.mouseEnter(stack);
+  expect(stack.dataset.noticeStackState).toBe("expanded");
+  expect(stack.className).toContain("gap-2");
+  expect(stack.className).toContain("max-h-[60dvh]");
+  expect(stack.className).toContain("overflow-y-auto");
+  expect(stack.className).toContain("scrollbar-thin");
+  expect(document.querySelector("[data-notice-overflow-badge]")).toBeNull();
+  expect(isToastsHovered()).toBe(true);
+
+  for (const toast of screen.getAllByRole("status")) {
+    expect(toast.style.position).toBe("");
+    expect(toast.style.transform).toBe("");
+    expect(toast.style.opacity).toBe("");
+    expect(toast.style.pointerEvents).toBe("");
+  }
+
+  // Leaving collapses back to the clubbed deck and resumes timers.
+  fireEvent.mouseLeave(stack);
+  expect(stack.dataset.noticeStackState).toBe("collapsed");
+  expect(stack.className).not.toContain("overflow-y-auto");
+  expect(isToastsHovered()).toBe(false);
+  expect(screen.getByText("Toast 1").style.position).toBe("absolute");
+  expect(screen.getByText("Toast 6").style.position).toBe("relative");
+});
+
+it("expands on keyboard focus-within and collapses when focus leaves the stack", () => {
+  render(
+    <NoticeColumn>
+      <div role="status"><button type="button">First action</button></div>
+      <div role="status"><button type="button">Second action</button></div>
+    </NoticeColumn>,
+  );
+
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  const secondButton = screen.getByRole("button", { name: "Second action" });
+  expect(stack.dataset.noticeStackState).toBe("collapsed");
+
+  fireEvent.focus(secondButton);
+  expect(stack.dataset.noticeStackState).toBe("expanded");
+  expect(isToastsHovered()).toBe(true);
+
+  fireEvent.blur(secondButton, { relatedTarget: document.body });
+  expect(stack.dataset.noticeStackState).toBe("collapsed");
+  expect(isToastsHovered()).toBe(false);
+});
+
+it("pauses auto-dismiss timers while hovered and resumes them after un-hover", async () => {
+  vi.useFakeTimers();
+  const { ARCHIVE_UNDO_MS, offerArchiveUndo, dismissArchiveNotice, getArchiveNotices } = await import("@/lib/archiveNotices");
+  const { upsertSession } = await import("@/lib/sessions");
+  const { ArchiveNotices } = await import("./ArchiveNotices");
+
+  upsertSession({
+    id: "hover-pause-s1",
+    projectPath: "/repos/lab",
+    cwd: "/repos/lab",
+    title: "Hover pause session",
+    created: "",
+    modified: "",
+    pinned: false,
+    archived: true,
+    worktreeRemoved: false,
+    tabs: [],
   });
-}
 
-it("stops the toasts above the composer, so a tall stack scrolls instead of covering Send", () => {
-  composer({ left: 494, right: 1214, top: 775, bottom: 860 });
-  stackAt(204);
-  mount();
-  const toasts = screen.getByText("Claude Code finished").parentElement!;
-  expect(toasts.style.maxHeight).toBe(`${775 - 204 - 8}px`);
-  expect(toasts.className).toContain("overflow-y-auto");
+  try {
+    render(
+      <NoticeColumn>
+        <ArchiveNotices />
+      </NoticeColumn>,
+    );
+
+    act(() => {
+      offerArchiveUndo({
+        id: "hover-pause-s1",
+        projectPath: "/repos/lab",
+        cwd: "/repos/lab",
+        title: "Hover pause session",
+        created: "",
+        modified: "",
+        pinned: false,
+        archived: true,
+        worktreeRemoved: false,
+        tabs: [],
+      });
+    });
+
+    const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+    expect(screen.getByTestId("archive-notice")).toBeTruthy();
+
+    // Advance partway, then hover to pause.
+    act(() => { vi.advanceTimersByTime(ARCHIVE_UNDO_MS - 3000); });
+    expect(screen.getByTestId("archive-notice")).toBeTruthy();
+
+    fireEvent.mouseEnter(stack);
+    expect(isToastsHovered()).toBe(true);
+
+    // Even well past the full timeout, the notice stays while hovered.
+    act(() => { vi.advanceTimersByTime(ARCHIVE_UNDO_MS * 3); });
+    expect(screen.getByTestId("archive-notice")).toBeTruthy();
+
+    // Un-hover resumes with the remaining 3 seconds.
+    fireEvent.mouseLeave(stack);
+    expect(isToastsHovered()).toBe(false);
+
+    act(() => { vi.advanceTimersByTime(2999); });
+    expect(screen.getByTestId("archive-notice")).toBeTruthy();
+
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByTestId("archive-notice")).toBeNull();
+  } finally {
+    for (const notice of getArchiveNotices()) dismissArchiveNotice(notice.id);
+    vi.useRealTimers();
+  }
 });
 
-// #1502 CI: at 640×480 an approval card reaches up to y 120; the 116px notifications card above the toasts was cut short.
-it("never cuts the waiting notices short, however high a card over the composer reaches", () => {
-  vi.stubGlobal("innerWidth", 640);
-  vi.stubGlobal("innerHeight", 480);
-  composer({ left: 292, right: 606, top: 120, bottom: 299 });
-  composer({ left: 292, right: 606, top: 335, bottom: 442 });
-  stackAt(212);
-  mount();
-  const waiting = screen.getByText("Notifications are off").closest<HTMLElement>("[data-notice-column]")!;
-  expect(waiting.style.maxHeight).toBe("");
-  expect(waiting.className).not.toContain("overflow-y-auto");
-  expect(screen.getByText("Claude Code finished").parentElement!.style.maxHeight).toBe("72px");
-});
-
-// A settings or issues page: its own controls are up top, so the toasts keep the bottom corner.
-it("keeps the toasts in the bottom corner when no composer is under it", () => {
-  mount();
-  expect(columnOf("Claude Code finished")).toBe("bottom");
-  expect(columnOf("Notifications are off")).toBe("top");
-});
-
-it("keeps them in the bottom corner over the right panel, where no composer reaches", () => {
-  composer({ left: 494, right: 1000, top: 775, bottom: 860 });
-  mount();
-  expect(columnOf("Claude Code finished")).toBe("bottom");
-});
-
-it("moves them up when a composer comes under the corner", async () => {
-  mount();
-  expect(columnOf("Claude Code finished")).toBe("bottom");
-  composer({ left: 494, right: 1214, top: 775, bottom: 860 });
-  await waitFor(() => expect(columnOf("Claude Code finished")).toBe("top"));
-});
-
-it("takes a notice raised deep in a page in with the toasts, after them", () => {
+it("takes a notice raised deep in a page in with the toasts, after them", async () => {
   render(<>
     <NoticeColumn><div>Claude Code finished</div></NoticeColumn>
     <main><InNoticeColumn><div role="alert">Can't save settings</div></InNoticeColumn></main>
   </>);
   const stack = screen.getByText("Claude Code finished").parentElement!;
-  expect(stack.lastElementChild).toBe(screen.getByRole("alert"));
+  await waitFor(() => expect(stack.lastElementChild).toBe(screen.getByRole("alert")));
 });
 
 it("takes the bottom corner on its own when the page has no notice column", () => {
   render(<InNoticeColumn><div role="alert">Can't save settings</div></InNoticeColumn>);
   const own = screen.getByRole("alert").parentElement!;
-  expect(own.className).toContain("bottom-8");
+  expect(own.className).toContain("bottom-4");
   expect(own.className).toContain("right-4");
 });
 

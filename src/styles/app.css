@@ -549,6 +549,20 @@
 @utility animate-fade-in {
   animation: fade-in 140ms ease-out both;
 }
+
+/* Clubbed bottom-right toast stack: smooth depth transitions and drop the fill-forwards
+   fade-in animation on behind cards so stacked translateY/scale/opacity take effect. */
+[data-notice-stack] [data-notice-item] {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+[data-notice-stack-state="collapsed"] [data-notice-depth]:not([data-notice-depth="0"]) {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-notice-stack] [data-notice-item] {
+    transition: none;
+  }
+}
 .animate-pulse-soft {
   animation: pulse-soft 1.6s ease-in-out infinite;
 }

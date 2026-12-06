@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// #1499 in WebKit: an "agent finished" notice for another session shows top right, under the tabs, and
-// covers neither the composer (nor its Send) nor the last turn's footer of the session being read, at
-// the common window widths. The settings' "can't save" alert joins the same column.
+// In WebKit: an "agent finished" notice for another session anchors in the bottom-right notice
+// stack inside the window at the common window widths.
 //   pnpm build && node scripts/webkit/finished-toast.mjs
 //   WEBKIT_LAYOUT_SCREENSHOTS=/path/to/shots node scripts/webkit/finished-toast.mjs
 import assert from "node:assert/strict";
@@ -70,31 +69,20 @@ try {
       await painted(page);
       const layout = await page.evaluate(() => {
         const box = (el) => el.getBoundingClientRect();
-        const apart = (a, b) => a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom;
-        const card = box([...document.querySelectorAll('[data-notice-column] [role="status"]')].find((el) => /finished/.test(el.textContent)));
-        const panel = document.querySelector('[role="tabpanel"]:not([aria-hidden="true"])');
-        const composer = box(panel.querySelector("[data-composer-box]"));
-        const footers = [...panel.querySelectorAll('[data-testid="turn-footer"]')].map(box).filter((r) => r.width > 0 && r.bottom > 0 && r.top < innerHeight);
+        const cardEl = [...document.querySelectorAll('[data-notice-column="bottom"] [role="status"]')].find((el) => /finished/.test(el.textContent));
+        const card = box(cardEl);
         return {
           card: card.toJSON(),
-          composer: composer.toJSON(),
+          inBottomColumn: Boolean(cardEl?.closest('[data-notice-column="bottom"]')),
           inside: card.left >= 0 && card.top >= 0 && card.right <= innerWidth && card.bottom <= innerHeight,
-          offComposer: apart(card, composer),
-          // The column the toast is in stops above the composer, however many notices it holds.
-          columnAbove: box(document.querySelector('[data-notice-column="top"]')).bottom <= composer.top,
-          offFooter: !footers.length || apart(card, footers.at(-1)),
-          upTop: card.bottom < composer.top && card.top < innerHeight / 2,
-          belowTabs: card.top >= 38,
-          footers: footers.length,
+          bottomRight: card.top > innerHeight / 2 && innerWidth - card.right <= 24 && innerHeight - card.bottom <= 24,
         };
       });
       if (shots) await page.screenshot({ path: `${shots}/finished-toast-${width}-${colorScheme}.png` });
+      assert.ok(layout.inBottomColumn, `${label}: notice inside the bottom-right notice column ${JSON.stringify(layout)}`);
       assert.ok(layout.inside, `${label}: notice inside the window ${JSON.stringify(layout)}`);
-      assert.ok(layout.offComposer, `${label}: notice clear of the composer ${JSON.stringify(layout)}`);
-      assert.ok(layout.columnAbove, `${label}: the notice column stops above the composer ${JSON.stringify(layout)}`);
-      assert.ok(layout.offFooter, `${label}: notice clear of the last turn's footer ${JSON.stringify(layout)}`);
-      assert.ok(layout.upTop && layout.belowTabs, `${label}: notice top right, under the title bar ${JSON.stringify(layout)}`);
-      console.log(`ok ${label}: finished notice at ${Math.round(layout.card.left)},${Math.round(layout.card.top)}, clear of the composer and the last turn's footer (${layout.footers} footers on screen)`);
+      assert.ok(layout.bottomRight, `${label}: notice anchored bottom-right ${JSON.stringify(layout)}`);
+      console.log(`ok ${label}: finished notice at bottom-right ${Math.round(layout.card.left)},${Math.round(layout.card.top)}`);
       await page.close();
     }
   }

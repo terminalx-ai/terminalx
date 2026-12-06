@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { isTerminalTab } from "@/lib/tabFront";
+import { PausableTimerMap } from "@/lib/toastHover";
 import type { SessionEntry, TabEntry } from "@/types/session";
 
 /**
@@ -26,7 +27,7 @@ export const UNDO_OFFERED_MS = 12_000;
 
 let offers: CloseUndo[] = [];
 let next = 0;
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const timers = new PausableTimerMap<string>();
 const listeners = new Set<() => void>();
 
 function set(list: CloseUndo[]) {
@@ -74,14 +75,12 @@ export function offerCloseUndo(sessionId: string, tabs: TabEntry[]): string {
   const id = `close-undo-${++next}`;
   for (const old of offers.filter((offer) => offer.sessionId === sessionId)) clearTimer(old.id);
   set([...offers.filter((offer) => offer.sessionId !== sessionId), { id, sessionId, tabs }]);
-  timers.set(id, setTimeout(() => dismissCloseUndo(id), UNDO_OFFERED_MS));
+  timers.schedule(id, UNDO_OFFERED_MS, () => dismissCloseUndo(id));
   return id;
 }
 
 function clearTimer(id: string) {
-  const timer = timers.get(id);
-  if (timer) clearTimeout(timer);
-  timers.delete(id);
+  timers.clear(id);
 }
 
 /**
@@ -109,6 +108,6 @@ export function forgetCloseUndoFor(sessionId: string, tabId: string) {
 
 /** Tests only. */
 export function resetCloseUndos() {
-  for (const id of [...timers.keys()]) clearTimer(id);
+  timers.clearAll();
   set([]);
 }

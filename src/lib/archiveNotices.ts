@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { archiveSession, conversationTitle, getSessions } from "@/lib/sessions";
+import { PausableTimerMap } from "@/lib/toastHover";
 import type { SessionEntry } from "@/types/session";
 
 /**
@@ -24,7 +25,7 @@ export const ARCHIVE_UNDO_MS = 12_000;
 
 let notices: ArchiveNotice[] = [];
 let next = 0;
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const timers = new PausableTimerMap<string>();
 const listeners = new Set<() => void>();
 
 function set(list: ArchiveNotice[]) {
@@ -46,9 +47,7 @@ export function getArchiveNotices(): ArchiveNotice[] {
 }
 
 function clearTimer(id: string) {
-  const timer = timers.get(id);
-  if (timer) clearTimeout(timer);
-  timers.delete(id);
+  timers.clear(id);
 }
 
 /** Say that this session was archived, with Restore. A newer archive of the same session takes the older one's place. */
@@ -58,7 +57,7 @@ export function offerArchiveUndo(session: SessionEntry): string {
   const project = getSessions().projects.find((candidate) => candidate.path === session.projectPath)?.name ?? null;
   const notice: ArchiveNotice = { id, sessionId: session.id, title: conversationTitle(session) || "Untitled session", project, workspaceRemoved: !!session.worktreeRemoved };
   set([...notices.filter((candidate) => candidate.sessionId !== session.id), notice]);
-  timers.set(id, setTimeout(() => dismissArchiveNotice(id), ARCHIVE_UNDO_MS));
+  timers.schedule(id, ARCHIVE_UNDO_MS, () => dismissArchiveNotice(id));
   return id;
 }
 

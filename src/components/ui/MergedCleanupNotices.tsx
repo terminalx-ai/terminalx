@@ -84,7 +84,7 @@ export function MergedCleanupNotices() {
   const shown = notices.slice(-SHOWN);
   const more = notices.length - shown.length;
   return (
-    <div className="pointer-events-none flex max-h-[50dvh] shrink-0 flex-col gap-2 overflow-y-auto">
+    <>
       {more > 0 ? (
         <div role="status" className="pointer-events-auto rounded-lg bg-popover px-3 py-1.5 text-xs text-muted-foreground shadow-surface hairline">
           {more} more {more === 1 ? "workspace" : "workspaces"}; see Settings → Storage.
@@ -93,6 +93,6 @@ export function MergedCleanupNotices() {
       {shown.map((notice) => (
         <NoticeCard key={notice.id} notice={notice} />
       ))}
-    </div>
+    </>
   );
 }
