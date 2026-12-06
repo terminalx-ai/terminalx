@@ -37,9 +37,10 @@ import { selectSessionTab, setActiveTerminal } from "@/lib/terminal";
 /**
  * Attention, graded by where the reader is. A turn finishing or an agent
  * asking for a decision is: a desktop banner when another app has focus, an
- * in-app notice when the app is focused but a different session is showing,
- * and only the tone when the session is already on screen. The dock badge
- * counts sessions that want the reader back.
+ * in-app notice for waiting or failed turns when the app is focused on another
+ * session, and only the tone when a turn completes while focused (the sidebar
+ * unread dot marks completion) or when the session is already on screen. The
+ * dock badge counts sessions that want the reader back.
  *
  * The app has several windows and one reader. Every window hears every status
  * change, so each decides for itself and they must not both speak: the window
@@ -470,6 +471,11 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
   }
   if (systemWakeGrace.isSuppressed()) return;
   playSound(kind);
+  // Completion while focused updates the sidebar dot and plays the chime without raising a bottom-right toast.
+  if (kind === "done") {
+    dismissSessionNotices(session.id, tab.id);
+    return;
+  }
   if (onScreen) return;
   const id = `${session.id}:${tab.id}:${Date.now()}`;
   notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === tab.id)), { id, sessionId: session.id, tabId: tab.id, kind, title, body, at: Date.now() }];
@@ -669,6 +675,10 @@ export function raiseCloudAttention({ kind, session, tab }: CloudAttention) {
     return;
   }
   playSound(kind);
+  if (kind === "done") {
+    dismissSessionNotices(session.key, tab.tabId);
+    return;
+  }
   if (getSessions().selectedSessionId === session.key) return;
   const id = `${session.key}:${tab.tabId}:${Date.now()}`;
   notices = [...notices.filter((n) => !(n.sessionId === session.key && n.tabId === tab.tabId)), { id, sessionId: session.key, tabId: tab.tabId, kind, harness: tab.harness, title, body, at: Date.now() }];
@@ -705,13 +715,23 @@ export function raiseMachineAttention({ kind, session, tab }: MachineAttention) 
     return;
   }
   playSound(kind);
+  if (kind === "done") {
+    dismissSessionNotices(session.key, tab.tabId);
+    return;
+  }
   if (getSessions().selectedSessionId === session.key) return;
   const id = `${session.key}:${tab.tabId}:${Date.now()}`;
   // In the app, a wait names the machine (21.09): "Mac mini needs you", with Open.
-  const notice: Notice =
-    kind === "waiting"
-      ? { id, sessionId: session.key, tabId: tab.tabId, kind, title: `${session.machineName} needs you`, body: machineWaitText(session.title, tab.pendingApprovals), at: Date.now(), action: "open" }
-      : { id, sessionId: session.key, tabId: tab.tabId, kind, harness: tab.harness, title, body, at: Date.now() };
+  const notice: Notice = {
+    id,
+    sessionId: session.key,
+    tabId: tab.tabId,
+    kind,
+    title: `${session.machineName} needs you`,
+    body: machineWaitText(session.title, tab.pendingApprovals),
+    at: Date.now(),
+    action: "open",
+  };
   notices = [...notices.filter((n) => !(n.sessionId === session.key && n.tabId === tab.tabId)), notice];
   emit();
   expireNotice(id);

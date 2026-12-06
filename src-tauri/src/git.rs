@@ -1842,12 +1842,47 @@ pub fn taken_worktree_names(project: &Path, index_names: &[String]) -> Vec<Strin
     v
 }
 
+/// Whether `experimental.worktreeFromRemoteMain` is enabled in user settings.
+fn worktree_from_remote_main_enabled() -> bool {
+    crate::store::settings::load_arc().experimental.worktree_from_remote_main
+}
+
+/// True when an explicit `requested` branch name matches the repository's
+/// default branch (for example `main` or `master`, without a remote prefix)
+/// so enabling `worktreeFromRemoteMain` can fetch and branch from the remote
+/// default branch while still respecting explicit non-default feature branches
+/// or explicit remote-tracking refs.
+fn requested_matches_default_branch(
+    project: &Path,
+    requested: &str,
+    repo_settings: &crate::store::projects::RepositorySettings,
+) -> bool {
+    if reject_dash_arg("base ref", requested).is_err() || requested.contains('/') {
+        return false;
+    }
+    if let Some(configured) = repo_settings.default_base_branch.as_deref().filter(|b| !b.is_empty()) {
+        return configured == requested;
+    }
+    let preferred_remote = repo_settings
+        .remote
+        .as_deref()
+        .filter(|r| !r.is_empty() && reject_dash_arg("remote", r).is_ok())
+        .unwrap_or("origin");
+    if let Ok(sym) = run(project, &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{preferred_remote}/HEAD")]) {
+        let sym = sym.trim();
+        let prefix = format!("{preferred_remote}/");
+        return sym.strip_prefix(&prefix).unwrap_or(sym) == requested;
+    }
+    matches!(requested, "main" | "master") && default_branch(project).as_deref() == Some(requested)
+}
+
 /// Base ref for a new worktree: explicit `requested` ref, else the repository's
-/// configured default base branch (PRO-181), else `<remote>/<default>` when it
-/// exists, else the local default branch, else HEAD.
+/// configured default base branch (PRO-181), else `<remote>/<default>` when
+/// `worktreeFromRemoteMain` is enabled (or the local default branch first when
+/// disabled), falling back cleanly to the other ref or HEAD.
 pub fn resolve_base(project: &Path, requested: Option<&str>) -> Result<String> {
     let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
-    resolve_base_with(project, requested, &repo_settings, None)
+    resolve_base_with(project, requested, &repo_settings, None, worktree_from_remote_main_enabled())
 }
 
 fn resolve_base_with(
@@ -1855,6 +1890,7 @@ fn resolve_base_with(
     requested: Option<&str>,
     repo_settings: &crate::store::projects::RepositorySettings,
     known_default_branch: Option<&str>,
+    prefer_remote: bool,
 ) -> Result<String> {
     if let Some(r) = requested.filter(|r| !r.is_empty()) {
         reject_dash_arg("base ref", r)?;
@@ -1873,11 +1909,19 @@ fn resolve_base_with(
         .as_deref()
         .filter(|b| !b.is_empty() && reject_dash_arg("base ref", b).is_ok())
     {
+        let remote_prefixed = format!("{preferred_remote}/{configured}");
+        let has_remote_prefix = configured.starts_with(&format!("{preferred_remote}/"));
+        if prefer_remote
+            && !has_remote_prefix
+            && run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote_prefixed}^{{commit}}")])
+        {
+            return Ok(remote_prefixed);
+        }
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{configured}^{{commit}}")]) {
             return Ok(configured.to_string());
         }
-        let remote_prefixed = format!("{preferred_remote}/{configured}");
-        if !configured.starts_with(&format!("{preferred_remote}/"))
+        if !prefer_remote
+            && !has_remote_prefix
             && run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote_prefixed}^{{commit}}")])
         {
             return Ok(remote_prefixed);
@@ -1887,6 +1931,11 @@ fn resolve_base_with(
         .map(str::to_owned)
         .or_else(|| default_branch(project));
     if let Some(d) = resolved_default.filter(|d| reject_dash_arg("branch", d).is_ok()) {
+        if !prefer_remote
+            && run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{d}^{{commit}}")])
+        {
+            return Ok(d);
+        }
         let remote = format!("{preferred_remote}/{d}");
         if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{remote}^{{commit}}")]) {
             return Ok(remote);
@@ -1897,7 +1946,9 @@ fn resolve_base_with(
                 return Ok(origin);
             }
         }
-        if run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{d}^{{commit}}")]) {
+        if prefer_remote
+            && run_ok(project, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{d}^{{commit}}")])
+        {
             return Ok(d);
         }
     }
@@ -2021,7 +2072,7 @@ fn fetch_worktree_base(
         Some(branch) => run_within(
             project,
             &[
-                "-c", "credential.interactive=false", "fetch", "--no-tags", "--no-recurse-submodules",
+                "-c", "credential.interactive=false", "fetch", "--no-tags", "--quiet", "--no-recurse-submodules",
                 "--no-write-fetch-head", "--refmap=", "--end-of-options", &fetch_remote, &format!("+refs/heads/{branch}:refs/remotes/{fetch_remote}/{branch}"),
             ],
             timeout,
@@ -2098,14 +2149,35 @@ fn create_worktree_impl(project: &Path, name: &str, base: Option<&str>, timeout:
     let branch = worktree_branch_for(project, name)?;
     reject_dash_arg("branch", &branch)?;
     let repo_settings = crate::store::projects::repository_settings(project).unwrap_or_default();
-    let (fetched, warning, known_default) = fetch_worktree_base(
+    let use_remote_main = worktree_from_remote_main_enabled();
+    let effective_base = if !fork
+        && use_remote_main
+        && base
+            .filter(|r| !r.is_empty())
+            .is_some_and(|r| requested_matches_default_branch(project, r, &repo_settings))
+    {
+        None
+    } else {
+        base
+    };
+    let (fetched, warning, known_default) = if use_remote_main {
+        fetch_worktree_base(
+            project,
+            effective_base,
+            timeout,
+            &repo_settings,
+            WORKTREE_FETCH_CACHE_TTL,
+        )
+    } else {
+        (false, None, None)
+    };
+    let base = resolve_base_with(
         project,
-        base,
-        timeout,
+        effective_base,
         &repo_settings,
-        WORKTREE_FETCH_CACHE_TTL,
-    );
-    let base = resolve_base_with(project, base, &repo_settings, known_default.as_deref())?;
+        known_default.as_deref(),
+        use_remote_main,
+    )?;
     reject_dash_arg("base ref", &base)?;
     let base_commit = run(project, &["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])?.trim().to_string();
     let path = worktree_path(project, name);
@@ -4689,5 +4761,124 @@ mod tests {
             std::time::Duration::ZERO,
         );
         assert!(!fetched3 && warn3.is_some());
+    }
+
+    fn bare_origin_ahead_of_local() -> (tempfile::TempDir, tempfile::TempDir, String, String) {
+        let bare = tempfile::tempdir().unwrap();
+        run(bare.path(), &["init", "--bare", "-b", "main"]).unwrap();
+
+        let local = repo();
+        let p = local.path();
+        run(p, &["remote", "add", "origin", arg(bare.path()).unwrap()]).unwrap();
+        run(p, &["push", "-u", "origin", "main"]).unwrap();
+        let local_sha = head_commit(p).unwrap();
+
+        // Advance bare `origin/main` from a separate clone so `local` is 1+ commits behind.
+        let other = tempfile::tempdir().unwrap();
+        run(other.path(), &["clone", "-q", arg(bare.path()).unwrap(), "."]).unwrap();
+        run(other.path(), &["config", "user.email", "test@example.com"]).unwrap();
+        run(other.path(), &["config", "user.name", "Test"]).unwrap();
+        std::fs::write(other.path().join("a.txt"), "remote ahead 1\n").unwrap();
+        run(other.path(), &["commit", "-qam", "remote ahead 1"]).unwrap();
+        std::fs::write(other.path().join("remote-only.txt"), "from origin\n").unwrap();
+        run(other.path(), &["add", "remote-only.txt"]).unwrap();
+        run(other.path(), &["commit", "-qm", "remote ahead 2"]).unwrap();
+        let remote_sha = head_commit(other.path()).unwrap();
+        run(other.path(), &["push", "-q", "origin", "main"]).unwrap();
+
+        (bare, local, local_sha, remote_sha)
+    }
+
+    #[test]
+    fn worktree_from_remote_main_toggle_controls_remote_fetch_and_base() {
+        let _home = crate::store::temp_home();
+        let (_bare, local, local_sha, remote_sha) = bare_origin_ahead_of_local();
+        let p = local.path();
+        assert_ne!(local_sha, remote_sha);
+
+        // Create a non-default feature branch at local_sha with its own commit.
+        run(p, &["checkout", "-qb", "feature/topic"]).unwrap();
+        std::fs::write(p.join("topic.txt"), "topic\n").unwrap();
+        run(p, &["add", "topic.txt"]).unwrap();
+        run(p, &["commit", "-qm", "topic commit"]).unwrap();
+        let topic_sha = head_commit(p).unwrap();
+        run(p, &["checkout", "-q", "main"]).unwrap();
+
+        // Dirty main checkout to prove we never mutate it.
+        std::fs::write(p.join("dirty.txt"), "uncommitted\n").unwrap();
+
+        // 1. Toggle disabled (`false`): skips fetch and branches from local `main`.
+        let mut settings = crate::store::settings::load();
+        settings.experimental.worktree_from_remote_main = false;
+        crate::store::settings::save(&settings).unwrap();
+
+        let wt_disabled = create_worktree(p, "wt-disabled", None).unwrap();
+        assert_eq!(head_commit(Path::new(&wt_disabled.path)).as_deref(), Some(local_sha.as_str()));
+        assert_eq!(wt_disabled.base, "main");
+        let prov_disabled = wt_disabled.worktree_base.as_ref().unwrap();
+        assert!(!prov_disabled.fetched);
+        assert!(prov_disabled.warning.is_none());
+
+        // 2. Toggle enabled (`true`, default): fetches `origin/main` and branches from it
+        //    both when `base` is `None` and when `base` explicitly names default branch `"main"`.
+        settings.experimental.worktree_from_remote_main = true;
+        crate::store::settings::save(&settings).unwrap();
+
+        let wt_enabled_none = create_worktree(p, "wt-enabled-none", None).unwrap();
+        assert_eq!(head_commit(Path::new(&wt_enabled_none.path)).as_deref(), Some(remote_sha.as_str()));
+        assert_eq!(wt_enabled_none.base, "origin/main");
+        assert!(wt_enabled_none.worktree_base.as_ref().unwrap().fetched);
+        assert!(Path::new(&wt_enabled_none.path).join("remote-only.txt").is_file());
+
+        let wt_enabled_main = create_worktree(p, "wt-enabled-main", Some("main")).unwrap();
+        assert_eq!(head_commit(Path::new(&wt_enabled_main.path)).as_deref(), Some(remote_sha.as_str()));
+        assert_eq!(wt_enabled_main.base, "origin/main");
+        assert!(wt_enabled_main.worktree_base.as_ref().unwrap().fetched);
+
+        // 3. Explicit non-default feature branch is respected even when toggle is `true`.
+        let wt_topic = create_worktree(p, "wt-topic", Some("feature/topic")).unwrap();
+        assert_eq!(head_commit(Path::new(&wt_topic.path)).as_deref(), Some(topic_sha.as_str()));
+        assert_eq!(wt_topic.base, "feature/topic");
+        assert!(!wt_topic.worktree_base.as_ref().unwrap().fetched);
+
+        // 4. Toggle disabled (`false`) AFTER `origin/main` is already fetched & ahead locally:
+        //    still branches from local `main` directly instead of `origin/main`.
+        settings.experimental.worktree_from_remote_main = false;
+        crate::store::settings::save(&settings).unwrap();
+
+        let wt_disabled_after_fetch = create_worktree(p, "wt-disabled-after", None).unwrap();
+        assert_eq!(head_commit(Path::new(&wt_disabled_after_fetch.path)).as_deref(), Some(local_sha.as_str()));
+        assert_eq!(wt_disabled_after_fetch.base, "main");
+        assert!(!wt_disabled_after_fetch.worktree_base.as_ref().unwrap().fetched);
+
+        // Main repo HEAD and dirty file were never mutated.
+        assert_eq!(head_commit(p).as_deref(), Some(local_sha.as_str()));
+        assert_eq!(std::fs::read_to_string(p.join("dirty.txt")).unwrap(), "uncommitted\n");
+    }
+
+    #[test]
+    fn worktree_from_remote_main_falls_back_gracefully_when_offline_or_no_remote() {
+        let _home = crate::store::temp_home();
+
+        // Offline / unreachable remote without a pre-existing remote-tracking ref falls back to local `main`.
+        let offline = repo();
+        let offline_sha = head_commit(offline.path()).unwrap();
+        run(offline.path(), &["remote", "add", "origin", "/nonexistent/bare-origin.git"]).unwrap();
+        let wt_offline = create_worktree(offline.path(), "wt-offline", None).unwrap();
+        assert_eq!(head_commit(Path::new(&wt_offline.path)).as_deref(), Some(offline_sha.as_str()));
+        assert_eq!(wt_offline.base, "main");
+        let prov_offline = wt_offline.worktree_base.as_ref().unwrap();
+        assert!(!prov_offline.fetched);
+        assert!(prov_offline.warning.is_some());
+
+        // Missing `origin` remote falls back cleanly to local `main` with no warning.
+        let no_remote = repo();
+        let no_remote_sha = head_commit(no_remote.path()).unwrap();
+        let wt_local = create_worktree(no_remote.path(), "wt-local", Some("main")).unwrap();
+        assert_eq!(head_commit(Path::new(&wt_local.path)).as_deref(), Some(no_remote_sha.as_str()));
+        assert_eq!(wt_local.base, "main");
+        let prov_local = wt_local.worktree_base.as_ref().unwrap();
+        assert!(!prov_local.fetched);
+        assert!(prov_local.warning.is_none());
     }
 }

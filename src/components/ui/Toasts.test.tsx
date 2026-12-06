@@ -175,15 +175,24 @@ it("expires a started notice after eight seconds", () => {
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-it("replaces a start with completion and gives the completion its own eight seconds", () => {
+it("clears a start notice on completion without showing a finished toast", () => {
   render(<Toasts />);
   act(() => noteSessionStarted(session.id, "started-tab", "codex", "#785 Stay on Issues"));
   act(() => vi.advanceTimersByTime(1000));
   act(() => noteStatusChange(session, session.tabs[0], "in_progress", "completed"));
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByText("Session started")).toBeNull();
+});
+
+it("replaces a start with waiting attention and gives the waiting notice its own eight seconds", () => {
+  render(<Toasts />);
+  act(() => noteSessionStarted(session.id, "started-tab", "codex", "#785 Stay on Issues"));
+  act(() => vi.advanceTimersByTime(1000));
+  act(() => noteStatusChange(session, session.tabs[0], "in_progress", "waiting"));
   expect(screen.getAllByRole("status")).toHaveLength(1);
   expect(screen.queryByText("Session started")).toBeNull();
   act(() => vi.advanceTimersByTime(7000));
-  expect(screen.getByRole("status").textContent).toContain("finished");
+  expect(screen.getByRole("status").textContent).toContain("needs attention");
   act(() => vi.advanceTimersByTime(1000));
   expect(screen.queryByRole("status")).toBeNull();
 });

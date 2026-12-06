@@ -190,11 +190,14 @@
           "type": "boolean"
         },
         "orchestratorRuns": {
-          "description": "A session can lead a run, splitting one goal into pieces for worker sessions. Shows the Run view and Settings → Orchestrator.",
           "type": "boolean"
         },
         "sessionCost": {
           "description": "Show each session's estimated cost in its header, with its tokens by model. On a subscription it is what the tokens would cost at API prices, not what you are billed.",
+          "type": "boolean"
+        },
+        "worktreeFromRemoteMain": {
+          "description": "Fetch and branch new worktrees from the latest remote default branch (such as origin/main) to reduce merge conflicts. Falls back to the local branch when offline.",
           "type": "boolean"
         }
       },

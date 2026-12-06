@@ -180,6 +180,7 @@ export const RightPanel = memo(function RightPanel({
   computer = false,
   browser = false,
   dock,
+  onClose,
 }: {
   cwd: string;
   isGit?: boolean;
@@ -227,6 +228,8 @@ export const RightPanel = memo(function RightPanel({
   browser?: boolean;
   /** Terminals that are not this computer's, docked below the tabs whenever the bottom dock is shown (PRO-347). */
   dock?: ReactNode;
+  /** Override for closing the panel when its open state is view-local rather than `prefs.panelOpen`. */
+  onClose?: () => void;
 }) {
   const prefs = usePrefs();
   const activeSwarmId = useActiveSwarmId();
@@ -1138,7 +1141,7 @@ export const RightPanel = memo(function RightPanel({
               data-testid="right-panel-close"
               aria-label="Close panel"
               className="text-muted-foreground hover:text-foreground"
-              onClick={() => setPrefs({ panelOpen: false })}
+              onClick={() => (onClose ? onClose() : setPrefs({ panelOpen: false }))}
             >
               <PanelRightClose />
             </Button>

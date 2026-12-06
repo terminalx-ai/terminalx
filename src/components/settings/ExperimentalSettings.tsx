@@ -35,6 +35,7 @@ export function ExperimentalTab() {
   const [chatTerminalHandoff, setChatTerminalHandoff] = useState<boolean | null>(null);
   const [legacyPtyAgent, setLegacyPtyAgent] = useState<boolean | null>(null);
   const [computerUseOwnApp, setComputerUseOwnApp] = useState<boolean | null>(null);
+  const [worktreeFromRemoteMain, setWorktreeFromRemoteMain] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState<{ localVmTasks?: string; bots?: string }>({});
 
@@ -74,6 +75,7 @@ export function ExperimentalTab() {
         setChatTerminalHandoff(settings?.experimentalChatTerminalHandoff ?? false);
         setLegacyPtyAgent(settings?.experimentalLegacyPtyAgent ?? false);
         setComputerUseOwnApp(settings?.computerUseOwnApp ?? true);
+        setWorktreeFromRemoteMain(settings?.worktreeFromRemoteMain ?? true);
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -92,6 +94,7 @@ export function ExperimentalTab() {
         setChatTerminalHandoff(false);
         setLegacyPtyAgent(false);
         setComputerUseOwnApp(true);
+        setWorktreeFromRemoteMain(true);
         setError(errorMessage(e));
       });
     return () => {
@@ -102,7 +105,7 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
@@ -119,6 +122,7 @@ export function ExperimentalTab() {
       if (live && typeof event.payload?.experimentalChatTerminalHandoff === "boolean") setChatTerminalHandoff(event.payload.experimentalChatTerminalHandoff);
       if (live && typeof event.payload?.experimentalLegacyPtyAgent === "boolean") setLegacyPtyAgent(event.payload.experimentalLegacyPtyAgent);
       if (live && typeof event.payload?.computerUseOwnApp === "boolean") setComputerUseOwnApp(event.payload.computerUseOwnApp);
+      if (live && typeof event.payload?.worktreeFromRemoteMain === "boolean") setWorktreeFromRemoteMain(event.payload.worktreeFromRemoteMain);
     }).catch(() => null);
     return () => {
       live = false;
@@ -359,6 +363,20 @@ export function ExperimentalTab() {
     }
   };
 
+  const changeWorktreeFromRemoteMain = async (on: boolean) => {
+    const before = worktreeFromRemoteMain;
+    setWorktreeFromRemoteMain(on);
+    setError(null);
+    try {
+      const saved = await experimental.setWorktreeFromRemoteMain(on);
+      setWorktreeFromRemoteMain(saved.worktreeFromRemoteMain ?? true);
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setWorktreeFromRemoteMain(before);
+      setError(errorMessage(e));
+    }
+  };
+
   const vmOff = unsupported.localVmTasks;
   const botsOff = unsupported.bots;
 
@@ -422,6 +440,9 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.computerUseOwnApp"
         control={<Switch aria-label="Computer Use on TerminalX" checked={computerUseOwnApp ?? true} disabled={computerUseOwnApp === null} onCheckedChange={(on) => void changeComputerUseOwnApp(on)} />}
+      />
+      <RegisteredSetting setting="experimental.worktreeFromRemoteMain"
+        control={<Switch aria-label="New worktrees from remote main" checked={worktreeFromRemoteMain ?? true} disabled={worktreeFromRemoteMain === null} onCheckedChange={(on) => void changeWorktreeFromRemoteMain(on)} />}
       />
 
       <div className="mt-5 flex items-center gap-2 pb-1">

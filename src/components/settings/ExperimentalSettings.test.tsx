@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   setExperimentalChatTerminalHandoff: vi.fn(),
   setExperimentalLegacyPtyAgent: vi.fn(),
   setComputerUseOwnApp: vi.fn(),
+  setWorktreeFromRemoteMain: vi.fn(),
   setAgentSessionToolsMcp: vi.fn(),
   setCursor: vi.fn(),
   setCustomAgents: vi.fn(),
@@ -26,7 +27,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setComputerUseOwnApp: mocks.setComputerUseOwnApp, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
+  experimental: { settings: mocks.settings, setNativeCodex: mocks.setNativeCodex, setSessionCost: mocks.setSessionCost, setOrchestratorRuns: mocks.setOrchestratorRuns, setOpenCode: mocks.setOpenCode, setBots: mocks.setBots, setMatrixWorkingIndicator: mocks.setMatrixWorkingIndicator, setGraphiteStacks: mocks.setGraphiteStacks, setExperimentalChatTerminalHandoff: mocks.setExperimentalChatTerminalHandoff, setExperimentalLegacyPtyAgent: mocks.setExperimentalLegacyPtyAgent, setComputerUseOwnApp: mocks.setComputerUseOwnApp, setWorktreeFromRemoteMain: mocks.setWorktreeFromRemoteMain, setAgentSessionToolsMcp: mocks.setAgentSessionToolsMcp, setCursor: mocks.setCursor, setCustomAgents: mocks.setCustomAgents, setJira: mocks.setJira, setGitlab: mocks.setGitlab, unsupported: mocks.unsupported },
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }));
 
@@ -54,6 +55,7 @@ beforeEach(() => {
   mocks.setExperimentalChatTerminalHandoff.mockReset();
   mocks.setExperimentalLegacyPtyAgent.mockReset();
   mocks.setComputerUseOwnApp.mockReset();
+  mocks.setWorktreeFromRemoteMain.mockReset();
   mocks.setAgentSessionToolsMcp.mockReset();
   mocks.setCursor.mockReset();
   mocks.setCustomAgents.mockReset();
@@ -288,6 +290,41 @@ describe("Settings → Experimental: Computer Use on TerminalX", () => {
     fireEvent.click(ownAppSwitch());
     await waitFor(() => expect(mocks.setComputerUseOwnApp).toHaveBeenCalledWith(true));
     await waitFor(() => expect(ownAppSwitch().getAttribute("aria-checked")).toBe("true"));
+  });
+});
+
+describe("Settings → Experimental: New worktrees from remote main", () => {
+  const remoteMainSwitch = () => screen.getByRole("switch", { name: "New worktrees from remote main" });
+
+  it("defaults ON, describes fallback behavior, and persists toggling off and back on", async () => {
+    mocks.setWorktreeFromRemoteMain.mockResolvedValueOnce({ nativeCodex: false, worktreeFromRemoteMain: false });
+    mocks.setWorktreeFromRemoteMain.mockResolvedValueOnce({ nativeCodex: false, worktreeFromRemoteMain: true });
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(remoteMainSwitch().hasAttribute("disabled")).toBe(false));
+    expect(remoteMainSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("experimental-settings").textContent).toContain(
+      "Fetch and branch new worktrees from the latest remote default branch (such as origin/main) to reduce merge conflicts. Falls back to the local branch when offline.",
+    );
+
+    fireEvent.click(remoteMainSwitch());
+    await waitFor(() => expect(mocks.setWorktreeFromRemoteMain).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(remoteMainSwitch().getAttribute("aria-checked")).toBe("false"));
+
+    fireEvent.click(remoteMainSwitch());
+    await waitFor(() => expect(mocks.setWorktreeFromRemoteMain).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(remoteMainSwitch().getAttribute("aria-checked")).toBe("true"));
+  });
+
+  it("reverts and shows an alert when saving fails, and follows experimental_settings_changed", async () => {
+    mocks.setWorktreeFromRemoteMain.mockRejectedValue(new Error("settings.json is read only"));
+    render(<ExperimentalTab />);
+    await waitFor(() => expect(remoteMainSwitch().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(remoteMainSwitch());
+    await screen.findByText("settings.json is read only");
+    expect(remoteMainSwitch().getAttribute("aria-checked")).toBe("true");
+
+    mocks.listeners.get("experimental_settings_changed")?.({ payload: { worktreeFromRemoteMain: false } });
+    await waitFor(() => expect(remoteMainSwitch().getAttribute("aria-checked")).toBe("false"));
   });
 });
 
