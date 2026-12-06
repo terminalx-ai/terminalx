@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CaseSensitive, FileText, Loader2, Regex, Search } from "@/icons";
 import type { WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
@@ -42,18 +42,31 @@ export function CloudFilesView({
 }) {
   const connected = state.state === "connected";
   const machine = useMachinePlace();
+  const isMachine = !!machine;
   // Read-only until the runtime says this attachment may manage it.
   const authority = useRef<"manage" | "participate">("participate");
   if (connected) authority.current = state.authority;
   const readOnly = authority.current !== "manage";
-  const source = useMemo(() => cloudFileSource(workspaceKey, client, readOnly), [workspaceKey, client, readOnly]);
-  useEffect(() => {
+  const generation = connected ? `${state.runtimeGeneration}:${state.runtimeEpoch ?? ""}:${state.link ?? ""}` : null;
+  const source = useMemo(
+    () => cloudFileSource(workspaceKey, client, readOnly, "", undefined, isMachine),
+    [workspaceKey, client, readOnly, isMachine],
+  );
+  useLayoutEffect(() => {
     const unregister = registerFileSource(source);
     return () => {
       unregister();
       source.dispose();
     };
   }, [source]);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const lastGeneration = useRef<string | null>(generation);
+  useEffect(() => {
+    if (generation && lastGeneration.current && generation !== lastGeneration.current) {
+      setRefreshTick((tick) => tick + 1);
+    }
+    if (generation) lastGeneration.current = generation;
+  }, [generation]);
   const [panel, setPanel] = useState<"files" | "search">("files");
   const root = cloudRoot(workspaceKey);
   const editors = useEditors();
@@ -72,10 +85,10 @@ export function CloudFilesView({
           {readOnly && connected && <span className="ml-auto rounded-full border border-hairline bg-well px-1.5 py-0.5 text-3xs text-muted-foreground">read-only</span>}
         </div>
         <div className={cn("min-h-0 flex-1", panel !== "files" && "hidden")}>
-          <FileTreeView sessionId={workspaceKey} root={root} rootName={name} active={active && panel === "files"} source={source} />
+          <FileTreeView sessionId={workspaceKey} root={root} rootName={name} active={active && panel === "files" && connected} refreshTick={refreshTick} source={source} />
         </div>
         <div className={cn("flex min-h-0 flex-1 flex-col", panel !== "search" && "hidden")}>
-          <CloudSearch source={source} sessionId={workspaceKey} root={root} active={active && panel === "search"} />
+          <CloudSearch source={source} sessionId={workspaceKey} root={root} active={active && panel === "search" && connected} />
         </div>
       </aside>
       <div className="@container/editor-host relative flex min-h-0 min-w-0 flex-1">

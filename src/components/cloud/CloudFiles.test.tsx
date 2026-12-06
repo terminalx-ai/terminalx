@@ -1,18 +1,22 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { revealInFileManager } from "@/lib/platform";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkspaceRpcClient, type WorkspaceConnectionState, type WorkspaceTransport } from "@terminalx/portable/workspace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FileTreeView } from "@/components/files/FileTreeView";
 import { closeAllEditors, getEditors } from "@/lib/editors";
 import type { TextSearch } from "@/lib/api";
-import { cloudFileSource, StaleRequestError, type FileSource, type SourceEntry } from "@/lib/workspaceFiles";
-import { CloudSearch } from "./CloudFiles";
+import { cloudFileSource, fileSourceFor, StaleRequestError, type FileSource, type SourceEntry } from "@/lib/workspaceFiles";
+import { CloudFilesView, CloudSearch, cloudRoot } from "./CloudFiles";
+import { WorkspacePlaceProvider } from "./workspacePlace";
 
 vi.mock("@/lib/api", () => ({ fs: { listDir: vi.fn() }, api: {} }));
 vi.mock("@/lib/changes", () => ({ useWorkingChanges: () => ({ files: [], loading: false, head: null }) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn(async () => true), chooseInApp: vi.fn(async () => "action") }));
+vi.mock("@/components/editor/EditorSplit", () => ({ EditorSplit: () => <div data-testid="editor-split-stub" /> }));
 
 const KEY = "cloud:org-1:ws-1";
 const ROOT = `cloud://${KEY}`;
@@ -196,5 +200,158 @@ describe("a cloud file source", () => {
       { path: "moved.rs", status: "renamed" },
     ]);
     expect((await source.listDir("")).map((entry) => entry.name)).toEqual(["A", "b.txt"]);
+  });
+});
+
+function makeRpcClient(answer: (method: string, params: Record<string, unknown>) => unknown) {
+  const messages = new Set<(message: unknown) => void>();
+  const states = new Set<(state: WorkspaceConnectionState) => void>();
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
+  const transport: WorkspaceTransport = {
+    send(frame) {
+      const params = (frame.params ?? {}) as Record<string, unknown>;
+      calls.push({ method: frame.method, params });
+      queueMicrotask(() => {
+        try {
+          const result = answer(frame.method, params);
+          for (const listener of messages) listener({ id: frame.id, ok: true, result });
+        } catch (error) {
+          const code = typeof error === "object" && error && "code" in error ? String((error as { code: unknown }).code) : "internal";
+          for (const listener of messages) listener({ id: frame.id, ok: false, error: { code, message: code } });
+        }
+      });
+      return true;
+    },
+    onMessage: (listener) => (messages.add(listener), () => messages.delete(listener)),
+    onState: (listener) => (states.add(listener), () => states.delete(listener)),
+    close() {},
+  };
+  const rpc = new WorkspaceRpcClient(transport);
+  const setState = (state: WorkspaceConnectionState) => {
+    for (const listener of states) listener(state);
+  };
+  return { rpc, calls, setState };
+}
+
+describe("CloudFilesView on a paired remote machine", () => {
+  const MACHINE_KEY = "machine:ssh-vm-1";
+  const CONNECTED: WorkspaceConnectionState = {
+    state: "connected",
+    runtimeGeneration: 1,
+    runtimeEpoch: "e1",
+    runtimeVersion: "0.2.52",
+    capabilities: ["fs/1", "git/1", "machine/1"],
+    authority: "manage",
+    link: 1,
+  };
+
+  afterEach(async () => {
+    await closeAllEditors(MACHINE_KEY);
+  });
+
+  it("lists and opens remote project files under React.StrictMode with a forProject client", async () => {
+    const { rpc, calls, setState } = makeRpcClient((method, params) => {
+      if (method === "fs.list") {
+        if (params.projectId !== "proj-1") throw { code: "invalid_params" };
+        return {
+          path: "",
+          truncated: false,
+          entries: [
+            { name: "src", path: "src", kind: "directory", size: 0, modifiedMs: 1 },
+            { name: "README.md", path: "README.md", kind: "file", size: 12, modifiedMs: 1 },
+          ],
+        };
+      }
+      if (method === "fs.read") {
+        return { path: params.path, size: 12, version: "v1", offset: 0, eof: true, etag: "e1", binary: false, text: "# cloud-demo" };
+      }
+      if (method === "fs.watch") return { subscriptionId: "sub-1" };
+      if (method === "git.status") return { repository: true, files: [] };
+      return {};
+    });
+    setState(CONNECTED);
+    const projectClient = rpc.forProject("proj-1");
+
+    render(
+      <StrictMode>
+        <TooltipProvider>
+          <WorkspacePlaceProvider value={{ name: "Ubuntu-base", status: "Connected", label: "Connected" }}>
+            <CloudFilesView workspaceKey={MACHINE_KEY} name="Ubuntu-base" client={projectClient} state={CONNECTED} active />
+          </WorkspacePlaceProvider>
+        </TooltipProvider>
+      </StrictMode>,
+    );
+
+    await screen.findByText("README.md");
+    expect(screen.getByText("src")).toBeTruthy();
+    expect(calls.some((call) => call.method === "fs.list" && call.params.projectId === "proj-1" && call.params.path === "")).toBe(true);
+
+    // Clicking a remote file opens it in the editor and the registered file source is live (not disposed).
+    fireEvent.click(screen.getByText("README.md"));
+    expect(getEditors().editors[0]).toMatchObject({ rel: "README.md", source: MACHINE_KEY, root: cloudRoot(MACHINE_KEY) });
+    const registered = fileSourceFor(MACHINE_KEY, cloudRoot(MACHINE_KEY));
+    expect(registered).not.toBeNull();
+    expect((await registered!.readText("README.md")).content).toBe("# cloud-demo");
+  });
+
+  it("loads once the machine transitions from connecting to connected and reloads when client swaps to forProject", async () => {
+    const { rpc, calls, setState } = makeRpcClient((method, params) => {
+      if (method === "fs.list") {
+        if (params.projectId === "proj-a") {
+          return {
+            path: "",
+            truncated: false,
+            entries: [{ name: "alpha.ts", path: "alpha.ts", kind: "file", size: 5, modifiedMs: 1 }],
+          };
+        }
+        if (params.projectId === "proj-b") {
+          return {
+            path: "",
+            truncated: false,
+            entries: [{ name: "beta.ts", path: "beta.ts", kind: "file", size: 5, modifiedMs: 1 }],
+          };
+        }
+        throw { code: "project_required" };
+      }
+      if (method === "fs.watch") return { subscriptionId: "sub-2" };
+      if (method === "git.status") return { repository: true, files: [] };
+      return {};
+    });
+
+    const connecting: WorkspaceConnectionState = { state: "connecting", attempt: 1 };
+    const participateConnected: WorkspaceConnectionState = { ...CONNECTED, authority: "participate" };
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <WorkspacePlaceProvider value={{ name: "Ubuntu-base", status: "Connecting", label: "Connecting" }}>
+          <CloudFilesView workspaceKey={MACHINE_KEY} name="Ubuntu-base" client={rpc} state={connecting} active />
+        </WorkspacePlaceProvider>
+      </TooltipProvider>,
+    );
+
+    // While disconnected, no fs.list call is attempted.
+    expect(calls.filter((call) => call.method === "fs.list")).toHaveLength(0);
+
+    // Transition to connected (even read-only/participate) with project-scoped client -> lists files.
+    setState(participateConnected);
+    rerender(
+      <TooltipProvider>
+        <WorkspacePlaceProvider value={{ name: "Ubuntu-base", status: "Connected", label: "Connected" }}>
+          <CloudFilesView workspaceKey={MACHINE_KEY} name="Ubuntu-base" client={rpc.forProject("proj-a")} state={participateConnected} active />
+        </WorkspacePlaceProvider>
+      </TooltipProvider>,
+    );
+    await screen.findByText("alpha.ts");
+
+    // Swapping client to another project reloads the tree cleanly without stale entries.
+    rerender(
+      <TooltipProvider>
+        <WorkspacePlaceProvider value={{ name: "Ubuntu-base", status: "Connected", label: "Connected" }}>
+          <CloudFilesView workspaceKey={MACHINE_KEY} name="Ubuntu-base" client={rpc.forProject("proj-b")} state={CONNECTED} active />
+        </WorkspacePlaceProvider>
+      </TooltipProvider>,
+    );
+    await screen.findByText("beta.ts");
+    expect(screen.queryByText("alpha.ts")).toBeNull();
   });
 });

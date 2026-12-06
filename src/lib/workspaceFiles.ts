@@ -239,40 +239,46 @@ export function cloudFileSource(
   /** Ours for one of the runtime's; one outside the base is not ours (null). */
   const outside = (path: string) => root ? pathInFileRoot(root, path) : path;
   let disposed = false;
+  let epoch = 0;
   const controllers = new Set<AbortController>();
   const listeners = new Set<(paths: string[] | null) => void>();
   let stopWatch: (() => void) | null = null;
   let watching: Promise<void> | null = null;
 
-  const live = <T>(request: Promise<T>): Promise<T> =>
-    request.then(
+  const live = <T>(request: Promise<T>): Promise<T> => {
+    const requestEpoch = epoch;
+    return request.then(
       (value) => {
-        if (disposed) throw new StaleRequestError();
+        if (disposed || epoch !== requestEpoch) throw new StaleRequestError();
         return value;
       },
       (error) => {
-        throw disposed ? new StaleRequestError() : error;
+        throw disposed || epoch !== requestEpoch ? new StaleRequestError() : error;
       },
     );
+  };
 
   const ensureWatch = () => {
     if (watching || disposed) return;
-    watching = client
+    const watchEpoch = epoch;
+    const pending = client
       .watchFiles(root, (paths) => {
+        if (disposed || epoch !== watchEpoch) return;
         const ours = paths === null ? null : paths.flatMap((path) => outside(path) ?? []);
         for (const listener of listeners) listener(ours);
       })
       .then((stop) => {
-        if (disposed) stop();
+        if (disposed || epoch !== watchEpoch) stop();
         else stopWatch = stop;
       })
       .catch(() => {
         // Not granted, or refused: callers fall back to explicit refreshes.
-        watching = null;
+        if (watching === pending) watching = null;
       });
+    watching = pending;
   };
 
-  return {
+  const source: CloudFileSource = {
     key,
     kind: "cloud",
     readOnly,
@@ -384,21 +390,38 @@ export function cloudFileSource(
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      epoch++;
       for (const controller of controllers) controller.abort();
       controllers.clear();
       listeners.clear();
       stopWatch?.();
+      stopWatch = null;
+      watching = null;
     },
   };
+  sourceReactivators.set(source, () => {
+    if (!disposed) return;
+    disposed = false;
+    if (listeners.size > 0) {
+      ensureWatch();
+      for (const listener of listeners) listener(null);
+    }
+  });
+  return source;
 }
 
 // ---- the sources editors and trees resolve by key
 
 const sources = new Map<string, FileSource>();
 const sourceListeners = new Set<() => void>();
+const sourceReactivators = new WeakMap<FileSource, () => void>();
 
 /** Make a cloud workspace's files reachable by editors opened on it. */
 export function registerFileSource(source: FileSource): () => void {
+  // React StrictMode runs effect cleanup (`dispose()`) and re-runs the effect
+  // on the same memoized source; reactivating keeps pre-dispose requests stale
+  // while letting the remounted tree and editors read live data.
+  sourceReactivators.get(source)?.();
   sources.set(source.key, source);
   for (const listener of sourceListeners) listener();
   return () => {
