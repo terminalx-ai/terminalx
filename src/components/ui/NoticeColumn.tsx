@@ -285,5 +285,5 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
  */
 export function InNoticeColumn({ children }: { children: ReactNode }) {
   const target = useSyncExternalStore(subscribe, () => stack, () => null);
-  return target ? createPortal(children, target) : <div className={cn(COLUMN, PLACES.main.bottom, "w-[26rem]")}>{children}</div>;
+  return target ? createPortal(children, target) : <div className={cn(COLUMN, PLACES.main.bottom, PLACES.main.width)}>{children}</div>;
 }

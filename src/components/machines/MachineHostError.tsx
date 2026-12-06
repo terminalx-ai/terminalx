@@ -17,11 +17,13 @@ export function MachineHostError({
   onRestarted,
   onFailed,
   className,
+  stacked,
 }: {
   error: string;
   onRestarted: () => void;
   onFailed?: (message: string) => void;
   className?: string;
+  stacked?: boolean;
 }) {
   // Restart runtime answers with the offer again when it would now stop more than was shown: that list replaces it.
   const [updated, setUpdated] = useState<{ for: string; offer: string } | null>(null);
@@ -48,13 +50,13 @@ export function MachineHostError({
   };
   return (
     <div role="alert" className={cn("grid gap-1.5 text-xs", className)}>
-      <div className="flex items-start gap-3">
-        <p className="min-w-0 flex-1 text-destructive">{required.message}</p>
+      <div className={stacked ? "flex flex-col items-start gap-2" : "flex items-start gap-3"}>
+        <p className={cn("min-w-0 break-words text-destructive", stacked ? "max-h-24 overflow-y-auto pr-1 scrollbar-thin" : "flex-1")}>{required.message}</p>
         <Button className="shrink-0" size="sm" variant="outline" disabled={restarting} onClick={() => void restart()}>
           {restarting ? <LoaderCircle className="animate-spin" /> : null} Restart runtime
         </Button>
       </div>
-      {failed?.for === error && <p className="text-destructive">{failed.message}</p>}
+      {failed?.for === error && <p className="break-words text-destructive">{failed.message}</p>}
     </div>
   );
 }

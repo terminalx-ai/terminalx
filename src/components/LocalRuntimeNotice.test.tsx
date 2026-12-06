@@ -401,3 +401,61 @@ it("puts nothing over the window for a handover refused as busy, however often, 
     expect(screen.queryByRole("status")).toBeNull();
   }
 });
+
+it("portals every runtime notice variant into the bottom-right NoticeColumn deck with compact alert styling", async () => {
+  const { NoticeColumn } = await import("@/components/ui/NoticeColumn");
+  const { LocalRuntimeNotice } = await import("./LocalRuntimeNotice");
+  await act(async () => {
+    render(
+      <>
+        <NoticeColumn><div>Existing toast</div></NoticeColumn>
+        <LocalRuntimeNotice />
+      </>,
+    );
+  });
+
+  const variants: LocalRuntimeState[] = [
+    { state: "updating", from: "0.2.21", to: "0.2.23", keeping: false },
+    connecting(10_000, 2),
+    { state: "unavailable", message: "Another TerminalX window is connected." },
+    { ...connected, epoch: "e-unpinned", unproven: { why: "Started without the key.", pinned: false } },
+    { ...connected, epoch: "e-pinned", unproven: { why: "Keychain locked.", pinned: true } },
+    unresponsive,
+    { ...outdated([], "Could not restart the TerminalX runtime: it did not exit.", true), epoch: "e-switch" } as LocalRuntimeState,
+  ];
+
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  expect(stack).toBeTruthy();
+
+  for (const variant of variants) {
+    await changed(variant);
+    const notice = screen.getByRole("status");
+    expect(notice.closest("[data-notice-stack]")).toBe(stack);
+    expect(notice.closest('[data-notice-column="bottom"]')).toBeTruthy();
+    expect(notice.className).not.toContain("left-1/2");
+    expect(notice.className).not.toContain("-translate-x-1/2");
+    expect(notice.className).not.toContain("bottom-9");
+    expect(notice.className).not.toContain("fixed");
+    expect(notice.className).toContain("w-full");
+    expect(notice.className).toContain("rounded-xl");
+    expect(notice.className).toContain("bg-popover");
+    expect(notice.className).toContain("tx-elevated");
+  }
+});
+
+it("renders pinned unproven notice with a compact scrollable body and hides it for that epoch on dismiss", async () => {
+  await mounted();
+  await changed({ ...connected, epoch: "e1", unproven: { why: "Keychain locked.", pinned: true } });
+  expect(screen.getByTestId("local-runtime-unproven")).toBeTruthy();
+  const body = screen.getByTestId("local-runtime-unproven-why").parentElement!;
+  expect(body.className).toContain("max-h-32");
+  expect(body.className).toContain("overflow-y-auto");
+  expect(body.className).toContain("scrollbar-thin");
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Hide" })); });
+  expect(screen.queryByTestId("local-runtime-unproven")).toBeNull();
+
+  // Returns for a new runtime epoch.
+  await changed({ ...connected, epoch: "e2", generation: 2, unproven: { why: "Keychain locked.", pinned: true } });
+  expect(screen.getByTestId("local-runtime-unproven")).toBeTruthy();
+});
