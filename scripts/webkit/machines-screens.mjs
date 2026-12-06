@@ -366,7 +366,7 @@ try {
       await take(page, "21.08-session", "21.08.png");
       m = await measure(page);
       failed += report(`21.08 session on Mac mini (${mode})`, {
-        ...common(m, ["Mac mini", "Runs on Mac mini", "Mac mini terminal 1", TITLE]),
+        ...common(m, ["Mac mini", "Mac mini terminal 1", TITLE]),
         "the Changes panel lists the session's files": /cloudCatalog\.ts/.test(m.text) && /readMarkers\.ts/.test(m.text),
       }, { small: m.small });
       await page.close();

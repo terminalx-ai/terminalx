@@ -220,7 +220,7 @@ async function openSession(page) {
   const row = page.locator(`[data-testid="machine-session-row"][title="read-markers · ${TITLE}"]`);
   await row.waitFor();
   await row.click();
-  await page.locator('main [data-testid="machine-tab-strip"]').waitFor();
+  await page.locator('main header [data-testid="machine-chip"]').waitFor();
   await page.locator("main [data-chat-scroller]").getByText("Started bun run dev").waitFor();
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
   await page.waitForTimeout(250);

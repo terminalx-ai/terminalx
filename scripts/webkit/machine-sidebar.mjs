@@ -128,7 +128,7 @@ const fixture = (paired) => `(() => {
       case "pty.list": reply(connectionId, frame.id, { epoch: "e1", terminals: [] }); break;
       case "git.repositories": reply(connectionId, frame.id, { repositories: [] }); break;
       case "fs.list": reply(connectionId, frame.id, { path: "", entries: [] }); break;
-      case "runtime.agents": reply(connectionId, frame.id, { agents: [] }); break;
+      case "runtime.agents": reply(connectionId, frame.id, { agents: [{ id: "claude", name: "Claude Code", available: true, installed: true, signedIn: true, caps: {}, models: [], modes: [], defaultMode: "default" }] }); break;
       case "session.create": {
         window.__PW_CREATES__.push({ machineId, params });
         const created = session("s-new", params.projectId, "New session", 0, [tab("t-new", "idle")]);
@@ -284,11 +284,15 @@ for (const colorScheme of ["light", "dark"]) {
     const names = (await items.allTextContents()).map((text) => text.trim());
     await shoot(page, `new-session-menu-${colorScheme}`);
     await page.getByRole("menuitem", { name: "terminalx-server" }).click();
-    const form = page.locator('[data-testid="cloud-agent-new"]');
-    await form.waitFor();
-    const formProject = await form.getAttribute("data-project");
+    const projectChip = page.locator("main").getByRole("button", { name: "Project: terminalx-server" });
+    await projectChip.waitFor();
+    const whereChip = page.locator('main [data-testid="where-it-runs"]');
+    await whereChip.waitFor();
+    const whereText = (await whereChip.textContent())?.trim() ?? "";
+    const formProject = (await projectChip.textContent())?.trim() ?? "";
     await shoot(page, `new-session-form-${colorScheme}`);
-    await form.getByRole("button", { name: "Start agent" }).click();
+    await page.locator("main textarea").fill("Check billing webhooks");
+    await page.locator("main").getByRole("button", { name: "Create on Mac mini" }).click();
     await page.waitForFunction(() => window.__PW_CREATES__.length > 0);
     const creates = await page.evaluate(() => window.__PW_CREATES__);
     const created = page.locator('[data-testid="machine-session-row"][data-session="machine:m-mini:p-txs:s-new"]');
@@ -296,10 +300,10 @@ for (const colorScheme of ["light", "dark"]) {
     await page.waitForFunction(() => /\bbg-selected\b/.test(document.querySelector('[data-testid="machine-session-row"][data-session="machine:m-mini:p-txs:s-new"]')?.className ?? ""));
     failed += report(`new session from + (${colorScheme})`, {
       "the menu lists Mac mini's projects": names.join(",") === "terminalx,terminalx-server",
-      "the form opens on the chosen project": formProject === "p-txs",
+      "the new-session composer opens on the chosen project and machine": formProject.includes("terminalx-server") && whereText.includes("Mac mini"),
       "session.create carries the projectId": creates.length === 1 && creates[0].machineId === "m-mini" && creates[0].params.projectId === "p-txs",
       "the new session's row is listed under its project and selected": true,
-    }, { names, formProject, creates });
+    }, { names, formProject, whereText, creates });
     await shoot(page, `new-session-created-${colorScheme}`);
   }
 

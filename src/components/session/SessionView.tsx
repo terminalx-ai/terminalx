@@ -1107,8 +1107,8 @@ export const SessionView = memo(function SessionView({
                   ),
             )}
           >
-            {/* PRO-355: ports forwarded to this Mac (tucked behind Session Overview → Ports in calm mode). */}
-            {!calmHeader && cloud && cloud.ports.offered && !cloud.locked && !compact && (
+            {/* PRO-355: ports forwarded to this Mac (subtle icon chip that also drives live auto-forward detection and toasts). */}
+            {cloud && cloud.ports.offered && !cloud.locked && !compact && (
               <PortForwardChip
                 key={`ports:${cloud.workspaceKey}`}
                 workspaceKey={cloud.workspaceKey}

@@ -210,11 +210,11 @@ describe("the calm local header", () => {
     expect(screen.getByTestId("session-overview-menu-button")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Toggle panel" })).toBeTruthy();
     expect(screen.getByTestId("header-tab-actions")).toBeTruthy();
+    expect(screen.getByTestId("port-forward-chip")).toBeTruthy();
     // Redundant legacy chrome and single-tab strips stay hidden in calm mode.
     expect(screen.queryByTestId("machine-tab-strip")).toBeNull();
     expect(screen.queryByTestId("machine-location")).toBeNull();
     expect(screen.queryByTestId("machine-branch-button")).toBeNull();
     expect(screen.queryByTestId("run-menu-trigger")).toBeNull();
-    expect(screen.queryByTestId("port-forward-chip")).toBeNull();
   });
 });
