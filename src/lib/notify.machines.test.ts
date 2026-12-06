@@ -234,7 +234,7 @@ describe("machine session notices", () => {
     expect(mocks.sendNotification.mock.calls[0][0]).toMatchObject({ title: expect.stringContaining("needs attention"), body: expect.stringContaining("Mac mini") });
   });
 
-  it("plays the completion sound and updates badge without an in-app toast when focused, and still banners when unfocused", async () => {
+  it("plays the completion sound and updates badge without toasts or OS banners whether focused or unfocused", async () => {
     const mini = new FakeMachine();
     mini.sessions = [session("in_progress")];
     mini.tabs = [agentTab("in_progress")];
@@ -246,8 +246,11 @@ describe("machine session notices", () => {
     mini.connect();
     await settle();
     await settle();
-    const { renderHook } = await import("@testing-library/react");
+    const { act, renderHook } = await import("@testing-library/react");
     const { result } = renderHook(() => notify.useNotices());
+
+    act(() => notify.noteSessionStarted(KEY, "t1", "claude", "Started on Mac mini"));
+    expect(result.current.filter((n) => n.sessionId === KEY)).toHaveLength(1);
 
     mini.setTab("completed");
     await settle();
@@ -255,22 +258,43 @@ describe("machine session notices", () => {
     expect(audio).toHaveBeenCalledTimes(1);
     expect(result.current.filter((n) => n.sessionId === KEY)).toEqual([]);
     expect(lastBadge()).toBe(1);
-    vi.unstubAllGlobals();
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
 
-    // Unfocused: machine completion still sends an OS desktop banner.
+    // Unfocused: machine completion sends ZERO OS desktop banners, plays completion sound once, updates badge, and clears stale notices.
     mocks.sendNotification.mockReset();
+    mocks.setBadgeCount.mockClear();
+    audio.mockClear();
     const awayMini = new FakeMachine();
     awayMini.sessions = [session("in_progress")];
     awayMini.tabs = [agentTab("in_progress")];
-    await boot(false);
+    const away = await boot(false);
+    (await import("./prefs")).setPrefs({ sounds: true });
     pair(awayMini);
     awayMini.connect();
     await settle();
     await settle();
+    const awayNotices = renderHook(() => away.notify.useNotices());
+    act(() => away.notify.noteSessionStarted(KEY, "t1", "claude", "Stale machine start"));
+    expect(awayNotices.result.current.filter((n) => n.sessionId === KEY)).toHaveLength(1);
     awayMini.setTab("completed");
     await settle();
     await settle();
-    expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
-    expect(mocks.sendNotification.mock.calls[0][0]).toMatchObject({ title: expect.stringContaining("finished"), body: expect.stringContaining("Mac mini") });
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(lastBadge()).toBe(1);
+    expect(awayNotices.result.current.filter((n) => n.sessionId === KEY)).toEqual([]);
+
+    // Unfocused secondary window never duplicates the completion chime.
+    audio.mockClear();
+    (await import("./appWindow")).setAppWindowForTest("floating");
+    away.notify.raiseMachineAttention({
+      kind: "done",
+      session: { key: KEY, title: "Bisect the flaky relay e2e", machineName: "Mac mini" },
+      tab: { tabId: "t1", harness: "claude", pendingApprovals: 0 },
+    } as unknown as Parameters<typeof away.notify.raiseMachineAttention>[0]);
+    await settle();
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(audio).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

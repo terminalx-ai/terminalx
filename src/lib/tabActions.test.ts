@@ -333,7 +333,7 @@ describe("reopening a closed tab", () => {
 });
 
 describe("a muted tab", () => {
-  const change = () => noteStatusChange(sessionOf("a"), sessionOf("a").tabs.find((tab) => tab.id === "a2")!, "in_progress", "completed");
+  const change = () => noteStatusChange(sessionOf("a"), sessionOf("a").tabs.find((tab) => tab.id === "a2")!, "in_progress", "waiting");
 
   it("raises nothing, and an unmuted one does", async () => {
     change();
