@@ -960,7 +960,7 @@ describe("a quick chat in the floating window's compact chrome", () => {
       expect(guard.calls.filter((call) => call.command === "work_status").map((call) => call.args)).toContainEqual({ cwd });
       expect(guard.calls.filter((call) => call.command === "github_identity")).toEqual([]);
       expect(screen.queryByTestId("session-github-account")).toBeNull();
-      expect(screen.getByRole("tab", { name: "Files" })).toBeTruthy();
+      expect(screen.getByTestId("hub-open-files")).toBeTruthy();
       expect(screen.queryByRole("tab", { name: "Branch" })).toBeNull();
 
       // Agent activity links the repository without moving the chat's working folder.
