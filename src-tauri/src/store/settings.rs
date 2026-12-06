@@ -824,6 +824,10 @@ fn default_computer_use_own_app() -> bool {
     true
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Orchestration runs are temporarily hidden and forced off for all users
 /// (including existing settings files that previously saved `true`) until
 /// the UX is redesigned. Still validates that the JSON value is a boolean.
@@ -909,6 +913,11 @@ pub struct ExperimentalSettings {
     /// new Claude/Codex/ACP Chat sessions route through structured stdio.
     #[serde(alias = "legacyPtyAgent")]
     pub experimental_legacy_pty_agent: bool,
+    /// Fetch and branch new worktrees from the latest remote default branch
+    /// (such as `origin/main`) to reduce merge conflicts. Enabled by default;
+    /// falls back to the local branch when offline or when no remote exists.
+    #[serde(default = "default_true")]
+    pub worktree_from_remote_main: bool,
 }
 
 impl Default for ExperimentalSettings {
@@ -931,6 +940,7 @@ impl Default for ExperimentalSettings {
             experimental_chat_terminal_handoff: false,
             computer_use_own_app: true,
             experimental_legacy_pty_agent: false,
+            worktree_from_remote_main: true,
         }
     }
 }
@@ -1338,10 +1348,14 @@ mod tests {
         assert!(!legacy.experimental.native_codex);
         let on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"nativeCodex":true}})).unwrap();
         assert!(on.experimental.native_codex);
-        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false}));
+        assert_eq!(serde_json::to_value(&on).unwrap()["experimental"], serde_json::json!({"nativeCodex":true,"sessionCost":false,"orchestratorRuns":false,"localVmTasks":false,"opencode":false,"cursor":false,"customAgents":false,"jira":false,"gitlab":false,"bots":false,"matrixWorkingIndicator":false,"agentToolsMcp":true,"agentSessionToolsMcp":false,"graphiteStacks":false,"experimentalChatTerminalHandoff":false,"computerUseOwnApp":true,"experimentalLegacyPtyAgent":false,"worktreeFromRemoteMain":true}));
         assert!(legacy.experimental.computer_use_own_app, "computerUseOwnApp defaults on");
         let own_app_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"computerUseOwnApp":false}})).unwrap();
         assert!(!own_app_off.experimental.computer_use_own_app);
+        assert!(ExperimentalSettings::default().worktree_from_remote_main, "worktreeFromRemoteMain defaults on");
+        assert!(legacy.experimental.worktree_from_remote_main, "missing worktreeFromRemoteMain deserializes as true");
+        let worktree_remote_off: Settings = serde_json::from_value(serde_json::json!({"experimental":{"worktreeFromRemoteMain":false}})).unwrap();
+        assert!(!worktree_remote_off.experimental.worktree_from_remote_main);
         assert!(!legacy.experimental.graphite_stacks);
         let stacks_on: Settings = serde_json::from_value(serde_json::json!({"experimental":{"graphiteStacks":true}})).unwrap();
         assert!(stacks_on.experimental.graphite_stacks && !stacks_on.experimental.native_codex);

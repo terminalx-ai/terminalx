@@ -19,6 +19,7 @@ function set(next: Partial<ExperimentalSettings>) {
     localVmTasks: false,
     experimentalChatTerminalHandoff: false,
     experimentalLegacyPtyAgent: false,
+    worktreeFromRemoteMain: true,
     ...current,
     ...next,
   };

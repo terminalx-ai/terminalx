@@ -750,6 +750,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.computerUseOwnApp" },
   }),
   defineSetting({
+    id: "experimental.worktreeFromRemoteMain", section: "experimental", title: "New worktrees from remote main",
+    description: "Fetch and branch new worktrees from the latest remote default branch (such as origin/main) to reduce merge conflicts. Falls back to the local branch when offline.",
+    searchTerms: ["experimental", "worktree", "remote", "main", "master", "origin", "fetch", "branch", "default", "merge", "conflicts"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.worktreeFromRemoteMain" },
+  }),
+  defineSetting({
     id: "experimental.intro", section: "experimental", title: "Intro",
     description: "A short tour beside sign-in on a first run, and Help › Show intro.",
     searchTerms: ["experimental", "intro", "tour", "slides", "welcome", "first run", "onboarding"], scope: "user",

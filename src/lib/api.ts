@@ -4241,6 +4241,8 @@ export interface ExperimentalSettings {
   experimentalLegacyPtyAgent?: boolean;
   /** Allow Computer Use to observe and operate TerminalX's own windows. Default ON. */
   computerUseOwnApp?: boolean;
+  /** Fetch and branch new worktrees from the latest remote default branch (such as origin/main). Default ON. */
+  worktreeFromRemoteMain?: boolean;
 }
 
 /** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
@@ -4301,6 +4303,8 @@ export const experimental = {
     invoke<ExperimentalSettings>("set_experimental_settings", { experimentalLegacyPtyAgent }),
   setComputerUseOwnApp: (computerUseOwnApp: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { computerUseOwnApp }),
+  setWorktreeFromRemoteMain: (worktreeFromRemoteMain: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { worktreeFromRemoteMain }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;

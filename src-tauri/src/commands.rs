@@ -7959,6 +7959,7 @@ pub async fn set_experimental_settings(
     experimental_chat_terminal_handoff: Option<bool>,
     experimental_legacy_pty_agent: Option<bool>,
     computer_use_own_app: Option<bool>,
+    worktree_from_remote_main: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -8017,6 +8018,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = computer_use_own_app {
         settings.experimental.computer_use_own_app = on;
+    }
+    if let Some(on) = worktree_from_remote_main {
+        settings.experimental.worktree_from_remote_main = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched

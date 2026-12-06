@@ -25,6 +25,7 @@
   "experimental.opencode": "Offer OpenCode in Settings → Agents, with its providers and models, and in the agent and model pickers. Tabs already on OpenCode run either way.",
   "experimental.orchestratorRuns": "A session can lead a run, splitting one goal into pieces for worker sessions. Shows the Run view and Settings → Orchestrator.",
   "experimental.sessionCost": "Show each session's estimated cost in its header, with its tokens by model. On a subscription it is what the tokens would cost at API prices, not what you are billed.",
+  "experimental.worktreeFromRemoteMain": "Fetch and branch new worktrees from the latest remote default branch (such as origin/main) to reduce merge conflicts. Falls back to the local branch when offline.",
   "floating.alwaysOnTop": "The floating chat window stays above other apps’ windows. Off lets it go behind them like any other window; the pin in the window does the same.",
   "floating.retentionDays": "A quick chat nobody has touched for this long is deleted with its scratch folder. Pinned and archived chats, and one with a terminal still running, are kept. You can always delete one by hand.",
   "floating.shortcut": "Show or hide the floating chat window from any app.",
