@@ -1227,6 +1227,7 @@ export const SessionView = memo(function SessionView({
                 activeTabId={activeTab?.id ?? null}
                 terminalView={menuTerminalView}
                 onContinue={continueTab}
+                className="@max-[420px]/session-header:hidden"
               />
             )}
             {!compact && (
