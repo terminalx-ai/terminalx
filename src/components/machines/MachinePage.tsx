@@ -585,7 +585,7 @@ function SshPairPhoneModal({
           Scan with TerminalX on your phone. Verify the fingerprint below before allowing access.
         </DialogDescription>
 
-        <div className="mt-4 grid gap-3">
+        <div className="mt-4 grid min-w-0 gap-3">
           {state.phase === "loading" && (
             <div className="flex h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-hairline bg-well text-xs text-muted-foreground">
               <Loader2 className="size-5 animate-spin" aria-hidden />
@@ -594,7 +594,7 @@ function SshPairPhoneModal({
           )}
 
           {state.phase === "offer" && (
-            <div className="grid justify-items-center gap-3">
+            <div className="grid w-full min-w-0 justify-items-center gap-3">
               <div
                 data-testid="ssh-phone-qr-box"
                 className="flex size-[216px] items-center justify-center overflow-hidden rounded-xl bg-white p-1.5"
@@ -609,7 +609,7 @@ function SshPairPhoneModal({
                   <Loader2 className="size-5 animate-spin text-black/50" aria-hidden />
                 )}
               </div>
-              <div className="flex w-full items-center gap-1.5 rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
+              <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
                 <code className="min-w-0 flex-1 truncate" title={state.session.link}>
                   {state.session.link}
                 </code>

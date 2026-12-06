@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { selectCloudWorkspace } from "@/lib/sessions";
+import { openCloudWorkspace } from "@/lib/sessions";
 import { machineSectionKey } from "@/types/target";
 
 /**
@@ -32,7 +32,7 @@ function subscribe(listener: () => void): () => void {
 export function startMachineSession(machineId: string, projectId: string) {
   request = { machineId, projectId, nonce: ++nonce };
   publish();
-  selectCloudWorkspace(machineSectionKey(machineId));
+  openCloudWorkspace(machineSectionKey(machineId));
 }
 
 /** The request for one machine, if one is waiting. */

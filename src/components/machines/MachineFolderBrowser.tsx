@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { CornerLeftUp, Folder, FolderGit2, Loader2, RefreshCw, Server } from "@/icons";
+import { ChevronRight, CornerLeftUp, Folder, FolderGit2, Loader2, RefreshCw, Server } from "@/icons";
 import type { MachineFolder, MachineFolderListing, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api";
@@ -15,42 +15,76 @@ export interface MachineFolders {
   refresh: () => void;
 }
 
+const TRANSIENT_BROWSE_RETRY_DELAY_MS = 350;
+const MAX_TRANSIENT_BROWSE_RETRIES = 15;
+
+function isTransientBrowseTransportError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return lower.includes("rpc transport unavailable") || lower.includes("not connected");
+}
+
 /** The folders of one folder on a machine (`machine.browse`), read while the dialog is open, never kept. */
 export function useMachineFolders(client: WorkspaceRpcClient | null, startAt?: string, onListed?: (path: string) => void): MachineFolders {
   const [listing, setListing] = useState<MachineFolderListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const asked = useRef<{ path: string | undefined; generation: number }>({ path: undefined, generation: 0 });
-  const read = useCallback(
-    (path?: string) => {
+  const retryTimer = useRef<number | null>(null);
+  const clearRetry = useCallback(() => {
+    if (retryTimer.current !== null) {
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
+  }, []);
+  const readWithRetry = useCallback(
+    (path: string | undefined, attempt: number, generation: number) => {
       if (!client) return;
-      const generation = ++asked.current.generation;
-      asked.current.path = path;
-      setLoading(true);
-      setError(null);
       client.browseMachineFolders(path).then(
         (next) => {
           if (generation !== asked.current.generation) return;
           setListing(next);
+          setError(null);
           setLoading(false);
         },
         (e: unknown) => {
           if (generation !== asked.current.generation) return;
-          setError(errorMessage(e));
+          const message = errorMessage(e);
+          if (attempt < MAX_TRANSIENT_BROWSE_RETRIES && isTransientBrowseTransportError(message)) {
+            retryTimer.current = window.setTimeout(() => {
+              retryTimer.current = null;
+              if (generation !== asked.current.generation) return;
+              readWithRetry(path, attempt + 1, generation);
+            }, TRANSIENT_BROWSE_RETRY_DELAY_MS);
+            return;
+          }
+          setError(message);
           setLoading(false);
         },
       );
     },
     [client],
   );
+  const read = useCallback(
+    (path?: string) => {
+      clearRetry();
+      if (!client) return;
+      const generation = ++asked.current.generation;
+      asked.current.path = path;
+      setLoading(true);
+      setError(null);
+      readWithRetry(path, 0, generation);
+    },
+    [clearRetry, client, readWithRetry],
+  );
   // Opened where the other tab was browsing; read once per client, not on every move.
   const start = useRef(startAt);
   useEffect(() => {
     read(start.current);
     return () => {
+      clearRetry();
       asked.current.generation++;
     };
-  }, [read]);
+  }, [clearRetry, read]);
   const listed = useRef(onListed);
   listed.current = onListed;
   useEffect(() => {
@@ -127,32 +161,50 @@ export function MachineFolderBrowser({
           const isSelected = selected === folder.path;
           const Glyph = folder.git ? FolderGit2 : Folder;
           return (
-            <button
+            <div
               key={folder.path}
-              type="button"
-              role="option"
-              data-folder-row
-              data-testid="machine-folder"
-              data-path={folder.path}
-              aria-selected={isSelected}
-              aria-disabled={!can || undefined}
-              disabled={disabled}
-              title={can ? folder.path : `${folder.name} is already a project on ${machineName}`}
-              onClick={() => can && onSelect(folder)}
-              onDoubleClick={() => open(folder.path)}
-              onKeyDown={(event) => onRowKey(event, folder, index)}
               className={cn(
-                "flex h-9 w-full min-w-0 items-center gap-2.5 px-3 text-left outline-none focus-visible:bg-selected/60",
+                "flex h-9 w-full min-w-0 items-center",
                 isSelected ? "bg-selected" : "hover:bg-selected/40",
-                !can && "text-faint",
               )}
             >
-              <Glyph className={cn("size-4 shrink-0", can ? "text-muted-foreground" : "text-faint")} aria-hidden />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{folder.name}</span>
-              <span className={cn("shrink-0 text-xs", can ? "text-faint" : "text-faint/80")} data-testid="machine-folder-label">
-                {folderLabel(folder)}
-              </span>
-            </button>
+              <button
+                type="button"
+                role="option"
+                data-folder-row
+                data-testid="machine-folder"
+                data-path={folder.path}
+                aria-selected={isSelected}
+                aria-disabled={!can || undefined}
+                disabled={disabled}
+                title={can ? folder.path : `${folder.name} is already a project on ${machineName}`}
+                onClick={() => can && onSelect(folder)}
+                onDoubleClick={() => open(folder.path)}
+                onKeyDown={(event) => onRowKey(event, folder, index)}
+                className={cn(
+                  "flex h-full min-w-0 flex-1 items-center gap-2.5 pl-3 pr-1.5 text-left outline-none focus-visible:bg-selected/60",
+                  !can && "text-faint",
+                )}
+              >
+                <Glyph className={cn("size-4 shrink-0", can ? "text-muted-foreground" : "text-faint")} aria-hidden />
+                <span className="min-w-0 flex-1 truncate font-mono text-xs">{folder.name}</span>
+                <span className={cn("shrink-0 text-xs", can ? "text-faint" : "text-faint/80")} data-testid="machine-folder-label">
+                  {folderLabel(folder)}
+                </span>
+              </button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={disabled}
+                className="mr-1.5 shrink-0 text-faint hover:text-foreground"
+                aria-label={`Open ${folder.name}`}
+                title={`Browse inside ${folder.name}`}
+                onClick={() => open(folder.path)}
+              >
+                <ChevronRight className="size-3.5" aria-hidden />
+              </Button>
+            </div>
           );
         })}
       </div>

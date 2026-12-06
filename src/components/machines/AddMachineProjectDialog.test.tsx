@@ -322,4 +322,18 @@ describe("Projects on the machine's page (21.10)", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: /Remove project/ }));
     expect((await screen.findByRole("alert")).textContent).toBe("Could not remove terminalx-server: No such project");
   });
+
+  it("retries transient transport-unavailable browse errors and opens nested folders via the chevron button", async () => {
+    const client = fakeClient();
+    client.browseMachineFolders
+      .mockRejectedValueOnce(new Error("RPC transport unavailable: machine.browse"))
+      .mockImplementationOnce(async () => LISTINGS[CODE]!)
+      .mockImplementationOnce(async (path?: string) => LISTINGS[path ?? `${CODE}/scratch`]!);
+    openDialog(client);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await screen.findAllByTestId("machine-folder", undefined, { timeout: 2000 });
+    expect(client.browseMachineFolders).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Open scratch" }));
+    await waitFor(() => expect(screen.getByTestId("machine-folder-path").textContent).toBe(`${CODE}/scratch`));
+  });
 });
