@@ -190,7 +190,6 @@
           "type": "boolean"
         },
         "orchestratorRuns": {
-          "description": "A session can lead a run, splitting one goal into pieces for worker sessions. Shows the Run view and Settings → Orchestrator.",
           "type": "boolean"
         },
         "sessionCost": {
