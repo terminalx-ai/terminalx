@@ -336,8 +336,10 @@ describe("the Machines section", () => {
       }),
     );
 
-    // Sidebar displays "SSH tunnel" label instead of "Direct"
-    expect(within(section("cloud-gpu")).getByTestId("machine-state-label").textContent).toBe("SSH tunnel");
+    // Sidebar displays compact "SSH" label with full "SSH tunnel" tooltip so long hostnames stay readable
+    const stateLabel = within(section("cloud-gpu")).getByTestId("machine-state-label");
+    expect(stateLabel.textContent).toBe("SSH");
+    expect(stateLabel.getAttribute("title")).toBe("SSH tunnel");
 
     // Connected machine with 0 projects: + button is enabled and opens AddMachineProjectDialog
     const plusBtn = screen.getByRole("button", { name: "New session on cloud-gpu" }) as HTMLButtonElement;
@@ -353,5 +355,58 @@ describe("the Machines section", () => {
     // When machine goes offline with 0 projects, + becomes disabled
     setState("m-ssh", { state: "offline", lastSeenAt: null, retryInMs: 10_000 });
     expect((screen.getByRole("button", { name: "New session on cloud-gpu" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps long hostnames cleanly truncated without squeezing the SSH badge and opens OpenSshHostDialog from the Machines header", async () => {
+    const LONG_HOST = "Ubuntu-resolute-latest-amd64-base";
+    const SSH_VM = pairedMachine({
+      machineId: "m-ssh",
+      name: LONG_HOST,
+      os: { family: "linux", version: "24.04" },
+      ssh: { target: "root@37.27.224.90", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
+    });
+    const directState: MachineConnectionState = {
+      state: "direct",
+      route: { kind: "lan", endpoint: "ws://127.0.0.1:51234/machine/1" },
+      since: 1,
+      rttMs: 11,
+    };
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      switch (command) {
+        case "experimental_settings":
+          return { nativeCodex: false };
+        case "machines_list":
+          return [SSH_VM];
+        case "machines_connections":
+          return [{ machineId: "m-ssh", state: directState }];
+        case "machine_remote_attach":
+          return `conn-${String(args?.machineId)}`;
+        case "discover_ssh_hosts":
+          return [];
+        case "machines_reconnect":
+        case "cloud_remote_detach":
+          return null;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    await mount();
+    const vmSection = await screen.findByRole("region", { name: LONG_HOST });
+    const nameEl = within(vmSection).getByText(LONG_HOST);
+    expect(nameEl.getAttribute("title")).toBe(LONG_HOST);
+    expect(nameEl.className).toContain("min-w-0");
+    expect(nameEl.className).toContain("flex-1");
+    expect(nameEl.className).toContain("truncate");
+
+    const badge = within(vmSection).getByTestId("machine-state-badge");
+    expect(badge.className).toContain("shrink-0");
+    expect(badge.className).toContain("whitespace-nowrap");
+    expect(badge.getAttribute("title")).toBe("SSH tunnel");
+    expect(within(vmSection).getByTestId("machine-state-label").textContent).toBe("SSH");
+
+    const connectBtn = screen.getByTestId("machines-connect-ssh");
+    fireEvent.click(connectBtn);
+    expect(await screen.findByRole("dialog", { name: "Open SSH Host" })).toBeTruthy();
   });
 });

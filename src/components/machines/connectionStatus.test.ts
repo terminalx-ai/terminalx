@@ -67,7 +67,7 @@ describe("machine connection states (21.09)", () => {
     expect(lastSeenSentence(SEEN - 86_400_000, NOW)).toBe("Last seen yesterday at 14:02.");
   });
 
-  it("describes SSH-backed direct connections as SSH tunnel", () => {
+  it("describes SSH-backed direct connections as SSH tunnel, and compact SSH for the narrow sidebar", () => {
     const sshMachine = pairedMachine({
       machineId: "m-ssh",
       name: "Ubuntu VM",
@@ -75,6 +75,8 @@ describe("machine connection states (21.09)", () => {
     });
     const direct: MachineConnectionState = { state: "direct", route: { kind: "lan", endpoint: "ws://127.0.0.1:54321/machine/1" }, since: 1, rttMs: 42 };
     expect(machineStateLabel(direct, sshMachine)).toBe("SSH tunnel");
+    expect(machineStateLabel(direct, sshMachine, { compact: true })).toBe("SSH");
+    expect(machineStateLabel(direct, machine, { compact: true })).toBe("Direct");
     expect(machineStateHint(direct, "Ubuntu VM", NOW, sshMachine)).toBe("Through an encrypted SSH tunnel");
   });
 });

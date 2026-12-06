@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { thisComputer } from "@/lib/platform";
-import { ChevronDown, Folder, FolderGit2, Plus, RotateCw, ShieldX, WifiOff } from "@/icons";
+import { ChevronDown, Folder, FolderGit2, Plus, RotateCw, ShieldX, SquareTerminal, WifiOff } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -18,6 +18,7 @@ import { MachineIcon, MachineStateMark, lastSeenSentence, machineStateHint, mach
 import { AddMachineDialog } from "./AddMachineDialog";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { MachineProjectGroup, shownMachineSessions } from "./MachineSidebarRows";
+import { OpenSshHostDialog } from "./OpenSshHostDialog";
 import { startMachineSession } from "./machineNewSession";
 
 /**
@@ -32,9 +33,27 @@ import { startMachineSession } from "./machineNewSession";
 export function MachinesSection() {
   const store = useMachineConnections();
   const sessions = useSessionStore();
+  const [sshHostOpen, setSshHostOpen] = useState(false);
   if (!store.machines.length) return null;
   return (
-    <div role="group" aria-label="Machines" className="min-w-0" data-testid="machines-section">
+    <div role="group" aria-label="Machines" className="group/machines min-w-0" data-testid="machines-section">
+      <div className="flex h-7 min-w-0 items-center gap-1 pl-2.5 pr-1" data-testid="machines-heading">
+        <span className="min-w-0 truncate text-xs font-medium text-faint">Machines</span>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity group-hover/machines:opacity-100 focus-within:opacity-100">
+          <WithTooltip label="Connect SSH host…">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Connect SSH host…"
+              className="rounded-md text-faint hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-ring/40"
+              data-testid="machines-connect-ssh"
+              onClick={() => setSshHostOpen(true)}
+            >
+              <SquareTerminal className="size-3.5" />
+            </Button>
+          </WithTooltip>
+        </div>
+      </div>
       {store.machines.map((machine) => {
         const { state, connection, attachError } = machineConnection(store, machine.machineId);
         return (
@@ -48,13 +67,15 @@ export function MachinesSection() {
           />
         );
       })}
+      <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
     </div>
   );
 }
 
 function MachineSection({ machine, state, client, attachError, selected }: { machine: PairedMachine; state: MachineConnectionState; client: WorkspaceRpcClient | null; attachError: string | null; selected: boolean }) {
   const now = useTick(state.state === "reconnecting");
-  const label = machineStateLabel(state, machine, { seen: true });
+  const label = machineStateLabel(state, machine, { seen: true, compact: true });
+  const fullLabel = machineStateLabel(state, machine, { seen: true });
   const hint = attachError
     ? `Could not connect: ${attachError}`
     : state.state === "direct" && machine.ssh != null
@@ -95,11 +116,18 @@ function MachineSection({ machine, state, client, attachError, selected }: { mac
             className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             <MachineIcon machine={machine} className="size-3.5 shrink-0 text-muted-foreground" />
-            {/* The name keeps its room; a long state ("Offline · seen 14:02") gives way first. */}
-            <span className="min-w-0 max-w-[60%] shrink-0 truncate text-xs font-medium text-foreground">{machine.name}</span>
-            <MachineStateMark state={state} className="ml-0.5" />
-            <span className="min-w-0 shrink truncate text-xs text-faint" data-testid="machine-state-label">
-              {label}
+            <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={machine.name}>
+              {machine.name}
+            </span>
+            <span
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
+              title={fullLabel !== label ? fullLabel : undefined}
+              data-testid="machine-state-badge"
+            >
+              <MachineStateMark state={state} />
+              <span className="text-xs text-faint" title={fullLabel !== label ? fullLabel : undefined} data-testid="machine-state-label">
+                {label}
+              </span>
             </span>
           </button>
         </div>

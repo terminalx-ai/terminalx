@@ -56,14 +56,21 @@ export function lastSeenSentence(seen: number, now = Date.now()): string {
 
 /**
  * The label beside a machine's name. The sidebar adds when an offline machine
- * was last seen (`Offline · seen 14:02`); the chip says only `Offline`.
+ * was last seen (`Offline · seen 14:02`) and uses compact `"SSH"` for SSH
+ * tunnels so long hostnames keep room in the narrow rail; wider chips and cards
+ * say `"SSH tunnel"` and `"Offline"`.
  */
-export function machineStateLabel(state: MachineConnectionState, machine: PairedMachine | null, options: { seen?: boolean } = {}): string {
+export function machineStateLabel(
+  state: MachineConnectionState,
+  machine: PairedMachine | null,
+  options: { seen?: boolean; compact?: boolean } = {},
+): string {
   switch (state.state) {
     case "connecting":
       return "Connecting";
     case "direct":
-      return machine?.ssh != null ? "SSH tunnel" : "Direct";
+      if (machine?.ssh != null) return options.compact ? "SSH" : "SSH tunnel";
+      return "Direct";
     case "relay":
       return "Relay";
     case "reconnecting":
