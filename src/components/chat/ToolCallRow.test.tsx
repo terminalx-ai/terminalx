@@ -492,10 +492,10 @@ it("renders an expanded shell leaf card with prompt header, full command, and sc
   const exits = screen.getAllByTestId("tool-exit");
   expect(exits[0].className).toContain("opacity-0");
   expect(exits[0].textContent).toBe("exit 0 · 1.2s");
-  // Collapsed failure row visibly surfaces non-zero exit in red.
+  // Collapsed failure row visibly surfaces non-zero exit calmly.
   expect(exits[1].className).toContain("text-destructive");
   expect(exits[1].className).not.toContain("opacity-0");
-  expect(exits[1].textContent).toBe("exit 101");
+  expect(exits[1].textContent).toBe("· Exited with code 101");
 
   // Expanding the success row renders the bordered leaf card with prompt header + scrollable output.
   expect(screen.queryByTestId("shell-leaf-card")).toBeNull();
@@ -542,4 +542,16 @@ it("expands grouped shell command rows into individual human-readable command le
   const childRows = screen.getAllByTestId("tool-row");
   expect(childRows.some((r) => r.textContent?.includes("check git status"))).toBe(true);
   expect(childRows.some((r) => r.textContent?.includes("run typecheck and build"))).toBe(true);
+});
+
+it("shows only one spinner for a ToolGroupRow with an active call whether collapsed or expanded", () => {
+  const calls: ToolCall[] = [
+    { callId: "g-done", name: "Bash", toolType: "shell", seq: 1, input: { command: "git status --short" }, result: { text: "", isError: false } },
+    { callId: "g-live", name: "Bash", toolType: "shell", seq: 2, input: { command: "git pull", description: "Pull latest changes" } },
+  ];
+  const { container } = render(<ToolGroupRow name="Bash" calls={calls} cwd="/repo" />);
+  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+  fireEvent.click(screen.getByTestId("tool-group-row"));
+  expect(screen.getByTestId("tool-running")).toBeDefined();
+  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
 });

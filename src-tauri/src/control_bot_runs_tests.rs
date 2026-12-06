@@ -21,11 +21,13 @@ impl Drop for Switches {
         runs::WOKEN_FOR_TESTS.lock().unwrap_or_else(|error| error.into_inner()).clear();
         runs::FAIL_WAKES_FOR_TESTS.store(false, std::sync::atomic::Ordering::SeqCst);
         runs::REAL_STARTS_FOR_TESTS.store(false, std::sync::atomic::Ordering::SeqCst);
+        runs::ORCHESTRATOR_ON_FOR_TESTS.store(false, std::sync::atomic::Ordering::SeqCst);
         crate::bots::items::SENT_FOR_TESTS.with(|sent| sent.borrow_mut().clear());
     }
 }
 
 fn switches(bots: bool, orchestrator: bool) {
+    runs::ORCHESTRATOR_ON_FOR_TESTS.store(orchestrator, std::sync::atomic::Ordering::SeqCst);
     let mut settings = crate::store::settings::load();
     settings.experimental.bots = bots;
     settings.experimental.orchestrator_runs = orchestrator;

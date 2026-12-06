@@ -218,6 +218,13 @@ export async function openSettingsSection(page, primaryTab, { subTab, group } = 
     await nav.waitFor();
   }
   const scope = group ? nav.getByRole("group", { name: group, exact: true }) : nav;
+  if (group === "Projects" && primaryTab !== "Projects" && !(primaryTab instanceof RegExp && primaryTab.test("Projects"))) {
+    const toggle = scope.locator('button[aria-controls="settings-projects-list"]');
+    await toggle.waitFor();
+    if ((await toggle.getAttribute("aria-expanded")) === "false") {
+      await toggle.click();
+    }
+  }
   const primary = typeof primaryTab === "string"
     ? scope.getByRole("button", { name: primaryTab, exact: true })
     : scope.getByRole("button", { name: primaryTab });

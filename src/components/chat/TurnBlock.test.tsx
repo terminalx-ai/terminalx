@@ -542,11 +542,12 @@ describe("a turn's order and its failure", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("counts up the working line in amber", () => {
+  it("renders a calm shimmering Working line with no spinner when a turn has just started", () => {
     render(<TurnBlock turn={{ ...turn([]), live: true } as Turn} sessionId="s" stream={[]} working workingSince={Date.now() - 18_000} />);
     const line = screen.getByTestId("working-line");
-    expect(line.textContent).toBe("Working · 18s");
-    expect(line.className).toContain("text-warning");
+    expect(line.textContent).toBe("Working");
+    expect(line.querySelector(".text-shimmer")?.textContent).toBe("Working");
+    expect(line.querySelectorAll("svg.animate-spin")).toHaveLength(0);
   });
 
   it("folds active and completed live tool spam under one calm collapsible Working row in Default mode", () => {
@@ -612,11 +613,12 @@ describe("a turn's order and its failure", () => {
       />,
     );
 
-    // Intro prose stays visible above the single collapsible Working row; raw tool spam is folded away.
+    // Intro prose stays visible above the single collapsible live step row; raw tool spam is folded away.
     expect(screen.getByText("Inspecting the workspace first.")).toBeDefined();
     const fold = screen.getByTestId("turn-fold");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toBe("Working · 13s");
+    expect(fold.textContent).toBe("Loading swarm tools 13s");
+    expect(fold.querySelectorAll("svg.animate-spin")).toHaveLength(0);
     expect(screen.queryByTestId("working-line")).toBeNull();
     // The fold button is no live region, so a screen reader still gets a status while the turn runs.
     const live = screen.getByRole("status");
@@ -1010,5 +1012,149 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     setPrefs({ foldToolCalls: false });
     render(<TurnBlock turn={liveTurn} sessionId="s" stream={streamThinking} working workingSince={Date.now() - 3_000} />);
     expect(screen.getByText("Scanning workspace files")).toBeDefined();
+  });
+
+  it("follows the unified 5-stage collapsible status header across running, streaming, and completed turns without duplicate spinners", () => {
+    const firstCmd = {
+      callId: "pull-1",
+      name: "Bash",
+      toolType: "shell" as const,
+      seq: 2,
+      input: { command: "git pull", description: "git pull" },
+    };
+    const firstCmdFailed = {
+      ...firstCmd,
+      result: { text: "Exit code 1\nYou are not currently on a branch.", isError: true, exitCode: 1 },
+    };
+    const secondCmd = {
+      callId: "status-2",
+      name: "Bash",
+      toolType: "shell" as const,
+      seq: 3,
+      input: { command: "git status", description: "git status check" },
+    };
+    const secondCmdDone = {
+      ...secondCmd,
+      result: { text: "HEAD detached at ddbf49618", isError: false, exitCode: 0 },
+    };
+    const baseTurn: Turn = {
+      ...turn([]),
+      prompt: { text: "!git pull", images: [], ts: "2026-10-03T00:00:00Z", seq: 1 },
+      live: true,
+      toolCount: 0,
+      work: [],
+    } as unknown as Turn;
+
+    // Default mode (foldToolCalls: true): walk through all 5 stages on one mounted turn.
+    setPrefs({ foldToolCalls: true });
+
+    // Stage 1: Just started (no tool/command yet) -> single calm shimmering "Working", no spinner.
+    const view = render(<TurnBlock turn={baseTurn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now()} />);
+    expect(screen.getByTestId("working-line").textContent).toBe("Working");
+    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+
+    // Stage 2: Command actively running (collapsed by default) -> "Running fetch repository updates >", no duplicate Working row or header spinner.
+    const stage2Turn: Turn = {
+      ...baseTurn,
+      toolCount: 1,
+      work: [{ kind: "tool", key: "c-pull", call: firstCmd }],
+    } as unknown as Turn;
+    view.rerender(<TurnBlock turn={stage2Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now()} />);
+    const foldBtn = screen.getByTestId("turn-fold");
+    expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(foldBtn.textContent).toBe("Running fetch repository updates");
+    expect(screen.queryByTestId("working-line")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Working");
+    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+
+    // Stage 3: Expanded while running -> "Running git status check 8s ⌄" with indented child rows and only 1 active spinner.
+    const stage3Turn: Turn = {
+      ...baseTurn,
+      toolCount: 2,
+      work: [
+        { kind: "tool", key: "c-pull", call: firstCmdFailed },
+        { kind: "tool", key: "c-status", call: secondCmd },
+      ],
+    } as unknown as Turn;
+    view.rerender(<TurnBlock turn={stage3Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 8_000} />);
+    fireEvent.click(foldBtn);
+    expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(foldBtn.textContent).toMatch(/^Running git status check [89]s$/);
+    expect(foldBtn.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    const body = screen.getByTestId("turn-fold-body");
+    expect(within(body).queryByTestId("activity-group-toggle")).toBeNull();
+    const rows = within(body).getAllByTestId("tool-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("Ran");
+    expect(rows[0].textContent).toContain("fetch repository updates");
+    expect(rows[0].textContent).toContain("· Exited with code 1");
+    expect(rows[1].textContent).toContain("Running");
+    expect(rows[1].textContent).toContain("git status check");
+    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+
+    // Intermediate gap: commands finish while the model is still preparing the first reply token (no streamText yet).
+    const stage4Turn: Turn = {
+      ...baseTurn,
+      toolCount: 2,
+      work: [
+        { kind: "tool", key: "c-pull", call: firstCmdFailed },
+        { kind: "tool", key: "c-status", call: secondCmdDone },
+      ],
+    } as unknown as Turn;
+    view.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 9_000} />);
+    expect(foldBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(foldBtn.textContent).toMatch(/^Working (?:9|10)s$/);
+    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+
+    // Stage 4: Assistant text begins streaming after the gap -> auto-collapses into "Ran commands >" above streaming reply.
+    const streamReply = [
+      { kind: "text" as const, ref: { messageId: "m1", index: 0 }, text: "git pull exited with code 1 because the worktree is detached.", partialJson: "", done: false },
+    ];
+    view.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={streamReply} working workingSince={Date.now() - 10_000} />);
+    expect(foldBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(foldBtn.textContent).toBe("Ran commands");
+    expect(screen.queryByTestId("turn-fold-body")).toBeNull();
+    expect(screen.queryByTestId("working-line")).toBeNull();
+    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+
+    // Stage 5: Turn completed (with failed command!) -> collapses into "Worked for 11s >" above the final reply.
+    const stage5Turn: Turn = {
+      ...stage4Turn,
+      live: false,
+      completed: { status: "ok", ts: "2026-10-03T00:00:11Z", durationMs: 11_000 },
+      work: [
+        ...stage4Turn.work,
+        { kind: "text", key: "a-final", seq: 4, text: "git pull exited with code 1 because the worktree is in a detached HEAD state." },
+      ],
+    } as unknown as Turn;
+    view.rerender(<TurnBlock turn={stage5Turn} sessionId="s" cwd="/repo" stream={[]} working={false} />);
+    const doneFold = screen.getByTestId("turn-fold");
+    expect(doneFold.getAttribute("aria-expanded")).toBe("false");
+    expect(doneFold.textContent).toBe("Worked for 11s");
+    expect(screen.queryByTestId("tool-row")).toBeNull();
+    expect(screen.getByText(/detached HEAD state/)).toBeDefined();
+
+    // Expanding "Worked for 11s >" reveals the child command rows, and clicking a child opens its scrollable leaf card.
+    fireEvent.click(doneFold);
+    const doneRows = within(screen.getByTestId("turn-fold-body")).getAllByTestId("tool-row");
+    expect(doneRows).toHaveLength(2);
+    expect(doneRows[0].textContent).toContain("· Exited with code 1");
+    fireEvent.click(doneRows[0]);
+    expect(screen.getByTestId("shell-leaf-card").textContent).toContain("git pull");
+    view.unmount();
+
+    // Verbose mode (foldToolCalls: false): active command owns the single spinner; Working line is suppressed until tool completes.
+    setPrefs({ foldToolCalls: false });
+    const verbose = render(<TurnBlock turn={stage2Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 12_000} />);
+    expect(screen.getByTestId("tool-running")).toBeDefined();
+    expect(screen.queryByTestId("working-line")).toBeNull();
+    expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+    expect(screen.getByRole("status").textContent).toBe("Working");
+
+    verbose.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 12_000} />);
+    expect(screen.queryByTestId("tool-running")).toBeNull();
+    expect(screen.getByTestId("working-line").textContent).toBe("Working");
+    expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    verbose.unmount();
   });
 });

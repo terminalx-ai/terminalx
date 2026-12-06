@@ -20,7 +20,7 @@ export function Toasts() {
   const attachmentNotices = useAttachmentNotices();
   const store = useSessionStore();
   return (
-    <div className="pointer-events-none flex max-h-[50dvh] shrink-0 flex-col gap-2 overflow-y-auto">
+    <>
       <WorkspaceSetupToasts />
       <AgentLoginToasts />
       <SettingsLinkToasts />
@@ -61,7 +61,7 @@ export function Toasts() {
       })}
       {attachmentNotices.map((notice) => <AttachmentNoticeCard key={notice.id} notice={notice} />)}
       {errors.map((toast) => <ErrorToastCard key={toast.id} toast={toast} />)}
-    </div>
+    </>
   );
 }
 

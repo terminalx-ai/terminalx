@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { limitNotice, reservedNotice, tooLargeNotice, type Admission, type Offered } from "@/lib/attachmentRules";
+import { PausableTimerMap } from "@/lib/toastHover";
 
 /**
  * Why files offered to a message were not all attached (PRO-290, screen
@@ -23,7 +24,7 @@ const MAX_SHOWN = 4;
 
 let notices: AttachmentNotice[] = [];
 let next = 0;
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const timers = new PausableTimerMap<string>();
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
@@ -41,7 +42,7 @@ export function showAttachmentNotice(notice: Omit<AttachmentNotice, "id">): stri
   const list = [...kept, { ...notice, id }];
   for (const old of list.slice(0, Math.max(0, list.length - MAX_SHOWN))) dropTimer(old.id);
   publish(list.slice(-MAX_SHOWN));
-  timers.set(id, setTimeout(() => dismissAttachmentNotice(id), TIMEOUT_MS));
+  timers.schedule(id, TIMEOUT_MS, () => dismissAttachmentNotice(id));
   return id;
 }
 
@@ -51,9 +52,7 @@ export function dismissAttachmentNotice(id: string) {
 }
 
 function dropTimer(id: string) {
-  const timer = timers.get(id);
-  if (timer !== undefined) clearTimeout(timer);
-  timers.delete(id);
+  timers.clear(id);
 }
 
 /**
@@ -77,6 +76,6 @@ export function useAttachmentNotices(): AttachmentNotice[] {
 
 /** For tests: nothing showing, no timers left. */
 export function resetAttachmentNotices() {
-  for (const id of [...timers.keys()]) dropTimer(id);
+  timers.clearAll();
   publish([]);
 }

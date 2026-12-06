@@ -503,6 +503,20 @@ pub(super) fn load() -> Settings {
     (*load_arc()).clone()
 }
 
+/// True when the last read user settings file still had `experimental.orchestratorRuns: true`,
+/// so `store::settings::load()` can persist the forced-off migration (`false`) back to disk once.
+pub(super) fn has_enabled_orchestrator_runs() -> bool {
+    let Ok(path) = super::file_path() else { return false };
+    let files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    files
+        .get(&path)
+        .and_then(|state| state.source.as_ref())
+        .and_then(|source| source.get("experimental"))
+        .and_then(|exp| exp.get("orchestratorRuns"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
 fn write(path: &Path, state: &mut FileState, settings: &Settings) -> Result<()> {
     write_without(path, state, settings, &[])
 }

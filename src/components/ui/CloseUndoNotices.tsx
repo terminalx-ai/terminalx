@@ -76,10 +76,10 @@ export function CloseUndoNotices() {
   const offers = useCloseUndos();
   if (!offers.length) return null;
   return (
-    <div className="pointer-events-none flex shrink-0 flex-col gap-2">
+    <>
       {offers.map((offer) => (
         <UndoCard key={offer.id} offer={offer} />
       ))}
-    </div>
+    </>
   );
 }

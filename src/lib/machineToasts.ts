@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { PausableTimerMap } from "@/lib/toastHover";
 import type { MachineRouteUsed } from "@/types/machines";
 
 /**
@@ -17,7 +18,7 @@ export const CONNECTED_TOAST_MS = 6000;
 
 let toasts: MachineToast[] = [];
 const listeners = new Set<() => void>();
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const timers = new PausableTimerMap<string>();
 let next = 0;
 
 function emit() {
@@ -40,9 +41,7 @@ export function getMachineToasts(): MachineToast[] {
 }
 
 export function dismissMachineToast(id: string) {
-  const timer = timers.get(id);
-  if (timer) clearTimeout(timer);
-  timers.delete(id);
+  timers.clear(id);
   if (!toasts.some((toast) => toast.id === id)) return;
   toasts = toasts.filter((toast) => toast.id !== id);
   emit();
@@ -53,7 +52,7 @@ export function noteMachineConnected(machineId: string, name: string, route: Mac
   for (const toast of toasts) if (toast.kind === "connected" && toast.machineId === machineId) dismissMachineToast(toast.id);
   const id = `connected:${machineId}:${++next}`;
   toasts = [...toasts, { id, kind: "connected", machineId, name, route, at: Date.now() }];
-  timers.set(id, setTimeout(() => dismissMachineToast(id), CONNECTED_TOAST_MS));
+  timers.schedule(id, CONNECTED_TOAST_MS, () => dismissMachineToast(id));
   emit();
 }
 
@@ -72,8 +71,7 @@ export function noteMachinePairFailed(name: string, detail: string, retry: (() =
 
 /** For tests. */
 export function resetMachineToastsForTests() {
-  for (const timer of timers.values()) clearTimeout(timer);
-  timers.clear();
+  timers.clearAll();
   toasts = [];
   next = 0;
   listeners.clear();

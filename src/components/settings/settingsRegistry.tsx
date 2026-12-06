@@ -666,12 +666,6 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.sessionCost" },
   }),
   defineSetting({
-    id: "experimental.orchestratorRuns", section: "experimental", title: "Orchestration runs",
-    description: ORCHESTRATOR_RUNS_DESCRIPTION,
-    searchTerms: ["experimental", "orchestrator", "orchestration", "runs", "lead", "workers", "plan"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.orchestratorRuns" },
-  }),
-  defineSetting({
     id: "experimental.opencode", section: "experimental", title: "OpenCode",
     description: "Offer OpenCode in Settings → Agents, with its providers and models, and in the agent and model pickers. Tabs already on OpenCode run either way.",
     searchTerms: ["experimental", "opencode", "open code", "providers", "models", "agent"], scope: "user",

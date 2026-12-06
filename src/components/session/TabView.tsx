@@ -46,7 +46,6 @@ import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { parseSwarmCommand } from "@/lib/swarmCommand";
-import { showRunView } from "@/lib/orchestration";
 import { sentMessages } from "@/components/chat/useComposerHistory";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
@@ -1682,7 +1681,7 @@ export function TabView({
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
             onAppSlashCommand: canAppSlashCommands ? handleAppSlashCommand : undefined,
             availableAppCommands,
-            onSwarmCreated: local ? () => showRunView(session.id, true) : undefined,
+            allowSwarm: local,
             mentionExtras,
           }}
         />

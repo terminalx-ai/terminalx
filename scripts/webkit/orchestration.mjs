@@ -859,7 +859,7 @@ try {
         await page.close();
       }
 
-      // Behind the switch: off, nothing of it shows; turned on in Settings → Experimental, it appears at once.
+      // Behind the switch: off, nothing of it shows, and the Experimental toggle itself is hidden until UX is redesigned.
       if (shots || configIndex === 0) {
         const { page, errors } = await start("approval", false);
         const checks = { "with the switch off a session has no Run tab": (await page.getByTestId("run-strip").count()) === 0 };
@@ -868,18 +868,21 @@ try {
         await page.keyboard.press("Meta+f");
         await settings.getByRole("combobox", { name: "Search settings" }).fill("orchestrator");
         checks["nor finds it by search"] = (await settings.getByRole("option", { name: /^Orchestrator/ }).count()) === 0;
+        checks["nor surfaces a hidden Orchestration runs switch in search"] = (await settings.getByRole("option", { name: /^Orchestration runs/ }).count()) === 0;
         await settings.getByRole("combobox", { name: "Search settings" }).fill("");
         await page.keyboard.press("Escape");
         await openSettingsSection(page, "General", { subTab: "Experimental" });
-        const toggle = settings.getByRole("switch", { name: "Orchestration runs" });
-        await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Orchestration runs"]')?.disabled === false);
+        await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Native Codex"]')?.disabled === false);
         if (shots) await page.waitForTimeout(300);
-        checks["the switch is off until turned on"] = (await toggle.getAttribute("aria-checked")) === "false";
+        checks["the Orchestration runs switch is hidden in Settings → Experimental"] = (await settings.getByRole("switch", { name: "Orchestration runs" }).count()) === 0;
         await shot(page, "experimental");
-        await toggle.click();
+        await page.evaluate(() => {
+          window.__RUNS__.state.experimental = { ...window.__RUNS__.state.experimental, orchestratorRuns: true };
+          window.__PW_STUB__.emit("experimental_settings_changed", window.__RUNS__.state.experimental);
+        });
         await openSettingsSection(page, "Models");
         await settings.getByRole("tab", { name: "Orchestrator", exact: true }).waitFor();
-        checks["turned on, Orchestrator is listed at once"] = true;
+        checks["when enabled via runtime state, Orchestrator is listed at once"] = true;
         await page.keyboard.press("Escape");
         await page.getByTestId("run-strip").waitFor();
         checks["and the session has its Run tab, flagged for the plan that waits"] = (await page.getByTestId("run-strip").getByRole("status", { name: "A plan waits for your approval" }).count()) === 1;

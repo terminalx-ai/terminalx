@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { PausableTimerMap } from "@/lib/toastHover";
 
 /**
  * Toasts about setting links (PRO-127): a link was copied from a row's menu,
@@ -25,7 +26,7 @@ let toasts: SettingToast[] = [];
 let nextId = 1;
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-const timers = new Map<number, ReturnType<typeof setTimeout>>();
+const timers = new PausableTimerMap<number>();
 
 function emit() {
   for (const listener of [...listeners]) listener();
@@ -45,7 +46,7 @@ function show(kind: SettingToastKind, settingId: string, settingTitle: string): 
   for (const old of toasts.filter((toast) => toast.settingId === settingId)) dismissSettingToast(old.id, false);
   const toast: SettingToast = { id: nextId++, kind, settingId, settingTitle, message: messageFor(kind, settingTitle) };
   toasts = [...toasts, toast];
-  timers.set(toast.id, setTimeout(() => dismissSettingToast(toast.id), SETTING_TOAST_MS));
+  timers.schedule(toast.id, SETTING_TOAST_MS, () => dismissSettingToast(toast.id));
   emit();
   return toast;
 }
@@ -71,9 +72,7 @@ export function showSettingNotLinkable(settingId: string, settingTitle: string):
 }
 
 export function dismissSettingToast(id: number, notify = true): void {
-  const timer = timers.get(id);
-  if (timer) clearTimeout(timer);
-  timers.delete(id);
+  timers.clear(id);
   const before = toasts.length;
   toasts = toasts.filter((toast) => toast.id !== id);
   if (notify && toasts.length !== before) emit();
@@ -89,8 +88,7 @@ export function useSettingToasts(): readonly SettingToast[] {
 
 /** For tests. */
 export function forgetSettingToasts(): void {
-  for (const timer of timers.values()) clearTimeout(timer);
-  timers.clear();
+  timers.clearAll();
   toasts = [];
   emit();
 }

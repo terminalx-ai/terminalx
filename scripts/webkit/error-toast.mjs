@@ -51,6 +51,12 @@ try {
     await choose(/^Pin This Conversation/);
     await page.clock.runFor(30_000);
     const count = await alerts.count();
+    const stack = page.locator("[data-notice-stack]");
+    const collapsedState = await stack.getAttribute("data-notice-stack-state");
+    // Hover the clubbed bottom-right deck so both error toasts expand into an unobstructed vertical list.
+    await stack.hover();
+    await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
+    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
     const layout = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('[role="alert"][data-error-toast]')].map((node) => node.getBoundingClientRect());
       const inView = cards.every((box) => box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight);
@@ -63,9 +69,8 @@ try {
           return inner.width === 0 || (inner.left >= box.left - 0.5 && inner.right <= box.right + 0.5 && inner.top >= box.top - 0.5 && inner.bottom <= box.bottom + 0.5);
         }) && card.scrollWidth <= card.clientWidth;
       });
-      return { cards: cards.map((box) => ({ left: box.left, top: box.top, width: box.width, height: box.height })), inView, overlap, contained };
+      return { collapsedState: document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state"), cards: cards.map((box) => ({ left: box.left, top: box.top, width: box.width, height: box.height })), inView, overlap, contained };
     });
-    if (shots) await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
     if (shots) await page.screenshot({ path: join(shots, `error-toast-${colorScheme}.png`) });
 
     // The pin toast was raised twice: counted once, it is the newest (last) card.
@@ -86,7 +91,7 @@ try {
     failed += report(`error toast, ${colorScheme}`, {
       "a failed pin raises \"Something went wrong\" naming the conversation and the error": text.startsWith("Something went wrong") && text.includes(`Couldn't pin “Local long session”:${CAUSE}`),
       "the error is set in monospace": /mono/i.test(mono) && mono !== bodyFont,
-      "two different errors stack, the repeat is counted instead of copied": count === 2 && counted,
+      "two different errors stack, the repeat is counted instead of copied": count === 2 && counted && collapsedState === "collapsed",
       "still on screen after 30 s": count === 2,
       "the toasts sit inside the window, do not overlap, and clip nothing": layout.inView && !layout.overlap && layout.contained,
       "Copy error copies the whole sentence and says it did": copied.at(-1) === `Couldn't pin “Local long session”: ${CAUSE}`,

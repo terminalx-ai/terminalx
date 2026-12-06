@@ -514,8 +514,9 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
   const exit = shell && done && !call.abandoned && !committed ? exitCodeOf(call) : null;
   const ran = shell ? callDuration(call) : null;
   const verb = call.abandoned && !call.result ? "Interrupted" : git ? (done ? git.done : git.running) : toolVerb(call.name, done);
-  // Calm settled shell rows omit the noisy green terminal icon to match the clean timeline hierarchy.
-  const showLeadingIcon = pending || failed || !shell || !!git;
+  // Calm settled shell rows omit noisy icons (even on non-zero exits, where the inline exit note explains it).
+  const shellNonZeroExit = shell && exit != null && exit !== 0;
+  const showLeadingIcon = pending || (failed && !shellNonZeroExit) || !shell || !!git;
   const isHumanizedShellTarget = shell && !committed && !pushTarget;
   // The agent's own safety check held this call for a person (#775): which one, and whether it was let past.
   const safetyCheck = call.result?.safetyCheck;
@@ -523,7 +524,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
 
   const leadingVisual = pending ? (
     <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" data-testid="tool-running" />
-  ) : failed ? (
+  ) : failed && !shellNonZeroExit ? (
     <CircleAlert className="size-3.5 shrink-0 text-destructive" />
   ) : mcpCall ? (
     <McpServerBadge name={mcpCall.server} className="size-3.5" />
@@ -553,7 +554,13 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
             <span
               className={cn(
                 "shrink-0",
-                pending ? "text-warning" : failed ? "text-destructive" : isHumanizedShellTarget ? "text-muted-foreground transition-colors group-hover/tool:text-foreground" : "text-foreground/85",
+                pending
+                  ? "text-warning"
+                  : failed && !shellNonZeroExit
+                    ? "text-destructive"
+                    : isHumanizedShellTarget
+                      ? "text-muted-foreground transition-colors group-hover/tool:text-foreground"
+                      : "text-foreground/85",
               )}
             >
               {verb}
@@ -565,7 +572,13 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
             <span
               className={cn(
                 "shrink-0",
-                pending ? "text-warning" : failed ? "text-destructive" : isHumanizedShellTarget ? "text-muted-foreground" : "text-foreground/85",
+                pending
+                  ? "text-warning"
+                  : failed && !shellNonZeroExit
+                    ? "text-destructive"
+                    : isHumanizedShellTarget
+                      ? "text-muted-foreground"
+                      : "text-foreground/85",
               )}
             >
               {verb}
@@ -599,8 +612,8 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
         {call.edits?.length ? <EditCounts edits={call.edits} /> : null}
         {/* Non-zero exit failures stay visibly surfaced even while collapsed so errors are never hidden. */}
         {exit != null && exit !== 0 && (
-          <span className="shrink-0 font-mono text-xs tabular-nums text-destructive" data-testid="tool-exit">
-            exit {exit}{ran != null ? ` · ${stepDuration(ran)}` : ""}
+          <span className="shrink-0 text-xs tabular-nums text-destructive/80" data-testid="tool-exit">
+            · Exited with code {exit}
           </span>
         )}
         {expandable && <RowChevron open={open} />}
@@ -739,7 +752,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
   const Icon = iconFor(calls[0].toolType);
   // Red only while the group ended on a failure: one the agent got past is marked on its own row inside, not on the whole group.
   const endedFailed = !!calls[calls.length - 1]?.result?.isError;
-  const showGroupIcon = !done || endedFailed || !isShellGroup;
+  const showGroupIcon = (!done && !open) || endedFailed || !isShellGroup;
   // Never pass shell command strings through fileName(): `/dev/null` or regex slashes produce
   // raw fragments like `null, src -name ...` on the group header.
   const names = isShellGroup
@@ -757,7 +770,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
         data-testid="tool-group-row"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-          {!done ? (
+          {!done && !open ? (
             <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
           ) : endedFailed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />

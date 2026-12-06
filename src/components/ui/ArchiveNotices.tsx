@@ -12,9 +12,9 @@ export function ArchiveNotices() {
   const notices = useArchiveNotices();
   if (!notices.length) return null;
   return (
-    <div className="pointer-events-none flex shrink-0 flex-col gap-2">
+    <>
       {notices.map((notice) => <ArchiveNoticeCard key={notice.id} notice={notice} />)}
-    </div>
+    </>
   );
 }
 

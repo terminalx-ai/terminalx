@@ -580,7 +580,9 @@ describe("Centered Onyx Settings modal and row links", () => {
       "Models",
       "Browser",
     ]);
-    expect(nav.getByRole("group", { name: "Projects" })).toBeTruthy();
+    const projectsGroup = within(nav.getByRole("group", { name: "Projects" }));
+    const emptyProjectsButton = projectsGroup.getByRole("button", { name: "Projects" });
+    expect(emptyProjectsButton.getAttribute("aria-expanded")).toBeNull();
     expect(within(nav.getByRole("group", { name: "Not in Project" })).getByRole("button", { name: "Conversations" })).toBeTruthy();
     expect(nav.getByRole("button", { name: "Give Feedback" })).toBeTruthy();
     expect(nav.getByRole("button", { name: "Account" })).toBeTruthy();

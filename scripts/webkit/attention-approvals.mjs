@@ -96,6 +96,9 @@ try {
       assert.equal(await page.evaluate(() => window.__APPROVAL_ANSWERS__[0].optionId), "allow");
       assert.deepEqual(await page.evaluate(() => window.__NATIVE_NOTICES__), [], "the focused app used in-app toasts");
       // The other, hidden tab still has a pending approval. It must not defer these.
+      // Hover the clubbed deck to expand all 4 retained notices before clicking the oldest one.
+      await page.locator("[data-notice-stack]").hover();
+      await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
       await notices(page).first().click();
       await page.locator('main header [data-testid="session-title"]').filter({ hasText: "Chat 0" }).waitFor();
       console.log(`ok ${label}: command and actions clear, focus and pointer/keyboard answers work, notices retained`);

@@ -55,8 +55,15 @@ pub const BY_TERMINALX: &str = "terminalx";
 /// A check-back that could not reach the bot's chat is tried again this much later.
 const RETRY_MINUTES: i64 = 5;
 
+#[cfg(test)]
+pub static ORCHESTRATOR_ON_FOR_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Settings → Experimental → Orchestrator runs.
 pub fn orchestrator_on() -> bool {
+    #[cfg(test)]
+    if ORCHESTRATOR_ON_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
+    }
     crate::store::settings::load().experimental.orchestrator_runs
 }
 

@@ -18,6 +18,7 @@ import type { AutomationRun } from "@/types/automations";
 import type { DutyReportEvent } from "@/types/botDuties";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import { noticesDeferred, subscribeNoticeDeferral } from "./noticeDeferral";
+import { PausableTimerMap } from "./toastHover";
 import { isMac } from "./shortcuts";
 import { completionSoundNotes, resolveCompletionSound, type CompletionSoundId } from "@/lib/completionSounds";
 import { bootDesktopNotifications, desktopNotificationsEnabled } from "@/lib/desktopNotifications";
@@ -68,28 +69,25 @@ export interface Notice {
 
 let notices: Notice[] = [];
 const NO_NOTICES: Notice[] = [];
-const expiryTimers = new Map<string, number>();
+const expiryTimers = new PausableTimerMap<string>();
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 function emit() {
   // A replacement no longer owns a timer, even when it arrived during a decision.
-  for (const [id, timer] of expiryTimers) {
+  for (const id of [...expiryTimers.keys()]) {
     if (notices.some(n => n.id === id)) continue;
-    window.clearTimeout(timer);
-    expiryTimers.delete(id);
+    expiryTimers.clear(id);
   }
   for (const l of listeners) l();
 }
 
 function expireNotice(id: string) {
   if (noticesDeferred()) return;
-  window.clearTimeout(expiryTimers.get(id));
-  expiryTimers.set(id, window.setTimeout(() => dismissNotice(id), 8000));
+  expiryTimers.schedule(id, 8000, () => dismissNotice(id));
 }
 
 subscribeNoticeDeferral(() => {
-  for (const timer of expiryTimers.values()) window.clearTimeout(timer);
-  expiryTimers.clear();
+  expiryTimers.clearAll();
   // Give retained notices a full reading interval after the last decision closes.
   if (!noticesDeferred()) for (const notice of notices) expireNotice(notice.id);
   emit();

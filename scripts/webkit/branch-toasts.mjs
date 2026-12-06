@@ -90,6 +90,11 @@ try {
     const lineText = await line.textContent();
     const lineFont = await line.evaluate((node) => getComputedStyle(node).fontFamily);
     const stayed = await target.filter({ hasText: "vs main" }).count();
+    // Hover the clubbed bottom-right deck so both branch toasts fan out cleanly for inspection and actions.
+    const stack = page.locator("[data-notice-stack]");
+    await stack.hover();
+    await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
+    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
     const layout = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('[role="alert"][data-error-toast]')];
       const boxes = cards.map((node) => node.getBoundingClientRect());
@@ -102,7 +107,6 @@ try {
       };
     });
     if (shots) {
-      await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
       await page.screenshot({ path: join(shots, `branch-toasts-${colorScheme}.png`) });
       await page.locator('[role="alert"][data-error-toast]').first().locator("xpath=..").screenshot({ path: join(shots, `branch-toasts-${colorScheme}-close.png`) });
     }
