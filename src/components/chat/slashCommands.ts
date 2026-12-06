@@ -123,6 +123,7 @@ export function buildSlashPickerItems({
   snippets,
   fastEnabled = false,
   includeAppCommands = true,
+  availableAppCommands,
   includeSwarmCommand = false,
 }: {
   harness: string;
@@ -131,29 +132,36 @@ export function buildSlashPickerItems({
   snippets: readonly (PromptSnippet | SlashSnippetLike)[];
   fastEnabled?: boolean;
   includeAppCommands?: boolean;
+  /** Restrict TerminalX app commands to a supported subset without duplicating `APP_SLASH_COMMANDS`. */
+  availableAppCommands?: readonly AppSlashCommandName[];
   includeSwarmCommand?: boolean;
 }): PickerItem[] {
   const q = query.trim().toLowerCase();
   const matches = (name: string, description = "") =>
     !q || name.toLowerCase().includes(q) || description.toLowerCase().includes(q);
 
-  const appItems: PickerItem[] = includeAppCommands
-    ? APP_SLASH_COMMANDS
-      .filter((cmd) => !cmd.harnesses || cmd.harnesses.includes(harness))
-      .map((cmd) => ({
-        ...cmd,
-        description: cmd.name === "fast" && fastEnabled ? "Turn off Fast mode" : cmd.description,
-      }))
-      .filter((cmd) => matches(cmd.name, cmd.description))
-      .map((cmd) => ({
-        id: cmd.name,
-        label: `/${cmd.name}`,
-        detail: cmd.description,
-        hint: cmd.argumentHint,
-        group: "TerminalX",
-        icon: appCommandIcon(cmd.name),
-      }))
+  const allowedAppNames = availableAppCommands ? new Set<AppSlashCommandName>(availableAppCommands) : null;
+  const shownAppCommands = includeAppCommands
+    ? APP_SLASH_COMMANDS.filter(
+      (cmd) => (!allowedAppNames || allowedAppNames.has(cmd.name)) && (!cmd.harnesses || cmd.harnesses.includes(harness)),
+    )
     : [];
+  const shownAppNames = new Set<string>(shownAppCommands.map((cmd) => cmd.name));
+
+  const appItems: PickerItem[] = shownAppCommands
+    .map((cmd) => ({
+      ...cmd,
+      description: cmd.name === "fast" && fastEnabled ? "Turn off Fast mode" : cmd.description,
+    }))
+    .filter((cmd) => matches(cmd.name, cmd.description))
+    .map((cmd) => ({
+      id: cmd.name,
+      label: `/${cmd.name}`,
+      detail: cmd.description,
+      hint: cmd.argumentHint,
+      group: "TerminalX",
+      icon: appCommandIcon(cmd.name),
+    }));
 
   if (includeSwarmCommand && matches(SWARM_SLASH_COMMAND.name, SWARM_SLASH_COMMAND.description)) {
     appItems.push({
@@ -190,7 +198,7 @@ export function buildSlashPickerItems({
   const agentLabel = agentGroupLabel(harness);
 
   for (const cmd of commands) {
-    if (includeAppCommands && APP_COMMAND_NAMES.has(cmd.name.toLowerCase())) continue;
+    if (shownAppNames.has(cmd.name.toLowerCase())) continue;
     if (includeSwarmCommand && cmd.name.toLowerCase() === SWARM_SLASH_COMMAND.name) continue;
     if (!matches(cmd.name, cmd.description)) continue;
     if (cmd.source === "skill") {

@@ -63,9 +63,9 @@ import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
 import { CaretPopover } from "@/components/chat/CaretPopover";
 import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
-import { buildSlashPickerItems, SNIPPET_PREFIX } from "@/components/chat/slashCommands";
+import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { useNewSessionPicker } from "./useNewSessionPicker";
-import type { ComposerCommandList } from "@/lib/cloudComposer";
+import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
@@ -167,6 +167,7 @@ function TerminalXEmblem({ className }: { className?: string }) {
 let dialogDraft = "";
 
 const NO_SLASH_COMMANDS: ComposerCommandList = { commands: [], note: null };
+const NEW_SESSION_APP_COMMANDS: readonly AppSlashCommandName[] = ["plan"];
 
 async function bootstrapNewSessionSwarm(
   parsedSwarm: ParsedSwarmCommand,
@@ -195,12 +196,13 @@ async function bootstrapNewSessionSwarm(
 }
 
 /**
- * Slash command picker for `NewSessionView` that always surfaces TerminalX's
- * built-in `/swarm` command alongside saved snippets and harness commands,
- * even in projectless New Chat where no project `cwd` is selected yet.
+ * Slash command picker for `NewSessionView` that surfaces TerminalX's
+ * applicable app commands (`/plan`, plus `/swarm` locally), saved snippets,
+ * and harness commands across local, paired SSH machines, and cloud targets.
  */
 function useNewSessionSlashPicker({
   enabled,
+  remote = false,
   cwd,
   harness,
   draft,
@@ -208,8 +210,11 @@ function useNewSessionSlashPicker({
   onChange,
   field,
   onCaret,
+  availableAppCommands = NEW_SESSION_APP_COMMANDS,
+  onAppSlashCommand,
 }: {
   enabled: boolean;
+  remote?: boolean;
   cwd: string | null;
   harness: string | null;
   draft: string;
@@ -217,10 +222,12 @@ function useNewSessionSlashPicker({
   onChange: (text: string) => void;
   field: RefObject<HTMLTextAreaElement | null>;
   onCaret: (caret: number) => void;
+  availableAppCommands?: readonly AppSlashCommandName[];
+  onAppSlashCommand?: (command: AppSlashCommandName) => void;
 }) {
   const token = useMemo(() => (enabled ? tokenAtCaret(draft, caret) : null), [enabled, draft, caret]);
   const isSlash = token?.kind === "slash";
-  const key = isSlash && token ? JSON.stringify([cwd, harness, "slash", token.start, token.query]) : null;
+  const key = isSlash && token ? JSON.stringify([remote, cwd, harness, "slash", token.start, token.query]) : null;
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [selection, setSelection] = useState({ key: "", row: 0 });
   const snippets = useSnippets();
@@ -264,16 +271,30 @@ function useNewSessionSlashPicker({
       query: token.query,
       commands,
       snippets,
-      includeAppCommands: false,
-      includeSwarmCommand: true,
+      includeAppCommands: availableAppCommands.length > 0,
+      availableAppCommands,
+      includeSwarmCommand: !remote,
     });
-  }, [open, token, harness, commands, snippets]);
+  }, [open, token, harness, commands, snippets, availableAppCommands, remote]);
 
   const highlighted = selection.key === key ? Math.min(selection.row, Math.max(items.length - 1, 0)) : 0;
   const highlight = (row: number) => setSelection({ key: key ?? "", row });
 
   const pick = (item: PickerItem) => {
     if (!token || token.kind !== "slash") return;
+    if (onAppSlashCommand && availableAppCommands.includes(item.id as AppSlashCommandName)) {
+      onAppSlashCommand(item.id as AppSlashCommandName);
+      const next = draft.slice(0, token.start) + draft.slice(caret);
+      onChange(next);
+      const pos = token.start;
+      onCaret(pos);
+      requestAnimationFrame(() => {
+        if (!field.current || field.current.value !== next) return;
+        field.current.focus({ preventScroll: true });
+        field.current.setSelectionRange(pos, pos);
+      });
+      return;
+    }
     let replacement: string;
     if (item.id.startsWith(SNIPPET_PREFIX)) {
       const found = snippets.find((s) => `${SNIPPET_PREFIX}${s.id}` === item.id);
@@ -338,7 +359,7 @@ function useNewSessionSlashPicker({
         <CaretPopover
           field={field}
           index={token.start}
-          anchorKey={JSON.stringify([cwd, "slash", token.start])}
+          anchorKey={JSON.stringify([remote, cwd, "slash", token.start])}
           label="Commands"
           onDismiss={() => setDismissed(key)}
           testId="new-session-picker-popover"
@@ -648,8 +669,22 @@ export function NewSessionView({
     setPullRequest(pr);
   };
   const prMention = usePrMention(!remote && !projectless && isGit && !busy ? project?.path ?? null : null, text, caret, setText, ref, setCaret, { floating: true });
-  // `/` commands (including built-in `/swarm`), `@` files, and `;` snippets reuse PickerMenu against the selected project root, cached per repo (PRO-208).
+  // `/` commands, `@` files (local or remote project), and `;` snippets reuse PickerMenu across local, paired machines, and cloud (PRO-208).
   const pickerCwd = !remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null;
+  const machineFilesClient = useMemo(
+    () => (machine?.client && machine.project ? machine.client.forProject(machine.project.projectId) : null),
+    [machine?.client, machine?.project?.projectId],
+  );
+  const remoteFiles = useMemo<ComposerFiles | null>(() => {
+    if (busy) return null;
+    if (machine && machineFilesClient && machine.project) {
+      return remoteProjectFiles({ key: `machine:${machine.machineId}:${machine.project.projectId}`, client: machineFilesClient });
+    }
+    if (cloud?.project && cloudModelClient) {
+      return remoteProjectFiles({ key: `cloud:${cloud.project.key}`, client: cloudModelClient });
+    }
+    return null;
+  }, [busy, machine, machineFilesClient, cloud?.project?.key, cloudModelClient]);
   const attach = useAttachments({ textareaRef: ref, draft: text, onDraftChange: setText });
   // Refused chips are never sent, and alone make no prompt.
   const hasImages = attach.images.length + attach.files.length > 0;
@@ -659,7 +694,8 @@ export function NewSessionView({
     if (swarmError && !swarmCommandProblem(next, hasImages)) setSwarmError(null);
   };
   const slashPicker = useNewSessionSlashPicker({
-    enabled: !remote && !busy,
+    enabled: !busy,
+    remote,
     cwd: pickerCwd,
     harness: harness?.id ?? null,
     draft: text,
@@ -667,9 +703,15 @@ export function NewSessionView({
     onChange: updateText,
     field: ref,
     onCaret: setCaret,
+    availableAppCommands: NEW_SESSION_APP_COMMANDS,
+    onAppSlashCommand: (command) => {
+      if (command === "plan") menuSelection.selectMode("plan");
+    },
   });
   const picker = useNewSessionPicker({
+    enabled: !busy,
     cwd: pickerCwd,
+    remoteFiles,
     harness: harness?.id ?? null,
     draft: text,
     caret: slashPicker.isSlash ? 0 : caret,
@@ -1091,6 +1133,13 @@ export function NewSessionView({
   };
 
   const create = async (orchestrateAsked = false) => {
+    const appCommand = !hasImages ? parseAppSlashCommand(text) : null;
+    if (appCommand?.name === "plan") {
+      menuSelection.selectMode("plan");
+      updateText(appCommand.args);
+      requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+      return;
+    }
     if (projectless) return createProjectless();
     if (machine) return createOnMachine();
     if (cloud) return createCloud();
@@ -1736,8 +1785,8 @@ export function NewSessionView({
                       data-testid="new-session-plus-popover"
                       className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
                     >
-                      {!remote && (
-                        <div className="flex flex-col gap-0.5">
+                      <div className="flex flex-col gap-0.5">
+                        {!remote && (
                           <button
                             type="button"
                             data-testid="new-session-attach-action"
@@ -1750,36 +1799,36 @@ export function NewSessionView({
                             <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                             <span className="flex-1">Attach files or images</span>
                           </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="new-session-slash-trigger"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            slashPicker.startSlash();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                        >
+                          <SlashSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                          <span className="flex-1">Slash commands</span>
+                          <span className="font-mono text-2xs text-faint">/</span>
+                        </button>
+                        {(remote ? !!remoteFiles : projectless ? !!quickCwd : !!project) && (
                           <button
                             type="button"
-                            data-testid="new-session-slash-trigger"
+                            data-testid="new-session-mention-trigger"
                             onClick={() => {
                               setPlusMenuOpen(false);
-                              slashPicker.startSlash();
+                              picker.startMention();
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
                           >
-                            <SlashSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                            <span className="flex-1">Slash commands</span>
-                            <span className="font-mono text-2xs text-faint">/</span>
+                            <AtSign className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                            <span className="flex-1">Mention a file</span>
+                            <span className="font-mono text-2xs text-faint">@</span>
                           </button>
-                          {(projectless ? !!quickCwd : !!project) && (
-                            <button
-                              type="button"
-                              data-testid="new-session-mention-trigger"
-                              onClick={() => {
-                                setPlusMenuOpen(false);
-                                picker.startMention();
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
-                            >
-                              <AtSign className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                              <span className="flex-1">Mention a file</span>
-                              <span className="font-mono text-2xs text-faint">@</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
+                        )}
+                      </div>
                       {/* Dictation fills the prompt, which a cloud draft has too: offered there as well as here. */}
                       {dictation.available !== false && (
                         <div className="flex flex-col gap-0.5">
