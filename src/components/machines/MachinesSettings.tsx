@@ -432,8 +432,10 @@ function cardLine(machine: PairedMachine, state: MachineConnectionState, running
     case "disconnected":
       return `${machine.name} disconnected ${thisComputer}. Try again once it lets ${thisComputer} back.`;
     case "direct":
-    case "relay":
-      return [system, `TerminalX ${machine.version}`, routeLabel(state.route.kind), running === null ? null : runningText(running)].filter(Boolean).join(" · ");
+    case "relay": {
+      const route = state.state === "direct" && machine.ssh != null ? "SSH tunnel" : routeLabel(state.route.kind);
+      return [system, `TerminalX ${machine.version}`, route, running === null ? null : runningText(running)].filter(Boolean).join(" · ");
+    }
     default:
       return `${system} · TerminalX ${machine.version}`;
   }

@@ -61,12 +61,24 @@ export function MachineMain({ machineKey, sidebarOpen, onToggleSidebar }: { mach
     return connection.client.onState(setClientState);
   }, [connection]);
 
+  const activeProjectId = request?.projectId ?? preferred ?? listed[0]?.projectId ?? null;
+  const scopedConnection = useMemo(
+    () => (connection && activeProjectId ? { ...connection, client: connection.client.forProject(activeProjectId) } : connection),
+    [connection, activeProjectId],
+  );
+
   let body;
-  if (connection && machine) {
+  if (scopedConnection && machine) {
     body = (
       <WorkspaceView
-        key={workspaceTargetKey(connection.target)}
-        opened={{ connection, name, provider: null, workspaceState: null, machine: { record: machine, status: machineViewStatus(state, name), label: machineViewLabel(state) } }}
+        key={workspaceTargetKey(scopedConnection.target)}
+        opened={{
+          connection: scopedConnection,
+          name,
+          provider: null,
+          workspaceState: null,
+          machine: { record: machine, status: machineViewStatus(state, name), label: machineViewLabel(state), hasProject: activeProjectId !== null },
+        }}
         state={clientState}
         initialAgent={!!request}
         agentProjects={agentProjects}

@@ -66,6 +66,17 @@ describe("machine connection states (21.09)", () => {
     expect(lastSeenSentence(SEEN, NOW)).toBe("Last seen at 14:02.");
     expect(lastSeenSentence(SEEN - 86_400_000, NOW)).toBe("Last seen yesterday at 14:02.");
   });
+
+  it("describes SSH-backed direct connections as SSH tunnel", () => {
+    const sshMachine = pairedMachine({
+      machineId: "m-ssh",
+      name: "Ubuntu VM",
+      ssh: { target: "root@37.27.224.90", remotePort: 6768 },
+    });
+    const direct: MachineConnectionState = { state: "direct", route: { kind: "lan", endpoint: "ws://127.0.0.1:54321/machine/1" }, since: 1, rttMs: 42 };
+    expect(machineStateLabel(direct, sshMachine)).toBe("SSH tunnel");
+    expect(machineStateHint(direct, "Ubuntu VM", NOW, sshMachine)).toBe("Through an encrypted SSH tunnel");
+  });
 });
 
 describe("the connection popover (21.09)", () => {

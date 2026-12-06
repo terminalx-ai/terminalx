@@ -55,7 +55,7 @@ export interface OpenedWorkspace {
    * tab then names the machine and never shows the transport's words for a
    * cloud workspace.
    */
-  machine?: { record: PairedMachine; status: string; label: string };
+  machine?: { record: PairedMachine; status: string; label: string; hasProject?: boolean };
 }
 
 import { archivingText, describeWorkspace } from "@/lib/cloudWorkspaceDescribe";
@@ -183,6 +183,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   // participant shared with mid-connection sees them without reconnecting.
   const hidden = notShared(state, you);
   const role = shared?.role ?? null;
+  const hasMachineProject = !opened.machine || opened.machine.hasProject !== false;
   useEffect(() => {
     if (!generation || hidden) return;
     let cancelled = false;
@@ -195,9 +196,11 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         // never quietly replaced by new shells.
         if (cancelled) return;
         const first = !autoCreated.current;
-        autoCreated.current = true;
-        if (first && live.length === 0 && manage) {
-          await createCloudTerminal(key, client, { cols: 100, rows: 30 }, base);
+        if (hasMachineProject) {
+          autoCreated.current = true;
+          if (first && live.length === 0 && manage) {
+            await createCloudTerminal(key, client, { cols: 100, rows: 30 }, base);
+          }
         }
       } catch (e) {
         if (!cancelled) setError(errorCode(e));
@@ -206,7 +209,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     return () => {
       cancelled = true;
     };
-  }, [generation, key, client, base, manage, hidden, role]);
+  }, [generation, key, client, base, manage, hidden, role, hasMachineProject]);
   // Terminals other people open or close, while connected.
   useEffect(() => {
     if (!generation || hidden) return;
@@ -215,6 +218,10 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
 
   const newTerminal = async () => {
     setError(null);
+    if (opened.machine && opened.machine.hasProject === false) {
+      setError(`Add a project on ${opened.name} first to open a terminal.`);
+      return;
+    }
     try {
       setSelectedLocalId(null);
       await createCloudTerminal(key, client, { cols: 100, rows: 30 }, base);

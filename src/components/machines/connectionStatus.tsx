@@ -6,8 +6,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { disconnectMachine, machineConnection, reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
 import { memoryText } from "@/lib/machineNewSession";
-import { selectCloudWorkspace } from "@/lib/sessions";
-import { machineSectionKey } from "@/types/target";
+import { openMachinePage } from "@/lib/machinePage";
 import type { MachineConnectionState, MachineRouteKind, MachineRouteUsed, PairedMachine } from "@/types/machines";
 import { PlatformIcon, clockTime, keyLabel, osLabel, seenText } from "./machineText";
 import { useFreeMemory, useRunningSessions } from "./useRunningSessions";
@@ -92,12 +91,12 @@ function seconds(ms: number): string {
 }
 
 /** The chip's hover text (21.09). */
-export function machineStateHint(state: MachineConnectionState, name: string, now = Date.now()): string {
+export function machineStateHint(state: MachineConnectionState, name: string, now = Date.now(), machine?: PairedMachine | null): string {
   switch (state.state) {
     case "connecting":
       return `Reaching the ${name}`;
     case "direct":
-      return "On this network or Tailscale";
+      return machine?.ssh != null ? "Through an encrypted SSH tunnel" : "On this network or Tailscale";
     case "relay":
       return "Through TerminalX Relay";
     case "reconnecting":
@@ -238,7 +237,7 @@ export function MachineChip({ machine, name, state }: { machine: PairedMachine |
   const [open, setOpen] = useState(false);
   const tone = machineTone(state);
   const label = machineStateLabel(state, machine);
-  const hint = machineStateHint(state, name, now);
+  const hint = machineStateHint(state, name, now, machine);
   const face = (
     <>
       <MachineIcon machine={machine} className="size-3.5 shrink-0 text-muted-foreground" />
@@ -304,7 +303,7 @@ export function machineDetailRows(
 ): { label: string; value: string }[] {
   const rows: { label: string; value: string }[] = [];
   const linked = state.state === "direct" || state.state === "relay";
-  rows.push({ label: "Path", value: machinePathText(state, machine) ?? machineStateHint(state, machine.name, now) });
+  rows.push({ label: "Path", value: machinePathText(state, machine) ?? machineStateHint(state, machine.name, now, machine) });
   const key = keyLabel(machine.machineId);
   rows.push({ label: "Encryption", value: key ? `End to end · ${key}` : "End to end" });
   rows.push({ label: "TerminalX", value: `${machine.version} · ${osLabel(machine.os)}` });
@@ -358,7 +357,7 @@ function MachineConnectionDetails({ machine, state, onDone }: { machine: PairedM
           variant="outline"
           onClick={() => {
             onDone();
-            selectCloudWorkspace(machineSectionKey(machine.machineId));
+            openMachinePage(machine.machineId);
           }}
         >
           Machine settings
