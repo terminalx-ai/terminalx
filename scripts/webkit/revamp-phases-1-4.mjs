@@ -6,7 +6,7 @@
 //   REVAMP_SHOTS=/tmp/revamp-shots pnpm test:webkit-revamp-phases
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { launch, open, openConversation, report, serve } from "./harness.mjs";
+import { launch, open, openConversation, openRightPanelTab, report, serve } from "./harness.mjs";
 
 const shots = process.env.REVAMP_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
@@ -314,7 +314,12 @@ try {
           experimentalLegacyPtyAgent: false,
           computerUseOwnApp: true,
         };
-        window.__PW_STUB__.answers.swarm_create = () => snap;
+        window.__PW_STUB__.answers.swarm_create = (args = {}) => {
+          if (args.sessionId) {
+            for (const worker of snap.workers) worker.sessionId = args.sessionId;
+          }
+          return snap;
+        };
         window.__PW_STUB__.answers.swarm_get = () => snap;
         window.__PW_STUB__.answers.swarm_get_snapshot = () => snap;
         window.__PW_STUB__.answers.swarm_list = () => [{ swarmId: snap.swarmId, title: snap.title, goal: snap.goal, workerCount: 2, activeWorkerCount: 2, updatedAt: snap.updatedAt }];
@@ -330,7 +335,7 @@ try {
     const composer = page.locator("[data-composer-box]").first();
     await composer.waitFor();
 
-    // Submit /swarm to activate coordinator mode and auto-open the RightPanel Swarm tab
+    // Submit /swarm to activate coordinator mode without auto-opening the RightPanel Swarm tab
     const input = composer.locator("textarea").first();
     await input.click();
     await input.fill("/swarm Implement AntiMatter V2 swarm parity");
@@ -338,9 +343,14 @@ try {
     await composer.getByRole("button", { name: "Send", exact: true }).click();
     await page.waitForTimeout(400);
 
-    // Ensure Swarm tab in RightPanel is visible and active (with active swarm indicator)
-    const swarmTabBtn = page.locator('[aria-label="Panel views"] [role="tab"], [aria-label="Panel views"] button', { hasText: "Swarm" }).first();
-    await swarmTabBtn.waitFor();
+    const swarmAutoOpened = await page.getByTestId("panel-swarm").isVisible().catch(() => false);
+
+    // Explicitly open the RightPanel and Swarm tab from the + Hub
+    if (!(await page.locator("aside[data-right-panel]").isVisible().catch(() => false))) {
+      await page.locator('button[aria-label="Toggle panel"]').first().click();
+      await page.locator("aside[data-right-panel]").waitFor();
+    }
+    const swarmTabBtn = await openRightPanelTab(page, "swarm");
     const swarmTabActive =
       (await swarmTabBtn.getAttribute("aria-selected")) === "true"
       || (await swarmTabBtn.getAttribute("aria-pressed")) === "true";
@@ -349,6 +359,14 @@ try {
     await boardRoot.waitFor();
     const overviewText = await boardRoot.textContent();
     if (shots) await page.screenshot({ path: join(shots, "pro624-swarm-panel-overview.png") });
+
+    // Clicking a worker opens its right-panel @worker tab without adding a top workspace tab
+    const workspaceTabsBefore = await page.locator('[role="tablist"][aria-label="Workspace tabs"] [role="tab"]').count();
+    await boardRoot.getByTestId("swarm-worker-card-backend").click();
+    await page.getByTestId("panel-hub-subagent-backend").waitFor();
+    const workspaceTabsAfter = await page.locator('[role="tablist"][aria-label="Workspace tabs"] [role="tab"]').count();
+    await page.getByTestId("panel-core-tab-swarm").click();
+    await boardRoot.waitFor();
 
     // Switch to Board tab
     await boardRoot.getByTestId("swarm-tab-board").click();
@@ -363,12 +381,14 @@ try {
     if (shots) await page.screenshot({ path: join(shots, "pro624-swarm-panel-hive.png") });
 
     failed += report("PRO-620..PRO-624 — AntiMatter V2 Swarm Board Side Panel", {
-      "Submitting /swarm auto-opens first-class RightPanel Swarm tab": swarmTabActive,
+      "Submitting /swarm does not auto-open RightPanel Swarm tab": !swarmAutoOpened,
+      "Opening Swarm from the + Hub activates the first-class RightPanel Swarm tab": swarmTabActive,
+      "Clicking a worker inspects it in the right panel without opening a workspace tab": workspaceTabsAfter === workspaceTabsBefore,
       "Overview renders published Goal, Tasks, Owners & Revision": /AntiMatter Swarm Parity/.test(overviewText ?? "") && /Wake queue & cursors/.test(overviewText ?? ""),
       "Board renders live @mention messages between coordinator & worker": /@backend implement the wake queue/.test(boardTabText ?? "") && /@coordinator Wake queue/.test(boardTabText ?? ""),
       "Hive tab renders SVG mention graph": hiveSvgCount >= 1,
       "no browser page errors": errors.length === 0,
-    }, { swarmTabActive, hiveSvgCount, errors });
+    }, { swarmAutoOpened, swarmTabActive, workspaceTabsBefore, workspaceTabsAfter, hiveSvgCount, errors });
 
     await page.close();
   }

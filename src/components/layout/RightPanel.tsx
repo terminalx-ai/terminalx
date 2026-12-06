@@ -547,9 +547,8 @@ export const RightPanel = memo(function RightPanel({
   const handleSelectSwarmWorker = useCallback(
     (worker: SwarmWorker) => {
       openSubagentTab(worker);
-      focusWorkerSession(worker);
     },
-    [openSubagentTab, focusWorkerSession],
+    [openSubagentTab],
   );
 
   // "Open tab" on a worker's Members row: its agent tab, pinned in the strip so it stays after a switch away.

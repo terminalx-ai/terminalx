@@ -155,7 +155,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it("creates a host-backed swarm, opens RightPanel on 'swarm', and dispatches the @coordinator prompt via onSend", async () => {
+  it("creates a host-backed swarm without auto-opening RightPanel on 'swarm', and dispatches the @coordinator prompt via onSend", async () => {
     const snapshot = makeSnapshot("swarm-99", "Ship Phase 3");
     mockInvoke.mockImplementation(async (command: string) => {
       if (command === "swarm_create") return snapshot;
@@ -192,7 +192,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
           tabId: "tab-swarm-1",
         }),
       );
-      expect(openedPanelTabs).toContain("swarm");
+      expect(openedPanelTabs).toEqual([]);
       expect(onSend).toHaveBeenCalledTimes(1);
       const [dispatchedPrompt] = onSend.mock.calls[0] as [string];
       expect(dispatchedPrompt).toContain("@coordinator");
@@ -214,7 +214,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     }
   });
 
-  it("offers and launches /swarm with allowSwarm alone (TabView local wiring), opening only the Swarm panel and never the Orchestration Run view", async () => {
+  it("offers and launches /swarm with allowSwarm alone (TabView local wiring), without auto-opening the Swarm panel or Orchestration Run view", async () => {
     const snapshot = makeSnapshot("swarm-local-only", "Audit logs");
     mockInvoke.mockImplementation(async (command: string) => {
       if (command === "swarm_create") return snapshot;
@@ -245,7 +245,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-      expect(openedPanelTabs).toEqual(["swarm"]);
+      expect(openedPanelTabs).toEqual([]);
       expect(getActiveSwarmId()).toBe("swarm-local-only");
       expect(screen.getByTestId("run-view-open").textContent).toBe("false");
     } finally {

@@ -19,7 +19,6 @@ import {
   swarmCommandProblem,
 } from "@/lib/swarmCommand";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
-import { showPanelTab } from "@/lib/panelTab";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
@@ -1057,7 +1056,6 @@ export function Composer({
           tabId: tab.id,
         });
         notifySwarmLaunched(snapshot);
-        showPanelTab("swarm");
         onSwarmCreated?.(snapshot);
 
         const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
