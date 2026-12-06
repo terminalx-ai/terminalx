@@ -480,7 +480,7 @@ for (const session of [
         const plus = await openComposerPlus(page, page.locator("main"));
         await plus.locator('[data-testid="permission-mode"]').click();
       }
-      await page.getByRole("menuitemradio", { name: /Bypass permissions/ }).click();
+      await page.getByRole("menuitemradio", { name: /^Bypass\b/ }).click();
       const dialog = page.getByRole("dialog");
       const opened = await dialog.waitFor({ timeout: 5_000 }).then(() => true, () => false);
       // Measure the overlay once its fade-in is over: on a loaded runner 300 ms can end mid-fade (opacity 0.996).
@@ -770,7 +770,7 @@ const permissionButton = (page) =>
       panel: !!document.querySelector("main aside"),
       width: Math.round(rect.width * 10) / 10,
       icon: inside(shield),
-      tone: icon?.classList.contains("text-destructive") ? "danger" : icon?.classList.contains("text-info") ? "plan" : "guarded",
+      tone: icon?.classList.contains("text-warning") || icon?.classList.contains("text-destructive") ? "danger" : icon?.classList.contains("text-info") ? "plan" : "guarded",
       name: button.getAttribute("aria-label"),
       label: label?.textContent ?? null,
       whole: !!label && label.scrollWidth <= label.clientWidth + 1 && inside(label.getBoundingClientRect()),
@@ -789,6 +789,7 @@ function permissionChecks(measured) {
 
 const MODE_TONE = { bypassPermissions: "danger", manual: "guarded", plan: "plan" };
 const MODE_LABEL = { bypassPermissions: "Bypass permissions", manual: "Ask every time", plan: "Plan" };
+const MODE_MENU_TITLE = { bypassPermissions: "Bypass", manual: "Ask every time", plan: "Plan" };
 const MODE_SHORT = { bypassPermissions: "Bypass", manual: "Ask", plan: "Plan" };
 for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   const page = await open(browser, server.url, { cloud: true, localProjects: 0, session: { role: "manager", lines: 4, permissionMode } }, { width: 960, height: 700 });
@@ -797,19 +798,17 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
   await page.locator("main aside").first().waitFor();
   await page.locator('main [data-testid="panel-presence"][data-side="right"][data-state="open"]').waitFor();
-  const plus = await openComposerPlus(page, page.locator("main"));
-  const chip = plus.locator('[data-testid="permission-mode"]');
+  const chip = page.locator('main [data-composer-toolbar] [data-testid="permission-mode"]');
   await chip.waitFor();
   let measured = await permissionButton(page);
   await chip.click();
   const picked = page.getByRole("menuitemradio", { checked: true });
   await picked.waitFor();
   const item = await picked.evaluate((node) => {
-    const label = node.querySelector("span");
+    const label = node.querySelector("span > span > span") ?? node.querySelector("span");
     return { label: label?.textContent ?? null, whole: !!label && label.scrollWidth <= label.clientWidth + 1 };
   });
   await page.keyboard.press("Escape");
-  await openComposerPlus(page, page.locator("main"));
   failed += report(
     `permission mode (960x700, side panel open, ${permissionMode})`,
     {
@@ -818,7 +817,7 @@ for (const permissionMode of ["bypassPermissions", "manual", "plan"]) {
       "the chip wears the mode's shield": !!measured && measured.icon && measured.tone === MODE_TONE[permissionMode],
       "the chip says the mode in a short word": !!measured && measured.label === MODE_SHORT[permissionMode],
       "the chip's accessible name says which mode is in force": !!measured && measured.name === `Permission mode: ${MODE_LABEL[permissionMode]}`,
-      "its menu names the mode in force, whole": item.label === MODE_LABEL[permissionMode] && item.whole,
+      "its menu names the mode in force, whole": item.label === MODE_MENU_TITLE[permissionMode] && item.whole,
     },
     { button: measured, item },
   );
