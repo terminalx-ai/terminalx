@@ -774,7 +774,7 @@ export const SessionView = memo(function SessionView({
   // The title-bar button and workspace menu carry the open tab into the same continuation dialog.
   // A machine session's continues in a new tab on the machine (PRO-408).
   const continueTab = activeTab && (local || (machine && cloud?.canAddTabs && cloud.client?.hasCapability("machine/8"))) ? () => setContinuationSource(activeTab) : null;
-  const continueLabel = machine ? "Continue in a new tab…" : "Continue in New Session…";
+  const continueLabel = machine ? "Hand off context to a new tab…" : "Hand off context…";
   const [renameError, setRenameError] = useState<string | null>(null);
   const workspace = managedWorkspaceFor(session);
   // The worktree's agent moved it off the branch it was made on: say where it is now.
@@ -1129,6 +1129,21 @@ export const SessionView = memo(function SessionView({
             {local && !cloud && !compact && !session.worktreeRemoved && (
               <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmHeader ? "icon" : "header"} enableMenuShortcut={!runOffered} className={calmHeader ? undefined : "@max-[600px]/session-header:hidden"} />
             )}
+            {/* Context handoff: carry the open tab's context into a new session, agent, or workspace. */}
+            {continueTab && !start && (
+              <WithTooltip label={continueLabel}>
+                <Button
+                  variant="ghost"
+                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  aria-label={continueLabel}
+                  data-testid="header-context-handoff"
+                  className={cn(calmHeader && "text-muted-foreground hover:text-foreground")}
+                  onClick={continueTab}
+                >
+                  <SessionContinue />
+                </Button>
+              </WithTooltip>
+            )}
             {/* The project's saved actions and preview URLs (PRO-363); a cloud session's are its runtime's, so it has none here. */}
             {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} />}
             {/* A machine session's are the machine's, run there (PRO-403), tucked behind legacy header mode. */}
@@ -1140,13 +1155,6 @@ export const SessionView = memo(function SessionView({
             {!calmHeader && local && !compact && <LocalShareButton sessionId={session.id} />}
             {/* A cloud workspace session's Run, Git and Share (#1289), tucked behind showLegacyHeaderActions (accessible via location chip & Session Overview). */}
             {!calmHeader && cloud && !start && !machine && !compact && <CloudHeaderActions cloud={cloud} runMenuReason={backend.unavailable?.runMenu ?? null} />}
-            {!calmHeader && continueTab && (
-              <WithTooltip label={continueLabel}>
-                <Button variant="ghost" size="icon-sm" aria-label={continueLabel} onClick={continueTab}>
-                  <SessionContinue />
-                </Button>
-              </WithTooltip>
-            )}
             {/* The "+" that opens a tab, and the tab keys, where no row of tabs ends with them (quiet in the calm header; yields on narrow cloud headers so title keeps room). */}
             {!start && (!(tabsInPanes ? paneLayout.showStrip : stripRow) || compact) && !cloud?.locked && !machineStripVisible && (
               <span className={cn("inline-flex", cloud && !calmHeader && "@max-[460px]/session-header:hidden", calmHeader && "[&_button]:h-6")} data-testid="header-tab-actions">

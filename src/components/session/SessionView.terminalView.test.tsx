@@ -441,14 +441,14 @@ describe("a local session's row of tabs under the title bar", () => {
     await waitFor(() => expect(screen.getByTestId("strip-terminal-view").getAttribute("aria-label")).toBe("Show terminal view"));
   });
 
-  it("simplifies the default local header to project / title + Session actions + Toggle panel and hides the duplicate tab strip for a single tab", () => {
+  it("simplifies the default local header to project / title + Context Handoff + Session actions + Toggle panel and hides the duplicate tab strip for a single tab", () => {
     const singleHeader = show({ tabs: [tab("st-1", "claude", "Investigate")] });
     expect(screen.getByTestId("session-project").textContent).toBe("project");
     expect(screen.getByTestId("session-title").textContent).toBe("Fix the login loop");
     expect(within(singleHeader).getByRole("button", { name: "Session actions" })).toBeTruthy();
     expect(within(singleHeader).getByRole("button", { name: "Toggle panel" })).toBeTruthy();
     expect(within(singleHeader).queryByRole("button", { name: "Share session…" })).toBeNull();
-    expect(within(singleHeader).queryByRole("button", { name: "Continue in New Session…" })).toBeNull();
+    expect(within(singleHeader).getByRole("button", { name: "Hand off context…" })).toBeTruthy();
     expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
   });
 
@@ -474,9 +474,10 @@ describe("a local session's row of tabs under the title bar", () => {
     expect(actions.contains(plus)).toBe(false);
     expect(actions.className).toContain("ml-auto");
     expect(within(actions as HTMLElement).getByRole("button", { name: "Toggle panel" })).toBeTruthy();
-    const share = within(header).getByRole("button", { name: "Share session…" });
-    const continuation = within(header).getByRole("button", { name: "Continue in New Session…" });
-    expect(share.nextElementSibling).toBe(continuation);
+    const openIn = within(header).getByTestId("open-in-split-button");
+    const continuation = within(header).getByRole("button", { name: "Hand off context…" });
+    expect(openIn.nextElementSibling).toBe(continuation);
+    expect(within(header).getByRole("button", { name: "Share session…" })).toBeTruthy();
     // The open tab is the underlined one.
     const [open, other] = within(strip).getAllByRole("tab");
     expect(open.getAttribute("aria-selected")).toBe("true");
@@ -498,7 +499,7 @@ describe("a local session's row of tabs under the title bar", () => {
       fireEvent.click(menu);
       fireEvent.click(await screen.findByRole("menuitem", { name: "Continue in New Session…" }));
     } else {
-      fireEvent.click(within(header).getByRole("button", { name: "Continue in New Session…" }));
+      fireEvent.click(within(header).getByRole("button", { name: "Hand off context…" }));
     }
     const dialog = await screen.findByRole("dialog", { name: "Continue in New Session" });
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
@@ -522,7 +523,7 @@ describe("a local session's row of tabs under the title bar", () => {
       worktreeName: null,
     }, { showLegacyHeaderActions: true });
     expect(within(header).queryByRole("button", { name: "Session actions" })).toBeNull();
-    expect(within(header).getByRole("button", { name: "Continue in New Session…" })).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Hand off context…" })).toBeTruthy();
   });
 
   // The crumb has no room for one more control beside its chips (tab-strip.mjs):
@@ -558,7 +559,7 @@ describe("a local session's row of tabs under the title bar", () => {
 
   it("has no continuation action without an active agent tab", async () => {
     const header = show({ tabs: [], activeTab: null });
-    expect(within(header).queryByRole("button", { name: "Continue in New Session…" })).toBeNull();
+    expect(within(header).queryByRole("button", { name: "Hand off context…" })).toBeNull();
     // A session with no tabs shows its own page; opening it starts nothing (#721).
     expect(await screen.findByRole("heading", { name: "No tabs open" })).toBeTruthy();
     await settle();
@@ -609,7 +610,7 @@ describe("a local session's row of tabs under the title bar", () => {
       const strip = (await screen.findAllByTestId("workspace-tab-strip"))[0];
       await waitFor(() => expect(within(strip).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Fix login", "Review the fix"]));
       expect(screen.getByTestId("session-project")).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Continue in New Session…" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Hand off context…" })).toBeNull();
       // The + is the strip's, not the title bar's, and it is the cloud one: agents and a terminal on the VM.
       expect(within(screen.getByRole("banner")).queryByRole("button", { name: "New tab" })).toBeNull();
       const plus = within(strip).getByRole("button", { name: "New tab" });
@@ -735,7 +736,7 @@ describe("a local session's row of tabs under the title bar", () => {
     // The terminal is still the tab on screen (single tab collapses the strip), and no extra shell was opened behind it.
     expect(screen.queryByTestId("workspace-tab-strip")).toBeNull();
     expect(screen.getByTestId("xterm")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Continue in New Session…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hand off context…" })).toBeNull();
     expect(spawned()).toHaveLength(1);
   });
 
@@ -809,7 +810,7 @@ describe("a quick chat in the floating window's compact chrome", () => {
     expect(screen.getByTestId("switcher")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open in main window" })).toBeTruthy();
     // And everything a session can do in the main window.
-    expect(screen.getByRole("button", { name: "Continue in New Session…" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Hand off context…" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "New tab" })).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Show terminal view" })).toBeTruthy();
     // No git was asked about a scratch folder.
@@ -821,7 +822,7 @@ describe("a quick chat in the floating window's compact chrome", () => {
     const session = quick();
     upsertSession(session);
     const view = render(wrap(<SessionView session={session} sidebarOpen={false} onToggleSidebar={() => undefined} chrome={compact} />));
-    const button = screen.getByRole("button", { name: "Continue in New Session…" });
+    const button = screen.getByRole("button", { name: "Hand off context…" });
     expect(view.container.querySelector("header")!.lastElementChild!.firstElementChild).toBe(button);
     expect(screen.queryByRole("button", { name: "Share session…" })).toBeNull();
     fireEvent.click(button);
