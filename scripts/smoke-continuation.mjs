@@ -83,7 +83,7 @@ export async function runContinuationSmoke({ projectPath, reportPath, sourceProv
         await agent.stop(created.id, destination.id);
       }
       await setActiveTab(created.id, source.id);
-      const action = await waitFor(() => document.querySelector('button[aria-label="Continue in New Session…"]'), Boolean, 'header action');
+      const action = await waitFor(() => document.querySelector('button[aria-label="Hand off context…"]'), Boolean, 'header action');
       action.click();
       await waitFor(() => document.querySelector('[role="dialog"]'), Boolean, 'continuation dialog');
       assert(document.querySelector('[role="dialog"]').textContent.includes('Full transcript'), 'Header opens the real dialog');

@@ -159,7 +159,7 @@ describe("helper session attention", () => {
     expect(audio).toHaveBeenCalledTimes(2);
   });
 
-  it("suppresses focused cloud completion toasts while keeping completion sound, waiting/failed toasts, and unfocused banners", async () => {
+  it("suppresses cloud completion toasts and OS banners while keeping completion sound and waiting/failed alerts", async () => {
     const { notify } = await openWindow("main", true);
     (await import("./prefs")).setPrefs({ sounds: true });
     const audio = vi.fn(function () { throw new Error("No audio device"); });
@@ -167,6 +167,9 @@ describe("helper session attention", () => {
     const { renderHook } = await import("@testing-library/react");
     const cloudSession = { key: "cloud:org:ws:s1", title: "Cloud work", orgName: "Acme" };
     const cloudTab = { tabId: "ct1", harness: "claude" };
+
+    notify.noteSessionStarted(cloudSession.key, cloudTab.tabId, "claude", "Cloud work started");
+    expect(renderHook(() => notify.useNotices()).result.current).toHaveLength(1);
 
     notify.raiseCloudAttention({
       kind: "done",
@@ -193,16 +196,95 @@ describe("helper session attention", () => {
     expect(renderHook(() => notify.useNotices()).result.current).toHaveLength(2);
     expect(renderHook(() => notify.useNotices()).result.current[1].kind).toBe("failed");
 
-    // Unfocused cloud completion still sends an OS desktop banner.
+    // Unfocused cloud completion sends ZERO OS desktop banners, plays the chime once, and clears stale notices.
     const away = await openWindow("main", false);
+    (await import("./prefs")).setPrefs({ sounds: true });
+    audio.mockClear();
+    away.notify.noteSessionStarted(cloudSession.key, cloudTab.tabId, "claude", "Stale cloud start");
     away.notify.raiseCloudAttention({
       kind: "done",
       session: cloudSession,
       tab: cloudTab,
     } as unknown as Parameters<typeof away.notify.raiseCloudAttention>[0]);
     await settle();
-    expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
-    expect(mocks.sendNotification.mock.calls[0][0].title).toContain("finished");
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("show_native_notification", expect.anything());
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(renderHook(() => away.notify.useNotices()).result.current).toEqual([]);
+
+    // Unfocused secondary window never duplicates the cloud completion chime or sends a banner.
+    const awayFloating = await openWindow("floating", false);
+    (await import("./prefs")).setPrefs({ sounds: true });
+    audio.mockClear();
+    awayFloating.notify.raiseCloudAttention({
+      kind: "done",
+      session: cloudSession,
+      tab: cloudTab,
+    } as unknown as Parameters<typeof awayFloating.notify.raiseCloudAttention>[0]);
+    await settle();
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(audio).not.toHaveBeenCalled();
+
+    // Unfocused cloud waiting and failed STILL send OS desktop banners.
+    const awayAlerts = await openWindow("main", false);
+    awayAlerts.notify.raiseCloudAttention({
+      kind: "waiting",
+      session: cloudSession,
+      tab: cloudTab,
+    } as unknown as Parameters<typeof awayAlerts.notify.raiseCloudAttention>[0]);
+    awayAlerts.notify.raiseCloudAttention({
+      kind: "failed",
+      session: cloudSession,
+      tab: { tabId: "ct2", harness: "claude" },
+    } as unknown as Parameters<typeof awayAlerts.notify.raiseCloudAttention>[0]);
+    await settle();
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(2);
+    expect(mocks.sendNotification.mock.calls[0][0].title).toContain("needs attention");
+    expect(mocks.sendNotification.mock.calls[1][0].title).toContain("hit a problem");
+  });
+
+  it("keeps unfocused local completion free of OS banners while playing completion sound once, updating unread/badge, and clearing stale notices", async () => {
+    const main = await openWindow("main", false);
+    main.sessions.upsertSession({ ...chat, tabs: [{ ...tab, status: "in_progress" }] });
+    (await import("./prefs")).setPrefs({ sounds: true });
+    const audio = vi.fn(function () { throw new Error("No audio device"); });
+    vi.stubGlobal("AudioContext", audio);
+    const { renderHook } = await import("@testing-library/react");
+    const { isUnread } = await import("./dashboard");
+
+    main.notify.noteSessionStarted(chat.id, tab.id, "claude", "Started work");
+    expect(renderHook(() => main.notify.useNotices()).result.current).toHaveLength(1);
+
+    main.sessions.patchTab(chat.id, tab.id, { status: "completed" });
+    main.notify.noteStatusChange(chat, { ...tab, status: "completed" }, "in_progress", "completed");
+    await settle();
+
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("show_native_notification", expect.anything());
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(renderHook(() => main.notify.useNotices()).result.current).toEqual([]);
+    expect(isUnread(main.sessions.getSessions().sessions.find((s) => s.id === chat.id)!)).toBe(true);
+    expect(mocks.setBadgeCount.mock.calls.at(-1)?.[0]).toBe(1);
+
+    // Unfocused secondary window does not double-play the completion chime or send a banner.
+    const floating = await openWindow("floating", false);
+    (await import("./prefs")).setPrefs({ sounds: true });
+    audio.mockClear();
+    floating.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    await settle();
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("show_native_notification", expect.anything());
+    expect(audio).not.toHaveBeenCalled();
+
+    // Unfocused main window stays quiet while another app window is focused (that window plays the chime).
+    const backgroundMain = await openWindow("main", false);
+    (await import("./prefs")).setPrefs({ sounds: true });
+    audio.mockClear();
+    elsewhere("floating", { focused: true, sessionId: "chat-1" });
+    backgroundMain.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    await settle();
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(audio).not.toHaveBeenCalled();
   });
 });
 
@@ -212,7 +294,7 @@ describe("attention across windows", () => {
     elsewhere("floating", { focused: false, sessionId: null });
     elsewhere("chat-one", { focused: false, sessionId: "chat-1" });
     elsewhere("chat-two", { focused: true, sessionId: "chat-1" });
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     expect(mocks.sendNotification).not.toHaveBeenCalled();
   });
@@ -230,7 +312,7 @@ describe("attention across windows", () => {
   it("never redirects an independent chat's notification to Quick Chat", async () => {
     const main = await openWindow("main", false);
     elsewhere("chat-one", { focused: false, sessionId: "chat-1" });
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     window.dispatchEvent(new Event("focus"));
     await settle();
@@ -239,15 +321,15 @@ describe("attention across windows", () => {
 
   it("sends one desktop banner, from the main window, when nobody is looking", async () => {
     const main = await openWindow("main", false);
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
-    expect(mocks.sendNotification.mock.calls[0][0].title).toContain("finished");
+    expect(mocks.sendNotification.mock.calls[0][0].title).toContain("needs attention");
 
     // The floating window heard the same change. It never sends one of its own.
     mocks.sendNotification.mockClear();
     const floating = await openWindow("floating", false);
-    floating.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    floating.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     expect(mocks.sendNotification).not.toHaveBeenCalled();
     expect(floating.notify.useNotices).toBeDefined();
@@ -256,7 +338,7 @@ describe("attention across windows", () => {
   it("stays quiet in the main window while the reader is in the floating one", async () => {
     const main = await openWindow("main", false);
     elsewhere("floating", { focused: true, sessionId: "chat-1" });
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     // No banner over a window the reader is typing in.
     expect(mocks.sendNotification).not.toHaveBeenCalled();
@@ -267,7 +349,7 @@ describe("attention across windows", () => {
     localStorage.setItem("raccoon.presence.floating", JSON.stringify({ focused: true, sessionId: "chat-1" }));
     localStorage.setItem("raccoon.presence.chat-old", JSON.stringify({ focused: true, sessionId: "chat-1" }));
     const main = await openWindow("main", false);
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
   });
@@ -305,7 +387,7 @@ describe("attention across windows", () => {
   it("leaves the main window where it was for a banner about one of its own sessions", async () => {
     const main = await openWindow("main", false);
     main.floating.resetFloating({ visible: true, sessionId: null });
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     window.dispatchEvent(new Event("focus"));
     await settle();
@@ -316,7 +398,7 @@ describe("attention across windows", () => {
   it("does not raise the floating window again when the reader already came back through it", async () => {
     const main = await openWindow("main", false);
     elsewhere("floating", { focused: false, sessionId: "chat-1" });
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     // They press the shortcut: the floating window takes the focus and shows the chat.
     elsewhere("floating", { focused: true, sessionId: "chat-1" });
@@ -332,7 +414,7 @@ describe("attention across windows", () => {
     // "Open in main window": the floating window still has the chat selected, and is hidden.
     elsewhere("floating", { focused: false, sessionId: "chat-1" });
     main.sessions.selectSession("chat-1");
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
     window.dispatchEvent(new Event("focus"));
@@ -344,7 +426,7 @@ describe("attention across windows", () => {
     // Remembered from last week; no floating window has been opened in this run.
     localStorage.setItem("raccoon.floating.session", "chat-1");
     const main = await openWindow("main", false);
-    main.notify.noteStatusChange(chat, tab, "in_progress", "completed");
+    main.notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
     await settle();
     window.dispatchEvent(new Event("focus"));
     await settle();

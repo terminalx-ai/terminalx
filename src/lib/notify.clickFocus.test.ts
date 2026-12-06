@@ -82,12 +82,12 @@ describe("native click-to-focus, silent audio sync, and pane flash (PRO-607)", (
     const notify = await import("./notify");
     notify.startNotifications();
 
-    notify.noteStatusChange(session, tab, "in_progress", "completed");
+    notify.noteStatusChange(session, tab, "in_progress", "waiting");
     await settle();
 
     expect(mocks.invoke).toHaveBeenCalledWith("show_native_notification", {
       request: {
-        title: expect.stringContaining("finished"),
+        title: expect.stringContaining("needs attention"),
         subtitle: "Refactor notifications",
         body: expect.any(String),
         silent: true,
@@ -100,6 +100,26 @@ describe("native click-to-focus, silent audio sync, and pane flash (PRO-607)", (
     });
     // Native delivery succeeded so tauri-plugin-notification fallback is skipped.
     expect(mocks.sendNotification).not.toHaveBeenCalled();
+  });
+
+  it("never dispatches a native notification when a turn completes while unfocused, playing only the completion chime", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    (await import("./appWindow")).setAppWindowForTest("main");
+    (await import("./prefs")).setPrefs({ sounds: true });
+    const audio = vi.fn(function () { throw new Error("No audio device"); });
+    vi.stubGlobal("AudioContext", audio);
+    const sessions = await import("./sessions");
+    sessions.upsertSession(session);
+    const notify = await import("./notify");
+    notify.startNotifications();
+
+    notify.noteStatusChange(session, tab, "in_progress", "completed");
+    await settle();
+
+    expect(mocks.invoke).not.toHaveBeenCalledWith("show_native_notification", expect.anything());
+    expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(audio).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
   });
 
   it("handles notification_clicked event by selecting session, tab/pane, flashing the pane, and dismissing", async () => {
@@ -146,9 +166,12 @@ describe("native click-to-focus, silent audio sync, and pane flash (PRO-607)", (
     paneFlash.resetPaneFlashForTest();
   });
 
-  it("suppresses desktop banners during the 5s system wake grace window", async () => {
+  it("suppresses desktop banners and completion sounds during the 5s system wake grace window", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     (await import("./appWindow")).setAppWindowForTest("main");
+    (await import("./prefs")).setPrefs({ sounds: true });
+    const audio = vi.fn(function () { throw new Error("No audio device"); });
+    vi.stubGlobal("AudioContext", audio);
     const { systemWakeGrace } = await import("./attentionPolicy");
     const sessions = await import("./sessions");
     sessions.upsertSession(session);
@@ -156,11 +179,14 @@ describe("native click-to-focus, silent audio sync, and pane flash (PRO-607)", (
     notify.startNotifications();
 
     systemWakeGrace.markWake(Date.now());
+    notify.noteStatusChange(session, tab, "in_progress", "waiting");
     notify.noteStatusChange(session, tab, "in_progress", "completed");
     await settle();
 
     expect(mocks.invoke).not.toHaveBeenCalledWith("show_native_notification", expect.anything());
     expect(mocks.sendNotification).not.toHaveBeenCalled();
+    expect(audio).not.toHaveBeenCalled();
     systemWakeGrace.reset();
+    vi.unstubAllGlobals();
   });
 });

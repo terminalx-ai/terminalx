@@ -16,7 +16,7 @@
 // - the title bar names the workspace (its project, and its branch or the
 //   conversation's title, #584) and Share and the other actions sit at its
 //   right edge at every width;
-// - Continue in New Session follows Share, stays visible at narrow widths,
+// - Hand off context sits beside Open In, stays visible at narrow widths,
 //   and overlaps neither its neighbours nor the window controls (#590);
 // - the empty part of the title bar drags the window and a tab does not;
 // - a tab dragged to a new place lands there, shows where it will land on
@@ -550,7 +550,7 @@ for (const group of narrowGroups) {
 // continuation button before its tab actions and window controls (#590).
 {
   const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, floating: true }, { width: 460, height: 700 });
-  const button = page.getByRole("button", { name: "Continue in New Session…" });
+  const button = page.getByRole("button", { name: "Hand off context…" });
   await button.waitFor();
   for (const width of [460, 360]) {
     await page.setViewportSize({ width, height: 700 });

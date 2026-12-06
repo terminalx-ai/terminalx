@@ -68,6 +68,12 @@ vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
         >
           Jump worker
         </button>
+        <button
+          type="button"
+          onClick={() => props.onSelectWorker?.({ id: "w2", name: "worker-2", sessionId: "session-other", tabId: "tab-worker-2" })}
+        >
+          Jump remote worker
+        </button>
       </div>
     );
   },
@@ -360,7 +366,7 @@ it("scopes tabs per session: fresh sessions open on the Hub and returning restor
   expect(screen.getByTestId("panel-core-tab-branch").getAttribute("aria-selected")).toBe("true");
 });
 
-it("renders the first-class Swarm tab synced with activeSwarmId and focuses worker tabs on click", () => {
+it("renders the first-class Swarm tab synced with activeSwarmId and inspects workers in the right panel without focusing workspace tabs", () => {
   setActiveSwarmId("swarm-live-77");
   showPanelTab("swarm");
   render(<RightPanel cwd="/repo" isGit sessionId="session-1" />);
@@ -370,10 +376,26 @@ it("renders the first-class Swarm tab synced with activeSwarmId and focuses work
   expect(screen.getByTestId("panel-swarm-active")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Jump worker" }));
-  expect(setActiveTabMock).toHaveBeenCalledWith("session-1", "tab-worker-1");
+  expect(setActiveTabMock).not.toHaveBeenCalled();
+  expect(openTargetMock).not.toHaveBeenCalled();
   // Clicking a worker opens a switchable closeable Subagent tab right inside the RightPanel.
   expect(screen.getByTestId("panel-subagent-tab-worker-1")).toBeTruthy();
   expect(screen.getByTestId("panel-hub-subagent-worker-1")).toBeTruthy();
+
+  // Cross-session worker selection also stays inside the right panel without switching workspace tabs.
+  fireEvent.click(screen.getByTestId("panel-core-tab-swarm"));
+  fireEvent.click(screen.getByRole("button", { name: "Jump remote worker" }));
+  expect(setActiveTabMock).not.toHaveBeenCalled();
+  expect(openTargetMock).not.toHaveBeenCalled();
+  expect(screen.getByTestId("panel-subagent-tab-worker-2")).toBeTruthy();
+  expect(screen.getByTestId("panel-hub-subagent-worker-2")).toBeTruthy();
+
+  // Explicit "Focus session tab" action inside the subagent inspector still jumps on demand.
+  fireEvent.click(screen.getByRole("button", { name: "Focus session tab" }));
+  expect(openTargetMock).toHaveBeenCalledWith({ sessionId: "session-other", tabId: "tab-worker-2" });
+
+  fireEvent.click(screen.getByTestId("panel-subagent-tab-close-worker-2"));
+  expect(screen.queryByTestId("panel-subagent-tab-worker-2")).toBeNull();
   fireEvent.click(screen.getByTestId("panel-subagent-tab-close-worker-1"));
   expect(screen.queryByTestId("panel-subagent-tab-worker-1")).toBeNull();
 });

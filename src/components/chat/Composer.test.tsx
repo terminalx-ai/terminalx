@@ -401,11 +401,11 @@ describe("composer pickers", () => {
   // hidden: an open modal menu hides the rest of the page from the accessibility tree.
   const picker = (name: RegExp) => screen.getByRole("button", { name, hidden: true });
 
-  it("offers handoff as a new tab under Agent, with no standing warning about the cache", async () => {
+  it("does not render a handoff item under Agent, and has no standing warning about the cache", async () => {
     const run = vi.fn();
     const onSetModel = vi.fn();
     const props = { tab, busy: false, draft: "", onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onSetModel, onSetEffort: vi.fn(), onSetMode: vi.fn() };
-    const { rerender } = render(<Composer {...props} hasConversation agentHandoff={{ id: "claude", name: "Claude Code", run }} />);
+    render(<Composer {...props} hasConversation agentHandoff={{ id: "claude", name: "Claude Code", run }} />);
     mouseClick(screen.getByTestId("model-picker"));
     const top = await screen.findByRole("menu");
     // Agent, Model and Effort are rows that each open a submenu.
@@ -413,16 +413,11 @@ describe("composer pickers", () => {
     expect(top.textContent).not.toContain("prompt cache");
     expect(screen.queryByRole("note")).toBeNull();
     const agents = await openRow(/^Agent/);
-    const handoff = within(agents).getByRole("menuitem", { name: /Hand off to Claude Code/, hidden: true });
-    expect(handoff.textContent).toContain("Opens in a new tab");
-    fireEvent.click(handoff);
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(within(agents).getByRole("menuitemradio", { name: /Codex/, hidden: true })).toBeTruthy();
+    expect(within(agents).queryByTestId("composer-agent-handoff")).toBeNull();
+    expect(within(agents).queryByRole("menuitem", { name: /Hand off/, hidden: true })).toBeNull();
+    expect(run).not.toHaveBeenCalled();
     expect(onSetModel).not.toHaveBeenCalled();
-    rerender(<Composer {...props} />);
-    mouseClick(screen.getByTestId("model-picker"));
-    await screen.findByRole("menu");
-    await openRow(/^Agent/);
-    expect(screen.queryByRole("menuitem", { name: /Hand off/, hidden: true })).toBeNull();
   });
 
   it("the model picker opens on a real mouse click and closes on a second one", async () => {

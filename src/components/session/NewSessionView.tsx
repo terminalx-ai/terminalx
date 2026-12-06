@@ -69,7 +69,6 @@ import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
-import { showPanelTab } from "@/lib/panelTab";
 import { createSwarm } from "@/lib/swarmClient";
 import {
   buildSwarmCoordinatorPrompt,
@@ -186,7 +185,6 @@ async function bootstrapNewSessionSwarm(
     tabId,
   });
   notifySwarmLaunched(snapshot);
-  showPanelTab("swarm");
   return buildSwarmCoordinatorPrompt(parsedSwarm, {
     swarmId: snapshot.swarmId,
     tabModel: coordinatorModel ?? null,

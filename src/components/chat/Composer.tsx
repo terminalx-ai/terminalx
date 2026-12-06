@@ -19,14 +19,12 @@ import {
   swarmCommandProblem,
 } from "@/lib/swarmCommand";
 import { createSwarm, type SwarmSnapshot } from "@/lib/swarmClient";
-import { showPanelTab } from "@/lib/panelTab";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -355,8 +353,8 @@ export function Composer({
   /** Apply a favourite model slot from the model picker (PRO-219). */
   onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /**
-   * Hand the conversation off to another agent in a new tab. With `unavailable`
-   * (a remote session that cannot take it yet, #1327) the item is shown off, with why.
+   * Counterpart agent info used by `ModelPickerEmpty` to note when another agent's models still work.
+   * Context handoff itself lives in the session top header bar.
    */
   agentHandoff?: { name: string; id: string; run?: () => void; unavailable?: string };
   hasConversation?: boolean;
@@ -1057,7 +1055,6 @@ export function Composer({
           tabId: tab.id,
         });
         notifySwarmLaunched(snapshot);
-        showPanelTab("swarm");
         onSwarmCreated?.(snapshot);
 
         const coordinatorPrompt = buildSwarmCoordinatorPrompt(parsedSwarm, {
@@ -1902,15 +1899,6 @@ export function Composer({
                       {agentName(tab.harness)}
                     </DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
-                  {agentHandoff && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem disabled={!agentHandoff.run} onSelect={agentHandoff.run} data-testid="composer-agent-handoff">
-                        <AgentMark id={agentHandoff.id} decorative />
-                        <span>Hand off to {agentHandoff.name}<span className="block max-w-[16rem] whitespace-normal text-xs text-faint">{agentHandoff.run ? "Opens in a new tab" : agentHandoff.unavailable}</span></span>
-                      </DropdownMenuItem>
-                    </>
-                  )}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSub>

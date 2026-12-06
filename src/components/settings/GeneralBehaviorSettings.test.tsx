@@ -167,8 +167,8 @@ describe("PRO-147 General behavior settings", () => {
       title: "Fix bug", created: "x", modified: "x", archived: false, pinned: false, tabs: [tab], activeTab: "t1",
     };
 
-    // With notifications on, unfocused main window sends a desktop banner.
-    notify.noteStatusChange(session, tab, "in_progress", "completed");
+    // With notifications on, unfocused main window sends a desktop banner when an agent needs attention.
+    notify.noteStatusChange(session, tab, "in_progress", "waiting");
     await waitFor(() => expect(mocks.sendNotification).toHaveBeenCalledTimes(1));
 
     // Turn off without restart: persists to Rust and immediately suppresses desktop banners.
@@ -178,7 +178,7 @@ describe("PRO-147 General behavior settings", () => {
     expect(mocks.invoke).toHaveBeenCalledWith("set_notifications_enabled", { enabled: false });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
 
-    notify.noteStatusChange(session, tab, "in_progress", "completed");
+    notify.noteStatusChange(session, tab, "in_progress", "waiting");
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
   });

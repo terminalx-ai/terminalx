@@ -114,6 +114,20 @@ describe("the calm local header", () => {
     expect(await screen.findByTestId("open-in-app-cursor")).toBeTruthy();
   });
 
+  it("places a Context Handoff button right beside Open In and opens ContinuationDialog", async () => {
+    await show();
+    const openIn = screen.getByTestId("open-in-menu-trigger");
+    const handoff = screen.getByTestId("header-context-handoff");
+    expect(handoff.getAttribute("aria-label")).toBe("Hand off context…");
+    expect(openIn.nextElementSibling).toBe(handoff);
+
+    fireEvent.click(handoff);
+    const dialog = await screen.findByRole("dialog", { name: "Continue in New Session" });
+    expect(dialog).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("offers a new tab with one tab open, where no strip ends with a \"+\"", async () => {
     await show();
     const actions = screen.getByTestId("header-tab-actions");

@@ -944,7 +944,7 @@ export const SETTINGS_ROWS = [
   }),
   defineSetting({
     id: "general.notifications", section: "general", title: "Desktop notifications",
-    description: "Show a desktop notification when an agent finishes or needs your attention while another app has focus.",
+    description: "Show a desktop notification when an agent needs your attention or hits a problem while another app has focus.",
     searchTerms: ["general", "desktop", "notifications", "banners", "alerts"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#notifications" },
     // Linkable (design 09.04/09.33): local desktop notification switch; reversible with the same switch.

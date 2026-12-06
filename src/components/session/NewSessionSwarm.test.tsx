@@ -282,7 +282,7 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
     await waitFor(() => expect(screen.queryByTestId("swarm-problem")).toBeNull());
   });
 
-  it("creates a project session, bootstraps a live swarm, opens the swarm panel, and dispatches the @coordinator prompt", async () => {
+  it("creates a project session, bootstraps a live swarm without auto-opening the swarm panel, and dispatches the @coordinator prompt", async () => {
     const snapshot = makeSnapshot("swarm-new-1", "Ship Wave 8", project.path);
     const createdSession = makeSession("session-swarm-1", "tab-swarm-1", project.path);
     invoke.mockImplementation(async (cmd: string) => {
@@ -328,7 +328,7 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
         }),
       );
       expect(selectSession).toHaveBeenCalledWith("session-swarm-1");
-      expect(openedPanelTabs).toContain("swarm");
+      expect(openedPanelTabs).toEqual([]);
       expect(getActiveSwarmId()).toBe("swarm-new-1");
       expect(launchedEvents).toHaveLength(1);
       expect(launchedEvents[0]?.swarmId).toBe("swarm-new-1");
@@ -364,7 +364,9 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
 
     const onCreated = vi.fn();
     const launchedEvents: SwarmSnapshot[] = [];
+    const openedPanelTabs: string[] = [];
     const listener = (e: Event) => launchedEvents.push((e as CustomEvent<SwarmSnapshot>).detail);
+    const stopPanelListener = onPanelTab((panelTab) => openedPanelTabs.push(panelTab));
     window.addEventListener(SWARM_LAUNCHED_EVENT, listener);
 
     try {
@@ -387,6 +389,7 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
           tabId: "chat-tab-1",
         }),
       );
+      expect(openedPanelTabs).toEqual([]);
       expect(getActiveSwarmId()).toBe("swarm-chat-1");
       expect(launchedEvents).toHaveLength(1);
       const [sessionId, tabId, dispatchedPrompt] = onCreated.mock.calls[0] as [string, string, string];
@@ -396,6 +399,7 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
       expect(dispatchedPrompt).toContain("Target worker count: 2");
     } finally {
       window.removeEventListener(SWARM_LAUNCHED_EVENT, listener);
+      stopPanelListener();
     }
   });
 });

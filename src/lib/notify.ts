@@ -35,19 +35,20 @@ import { flashNotificationTarget } from "@/lib/paneFlash";
 import { selectSessionTab, setActiveTerminal } from "@/lib/terminal";
 
 /**
- * Attention, graded by where the reader is. A turn finishing or an agent
- * asking for a decision is: a desktop banner when another app has focus, an
- * in-app notice for waiting or failed turns when the app is focused on another
- * session, and only the tone when a turn completes while focused (the sidebar
- * unread dot marks completion) or when the session is already on screen. The
- * dock badge counts sessions that want the reader back.
+ * Attention, graded by where the reader is. An agent asking for a decision or
+ * hitting a problem raises a desktop banner when another app has focus, an
+ * in-app notice when the app is focused on another session, and only the tone
+ * when the session is already on screen. A turn completing never raises a
+ * desktop banner or bottom-right toast: the sidebar unread dot and dock badge
+ * mark completion, stale notices clear, and the completion chime plays once.
+ * The dock badge counts sessions that want the reader back.
  *
  * The app has several windows and one reader. Every window hears every status
  * change, so each decides for itself and they must not both speak: the window
  * that has the focus raises the tone and the notice; when none has it, the
- * main window alone sends the banner and keeps the dock badge. A banner about
- * the session the floating window shows brings that window back when the
- * reader returns to the app.
+ * main window alone sends the banner (or completion chime) and keeps the dock
+ * badge. A banner about the session the floating window shows brings that
+ * window back when the reader returns to the app.
  */
 export type NoticeKind = "started" | "done" | "waiting" | "failed";
 type AttentionKind = Exclude<NoticeKind, "started">;
@@ -440,6 +441,19 @@ function summarise(_session: SessionEntry, tab: TabEntry, kind: AttentionKind): 
   return { title, body: kind === "waiting" ? "Open the session to review its recovery actions or pending request." : "Open the session to review the conversation." };
 }
 
+/**
+ * Turn completion never raises an OS desktop banner or bottom-right toast:
+ * the sidebar unread dot and dock badge mark it, stale notices clear, and the
+ * completion chime plays once (from the focused window, or the banner-sending
+ * window when unfocused).
+ */
+function noteCompleted(sessionId: string, tabId: string) {
+  dismissSessionNotices(sessionId, tabId);
+  if (!looking() && !sendsBanner()) return;
+  if (systemWakeGrace.isSuppressed()) return;
+  playSound("done");
+}
+
 /** Called for every tab status change; decides what, if anything, to raise. */
 export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: TabStatus, next: TabStatus) {
   let kind: AttentionKind | null = null;
@@ -453,6 +467,10 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
   if (session.botDuty && kind === "done") return;
   // A tab the reader muted raises nothing: no banner, no notice, no tone. Its row and the dock badge still show its state.
   if (isTabMuted(session, tab.id, getSessions().chatsPath)) return;
+  if (kind === "done") {
+    noteCompleted(session.id, tab.id);
+    return;
+  }
   const { title, body } = summarise(session, tab, kind);
   if (kind === "waiting") noteNeedsReader(session.id, session.title);
   const onScreen = looking() && getSessions().selectedSessionId === session.id;
@@ -471,11 +489,6 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
   }
   if (systemWakeGrace.isSuppressed()) return;
   playSound(kind);
-  // Completion while focused updates the sidebar dot and plays the chime without raising a bottom-right toast.
-  if (kind === "done") {
-    dismissSessionNotices(session.id, tab.id);
-    return;
-  }
   if (onScreen) return;
   const id = `${session.id}:${tab.id}:${Date.now()}`;
   notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === tab.id)), { id, sessionId: session.id, tabId: tab.id, kind, title, body, at: Date.now() }];
@@ -658,10 +671,14 @@ function agentLabel(harness: string): string {
 
 /** Raise a cloud session's wait or finish: the same focus-aware path as a local tab's. */
 export function raiseCloudAttention({ kind, session, tab }: CloudAttention) {
+  if (kind === "done") {
+    noteCompleted(session.key, tab.tabId);
+    return;
+  }
   const agent = agentLabel(tab.harness);
-  const title = `TerminalX — ${kind === "waiting" ? `${agent} needs attention` : kind === "failed" ? `${agent} hit a problem` : `${agent} finished`}`;
+  const title = `TerminalX — ${kind === "waiting" ? `${agent} needs attention` : `${agent} hit a problem`}`;
   const where = `${session.title} · ${session.orgName} cloud`;
-  const body = kind === "waiting" ? `${where}. Open the session to review its pending request.` : kind === "failed" ? `${where}. Open the session to review its recovery actions.` : `${where}. Open the session to review the conversation.`;
+  const body = kind === "waiting" ? `${where}. Open the session to review its pending request.` : `${where}. Open the session to review its recovery actions.`;
   if (kind === "waiting") noteNeedsReader(session.key, session.title);
   if (!focused) {
     if (sendsBanner()) {
@@ -675,10 +692,6 @@ export function raiseCloudAttention({ kind, session, tab }: CloudAttention) {
     return;
   }
   playSound(kind);
-  if (kind === "done") {
-    dismissSessionNotices(session.key, tab.tabId);
-    return;
-  }
   if (getSessions().selectedSessionId === session.key) return;
   const id = `${session.key}:${tab.tabId}:${Date.now()}`;
   notices = [...notices.filter((n) => !(n.sessionId === session.key && n.tabId === tab.tabId)), { id, sessionId: session.key, tabId: tab.tabId, kind, harness: tab.harness, title, body, at: Date.now() }];
@@ -698,10 +711,14 @@ let observeMachines: ReturnType<typeof createMachineAttentionTracker> | null = n
 
 /** Raise a machine session's wait or finish: the same focus-aware path as a local tab's. */
 export function raiseMachineAttention({ kind, session, tab }: MachineAttention) {
+  if (kind === "done") {
+    noteCompleted(session.key, tab.tabId);
+    return;
+  }
   const agent = agentLabel(tab.harness);
-  const title = `TerminalX — ${kind === "waiting" ? `${agent} needs attention` : `${agent} finished`}`;
+  const title = `TerminalX — ${agent} needs attention`;
   const where = `${session.title} · ${session.machineName}`;
-  const body = kind === "waiting" ? `${where}. Open the session to review its pending request.` : `${where}. Open the session to review the conversation.`;
+  const body = `${where}. Open the session to review its pending request.`;
   if (kind === "waiting") noteNeedsReader(session.key, session.title);
   if (!looking()) {
     if (!sendsBanner()) return;
@@ -715,10 +732,6 @@ export function raiseMachineAttention({ kind, session, tab }: MachineAttention) 
     return;
   }
   playSound(kind);
-  if (kind === "done") {
-    dismissSessionNotices(session.key, tab.tabId);
-    return;
-  }
   if (getSessions().selectedSessionId === session.key) return;
   const id = `${session.key}:${tab.tabId}:${Date.now()}`;
   // In the app, a wait names the machine (21.09): "Mac mini needs you", with Open.

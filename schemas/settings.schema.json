@@ -315,7 +315,7 @@
       "type": "object"
     },
     "notifications": {
-      "description": "Show a desktop notification when an agent finishes or needs your attention while another app has focus.",
+      "description": "Show a desktop notification when an agent needs your attention or hits a problem while another app has focus.",
       "type": "boolean"
     },
     "orchestrator": {
