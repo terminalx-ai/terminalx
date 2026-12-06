@@ -200,6 +200,7 @@ export function AppShell() {
   const [settingsRequest, setSettingsRequest] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
+  const [newSessionPanelOpen, setNewSessionPanelOpen] = useState(false);
   // A menu/palette selection navigates away from Settings just like the sidebar.
   useEffect(() => { if (canLeave()) setSettingsOpen(false); }, [store.navigationVersion, canLeave]);
   // The full-window cloud setup (PRO-370), opened from Settings → Organizations in Settings' place.
@@ -276,7 +277,6 @@ export function AppShell() {
   }, []);
 
   const toggleSidebar = useCallback(() => setPrefs({ sidebarOpen: !prefs.sidebarOpen }), [prefs.sidebarOpen]);
-  const togglePanel = useCallback(() => setPrefs({ panelOpen: !prefs.panelOpen }), [prefs.panelOpen]);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   // The general way in (the Settings button, the shortcut) names no section and opens Account,
   // whichever section was open last; an action that names one (Agent settings, the palette) gets it.
@@ -396,7 +396,6 @@ export function AppShell() {
   useShortcut("app.supportReport", openSupportReport);
   useShortcut("app.reportIssue", openSendFeedback);
   useShortcut("app.toggleSidebar", toggleSidebar);
-  useShortcut("app.togglePanel", togglePanel);
   useShortcut("app.toggleMode", toggleMode);
   useShortcut("app.settings", () => openSettings());
   useShortcut("app.newSession", newSession);
@@ -478,6 +477,18 @@ export function AppShell() {
   const opening = store.view === "new" && !store.selectedSessionId ? store.newSessionReturn : null;
   const behind = opening?.sessionId ? (store.sessions.find((s) => s.id === opening.sessionId && !s.archived) ?? null) : null;
   const localDockVisible = prefs.panelOpen && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
+  // Keep the full-screen New Session composer clean on entry: its right panel uses local state so entering
+  // New Session never inherits `prefs.panelOpen` from active sessions, while toggling still works locally.
+  const newSessionScreen = !machineSession && !cloudKey && !botView && !selected && !behind && !cloudWorkspace && !opening && store.view === "new";
+  useEffect(() => {
+    if (!newSessionScreen) setNewSessionPanelOpen(false);
+  }, [newSessionScreen]);
+  const togglePanel = useCallback(() => {
+    if (newSessionScreen) setNewSessionPanelOpen((open) => !open);
+    else setPrefs({ panelOpen: !prefs.panelOpen });
+  }, [newSessionScreen, prefs.panelOpen]);
+  const closeNewSessionPanel = useCallback(() => setNewSessionPanelOpen(false), []);
+  useShortcut("app.togglePanel", togglePanel);
   // Go → Run View (18.01): the open session's run, while runs are on (Settings → Experimental). On a session that
   // leads none it opens the page that says how to start one (18.08), which nothing else in the session offers
   // (#1404). A cloud session, or one whose run is still being read, has none to open: the keys do nothing there.
@@ -656,8 +667,10 @@ export function AppShell() {
                   key={opening ? `${opening.view}:new` : store.view}
                   underDialog={opening && !behind ? opening.view : undefined}
                   sidebarOpen={sidebarOpen}
+                  newSessionPanelOpen={newSessionPanelOpen}
                   onToggleSidebar={toggleSidebar}
                   onTogglePanel={togglePanel}
+                  onCloseNewSessionPanel={closeNewSessionPanel}
                   onOpenSettings={openSettings}
                   onCreated={onCreated}
                 />
@@ -740,8 +753,10 @@ function UnselectedWorkspace({
   underDialog,
   automationOrgId,
   sidebarOpen,
+  newSessionPanelOpen,
   onToggleSidebar,
   onTogglePanel,
+  onCloseNewSessionPanel,
   onOpenSettings,
   onCreated,
 }: {
@@ -749,8 +764,10 @@ function UnselectedWorkspace({
   underDialog?: ReturnType<typeof useSessionStore>["view"];
   automationOrgId?: string;
   sidebarOpen: boolean;
+  newSessionPanelOpen: boolean;
   onToggleSidebar: () => void;
   onTogglePanel: () => void;
+  onCloseNewSessionPanel: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onCreated: (sessionId: string, tabId: string, text: string, images?: ImageInput[]) => void;
 }) {
@@ -780,7 +797,8 @@ function UnselectedWorkspace({
   // Not before the projects are read, or over a cloud or project-less draft.
   // A machine draft (PRO-348) has a project there, whatever this Mac has.
   const startScreen = view === "home" || ((view === "new" || view === "welcome") && store.loaded && store.projects.length === 0 && !store.cloudSessionPreset && !store.machineSessionPreset && !(view === "new" && store.newSessionChat));
-  const rightPanelOpen = !zenMode && prefs.panelOpen && panelAvailable && !!cwd && !!project;
+  const panelOpen = view === "new" ? newSessionPanelOpen : prefs.panelOpen;
+  const rightPanelOpen = !zenMode && panelOpen && panelAvailable && !!cwd && !!project;
 
   return (
     <>
@@ -823,7 +841,7 @@ function UnselectedWorkspace({
                   : "New session"}
           </span>
           {panelAvailable && (
-            <WithTooltip label={prefs.panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">
+            <WithTooltip label={panelOpen ? "Hide panel" : "Show panel"} shortcut="app.togglePanel">
               <Button variant="ghost" size="icon-sm" aria-label="Toggle panel" onClick={onTogglePanel}>
                 <PanelRight />
               </Button>
@@ -896,6 +914,7 @@ function UnselectedWorkspace({
             rootName={project.name}
             labelMode={labelMode}
             workspace={workspace?.managed && !workspace.isMain ? { projectPath: project.path, name: workspace.name } : undefined}
+            onClose={view === "new" ? onCloseNewSessionPanel : undefined}
           />
         </Suspense>
       )}

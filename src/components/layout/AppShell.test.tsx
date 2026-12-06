@@ -8,7 +8,7 @@ vi.mock("@/lib/dataPrivacy", () => ({
   useDataPrivacy: () => ({ enabled: false, managed: false, ready: true }),
 }));
 import "@testing-library/dom";
-import type { ComponentProps, ReactNode } from "react";
+import { cloneElement, isValidElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import type { Project } from "@/types/session";
 import type { PairedDevice } from "@/types/pairing";
 import { device } from "@/components/pairing/pairingFixtures.test-utils";
@@ -222,7 +222,11 @@ vi.mock("@/lib/pairing", async (importOriginal) => {
 });
 vi.mock("@/lib/notify", () => ({ startNotifications: vi.fn() }));
 vi.mock("@/lib/tabViews", () => ({ subscribeTabPty: vi.fn() }));
-vi.mock("@/components/ui/tooltip", () => ({ KbdGroup: () => null, WithTooltip: ({ children }: { children: ReactNode }) => children }));
+vi.mock("@/components/ui/tooltip", () => ({
+  KbdGroup: () => null,
+  WithTooltip: ({ label, children }: { label?: string; children: ReactNode }) =>
+    isValidElement(children) && label ? cloneElement(children as ReactElement<{ "data-tooltip"?: string }>, { "data-tooltip": label }) : children,
+}));
 vi.mock("@/components/layout/Sidebar", () => ({
   Sidebar: ({ onOpenSettings, onOpenHome }: { onOpenSettings: () => void; onOpenHome: () => void }) => (
     <div data-testid="sidebar">
@@ -241,7 +245,13 @@ vi.mock("@/components/start/StartScreen", () => ({
   ),
 }));
 vi.mock("@/components/start/ProjectStartDialogs", () => ({ ProjectStartDialogHost: () => null }));
-vi.mock("@/components/issues/IssuesView", () => ({ IssuesView: () => <div data-testid="issues" /> }));
+vi.mock("@/components/issues/IssuesView", () => ({
+  IssuesView: ({ onTargetProjectChange }: { onTargetProjectChange?: (path: string | null) => void }) => (
+    <div data-testid="issues">
+      <button type="button" onClick={() => onTargetProjectChange?.("/repo")}>Select issue project</button>
+    </div>
+  ),
+}));
 vi.mock("@/components/dashboard/AgentDashboard", () => ({ AgentDashboard: () => <div data-testid="agents" /> }));
 vi.mock("@/components/automations/AutomationsView", () => ({
   AutomationsView: ({ initialAutomationId }: { initialAutomationId?: string | null }) => (
@@ -252,7 +262,11 @@ vi.mock("@/components/skills/SkillsView", () => ({ SkillsView: () => <div data-t
 vi.mock("@/components/session/SessionView", () => ({ SessionView: () => <div data-testid="session" /> }));
 vi.mock("@/components/editor/EditorSplit", () => ({ EditorSplit: ({ sessionId }: { sessionId: string }) => <div data-testid="editor-split" data-session-id={sessionId} /> }));
 vi.mock("@/components/layout/RightPanel", () => ({
-  RightPanel: ({ cwd, branch }: { cwd: string; branch?: string | null }) => <div data-testid="right-panel" data-cwd={cwd} data-branch={branch ?? ""} />,
+  RightPanel: ({ cwd, branch, onClose }: { cwd: string; branch?: string | null; onClose?: () => void }) => (
+    <div data-testid="right-panel" data-cwd={cwd} data-branch={branch ?? ""}>
+      {onClose && <button type="button" onClick={onClose}>Close panel</button>}
+    </div>
+  ),
 }));
 const scriptSettings = vi.hoisted(() => ({ real: false, update: vi.fn(), step: vi.fn(), setup: "npm ci", archive: "" }));
 vi.mock("@/lib/sessionNavigation", () => ({ stepVisibleSession: scriptSettings.step, stepAttentionSession: vi.fn() }));
@@ -405,25 +419,96 @@ describe("new-session right panel", () => {
     expect(screen.queryByTestId("right-panel")).toBeNull();
   });
 
-  it("renders the preset checkout in the persisted open panel", async () => {
+  it("keeps the right panel closed on entry even when prefs.panelOpen is true", () => {
+    setPrefs({ panelOpen: true });
     render(<AppShell />);
 
+    expect(screen.getByTestId("new-session")).toBeTruthy();
+    expect(screen.queryByTestId("right-panel")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    expect(toggle.getAttribute("data-tooltip")).toBe("Show panel");
+    expect(getPrefs().panelOpen).toBe(true);
+  });
+
+  it("opens the preset checkout panel only when toggled on New session without mutating prefs.panelOpen", async () => {
+    setPrefs({ panelOpen: true });
+    render(<AppShell />);
+
+    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    expect(screen.queryByTestId("right-panel")).toBeNull();
+    expect(toggle.getAttribute("data-tooltip")).toBe("Show panel");
+
+    fireEvent.click(toggle);
     const panel = await screen.findByTestId("right-panel");
     expect(panel.getAttribute("data-cwd")).toBe("/outside/feature");
     expect(panel.getAttribute("data-branch")).toBe("feature/panel");
-    expect(screen.getByRole("button", { name: "Toggle panel" })).toBeTruthy();
-  });
+    expect(toggle.getAttribute("data-tooltip")).toBe("Hide panel");
+    expect(getPrefs().panelOpen).toBe(true);
 
-  it("uses the persisted toggle to hide and restore the checkout panel", async () => {
-    render(<AppShell />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Toggle panel" }));
+    // Closing via the panel's own close button closes the New Session panel without changing prefs.panelOpen.
+    fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
     await waitFor(() => expect(screen.queryByTestId("right-panel")).toBeNull());
-    expect(getPrefs().panelOpen).toBe(false);
+    expect(toggle.getAttribute("data-tooltip")).toBe("Show panel");
+    expect(getPrefs().panelOpen).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Toggle panel" }));
+    // The keyboard shortcut also toggles the local New Session panel state without touching prefs.panelOpen.
+    act(() => shortcuts.get("app.togglePanel")!());
     await screen.findByTestId("right-panel");
     expect(getPrefs().panelOpen).toBe(true);
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.queryByTestId("right-panel")).toBeNull());
+    expect(getPrefs().panelOpen).toBe(true);
+  });
+
+  it("starts closed again after leaving and re-entering New session while preserving prefs.panelOpen for active sessions", async () => {
+    const activeSession = { id: "sess-1", projectPath: "/repo", cwd: "/repo", title: "Active", tabs: [], activeTab: null };
+    sessionStore.sessions = [activeSession as never];
+    setPrefs({ panelOpen: true });
+    try {
+      const { rerender } = render(<AppShell />);
+      expect(screen.queryByTestId("right-panel")).toBeNull();
+
+      // Explicitly open the panel on New session.
+      fireEvent.click(screen.getByRole("button", { name: "Toggle panel" }));
+      await screen.findByTestId("right-panel");
+      expect(getPrefs().panelOpen).toBe(true);
+
+      // Leave New session for an active session: prefs.panelOpen remains true.
+      sessionStore.selectedSessionId = activeSession.id as never;
+      rerender(<AppShell />);
+      expect(await screen.findByTestId("session")).toBeTruthy();
+      expect(getPrefs().panelOpen).toBe(true);
+
+      // Return to New session: panel starts closed again even though prefs.panelOpen is still true.
+      sessionStore.selectedSessionId = null;
+      sessionStore.view = "new";
+      rerender(<AppShell />);
+      expect(screen.getByTestId("new-session")).toBeTruthy();
+      expect(screen.queryByTestId("right-panel")).toBeNull();
+      expect(screen.getByRole("button", { name: "Toggle panel" }).getAttribute("data-tooltip")).toBe("Show panel");
+      expect(getPrefs().panelOpen).toBe(true);
+    } finally {
+      sessionStore.sessions = [];
+      sessionStore.selectedSessionId = null;
+    }
+  });
+
+  it("keeps prefs.panelOpen driving the right panel on the Issues view", async () => {
+    sessionStore.view = "issues";
+    setPrefs({ panelOpen: true });
+    render(<AppShell />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Select issue project" }));
+    const panel = await screen.findByTestId("right-panel");
+    expect(panel.getAttribute("data-cwd")).toBe("/repo");
+    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    expect(toggle.getAttribute("data-tooltip")).toBe("Hide panel");
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.queryByTestId("right-panel")).toBeNull());
+    expect(getPrefs().panelOpen).toBe(false);
+    expect(toggle.getAttribute("data-tooltip")).toBe("Show panel");
   });
 
   it("hides the toggle and panel when there are no projects", () => {
@@ -441,6 +526,8 @@ describe("new-session right panel", () => {
   it("shows files opened from a pre-session workspace in the editor pane", async () => {
     render(<AppShell />);
 
+    fireEvent.click(screen.getByRole("button", { name: "Toggle panel" }));
+    await screen.findByTestId("right-panel");
     act(() => openFile("checkout:/outside/feature", "/outside/feature", "README.md"));
 
     const editor = await screen.findByTestId("editor-split");

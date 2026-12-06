@@ -525,3 +525,15 @@ it("never auto-expands the legacy bottom dock on session load from stale panelTe
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-stale-dock" />);
   expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
 });
+
+it("uses onClose instead of mutating prefs.panelOpen when provided", async () => {
+  const { setPrefs } = await import("@/lib/prefs");
+  vi.mocked(setPrefs).mockClear();
+  const onClose = vi.fn();
+
+  render(<RightPanel cwd="/repo" isGit branch="main" onClose={onClose} />);
+  fireEvent.click(screen.getByTestId("right-panel-close"));
+
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(setPrefs).not.toHaveBeenCalledWith({ panelOpen: false });
+});
