@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // PRO-210: headless WebKit, synthetic CI and agent responses; no external writes.
-import { launch, open, report, serve } from "./harness.mjs";
+import { launch, open, openRightPanelTab, report, serve } from "./harness.mjs";
 
 function setup() {
   const { answers } = window.__PW_STUB__;
@@ -42,6 +42,7 @@ try {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /^feature/ }).first().click();
+    await openRightPanelTab(page, "branch");
     await page.getByRole("button", { name: "View logs for test / macos" }).click();
     const log = page.getByRole("region", { name: "Logs for test / macos" });
     await log.getByText("FAIL", { exact: true }).waitFor();

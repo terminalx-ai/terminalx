@@ -254,6 +254,8 @@ it("takes the bottom corner on its own when the page has no notice column", () =
   const own = screen.getByRole("alert").parentElement!;
   expect(own.className).toContain("bottom-8");
   expect(own.className).toContain("right-4");
+  expect(own.className).toContain("w-[380px]");
+  expect(own.className).not.toContain("w-[26rem]");
 });
 
 it("does not run forced-layout polling intervals when idle", () => {

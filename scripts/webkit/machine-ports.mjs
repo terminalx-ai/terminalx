@@ -200,7 +200,9 @@ async function openPortsTab(page) {
     await portsTab(page).click();
     return;
   }
-  await page.getByTestId("right-panel-new-tab").click();
+  if (!(await page.getByTestId("right-panel-new-tab-hub").isVisible().catch(() => false))) {
+    await page.getByTestId("right-panel-new-tab").click();
+  }
   await page.getByTestId("hub-overflow-menu").click();
   await page.getByTestId("hub-menu-ports").click();
   await portsTab(page).waitFor();

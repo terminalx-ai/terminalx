@@ -112,8 +112,10 @@ async function settled(page) {
 }
 
 async function dismissToasts(page) {
+  const stack = page.locator("[data-notice-stack]");
   for (let i = 0; i < 4 && await page.locator("[data-error-toast]").count(); i++) {
-    await page.locator("[data-error-toast]").first().getByRole("button", { name: "Close", exact: true }).click().catch(() => {});
+    if (await stack.isVisible().catch(() => false)) await stack.hover().catch(() => {});
+    await page.locator("[data-error-toast]").last().getByRole("button", { name: "Close", exact: true }).click().catch(() => {});
     await page.waitForTimeout(400);
   }
 }
@@ -129,8 +131,7 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     await openConversation(page, "Local long session");
     const panel = page.locator("aside[data-right-panel]");
-    const checksTab = page.getByTestId("panel-core-tab-branch");
-    await checksTab.waitFor();
+    const checksTab = await openRightPanelTab(page, "branch");
     // Open Review (changes) tab too so both Checks and Review N appear in the dynamic tab strip.
     await openRightPanelTab(page, "changes");
     await page.getByTestId("panel-changes-count").waitFor();
@@ -187,6 +188,13 @@ try {
     // Fix errors from the log's hand-off bar (05.09): the band offers it while an agent tab is shown.
     await logTab.getByTestId("check-log-handoff").getByRole("button", { name: /Fix errors/ }).click();
     await page.getByText("Couldn't start Fix errors", { exact: true }).waitFor();
+    // Hover the clubbed bottom-right deck so both failure toasts expand cleanly without overlapping.
+    const stack = page.locator("[data-notice-stack]");
+    if (await stack.isVisible().catch(() => false)) {
+      await stack.hover();
+      await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded").catch(() => {});
+      await settled(page);
+    }
     const toastText = await page.locator("[data-error-toast]").allTextContents();
     failed += report(`${colorScheme}: failure toasts (05.17)`, {
       "the re-run toast names GitHub's reason and the run": toastText.some((text) => text.includes("GitHub only re-runs jobs from the latest run") && text.includes("Open run on GitHub") && !text.includes("HTTP 403")),
