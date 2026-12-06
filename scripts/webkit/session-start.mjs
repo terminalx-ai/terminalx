@@ -151,16 +151,13 @@ try {
     await first.getByText("Check the attached notes.").waitFor();
     await first.getByText("notes.md", { exact: true }).waitFor();
     await first.getByRole("button", { name: "View pixel.png" }).waitFor();
-    await first.getByText("Created worktree raccoon/first from main").waitFor();
-    await first.getByText("Copied .env.local").waitFor();
-    await first.getByText("Running the setup script · pnpm install").waitFor();
-    await first.getByText("Your first message is held and sent as soon as Claude Code is ready.").waitFor();
+    await first.getByTestId("working-line").getByText("Working", { exact: true }).waitFor();
+    assert.equal(await first.getByText(/Starting the session|Starting Claude Code|Your first message is held/).count(), 0);
     assert.equal(await chat.getByText(/Nothing here yet|Loading the conversation/).count(), 0);
     await promptInput.waitFor({ state: "detached" });
     if (shots && outcome !== "failure") await page.screenshot({ path: join(shots, `session-start-${colorScheme}.png`), animations: "disabled" });
 
     await page.evaluate(() => window.__finishSetup());
-    await first.getByText("Ran the setup script · pnpm install").waitFor();
 
     if (outcome === "failure") {
       await page.evaluate(() => window.__publishOtherPrompt());
