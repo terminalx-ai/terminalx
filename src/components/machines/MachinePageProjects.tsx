@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Ellipsis, Folder, Loader2, Plus, Trash2 } from "@/icons";
+import { ArrowLeftRight, Ellipsis, Folder, Loader2, Plus, Trash2 } from "@/icons";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -80,7 +81,26 @@ export function MachinePageProjects({
     body = (
       <ul aria-label={`Projects on ${machine.name}`} className="divide-y divide-hairline">
         {projects.map((node) => (
-          <ProjectRow key={node.key} node={node} machine={machine} canManage={canManage} removing={removing === node.project.projectId} onRemove={() => askRemove(node)} />
+          <ProjectRow
+            key={node.key}
+            node={node}
+            machine={machine}
+            canManage={canManage}
+            removing={removing === node.project.projectId}
+            onTransfer={() => {
+              if (!client) return;
+              openTransferDialog({
+                kind: "machine",
+                machineId: machine.machineId,
+                machineName: machine.name,
+                projectId: node.project.projectId,
+                projectName: node.project.name,
+                branch: node.project.defaultBranch ?? null,
+                client,
+              });
+            }}
+            onRemove={() => askRemove(node)}
+          />
         ))}
       </ul>
     );
@@ -107,7 +127,7 @@ export function MachinePageProjects({
   );
 }
 
-function ProjectRow({ node, machine, canManage, removing, onRemove }: { node: MachineProjectNode; machine: PairedMachine; canManage: boolean; removing: boolean; onRemove: () => void }) {
+function ProjectRow({ node, machine, canManage, removing, onTransfer, onRemove }: { node: MachineProjectNode; machine: PairedMachine; canManage: boolean; removing: boolean; onTransfer: () => void; onRemove: () => void }) {
   const menu = useRowMenu();
   const { project } = node;
   return (
@@ -133,6 +153,10 @@ function ProjectRow({ node, machine, canManage, removing, onRemove }: { node: Ma
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              <DropdownMenuItem data-testid="machine-project-transfer" onSelect={onTransfer}>
+                <ArrowLeftRight /> Transfer to another machine…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem destructive onSelect={onRemove}>
                 <Trash2 /> Remove project
               </DropdownMenuItem>

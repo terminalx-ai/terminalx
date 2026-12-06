@@ -6,7 +6,7 @@ import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
-import { Archive, ArchiveRestore, ChevronDown, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Settings, Share2, SquarePen, SquareTerminal, Trash2 } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Settings, Share2, SquarePen, SquareTerminal, Trash2 } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -49,6 +49,7 @@ import { AccountSidebarEntry } from "@/components/account/AccountSidebarEntry";
 import { AnnouncementCard } from "./AnnouncementCard";
 import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTitlebar";
 import { IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
+import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { cn } from "@/lib/cn";
 import { agent, errorMessage } from "@/lib/api";
 import { reportError, showError } from "@/lib/errorToasts";
@@ -1301,6 +1302,18 @@ function ProjectGroup({
               </DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+          <DropdownMenuItem
+            data-testid="project-menu-transfer"
+            onSelect={() =>
+              openTransferDialog({
+                kind: "local",
+                path: group.path,
+                projectName: group.name,
+              })
+            }
+          >
+            <ArrowLeftRight /> Transfer to another machine…
+          </DropdownMenuItem>
           {group.project && (
             <>
               <DropdownMenuSeparator />

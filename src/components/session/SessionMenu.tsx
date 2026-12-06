@@ -3,23 +3,27 @@ import { openPairPhone } from "@/lib/pairing";
 import { copyText } from "@/lib/clipboard";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
-import { Archive, CircleDot, Copy, Ellipsis, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
+import { Archive, ArrowLeftRight, CircleDot, Copy, Ellipsis, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
 import { message } from "@tauri-apps/plugin-dialog";
+import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
 import { RenameBranchDialog } from "@/components/layout/RenameBranchDialog";
 import { api, errorMessage } from "@/lib/api";
 import { readChangesChoice } from "@/lib/changesScope";
+import type { CloudSessionModel } from "@/lib/cloudSession";
 import { useDataPrivacy, PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
 import { openLinkIssue, openRenameSession } from "@/lib/dialogs";
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { copyShareLink, openSessionShare } from "@/lib/localSharing";
 import { showPanelTab } from "@/lib/panelTab";
+import type { TransferSource } from "@/lib/projectTransfer";
 import { isQuickChat } from "@/lib/quickChats";
 import { archiveSession, unlinkSessionIssue, useSessionStore } from "@/lib/sessions";
 import type { ShortcutId } from "@/lib/shortcuts";
 import type { SessionEntry } from "@/types/session";
+import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { RepoMirrorButton, useRepoMirror } from "./RepoMirrorControl";
 
 /** The tab's chat or terminal switch, as the header has it. */
@@ -34,18 +38,28 @@ function failed(title: string) {
   return (error: unknown) => void message(errorMessage(error), { title, kind: "error" }).catch(() => undefined);
 }
 
+function pathBasename(path: string): string {
+  const clean = path.replace(/[\\/]+$/, "");
+  const parts = clean.split(/[\\/]/);
+  return parts[parts.length - 1] || clean || "project";
+}
+
 /**
  * The title bar's '…' menu (PRO-397, design 02.12): what can be done to the
  * session and its branch. Each row is an action the app has elsewhere too
  * (the sidebar's menus, the Changes panel, the tab's view switch); a row
  * with a shortcut shows the keys the keymap has for it now.
  */
-export function SessionMenu({ session, branch, cloud = false, terminalView, onContinue }: {
+export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue }: {
   session: SessionEntry;
   /** The branch checked out in the session's folder, or null when detached. */
   branch: string | null;
-  /** A cloud session has no branch, share link or repo mirror on this Mac. */
+  /** A cloud or paired-machine session has no local branch, share link or repo mirror on this Mac. */
   cloud?: boolean;
+  /** Live remote session context for paired SSH/Tailscale machines and cloud workspaces. */
+  cloudModel?: CloudSessionModel;
+  /** Currently active agent tab id, carried when transferring conversation context. */
+  activeTabId?: string | null;
   terminalView: SessionMenuTerminalView | null;
   onContinue: (() => void) | null;
 }) {
@@ -64,6 +78,55 @@ export function SessionMenu({ session, branch, cloud = false, terminalView, onCo
   const project = store.projects.find((entry) => entry.path === session.projectPath);
   const mainBranch = (store.workspaces[session.projectPath] ?? []).find((workspace) => workspace.isMain)?.branch ?? null;
   const branchRenamable = !cloud && !quick && !!branch && project?.kind !== "folder" && !session.worktreeRemoved;
+  const resolvedTabId = activeTabId ?? session.activeTab ?? session.tabs[0]?.id;
+  const transferSource: TransferSource | null = (() => {
+    if (cloudModel) {
+      const client = cloudModel.client;
+      if (!client) return null;
+      if (cloudModel.machine) {
+        const parsed = parseMachineKey(session.id);
+        return {
+          kind: "machine",
+          machineId: cloudModel.machine.machineId,
+          machineName: cloudModel.machine.name,
+          projectId: parsed?.projectId ?? undefined,
+          projectName: cloudModel.projectName || session.title || "project",
+          sessionId: parsed?.sessionId ?? cloudModel.backend.logSessionId,
+          tabId: resolvedTabId,
+          branch,
+          client,
+        };
+      }
+      const parsed = parseCloudWorkspaceKey(session.id);
+      return {
+        kind: "cloud",
+        orgId: cloudModel.orgId,
+        workspaceId: cloudModel.workspaceId,
+        workspaceName: cloudModel.workspaceName,
+        projectName: cloudModel.projectName || cloudModel.workspaceName,
+        sessionId: parsed?.sessionId ?? cloudModel.backend.logSessionId,
+        tabId: resolvedTabId,
+        branch,
+        client,
+      };
+    }
+    if (!cloud && !quick && !session.worktreeRemoved) {
+      const localPath = session.cwd || session.projectPath;
+      if (!localPath) return null;
+      return {
+        kind: "local",
+        path: localPath,
+        projectName: project?.name ?? pathBasename(session.projectPath || localPath),
+        sessionId: session.id,
+        tabId: resolvedTabId,
+        branch,
+      };
+    }
+    return null;
+  })();
+  const transferDisabledReason = cloudModel && !cloudModel.client
+    ? (cloudModel.machine ? `Connect to ${cloudModel.machine.name} to transfer` : "Connect to this workspace to transfer")
+    : undefined;
   const shortcut = (id: ShortcutId) => {
     const caps = keys(id);
     return caps.length ? <span data-shortcut={id} className="contents"><MenuShortcut keys={caps} /></span> : null;
@@ -75,7 +138,7 @@ export function SessionMenu({ session, branch, cloud = false, terminalView, onCo
   const target = chosen ?? defaultBranch;
   const linkIssue = () => openLinkIssue(session.id);
   const copyLink = () => void copyShareLink(session.id).catch(failed("Could not copy a link to the session"));
-  useShortcut("session.linkIssue", linkIssue, { enabled: !quick && !session.issue });
+  useShortcut("session.linkIssue", linkIssue, { enabled: !cloud && !quick && !session.issue });
   useShortcut("session.copyLink", copyLink, { enabled: !cloud && !privacy.enabled });
   return (
     <>
@@ -108,15 +171,17 @@ export function SessionMenu({ session, branch, cloud = false, terminalView, onCo
               <DropdownMenuSeparator />
             </>
           )}
-          <DropdownMenuItem data-row="rename-session" onSelect={() => openRenameSession(session.id)}>
-            <Pencil /> Rename session…
-          </DropdownMenuItem>
+          {!cloud && (
+            <DropdownMenuItem data-row="rename-session" onSelect={() => openRenameSession(session.id)}>
+              <Pencil /> Rename session…
+            </DropdownMenuItem>
+          )}
           {branchRenamable && (
             <DropdownMenuItem data-row="rename-branch" onSelect={() => setRenamingBranch(true)}>
               <GitBranch /> Rename branch…
             </DropdownMenuItem>
           )}
-          {!quick && (session.issue ? (
+          {!cloud && !quick && (session.issue ? (
             <DropdownMenuItem data-row="link-issue" onSelect={() => void unlinkSessionIssue(session.id).catch(failed("Could not unlink the issue"))}>
               <Unplug /> Unlink {session.issue.identifier}
             </DropdownMenuItem>
@@ -150,12 +215,22 @@ export function SessionMenu({ session, branch, cloud = false, terminalView, onCo
               </DropdownMenuItem>
             </>
           )}
-          <DropdownMenuSeparator />
+          {!cloud && <DropdownMenuSeparator />}
           {branch && <DropdownMenuItem onSelect={() => void copyText(branch).catch(failed("Could not copy the branch name"))}><Copy /> Copy branch name</DropdownMenuItem>}
-          <DropdownMenuItem onSelect={() => void revealItemInDir(session.cwd).catch(failed("Could not reveal the workspace"))}><FolderOpen /> {revealInFileManager}</DropdownMenuItem>
+          {!cloud && <DropdownMenuItem onSelect={() => void revealItemInDir(session.cwd).catch(failed("Could not reveal the workspace"))}><FolderOpen /> {revealInFileManager}</DropdownMenuItem>}
+          {(transferSource || transferDisabledReason) && (
+            <DropdownMenuItem
+              data-testid="session-menu-transfer"
+              disabled={!transferSource}
+              title={transferDisabledReason}
+              onSelect={() => { if (transferSource) openTransferDialog(transferSource); }}
+            >
+              <ArrowLeftRight /> Transfer to another machine…
+            </DropdownMenuItem>
+          )}
           {onContinue && <DropdownMenuItem onSelect={onContinue}><SessionContinue /> Continue in New Session…</DropdownMenuItem>}
-          <DropdownMenuItem onSelect={() => openPairPhone()}><Smartphone /> Pair a phone…</DropdownMenuItem>
-          <DropdownMenuSeparator />
+          {!cloud && <DropdownMenuItem onSelect={() => openPairPhone()}><Smartphone /> Pair a phone…</DropdownMenuItem>}
+          {(!cloud || terminalView) && <DropdownMenuSeparator />}
           {terminalView && (
             <DropdownMenuItem data-row="terminal-view" disabled={!terminalView.available} onSelect={() => terminalView.toggle()}>
               <SquareTerminal /> {terminalView.label}

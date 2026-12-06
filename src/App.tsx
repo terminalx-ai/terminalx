@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { LocalRuntimeNotice } from "@/components/LocalRuntimeNotice";
 import { StartupDiagnostics } from "@/components/StartupDiagnostics";
 import { ConfirmDialogHost } from "@/components/ui/ConfirmDialog";
+import { TransferProjectDialogHost } from "@/components/transfer/transferDialogStore";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppShell } from "@/components/layout/AppShell";
 import { isCompactWindow } from "@/lib/appWindow";
@@ -40,6 +41,7 @@ export default function App() {
       <LocalRuntimeNotice />
       <StartupDiagnostics />
       <ConfirmDialogHost />
+      <TransferProjectDialogHost />
     </TooltipProvider>
   );
 }

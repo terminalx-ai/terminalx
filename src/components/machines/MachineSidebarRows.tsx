@@ -1,8 +1,9 @@
 import { useEffect, useId, useState } from "react";
-import { Archive, ArchiveRestore, ChevronDown, Ellipsis, Folder, FolderGit2, Pencil, Pin, PinOff, Plus } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, Ellipsis, Folder, FolderGit2, Pencil, Pin, PinOff, Plus } from "@/icons";
+import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { AsyncDropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
+import { AsyncDropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { StatusMarkIcon, rowMeta } from "@/components/ui/SessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
@@ -12,6 +13,7 @@ import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable
 import { manualStatusLabel } from "@terminalx/portable/manualStatus";
 import { errorMessage } from "@/lib/api";
 import { machineSessionStatus, updateMachineSession, type MachineProjectNode, type MachineSessionRow } from "@/lib/machineCatalog";
+import { machineConnection, useMachineConnections } from "@/lib/machineConnections";
 import { conversationTime } from "@/lib/messageActivity";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { useReducedMotion } from "@/lib/reducedMotion";
@@ -36,8 +38,11 @@ export function shownMachineSessions(sessions: readonly MachineSessionRow[], opt
 
 export function MachineProjectGroup({ node, sessions, reachable, filtered }: { node: MachineProjectNode; sessions: MachineSessionRow[]; reachable: boolean; filtered: boolean }) {
   const store = useSessionStore();
+  const connections = useMachineConnections();
+  const { machine, connection } = machineConnection(connections, node.machineId);
   const reduced = useReducedMotion();
   const [expanded, toggle] = useFold(node.key, true);
+  const menu = useRowMenu();
   // A filter shows what it found: the project is open while it is on.
   const open = expanded || filtered;
   const name = node.project.name;
@@ -47,9 +52,16 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
     if (holdsSelection && !expanded) setPrefs({ sidebarSections: { ...getPrefs().sidebarSections, [node.key]: "expanded" } });
   }, [holdsSelection, store.navigationVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const Glyph = node.project.kind === "git" ? FolderGit2 : Folder;
+  const client = connection?.client ?? null;
+  const canTransfer = reachable && client != null;
+  const why = reachable ? undefined : "The machine is not connected";
   return (
     <div role="group" aria-label={name} data-testid="machine-project" data-project={node.key}>
-      <div className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-2 rounded-lg px-2 transition-colors duration-150 hover:bg-surface-hover")} title={node.project.path}>
+      <div
+        className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-2 rounded-lg px-2 transition-colors duration-150 hover:bg-surface-hover")}
+        title={node.project.path}
+        {...menu.surface}
+      >
         <button
           type="button"
           data-row-trigger
@@ -72,7 +84,35 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
           </span>
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{name}</span>
         </button>
-        <RowActions persistent>
+        <RowActions persistent open={menu.open}>
+          <AsyncDropdownMenu {...menu.root}>
+            <DropdownMenuTrigger asChild {...menu.trigger}>
+              <Button variant="ghost" size="icon-xs" aria-label={`Project menu for ${name}`}>
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem
+                disabled={!canTransfer}
+                title={why}
+                data-testid="machine-sidebar-project-transfer"
+                onSelect={() => {
+                  if (!client) return;
+                  openTransferDialog({
+                    kind: "machine",
+                    machineId: node.machineId,
+                    machineName: machine?.name ?? node.machineId,
+                    projectId: node.project.projectId,
+                    projectName: node.project.name,
+                    branch: node.project.defaultBranch ?? null,
+                    client,
+                  });
+                }}
+              >
+                <ArrowLeftRight /> Transfer to another machine…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </AsyncDropdownMenu>
           <WithTooltip label={`New session in ${name}`}>
             <Button variant="ghost" size="icon-xs" aria-label={`New session in ${name}`} onClick={() => startMachineSession(node.machineId, node.project.projectId)}>
               <Plus />
@@ -89,7 +129,14 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
           {sessions.length > 0 && (
             <ul className="flex flex-col gap-px" data-testid="machine-project-sessions">
               {sessions.map((row) => (
-                <MachineSessionItem key={row.key} row={row} reachable={reachable} selected={store.selectedSessionId === row.key} />
+                <MachineSessionItem
+                  key={row.key}
+                  row={row}
+                  projectName={name}
+                  machineName={machine?.name ?? node.machineId}
+                  reachable={reachable}
+                  selected={store.selectedSessionId === row.key}
+                />
               ))}
             </ul>
           )}
@@ -104,8 +151,10 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
  * open PR's number or when it was last active (PRO-159: a mark and metadata,
  * no status label).
  */
-export function MachineSessionItem({ row, reachable, selected }: { row: MachineSessionRow; reachable: boolean; selected: boolean }) {
+export function MachineSessionItem({ row, projectName, machineName, reachable, selected }: { row: MachineSessionRow; projectName?: string; machineName?: string; reachable: boolean; selected: boolean }) {
   const statusDescriptionId = useId();
+  const connections = useMachineConnections();
+  const { machine, connection } = machineConnection(connections, row.machineId);
   const status = detailedStatus(row.rowStatus ?? { tabs: [{ status: machineSessionStatus(row) }] });
   const meta = rowMeta(status, { additions: 0, deletions: 0 });
   const unread = row.tabs.some((tab) => tab.unread);
@@ -126,6 +175,7 @@ export function MachineSessionItem({ row, reachable, selected }: { row: MachineS
     const next = title.trim();
     if (next && next !== row.title) void act(() => updateMachineSession(row.key, { title: next }));
   };
+  const client = connection?.client ?? null;
   const why = reachable ? undefined : "The machine is not connected";
   return (
     <li>
@@ -205,6 +255,29 @@ export function MachineSessionItem({ row, reachable, selected }: { row: MachineS
                 <DropdownMenuItem disabled={!reachable} title={why} onSelect={() => void act(() => updateMachineSession(row.key, { pinned: !row.pinned }))}>
                   {row.pinned ? <PinOff /> : <Pin />} {row.pinned ? "Unpin" : "Pin"}
                 </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={!reachable || !client}
+                  title={why}
+                  data-testid="machine-session-transfer"
+                  onSelect={() => {
+                    if (!client) return;
+                    openTransferDialog({
+                      kind: "machine",
+                      machineId: row.machineId,
+                      machineName: machineName ?? machine?.name ?? row.machineId,
+                      projectId: row.projectId,
+                      projectName: projectName ?? row.title,
+                      sessionId: row.sessionId,
+                      tabId: row.activeTab ?? row.tabs[0]?.tabId,
+                      branch: row.branch,
+                      client,
+                    });
+                  }}
+                >
+                  <ArrowLeftRight /> Transfer to another machine…
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem disabled={!reachable} title={why} onSelect={() => void act(() => updateMachineSession(row.key, { archived: !row.archived }))}>
                   {row.archived ? <ArchiveRestore /> : <Archive />} {row.archived ? "Unarchive" : "Archive"}
                 </DropdownMenuItem>
