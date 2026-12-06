@@ -1235,6 +1235,7 @@ export const SessionView = memo(function SessionView({
                 session={session}
                 activeTabId={panelTab?.id ?? activeTab?.id ?? session.activeTab ?? session.tabs[0]?.id ?? null}
                 logSessionId={cloud ? cloud.backend.logSessionId : session.id}
+                gitSource={cloud ? cloud.gitSource : undefined}
                 isGit={cloud ? !!cloud.gitSource : isGit}
                 local={local}
                 cloud={!!cloud}

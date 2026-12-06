@@ -329,7 +329,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
             </DropdownMenuContent>
           </DropdownMenu>
         </RowActions>
-        <span aria-hidden className={cn("flex size-5 shrink-0 items-center justify-center text-faint transition-opacity", open && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100")}>
+        <span aria-hidden className="pointer-events-none flex size-5 shrink-0 items-center justify-center text-faint">
           <ChevronDown className={cn("size-3 transition-transform duration-200", !open && "-rotate-90")} />
         </span>
       </div>
@@ -344,7 +344,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         data-testid="cloud-project-sessions"
       >
         <div className="min-h-0 overflow-hidden">
-          <ul className="flex flex-col [--indent:10px]">
+          <ul className="ml-3.5 mt-0.5 flex flex-col gap-px border-l border-border/50 pl-2 [--indent:10px]">
             {project.workspaces.length === 0 && <li className="py-1 pl-[26px] pr-2 text-xs text-faint">{project.blank ? "No sessions yet. + starts one." : "No workspace yet."}</li>}
             {project.workspaces.map((node) => (
               <WorkspaceRows key={node.key} node={node} named={grouped} open={open} onLifecycle={onLifecycle} flat />

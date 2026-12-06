@@ -50,8 +50,11 @@ pub struct AcpProtocol {
     pending_open_id: Option<(u64, OpenAttempt)>,
     pending_config_ids: VecDeque<u64>,
     pending_prompt_id: Option<u64>,
+    in_flight_prompts: VecDeque<(u64, String)>,
     queued_prompts: VecDeque<String>,
     pending_requests: HashMap<String, (Value, DialectRequest)>,
+    cancel_retry_attempted: bool,
+    suppress_cancelled_turn_end: bool,
     initialized: bool,
     init_result: Value,
     supports_load_session: bool,
@@ -77,8 +80,11 @@ impl AcpProtocol {
             pending_open_id: None,
             pending_config_ids: VecDeque::new(),
             pending_prompt_id: None,
+            in_flight_prompts: VecDeque::new(),
             queued_prompts: VecDeque::new(),
             pending_requests: HashMap::new(),
+            cancel_retry_attempted: false,
+            suppress_cancelled_turn_end: false,
             initialized: false,
             init_result: Value::Null,
             supports_load_session: false,
@@ -257,13 +263,24 @@ impl AcpProtocol {
 
     /// Build a `session/prompt` request (or queue until handshake/config settles).
     /// When a prompt is already active and the dialect supports concurrent steering
-    /// (e.g. `agy acp >= 1.5.0`), sends the concurrent `session/prompt` immediately!
+    /// (e.g. `agy acp >= 1.5.0`), sends the concurrent `session/prompt` immediately
+    /// unless a permission or question request is awaiting an answer.
     pub fn build_prompt(&mut self, prompt: &str) -> Option<Value> {
+        self.build_prompt_inner(prompt, true)
+    }
+
+    fn build_prompt_inner(&mut self, prompt: &str, reset_cancel_retry: bool) -> Option<Value> {
         let Some(sid) = self.session_id.clone() else {
             self.queued_prompts.push_back(prompt.to_string());
             return None;
         };
         if !self.pending_config_ids.is_empty() {
+            self.queued_prompts.push_back(prompt.to_string());
+            return None;
+        }
+        // ACP rejects concurrent `session/prompt` while waiting for a permission
+        // or question answer; queue until the pending request resolves or cancels.
+        if !self.pending_requests.is_empty() {
             self.queued_prompts.push_back(prompt.to_string());
             return None;
         }
@@ -273,6 +290,10 @@ impl AcpProtocol {
         }
         let id = self.alloc_id();
         self.pending_prompt_id = Some(id);
+        self.in_flight_prompts.push_back((id, prompt.to_string()));
+        if reset_cancel_retry {
+            self.cancel_retry_attempted = false;
+        }
         self.last_assistant_text.clear();
         self.turn_usage = None;
         Some(json!({
@@ -326,13 +347,23 @@ impl AcpProtocol {
     }
 
     fn flush_queued_prompt(&mut self, out: &mut AcpParseOutput) {
-        if self.pending_config_ids.is_empty() && self.pending_prompt_id.is_none() {
+        if self.pending_config_ids.is_empty()
+            && self.pending_prompt_id.is_none()
+            && self.pending_requests.is_empty()
+        {
             if let Some(prompt) = self.queued_prompts.pop_front() {
-                if let Some(frame) = self.build_prompt(&prompt) {
+                if let Some(frame) = self.build_prompt_inner(&prompt, false) {
                     out.outbound_frames.push(frame);
                 }
             }
         }
+    }
+
+    fn take_in_flight_prompt(&mut self, id: u64) -> Option<String> {
+        let pos = self.in_flight_prompts.iter().position(|(pid, _)| *pid == id)?;
+        let (_, prompt) = self.in_flight_prompts.remove(pos)?;
+        self.pending_prompt_id = self.in_flight_prompts.back().map(|(pid, _)| *pid);
+        Some(prompt)
     }
 
     /// Parse one decoded JSON frame from stdout.
@@ -384,11 +415,36 @@ impl AcpProtocol {
                 }
             }
 
-            if id.is_some() && id == self.pending_prompt_id {
+            let failed_prompt = id.and_then(|req_id| self.take_in_flight_prompt(req_id));
+            if failed_prompt.is_none() && id.is_some() && id == self.pending_prompt_id {
                 self.pending_prompt_id = None;
             }
             if id.is_some() && id == self.pending_auth_id {
                 self.pending_auth_id = None;
+            }
+
+            // If an ACP server rejects `session/prompt` because an earlier turn is still
+            // parked on an unanswered permission/question (e.g. a lapsed card or stale
+            // remote state), cancel the stale prompt once and automatically retry.
+            if let Some(prompt_text) = failed_prompt {
+                if looks_like_waiting_for_permission_error(&msg) && !self.cancel_retry_attempted {
+                    self.cancel_retry_attempted = true;
+                    self.queued_prompts.push_front(prompt_text);
+                    out.outbound_frames
+                        .extend(self.drain_cancelled_requests());
+                    if let Some(cancel) = self.build_cancel() {
+                        out.outbound_frames.push(cancel);
+                    }
+                    out.events.push(StructuredEvent::Status {
+                        text: "Cancelled stale approval request and retrying prompt…".into(),
+                    });
+                    if self.in_flight_prompts.is_empty() {
+                        self.flush_queued_prompt(&mut out);
+                    } else {
+                        self.suppress_cancelled_turn_end = true;
+                    }
+                    return out;
+                }
             }
 
             // Check for poisoned / lost session (e.g. Antigravity Corrupted thought signature).
@@ -595,8 +651,18 @@ impl AcpProtocol {
                         return out;
                     }
 
-                    if Some(id) == self.pending_prompt_id {
-                        self.pending_prompt_id = None;
+                    let completed_prompt = self.take_in_flight_prompt(id).is_some()
+                        || Some(id) == self.pending_prompt_id;
+                    if completed_prompt {
+                        if Some(id) == self.pending_prompt_id {
+                            self.pending_prompt_id = None;
+                        }
+                        if self.suppress_cancelled_turn_end && self.pending_prompt_id.is_none() {
+                            self.suppress_cancelled_turn_end = false;
+                            self.flush_queued_prompt(&mut out);
+                            return out;
+                        }
+                        self.cancel_retry_attempted = false;
                         let stop_reason = result["stopReason"].as_str().unwrap_or("end_turn");
                         if let Some(failure_msg) = self
                             .dialect
@@ -621,10 +687,14 @@ impl AcpProtocol {
                             } else {
                                 StructuredTurnStatus::Completed
                             };
+                            let final_text = {
+                                let text = std::mem::take(&mut self.last_assistant_text);
+                                (!text.trim().is_empty()).then_some(text)
+                            };
                             out.events.push(StructuredEvent::TurnCompleted {
                                 turn_id: None,
                                 status,
-                                final_text: None,
+                                final_text,
                                 usage: self.turn_usage.take(),
                             });
                         }
@@ -906,4 +976,10 @@ impl AcpProtocol {
     pub fn provider_kind(&self) -> &ProviderKind {
         &self.config.provider
     }
+}
+
+fn looks_like_waiting_for_permission_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("waiting for a permission")
+        || (lower.contains("permission or question") && lower.contains("session/cancel"))
 }

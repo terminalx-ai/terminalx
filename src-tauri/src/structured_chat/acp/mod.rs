@@ -1129,4 +1129,207 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn antigravity_queues_prompt_while_permission_is_pending_instead_of_steering() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.permission_mode = Some("default".into());
+        let mut proto = AcpProtocol::new(&cfg);
+        let _ = proto.build_initialize();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "protocolVersion": 2, "agentCapabilities": {}, "authMethods": [] }
+            }),
+            100,
+        );
+        let open_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "sessionId": "agy-1" }
+            }),
+            101,
+        );
+        for frame in open_out.outbound_frames {
+            if let Some(cfg_id) = frame["id"].as_u64() {
+                let _ = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cfg_id, "result": {} }), 101);
+            }
+        }
+
+        let first = proto
+            .build_prompt("run ls")
+            .expect("first prompt should send");
+        assert_eq!(first["method"], "session/prompt");
+
+        // Agent asks for permission on the running turn.
+        let perm_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": "perm-1",
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "toolCallId": "c1", "kind": "execute", "title": "ls -la" },
+                    "options": [
+                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                    ]
+                }
+            }),
+            102,
+        );
+        assert!(matches!(
+            perm_out.events.first(),
+            Some(StructuredEvent::RuntimeRequest { .. })
+        ));
+
+        // Even though Antigravity supports prompt_steers, sending another prompt while
+        // a permission request is pending must queue instead of failing on the wire.
+        assert!(
+            proto.build_prompt("hello").is_none(),
+            "prompt must be queued while pending permission exists"
+        );
+
+        // Answering the permission and completing the first turn flushes the queued prompt
+        // AND preserves streamed assistant text in TurnCompleted.final_text.
+        let reply = proto
+            .build_permission_response("perm-1", &RuntimeRequestResolution::AllowOnce)
+            .expect("permission response");
+        assert_eq!(reply["id"], "perm-1");
+
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "10" }
+                    }
+                }
+            }),
+            102,
+        );
+
+        let done = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": first["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+            103,
+        );
+        assert!(done.events.iter().any(|e| matches!(
+            e,
+            StructuredEvent::TurnCompleted {
+                final_text: Some(text),
+                ..
+            } if text == "10"
+        )));
+        assert!(done
+            .outbound_frames
+            .iter()
+            .any(|f| f["method"] == "session/prompt" && f["params"]["prompt"][0]["text"] == "hello"));
+    }
+
+    #[test]
+    fn acp_auto_cancels_and_retries_once_when_server_reports_waiting_for_permission() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.permission_mode = Some("default".into());
+        let mut proto = AcpProtocol::new(&cfg);
+        let _ = proto.build_initialize();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "protocolVersion": 2, "agentCapabilities": {}, "authMethods": [] }
+            }),
+            200,
+        );
+        let open_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "sessionId": "agy-wedged" }
+            }),
+            201,
+        );
+        for frame in open_out.outbound_frames {
+            if let Some(cfg_id) = frame["id"].as_u64() {
+                let _ = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cfg_id, "result": {} }), 201);
+            }
+        }
+
+        // Prompt 1 is still in flight on the server, then prompt 2 ("hello") gets rejected
+        // with ACP's exact waiting-for-permission error.
+        let p1 = proto.build_prompt("first").expect("prompt 1");
+        let p2 = proto.build_prompt("hello").expect("steering prompt 2");
+
+        let err_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": p2["id"],
+                "error": {
+                    "code": -32002,
+                    "message": "Can't add this prompt to session agy-wedged: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again"
+                }
+            }),
+            202,
+        );
+        assert!(
+            err_out
+                .outbound_frames
+                .iter()
+                .any(|f| f["method"] == "session/cancel" && f["params"]["sessionId"] == "agy-wedged"),
+            "must emit session/cancel to unblock wedged prompt: {:?}",
+            err_out.outbound_frames
+        );
+        assert!(
+            !err_out
+                .events
+                .iter()
+                .any(|e| matches!(e, StructuredEvent::TurnFailed { .. })),
+            "must auto-recover instead of failing turn immediately"
+        );
+
+        // When prompt 1 finishes as cancelled, protocol suppresses stale TurnCompleted
+        // and immediately dispatches the retried "hello" prompt.
+        let cancel_done = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": p1["id"],
+                "result": { "stopReason": "cancelled" }
+            }),
+            203,
+        );
+        assert!(
+            cancel_done.events.is_empty(),
+            "suppressed stale cancelled turn completion: {:?}",
+            cancel_done.events
+        );
+        let retried = cancel_done
+            .outbound_frames
+            .iter()
+            .find(|f| f["method"] == "session/prompt")
+            .expect("must automatically resend queued prompt after session/cancel");
+        assert_eq!(retried["params"]["prompt"][0]["text"], "hello");
+
+        // If the retried prompt still fails with the same error, surface TurnFailed (no infinite loop).
+        let second_err = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": retried["id"],
+                "error": {
+                    "code": -32002,
+                    "message": "Can't add this prompt to session agy-wedged: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again"
+                }
+            }),
+            204,
+        );
+        assert!(second_err
+            .events
+            .iter()
+            .any(|e| matches!(e, StructuredEvent::TurnFailed { .. })));
+    }
 }

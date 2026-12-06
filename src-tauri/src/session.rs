@@ -2478,10 +2478,42 @@ impl SessionManager {
         let rt_cb = Arc::clone(rt_arc);
         let sid_cb = session_id.clone();
         let tid_cb = tab_id.clone();
+        let streamed_text = Arc::new(Mutex::new(String::new()));
         let on_event: Arc<
             dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync,
         > = Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
-            let payloads = structured_event_to_payloads(&spooled.event);
+            match &spooled.event {
+                StructuredEvent::TurnStarted { .. } => {
+                    streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                }
+                StructuredEvent::TokenDelta { text, .. } => {
+                    streamed_text
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push_str(text);
+                }
+                _ => {}
+            }
+            let mut payloads = structured_event_to_payloads(&spooled.event);
+            if matches!(
+                spooled.event,
+                StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. }
+            ) {
+                let fallback_text = {
+                    let mut buf = streamed_text.lock().unwrap_or_else(|e| e.into_inner());
+                    let text = std::mem::take(&mut *buf);
+                    (!text.trim().is_empty()).then_some(text)
+                };
+                if let Some(text) = fallback_text {
+                    for payload in &mut payloads {
+                        if let Payload::TurnCompleted { final_text, .. } = payload {
+                            if final_text.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                                *final_text = Some(text.clone());
+                            }
+                        }
+                    }
+                }
+            }
             if payloads.is_empty() {
                 return;
             }
@@ -2705,6 +2737,7 @@ impl SessionManager {
         tab: &TabEntry,
         prompt: PromptText,
         refs: Vec<ImageRef>,
+        receipt: Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>,
     ) -> Result<SendOutcome> {
         use crate::structured_chat::TabStructuredState;
 
@@ -2733,6 +2766,7 @@ impl SessionManager {
             });
         }
 
+        let had_no_ui_pending = rt.pending.is_empty();
         let user_ev = self.publish_prompt(
             &mut rt,
             Payload::UserMessage {
@@ -2753,6 +2787,14 @@ impl SessionManager {
         drop(rt);
 
         if !needs_start {
+            if had_no_ui_pending
+                && !self
+                    .structured_chat
+                    .pending_requests(&session_id, &tab_id)
+                    .is_empty()
+            {
+                let _ = self.structured_chat.cancel_turn(&session_id, &tab_id);
+            }
             let mode = index::permission_mode_or_default(Some(&tab.permission_mode));
             let _ = self
                 .structured_chat
@@ -2763,10 +2805,16 @@ impl SessionManager {
             .structured_chat
             .send_prompt(&session_id, &tab_id, &prompt.agent)
         {
+            if let Some(tx) = receipt {
+                let _ = tx.send(Err(err.to_string()));
+            }
             let mut rt = rt_arc.lock().unwrap();
             rt.turn_open = false;
             self.set_status(&mut rt, TabStatus::Idle);
             return Err(err);
+        }
+        if let Some(tx) = receipt {
+            let _ = tx.send(Ok(()));
         }
         Ok(SendOutcome {
             queued: false,
@@ -4328,12 +4376,14 @@ impl SessionManager {
             Engine::Cli(cli) => (self.terminals.is_running(&cli.pane_id), !cli.held.is_empty() || cli.resend_after_abort.is_some()),
             _ => (false, false),
         };
+        let structured_running = matches!(rt.engine, Engine::StructuredStdio(_))
+            && self.structured_chat.is_alive(session_id, tab_id);
         WaitView {
             status: rt.status,
             asks: !rt.pending.is_empty(),
             recovery: rt.recovery,
             queued: held || !rt.queued.is_empty() || !rt.held_queue.items.is_empty(),
-            running: rt.child.is_some() || pane_running,
+            running: rt.child.is_some() || pane_running || structured_running,
         }
     }
 
@@ -5590,7 +5640,7 @@ impl SessionManager {
         }
 
         if tab.transport == index::AgentTransport::StructuredStdio {
-            return self.send_structured_stdio(rt, &rt_arc, &entry, &tab, prompt, refs);
+            return self.send_structured_stdio(rt, &rt_arc, &entry, &tab, prompt, refs, receipt);
         }
 
         if receipt.is_some() && (pty_first(&tab.harness).is_none() || rt.turn_open || !rt.pending.is_empty()) {
@@ -7064,7 +7114,12 @@ impl SessionManager {
             self.observer.answered(session_id, tab_id);
             return Ok(());
         }
-        if rt.child.is_none() && !matches!(rt.engine, Engine::Cli(_)) {
+        let engine_running = match &rt.engine {
+            Engine::Cli(_) => true,
+            Engine::StructuredStdio(_) => self.structured_chat.is_alive(session_id, tab_id),
+            _ => rt.child.is_some(),
+        };
+        if !engine_running {
             rt.pending.remove(request_id);
             self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: None, allowed: false, label: "Lapsed".into(), automatic: true }, None);
             self.needs_recovery(&mut rt, RecoveryKind::PermissionExpired, crate::recovery_log::Source::PermissionLapsed);
@@ -7248,6 +7303,9 @@ impl SessionManager {
         }
         rt.pending.remove(request_id);
         self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(tool_use_id), allowed: true, label: "Answered".into(), automatic: false }, None);
+        if rt.pending.is_empty() && !matches!(rt.engine, Engine::Cli(_)) {
+            self.set_status(&mut rt, TabStatus::InProgress);
+        }
         drop(rt);
         self.observer.answered(session_id, tab_id);
         Ok(())
@@ -11835,7 +11893,10 @@ impl SessionManager {
         let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
         {
             let rt = rt_arc.lock().unwrap();
-            if rt.turn_open && rt.child.is_some() {
+            let running = rt.child.is_some()
+                || (matches!(rt.engine, Engine::StructuredStdio(_))
+                    && self.structured_chat.is_alive(session_id, tab_id));
+            if rt.turn_open && running {
                 bail!("Wait for the agent to finish, or stop it, before switching to the terminal.");
             }
         }
