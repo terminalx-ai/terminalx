@@ -743,7 +743,7 @@ export function TransferProjectDialog({
                 <div className="font-medium">
                   Transferred {viewState.outcome.projectName} to {viewState.targetName}
                 </div>
-                <div className="mt-0.5 truncate font-mono text-2xs text-muted-foreground" title={viewState.outcome.worktreePath}>
+                <div className="mt-0.5 break-all font-mono text-2xs text-muted-foreground" title={viewState.outcome.worktreePath}>
                   {shortHomePath(viewState.outcome.worktreePath)}
                 </div>
                 {viewState.outcome.conversationCarried && (

@@ -59,6 +59,8 @@ export interface MachineDraft {
   agents: MachineAgentReport[] | null;
   /** This Mac's agent list narrowed to the ones the machine has, so the pickers name what it can run. */
   harnesses: HarnessInfo[];
+  /** Whether a new session on this machine creates a fresh worktree (false preserves transferred uncommitted edits). */
+  useWorktree?: boolean;
 }
 
 /**
@@ -97,6 +99,7 @@ export function useMachineDraft(localHarnesses: HarnessInfo[], wantedName: strin
       missingProject: !preset.projectId && wantedName && entry && !projects.some((project) => project.name === wantedName) ? wantedName : null,
       agents,
       harnesses,
+      useWorktree: preset.useWorktree !== false,
     };
   }, [preset, entry, runtime, localHarnesses, machineId, machine, state, client, wantedName]);
 }

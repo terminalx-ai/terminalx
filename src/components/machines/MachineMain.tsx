@@ -8,7 +8,7 @@ import { TITLEBAR_INSET } from "@/components/layout/AppShell";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { WorkspaceView } from "@/components/cloud/CloudWorkspaceView";
 import { workspaceTargetKey } from "@/lib/api";
-import { machineConnection, reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
+import { formatMachineAttachError, machineConnection, reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
 import { useMachineProjects } from "@/lib/machineCatalog";
 import type { AgentProjects } from "@/components/cloud/CloudAgents";
 import { selectCloudSession } from "@/lib/sessions";
@@ -96,14 +96,19 @@ export function MachineMain({ machineKey, sidebarOpen, onToggleSidebar }: { mach
         ) : !machine ? (
           <span>This machine is no longer paired with {thisComputer}.</span>
         ) : attachError ? (
-          <>
-            <span role="alert">
-              Could not connect to {name}: {attachError}
-            </span>
-            <Button size="sm" variant="secondary" onClick={() => void reconnectMachine(machineId)}>
-              <RotateCw /> Try again
-            </Button>
-          </>
+          (() => {
+            const formatted = formatMachineAttachError(attachError, machine);
+            return (
+              <>
+                <span role="alert" title={attachError}>
+                  Could not connect to {name}: {formatted.message}
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => void reconnectMachine(machineId)}>
+                  <RotateCw /> {formatted.action === "reconnect-ssh" ? "Reconnect over SSH" : "Try again"}
+                </Button>
+              </>
+            );
+          })()
         ) : (
           <span>Connecting to {name}…</span>
         )}

@@ -7,7 +7,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { useFold } from "@/components/layout/useFold";
-import { machineConnection, reconnectMachine, refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
+import { formatMachineAttachError, machineConnection, reconnectMachine, refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
 import { useMachineProjects, type MachineProjectNode } from "@/lib/machineCatalog";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { selectCloudWorkspace, useSessionStore } from "@/lib/sessions";
@@ -76,13 +76,15 @@ function MachineSection({ machine, state, client, attachError, selected }: { mac
   const now = useTick(state.state === "reconnecting");
   const label = machineStateLabel(state, machine, { seen: true, compact: true });
   const fullLabel = machineStateLabel(state, machine, { seen: true });
-  const hint = attachError
-    ? `Could not connect: ${attachError}`
+  const formattedError = attachError ? formatMachineAttachError(attachError, machine) : null;
+  const hint = formattedError
+    ? formattedError.message
     : state.state === "direct" && machine.ssh != null
       ? `Connected over SSH tunnel (${machine.ssh.target})`
       : machineStateHint(state, machine.name, now);
   const sectionKey = machineSectionKey(machine.machineId);
   const [open, toggle] = useFold(sectionKey, true);
+  const [pairAgainOpen, setPairAgainOpen] = useState(false);
   const store = useSessionStore();
   const filter = useSidebarFilter();
   const { entry, projects } = useMachineProjects(machine.machineId);
@@ -131,10 +133,34 @@ function MachineSection({ machine, state, client, attachError, selected }: { mac
             </span>
           </button>
         </div>
-        {attachError && (
-          <p className="truncate px-2 pt-0.5 text-xs text-destructive" role="alert" title={attachError}>
-            Could not connect: {attachError}
-          </p>
+        {attachError && formattedError && (
+          <div className="mx-2 mt-1 flex items-start gap-1.5 rounded-md border border-destructive/25 bg-destructive/8 px-2 py-1.5 text-2xs text-destructive" role="alert" title={attachError}>
+            <span className="min-w-0 flex-1 leading-snug">{formattedError.message}</span>
+            {formattedError.action === "pair-again" ? (
+              <button
+                type="button"
+                onClick={() => setPairAgainOpen(true)}
+                className="shrink-0 font-medium text-foreground underline underline-offset-2 hover:text-accent"
+              >
+                {formattedError.actionLabel}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void reconnectMachine(machine.machineId)}
+                className="shrink-0 font-medium text-foreground underline underline-offset-2 hover:text-accent"
+              >
+                {formattedError.actionLabel}
+              </button>
+            )}
+          </div>
+        )}
+        {pairAgainOpen && (
+          <AddMachineDialog
+            open={pairAgainOpen}
+            onOpenChange={setPairAgainOpen}
+            onPaired={() => void refreshPairedMachines().then(() => reconnectMachine(machine.machineId))}
+          />
         )}
         {open && groups.length > 0 && (
           <div
