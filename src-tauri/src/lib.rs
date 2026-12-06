@@ -278,6 +278,7 @@ mod native_menu;
 mod chat_windows;
 pub mod relay_e2ee;
 pub mod remote;
+pub mod transfer;
 pub mod workspace_rpc_uds;
 pub mod machine_account;
 pub mod machine_host;
@@ -1736,6 +1737,12 @@ pub fn run() {
             enterprise_secrets::evaluate_dpop_scope_narrowing,
             release_hardening::commands::evaluate_release_rollout,
             release_hardening::commands::plan_remote_update,
+            transfer::commands::transfer_pack_local,
+            transfer::commands::transfer_read_local_chunk,
+            transfer::commands::transfer_begin_apply_local,
+            transfer::commands::transfer_write_local_chunk,
+            transfer::commands::transfer_commit_apply_local,
+            transfer::commands::transfer_cancel_local,
         ]))
         .on_menu_event(|app, event| {
             native_menu::dispatch(app, event.id().as_ref());
@@ -1944,6 +1951,12 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "ssh_remote_account_login"
             | "ssh_start_phone_pair"
             | "ssh_approve_phone_pair"
+            | "transfer_pack_local"
+            | "transfer_read_local_chunk"
+            | "transfer_begin_apply_local"
+            | "transfer_write_local_chunk"
+            | "transfer_commit_apply_local"
+            | "transfer_cancel_local"
     )
 }
 
@@ -2010,6 +2023,12 @@ mod navigation_guard_tests {
             "ssh_remote_account_login",
             "ssh_start_phone_pair",
             "ssh_approve_phone_pair",
+            "transfer_pack_local",
+            "transfer_read_local_chunk",
+            "transfer_begin_apply_local",
+            "transfer_write_local_chunk",
+            "transfer_commit_apply_local",
+            "transfer_cancel_local",
         ] {
             assert!(is_main_window_only_command(privileged), "{privileged} must require main window");
         }
