@@ -89,8 +89,28 @@ export function recoveryFromEvents(events: AgentEvent[]): RecoveryKind | null {
     const p = event.payload;
     if (p.type === "recovery") kind = p.kind;
     else if (p.type === "user_message" && !p.queued) kind = null;
+    else if (kind === "timeout" && isTimeoutClearingProgress(p)) kind = null;
   }
   return kind;
+}
+
+function isTimeoutClearingProgress(p: AgentEvent["payload"]): boolean {
+  switch (p.type) {
+    case "tool_call_started":
+    case "tool_call_completed":
+    case "assistant_text":
+    case "reasoning":
+    case "file_edits":
+    case "model_request_started":
+    case "turn_started":
+      return true;
+    case "delta":
+      return p.delta === "text_delta" || p.delta === "thinking_delta" || p.delta === "input_delta";
+    case "turn_completed":
+      return p.status === "ok";
+    default:
+      return false;
+  }
 }
 
 // A new conversation turn, never a replay of tool input or the original prompt.

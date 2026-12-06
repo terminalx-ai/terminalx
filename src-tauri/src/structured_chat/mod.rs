@@ -102,6 +102,7 @@ struct StructuredSessionEntry {
     driver: Mutex<Option<Arc<dyn StructuredProvider>>>,
     spool: Arc<ProviderRelaySpool>,
     callback: Mutex<Option<EventCallback>>,
+    last_activity: Mutex<Instant>,
 }
 
 type StartGate = Arc<(Mutex<bool>, Condvar)>;
@@ -259,6 +260,7 @@ impl StructuredChatEngine {
                         driver: Mutex::new(None),
                         spool: Arc::new(ProviderRelaySpool::default()),
                         callback: Mutex::new(on_event.clone()),
+                        last_activity: Mutex::new(Instant::now()),
                     })
                 })
                 .clone();
@@ -396,6 +398,16 @@ impl StructuredChatEngine {
 
         let dispatch_event = move |ev: StructuredEvent| {
             let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            if !matches!(
+                ev,
+                StructuredEvent::ConfigOptionsUpdated { .. }
+                    | StructuredEvent::SlashCommandsUpdated { .. }
+            ) {
+                *entry_ref
+                    .last_activity
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Instant::now();
+            }
             match &ev {
                 StructuredEvent::CommandOutputDelta { call_id, chunk } => {
                     let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);
@@ -740,6 +752,17 @@ impl StructuredChatEngine {
             .get(&key)
             .and_then(|e| e.driver.lock().unwrap_or_else(|e| e.into_inner()).clone())
             .is_some_and(|d| d.is_alive())
+    }
+
+    /// Last instant a live structured event (including unpersisted
+    /// `CommandOutputDelta` chunks) was observed for this tab.
+    pub fn last_activity(&self, session_id: &str, tab_id: &str) -> Option<Instant> {
+        let key = tab_key(session_id, tab_id);
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .map(|e| *e.last_activity.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Query engine capabilities and experimental flags.

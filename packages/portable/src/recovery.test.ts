@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { classifyRecovery, isContextLimitError, RECOVERY_MESSAGES, recoveryOffer } from "./recovery";
+import type { AgentEvent } from "./events";
+import { classifyRecovery, isContextLimitError, RECOVERY_MESSAGES, recoveryFromEvents, recoveryOffer } from "./recovery";
 
 describe("the recovery offer the desktop and the phone share", () => {
   it("preserves native delivery uncertainty without inviting an automatic resend", () => {
@@ -71,5 +72,42 @@ describe("the recovery offer the desktop and the phone share", () => {
       continueInNewSession: true,
     });
     expect(isContextLimitError(offer.message)).toBe(true);
+  });
+
+  it("clears a stale timeout recovery when real agent progress arrives", () => {
+    let seq = 1;
+    const ev = (payload: AgentEvent["payload"], subagent?: AgentEvent["subagent"]): AgentEvent => ({
+      id: `e-${seq}`,
+      sessionId: "s1",
+      tabId: "t1",
+      harness: "antigravity",
+      seq: seq++,
+      ts: "2026-12-06T00:00:00Z",
+      subagent,
+      payload,
+    });
+    const timeout = ev({ type: "recovery", kind: "timeout" });
+
+    expect(recoveryFromEvents([timeout])).toBe("timeout");
+    expect(recoveryFromEvents([timeout, ev({ type: "tool_call_started", callId: "c1", name: "Bash", toolType: "shell", input: {} })])).toBeNull();
+    expect(recoveryFromEvents([timeout, ev({ type: "tool_call_completed", callId: "c1", result: { text: "ok", isError: false } })])).toBeNull();
+    expect(recoveryFromEvents([timeout, ev({ type: "assistant_text", text: "still running" })])).toBeNull();
+    expect(recoveryFromEvents([timeout, ev({ type: "reasoning", text: "checking" })])).toBeNull();
+    expect(recoveryFromEvents([timeout, ev({ type: "delta", delta: "text_delta", block: { messageId: "m1", index: 0 }, text: "chunk" })])).toBeNull();
+    expect(recoveryFromEvents([timeout, ev({ type: "delta", delta: "thinking_delta", block: { messageId: "m1", index: 0 }, text: "thought" })])).toBeNull();
+    expect(recoveryFromEvents([timeout, ev({ type: "turn_started" })])).toBeNull();
+    expect(recoveryFromEvents([timeout, ev({ type: "turn_completed", status: "ok", authFailed: false })])).toBeNull();
+
+    // Non-timeout recoveries (e.g. failed, signed_out) are not implicitly cleared by progress events.
+    const failed = ev({ type: "recovery", kind: "failed" });
+    expect(recoveryFromEvents([failed, ev({ type: "tool_call_completed", callId: "c1", result: { text: "late", isError: false } })])).toBe("failed");
+
+    // Subagent events do not clear main-tab recovery.
+    expect(
+      recoveryFromEvents([
+        timeout,
+        ev({ type: "assistant_text", text: "subagent note" }, { id: "sub-1" }),
+      ]),
+    ).toBe("timeout");
   });
 });
