@@ -207,6 +207,7 @@ describe("project context menus (PRO-187)", () => {
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
       `New session${keys("app.newSession")}`, `Start from a branch, issue or PR…${keys("app.startFrom")}`,
       "Project settings", "Scripts and actions", "Name and appearance", "Issue pipeline…", "Open in",
+      "Transfer to another machine…",
       "Pin project", "Hide projectHidden from the sidebar; sessions keep running", "Remove project…The folder on disk is left as it is.",
     ]);
     fireEvent.keyDown(within(menu).getByRole("menuitem", { name: "Open in" }), { key: "ArrowRight" });

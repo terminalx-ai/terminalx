@@ -936,7 +936,7 @@ export const SessionView = memo(function SessionView({
                   {session.title}
                 </span>
                 {costChip}
-                <SessionMenu session={session} branch={own.branch} terminalView={menuTerminalView} onContinue={continueTab} />
+                <SessionMenu session={session} branch={own.branch} activeTabId={activeTab?.id ?? null} terminalView={menuTerminalView} onContinue={continueTab} />
               </>
             ) : local && workspaceLabel ? (
               /* A local chat is placed by its branch, not named by its title (the sidebar names it): "terminalx › main". */
@@ -971,7 +971,7 @@ export const SessionView = memo(function SessionView({
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
               </span>
               {costChip}
-              <SessionMenu session={session} branch={here ? here.branch : (session.branch ?? null)} terminalView={menuTerminalView} onContinue={continueTab} />
+              <SessionMenu session={session} branch={here ? here.branch : (session.branch ?? null)} activeTabId={activeTab?.id ?? null} terminalView={menuTerminalView} onContinue={continueTab} />
               </>
             ) : (
               <>
@@ -1213,6 +1213,18 @@ export const SessionView = memo(function SessionView({
               <SessionMenu
                 session={session}
                 branch={here ? here.branch : (session.branch ?? null)}
+                activeTabId={activeTab?.id ?? null}
+                terminalView={menuTerminalView}
+                onContinue={continueTab}
+              />
+            )}
+            {calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved && (
+              <SessionMenu
+                session={session}
+                branch={machine ? (machineBranch.currentBranch ?? session.branch ?? null) : (session.branch ?? null)}
+                cloud
+                cloudModel={cloud}
+                activeTabId={activeTab?.id ?? null}
                 terminalView={menuTerminalView}
                 onContinue={continueTab}
               />
