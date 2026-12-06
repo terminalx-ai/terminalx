@@ -71,17 +71,22 @@ try {
         const box = (el) => el.getBoundingClientRect();
         const cardEl = [...document.querySelectorAll('[data-notice-column="bottom"] [role="status"]')].find((el) => /finished/.test(el.textContent));
         const card = box(cardEl);
+        const statusBarEl = document.querySelector("[data-status-bar]");
+        const statusBar = statusBarEl ? box(statusBarEl) : null;
         return {
           card: card.toJSON(),
+          statusBar: statusBar?.toJSON() ?? null,
           inBottomColumn: Boolean(cardEl?.closest('[data-notice-column="bottom"]')),
           inside: card.left >= 0 && card.top >= 0 && card.right <= innerWidth && card.bottom <= innerHeight,
-          bottomRight: card.top > innerHeight / 2 && innerWidth - card.right <= 24 && innerHeight - card.bottom <= 24,
+          aboveStatusBar: !statusBar || card.bottom <= statusBar.top,
+          bottomRight: card.top > innerHeight / 2 && innerWidth - card.right <= 24 && innerHeight - card.bottom >= 28 && innerHeight - card.bottom <= 40,
         };
       });
       if (shots) await page.screenshot({ path: `${shots}/finished-toast-${width}-${colorScheme}.png` });
       assert.ok(layout.inBottomColumn, `${label}: notice inside the bottom-right notice column ${JSON.stringify(layout)}`);
       assert.ok(layout.inside, `${label}: notice inside the window ${JSON.stringify(layout)}`);
-      assert.ok(layout.bottomRight, `${label}: notice anchored bottom-right ${JSON.stringify(layout)}`);
+      assert.ok(layout.aboveStatusBar, `${label}: notice clears the bottom status bar ${JSON.stringify(layout)}`);
+      assert.ok(layout.bottomRight, `${label}: notice anchored bottom-right above status bar ${JSON.stringify(layout)}`);
       console.log(`ok ${label}: finished notice at bottom-right ${Math.round(layout.card.left)},${Math.round(layout.card.top)}`);
       await page.close();
     }

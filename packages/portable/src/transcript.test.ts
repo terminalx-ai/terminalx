@@ -721,4 +721,100 @@ describe("tool_call_started deduplication across harnesses", () => {
     expect(tool.kind === "tool" && tool.call.input).toEqual({ file_path: "/repo/README.md" });
     expect(sub).toMatchObject({ kind: "subagent", agentId: "sub-1", label: "Explore src/", done: true });
   });
+
+  it("never overwrites a running or completed tool row when a provider reuses or omits callId", () => {
+    const events: AgentEvent[] = [
+      makeEvent("acp", 1, "2026-12-06T21:00:00.000Z", { type: "user_message", text: "Review PR 276", queued: false }),
+      // First call with reused id "exec-1" is still running.
+      makeEvent("acp", 2, "2026-12-06T21:00:01.000Z", {
+        type: "tool_call_started",
+        callId: "exec-1",
+        name: "execute",
+        toolType: "shell",
+        input: { command: "cd /repo/review-latest-pr-dev && gh pr checks 276 --watch --interval 15" },
+      }),
+      // Distinct command colliding on the same callId must NOT mutate the running row's command.
+      makeEvent("acp", 3, "2026-12-06T21:00:02.000Z", {
+        type: "tool_call_started",
+        callId: "exec-1",
+        name: "execute",
+        toolType: "shell",
+        input: { command: "git checkout main && git log -n 5", description: "Check out main and git log" },
+      }),
+      makeEvent("acp", 4, "2026-12-06T21:00:03.000Z", {
+        type: "tool_call_completed",
+        callId: "exec-1",
+        result: { text: "Switched to branch 'main'", isError: false, exitCode: 0 },
+      }),
+      // Two empty-callId calls must get distinct synthetic callIds and keys.
+      makeEvent("acp", 5, "2026-12-06T21:00:04.000Z", {
+        type: "tool_call_started",
+        callId: "",
+        name: "execute",
+        toolType: "shell",
+        input: { command: "dotnet build" },
+      }),
+      makeEvent("acp", 6, "2026-12-06T21:00:05.000Z", {
+        type: "tool_call_completed",
+        callId: "",
+        result: { text: "Build succeeded", isError: false, exitCode: 0 },
+      }),
+      makeEvent("acp", 7, "2026-12-06T21:00:06.000Z", {
+        type: "tool_call_started",
+        callId: "",
+        name: "execute",
+        toolType: "shell",
+        input: { command: "dotnet test" },
+      }),
+    ];
+
+    const transcript = buildTranscript(events, true);
+    expect(transcript.turns).toHaveLength(1);
+    const tools = transcript.turns[0].work.filter((w): w is Extract<typeof w, { kind: "tool" }> => w.kind === "tool");
+    expect(tools).toHaveLength(4);
+    // All React keys and callIds are strictly unique.
+    expect(new Set(tools.map((t) => t.key)).size).toBe(4);
+    expect(new Set(tools.map((t) => t.call.callId)).size).toBe(4);
+    // Original running PR-checks row kept its exact command intact.
+    expect(tools[0].call.input).toEqual({ command: "cd /repo/review-latest-pr-dev && gh pr checks 276 --watch --interval 15" });
+    expect(tools[0].call.result).toBeUndefined();
+    // Second distinct command kept its own row and received the completion.
+    expect(tools[1].call.input).toEqual({ command: "git checkout main && git log -n 5", description: "Check out main and git log" });
+    expect(tools[1].call.result?.text).toBe("Switched to branch 'main'");
+    // Empty-callId calls stayed distinct.
+    expect(tools[2].call.input).toEqual({ command: "dotnet build" });
+    expect(tools[2].call.result?.text).toBe("Build succeeded");
+    expect(tools[3].call.input).toEqual({ command: "dotnet test" });
+    expect(tools[3].call.result).toBeUndefined();
+  });
+
+  it("preserves description when a repeated tool_call_started omits it for the same command", () => {
+    const events: AgentEvent[] = [
+      makeEvent("claude", 1, "2026-12-06T21:00:00.000Z", { type: "user_message", text: "Check git", queued: false }),
+      makeEvent("claude", 2, "2026-12-06T21:00:01.000Z", {
+        type: "tool_call_started",
+        callId: "b-desc",
+        name: "Bash",
+        toolType: "shell",
+        input: { command: "git checkout main && git log -n 5", description: "Check out main and git log" },
+      }),
+      makeEvent("claude", 3, "2026-12-06T21:00:01.200Z", {
+        type: "tool_call_started",
+        callId: "b-desc",
+        name: "Bash",
+        toolType: "shell",
+        input: { command: "git checkout main && git log -n 5" },
+      }),
+    ];
+
+    const transcript = buildTranscript(events, true);
+    const tool = transcript.turns[0].work[0];
+    expect(tool.kind).toBe("tool");
+    if (tool.kind === "tool") {
+      expect(tool.call.input).toEqual({
+        command: "git checkout main && git log -n 5",
+        description: "Check out main and git log",
+      });
+    }
+  });
 });

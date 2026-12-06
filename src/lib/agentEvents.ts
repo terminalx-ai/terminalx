@@ -23,6 +23,8 @@ export interface StreamBlock {
   partialJson: string;
   done: boolean;
   ts?: string;
+  /** Local epoch ms when this streaming block began, for accurate per-block timers. */
+  startedAt?: number;
   toolName?: string;
   toolId?: string;
 }
@@ -245,16 +247,50 @@ function setStreamBlock(log: TabLog, old: StreamBlock | undefined, next: StreamB
   log.stream = old ? log.stream.map((s) => (s === old ? next : s)) : [...log.stream, next];
 }
 
+function closeOpenThinking(log: TabLog) {
+  if (log.stream.some((s) => s.kind === "thinking")) {
+    log.stream = log.stream.filter((s) => s.kind !== "thinking");
+  }
+}
+
+function closeOpenActivityStreams(log: TabLog) {
+  if (log.stream.some((s) => s.kind === "thinking" || s.kind === "tool_use")) {
+    log.stream = log.stream.filter((s) => s.kind !== "thinking" && s.kind !== "tool_use");
+  }
+}
+
 /**
  * A committed event retires the preview of its block. One that arrived late
  * (`late`) retires only its own: what streams now is after it.
  */
 function retirePreviews(log: TabLog, p: AgentEvent["payload"], late = false) {
-  if ((p.type === "assistant_text" || p.type === "reasoning") && p.block) {
-    log.stream = log.stream.filter((s) => !sameBlock(s.ref, p.block!));
+  if (p.type === "assistant_text") {
+    if (!late) closeOpenThinking(log);
+    if (p.block) {
+      log.stream = log.stream.filter((s) => !(s.kind === "text" && sameBlock(s.ref, p.block!)));
+    } else if (!late) {
+      log.stream = log.stream.filter((s) => s.kind !== "text");
+    }
+  }
+  if (p.type === "reasoning") {
+    if (p.block) {
+      log.stream = log.stream.filter((s) => !(s.kind === "thinking" && sameBlock(s.ref, p.block!)));
+    } else if (!late) {
+      closeOpenThinking(log);
+    }
   }
   if (p.type === "tool_call_started") {
-    log.stream = log.stream.filter((s) => !(s.kind === "tool_use" && (s.toolId === p.callId || s.done)));
+    if (!late) closeOpenThinking(log);
+    log.stream = log.stream.filter(
+      (s) => !(s.kind === "tool_use" && (s.toolId === p.callId || s.done || (!late && !s.toolId))),
+    );
+  }
+  if (p.type === "tool_call_completed") {
+    if (!late) closeOpenThinking(log);
+    log.stream = log.stream.filter((s) => !(s.kind === "tool_use" && s.toolId === p.callId));
+  }
+  if (!late && p.type === "recovery" && p.kind != null) {
+    closeOpenActivityStreams(log);
   }
   if (!late && (p.type === "turn_completed" || (p.type === "user_message" && !p.queued))) {
     log.stream = [];
@@ -289,32 +325,50 @@ export function applyEvent(ev: AgentEvent) {
   if (p.type === "delta") {
     if (ev.subagent) return; // one preview per tab; subagent output is drawn from committed events
     const hadVisibleStream = log.stream.some((s) => s.text.length > 0);
-    const b = log.stream.find((s) => sameBlock(s.ref, p.block));
-    const fresh = (kind: StreamBlock["kind"]): StreamBlock => b ?? { ref: p.block, kind, text: "", partialJson: "", done: false };
+    const fresh = (kind: StreamBlock["kind"]): StreamBlock => ({
+      ref: p.block,
+      kind,
+      text: "",
+      partialJson: "",
+      done: false,
+      startedAt: Date.now(),
+    });
     switch (p.delta) {
       case "block_start": {
         const kind = p.blockType === "text" ? "text" : p.blockType === "thinking" ? "thinking" : p.blockType === "tool_use" ? "tool_use" : "other";
-        setStreamBlock(log, b, { ...fresh(kind), kind });
+        if (kind !== "thinking") closeOpenThinking(log);
+        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === kind);
+        setStreamBlock(log, b, { ...(b ?? fresh(kind)), kind, done: false });
         break;
       }
       case "text_delta": {
-        const s = fresh("text");
-        setStreamBlock(log, b, { ...s, ts: s.ts ?? ev.messageTs, text: s.text + p.text });
+        closeOpenThinking(log);
+        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "text");
+        const s = b ?? fresh("text");
+        setStreamBlock(log, b, { ...s, ts: s.ts ?? ev.messageTs, text: s.text + p.text, done: false });
         break;
       }
       case "thinking_delta": {
-        const s = fresh("thinking");
-        setStreamBlock(log, b, { ...s, text: s.text + p.text });
+        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "thinking" && !s.done);
+        const s = b ?? fresh("thinking");
+        setStreamBlock(log, b, { ...s, text: s.text + p.text, done: false });
         break;
       }
       case "input_delta": {
-        const s = fresh("tool_use");
-        setStreamBlock(log, b, { ...s, partialJson: s.partialJson + p.partialJson });
+        closeOpenThinking(log);
+        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "tool_use");
+        const s = b ?? fresh("tool_use");
+        setStreamBlock(log, b, { ...s, partialJson: s.partialJson + p.partialJson, done: false });
         break;
       }
-      case "block_stop":
-        if (b) setStreamBlock(log, b, { ...b, done: true });
+      case "block_stop": {
+        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && !s.done) ?? log.stream.find((s) => sameBlock(s.ref, p.block));
+        if (b) {
+          if (b.kind === "thinking") log.stream = log.stream.filter((s) => s !== b);
+          else setStreamBlock(log, b, { ...b, done: true });
+        }
         break;
+      }
     }
     // Flush the very first visible token immediately (0ms TTFT), then coalesce subsequent deltas at 60fps.
     const leadingEdge = !hadVisibleStream && (p.delta === "text_delta" || p.delta === "thinking_delta") && p.text.length > 0;
@@ -345,7 +399,7 @@ export function applyEvent(ev: AgentEvent) {
     events.splice(at, 0, ev);
     log.events = events;
     log.eventsDirty = true;
-    retirePreviews(log, p, true);
+    if (!ev.subagent) retirePreviews(log, p, true);
     if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) log.firstMessage = undefined;
     // A late recovery belongs in history. The runtime may already have cleared it and resumed work.
     touch(k, true);
@@ -388,7 +442,7 @@ export function applyEvent(ev: AgentEvent) {
     touch(k, true);
     return;
   }
-  retirePreviews(log, p);
+  if (!ev.subagent) retirePreviews(log, p);
   log.events.push(ev);
   log.eventsDirty = true;
   if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) log.firstMessage = undefined;
@@ -523,6 +577,7 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
     log.eventsDirty = true;
     const last = log.events[log.events.length - 1]?.payload;
     if (last?.type === "turn_completed" || (last?.type === "user_message" && !last.queued)) log.stream = [];
+    else if (last?.type === "recovery" && last.kind != null) closeOpenActivityStreams(log);
   }
   log.loaded = true;
   touch(k, true);
@@ -566,6 +621,7 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   const k = key(sessionId, tabId);
   const log = getLog(k);
   log.status = status;
+  if (status !== "in_progress") closeOpenActivityStreams(log);
   const session = getSessions().sessions.find((s) => s.id === sessionId);
   const tab = session?.tabs.find((t) => t.id === tabId);
   const prev = tab?.status ?? "idle";

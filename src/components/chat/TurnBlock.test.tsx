@@ -1153,8 +1153,121 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
 
     verbose.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 12_000} />);
     expect(screen.queryByTestId("tool-running")).toBeNull();
+    expect(screen.getByTestId("working-line")).toBeDefined();
     expect(screen.getByTestId("working-line").textContent).toBe("Working");
     expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    verbose.unmount();
+  });
+
+  it("hides stale streaming thinking after assistant text or when paused on recovery, and tracks per-block start time instead of stale workingSince", () => {
+    setPrefs({ foldToolCalls: true });
+    const now = Date.now();
+    const staleTurnStart = now - 11 * 60_000 - 8_000; // 11m 8s ago
+    const workWithTools: Turn["work"] = [
+      { kind: "tool", key: "c1", call: { callId: "c1", name: "execute", toolType: "shell", seq: 2, input: { command: "dotnet build" }, result: { text: "ok", isError: false, exitCode: 0 } } },
+    ];
+    const recentThinking = [
+      { kind: "thinking" as const, ref: { messageId: "structured", index: 0 }, text: "Checking build logs", partialJson: "", done: false, startedAt: now - 4_000 },
+    ];
+
+    // 1. Mid-turn thinking uses its own startedAt (~4s), NOT stale turn-start workingSince (11m 8s).
+    const activeTurn: Turn = { ...turn([]), live: true, toolCount: 1, work: workWithTools } as unknown as Turn;
+    const view = render(
+      <TurnBlock
+        turn={activeTurn}
+        sessionId="s"
+        cwd="/repo"
+        stream={recentThinking}
+        working
+        progressing
+        workingSince={staleTurnStart}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("turn-fold"));
+    const thinkingRow = screen.getByTestId("streaming-thinking");
+    expect(thinkingRow.textContent).toMatch(/Thinking for [45]s/);
+    expect(thinkingRow.textContent).not.toContain("11m");
+
+    // 2. Once assistant text streams or renders below, active Thinking row disappears immediately.
+    const withStreamingText = [
+      ...recentThinking,
+      { kind: "text" as const, ref: { messageId: "structured", index: 0 }, text: "Fallback sandbox build succeeded with 0 warnings.", partialJson: "", done: false },
+    ];
+    view.rerender(
+      <TurnBlock
+        turn={activeTurn}
+        sessionId="s"
+        cwd="/repo"
+        stream={withStreamingText}
+        working
+        progressing
+        workingSince={staleTurnStart}
+      />,
+    );
+    expect(screen.queryByTestId("streaming-thinking")).toBeNull();
+    expect(view.container.textContent).toContain("Fallback sandbox build succeeded");
+
+    // 3. With committed trailing assistant text AND progressing={false} (e.g. Needs attention recovery card),
+    //    no Thinking timer or ghost spinner renders.
+    const pausedTurnWithAnswer: Turn = {
+      ...turn([]),
+      live: true,
+      toolCount: 2,
+      work: [
+        { kind: "tool", key: "c-pr", call: { callId: "c-pr", name: "execute", toolType: "shell", seq: 2, input: { command: "gh pr checks 276 --watch --interval 15" } } },
+        ...workWithTools,
+        { kind: "text", key: "a1", seq: 5, text: "Still waiting for GitHub Backend CI." },
+      ],
+    } as unknown as Turn;
+    view.rerender(
+      <TurnBlock
+        turn={pausedTurnWithAnswer}
+        sessionId="s"
+        cwd="/repo"
+        stream={recentThinking}
+        working={false}
+        progressing={false}
+        workingSince={staleTurnStart}
+      />,
+    );
+    expect(screen.queryByTestId("streaming-thinking")).toBeNull();
+    expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+    expect(screen.getByTestId("turn-fold").textContent).not.toContain("Thinking");
+    expect(screen.getByTestId("turn-fold").textContent).not.toContain("11m");
+    view.unmount();
+  });
+
+  it("orders completed steps chronologically ahead of an earlier still-running step in both Default and Verbose modes", () => {
+    const outOfOrderTurn: Turn = {
+      ...turn([]),
+      live: true,
+      toolCount: 4,
+      work: [
+        { kind: "tool", key: "c-pr", call: { callId: "c-pr", name: "execute", toolType: "shell", seq: 2, input: { command: "cd /repo && gh pr checks 276 --watch --interval 15" } } },
+        { kind: "tool", key: "c-file", call: { callId: "c-file", name: "Read", toolType: "file_read", seq: 3, input: { file_path: "/repo/.github/workflows/backend-ci.yml" }, result: { text: "name: CI", isError: false } } },
+        { kind: "tool", key: "c-d1", call: { callId: "c-d1", name: "execute", toolType: "shell", seq: 4, input: { command: "dotnet build" }, result: { text: "ok", isError: false, exitCode: 0 } } },
+        { kind: "tool", key: "c-d2", call: { callId: "c-d2", name: "execute", toolType: "shell", seq: 5, input: { command: "dotnet test" }, result: { text: "ok", isError: false, exitCode: 0 } } },
+      ],
+    } as unknown as Turn;
+
+    setPrefs({ foldToolCalls: true });
+    const folded = render(<TurnBlock turn={outOfOrderTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={Date.now() - 5_000} />);
+    fireEvent.click(screen.getByTestId("turn-fold"));
+    const foldedRows = within(screen.getByTestId("turn-fold-body")).getAllByTestId("tool-row");
+    expect(foldedRows).toHaveLength(4);
+    expect(foldedRows[0].textContent).toContain("backend-ci.yml");
+    expect(foldedRows[1].textContent).toContain("run dotnet");
+    expect(foldedRows[2].textContent).toContain("run dotnet");
+    expect(foldedRows[3].textContent).toContain("Running");
+    expect(foldedRows[3].textContent).toContain("check pull request #276");
+    folded.unmount();
+
+    setPrefs({ foldToolCalls: false });
+    const verbose = render(<TurnBlock turn={outOfOrderTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={Date.now() - 5_000} />);
+    const verboseRows = screen.getAllByTestId("tool-row");
+    expect(verboseRows).toHaveLength(4);
+    expect(verboseRows[0].textContent).toContain("backend-ci.yml");
+    expect(verboseRows[3].textContent).toContain("check pull request #276");
     verbose.unmount();
   });
 });

@@ -71,6 +71,8 @@ interface TurnProps {
   cwd?: string;
   stream: StreamBlock[];
   working: boolean;
+  /** Whether the running turn is actively progressing (false while paused on recovery/waiting). Defaults to `working`. */
+  progressing?: boolean;
   streamingTool?: StreamBlock;
   /** Send a message queued behind the running turn now; absent where that cannot be done (a cloud session). */
   onSendQueuedNow?: (seq: number) => void;
@@ -125,6 +127,7 @@ function TurnBody({
   cwd,
   stream,
   working,
+  progressing,
   streamingTool,
   onSendQueuedNow,
   onSendAgain,
@@ -196,8 +199,16 @@ function TurnBody({
       hasRunningTool,
     };
   }, [turn]);
+  const isActivelyProgressing = progressing ?? working;
   const streamText = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "text" && s.text) : []), [stream]);
-  const streamThinking = useMemo(() => (stream.length ? stream.filter((s) => s.kind === "thinking" && s.text && !s.done) : []), [stream]);
+  const hasStreamingOrTrailingAnswer =
+    streamText.length > 0 || liveTrailing.some((w) => w.kind === "text");
+  const streamThinking = useMemo(() => {
+    if (!turn.live || !isActivelyProgressing || hasStreamingOrTrailingAnswer || !stream.length) {
+      return [];
+    }
+    return stream.filter((s) => s.kind === "thinking" && s.text && !s.done);
+  }, [turn.live, isActivelyProgressing, hasStreamingOrTrailingAnswer, stream]);
   const knownCallIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of work) {
@@ -209,7 +220,7 @@ function TurnBody({
     return ids;
   }, [work]);
   const effectiveStreamingTool =
-    streamingTool && !(streamingTool.toolId && knownCallIds.has(streamingTool.toolId))
+    turn.live && isActivelyProgressing && streamingTool && !(streamingTool.toolId && knownCallIds.has(streamingTool.toolId))
       ? streamingTool
       : undefined;
   const isClearCommand = turn.completed?.status === "ok" && turn.prompt?.text.trim() === "/clear";
@@ -310,6 +321,7 @@ function TurnBody({
         agent={agent}
         webLinksOnly={webLinksOnly}
         compactReasoning={compact}
+        paused={turn.live && !isActivelyProgressing}
       />
     );
   };
@@ -319,7 +331,8 @@ function TurnBody({
     <StreamingThinkingRow
       key={`${s.ref.messageId}:${s.ref.index}`}
       text={s.text}
-      since={workingSince}
+      since={s.startedAt ?? (!hasToolOrSubagentWork ? workingSince : undefined)}
+      active={isActivelyProgressing}
       linkContext={linkContext}
       defaultOpen={!prefs.foldToolCalls}
     />
@@ -354,9 +367,10 @@ function TurnBody({
       segments[0].items.every(isShellWorkItem) &&
       (!effectiveStreamingTool || !trailingStreamTool || (effectiveStreamingTool.toolName ? SHELL_TOOL_NAMES.has(effectiveStreamingTool.toolName) : false));
     if (unwrapSingleShellGroup && segments[0].kind === "activity_group") {
+      const ordered = orderActivityGroupItems(segments[0].items);
       return (
         <>
-          {segments[0].items.map((item) => renderWorkItem(item, true))}
+          {ordered.map((item) => renderWorkItem(item, true))}
           {trailingStreamTool ?? null}
         </>
       );
@@ -368,17 +382,19 @@ function TurnBody({
             return renderWorkItem(segment.item, true);
           }
           const withStream = attachStreamToLastGroup && index === segments.length - 1 ? effectiveStreamingTool : undefined;
-          const label = summarizeActivityGroup(segment.items, withStream);
+          const ordered = orderActivityGroupItems(segment.items);
+          const label = summarizeActivityGroup(ordered, withStream);
           const groupHasRunning =
-            Boolean(withStream) ||
-            segment.items.some(
-              (item) =>
-                (item.kind === "tool" && !item.call.result && !item.call.abandoned) ||
-                (item.kind === "tool_group" && item.calls.some((c) => !c.result && !c.abandoned)),
-            );
+            isActivelyProgressing &&
+            (Boolean(withStream) ||
+              ordered.some(
+                (item) =>
+                  (item.kind === "tool" && !item.call.result && !item.call.abandoned) ||
+                  (item.kind === "tool_group" && item.calls.some((c) => !c.result && !c.abandoned)),
+              ));
           return (
             <ActivityGroupRow key={`ag:${segment.key}`} name={`ag:${segment.key}`} label={label} running={groupHasRunning}>
-              {segment.items.map((item) => renderWorkItem(item, true))}
+              {ordered.map((item) => renderWorkItem(item, true))}
               {attachStreamToLastGroup && index === segments.length - 1 ? trailingStreamTool : null}
             </ActivityGroupRow>
           );
@@ -394,21 +410,20 @@ function TurnBody({
     </div>
   ) : null;
 
-  const hasStreamingOrTrailingAnswer =
-    streamText.length > 0 || liveTrailing.some((w) => w.kind === "text");
   const activeStepLabel = useMemo(
-    () => (turn.live ? liveActiveStepLabel(work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd) : null),
-    [turn.live, work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd],
+    () => (turn.live && isActivelyProgressing ? liveActiveStepLabel(work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd) : null),
+    [turn.live, isActivelyProgressing, work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd],
   );
   const isLiveRunningStep = Boolean(activeStepLabel);
-  const isLiveActivelyWorking = working || hasRunningTool || !!effectiveStreamingTool || streamThinking.length > 0;
+  const isLiveActivelyWorking =
+    isActivelyProgressing && (working || hasRunningTool || !!effectiveStreamingTool || streamThinking.length > 0);
   const isLiveThinkingOnly = !hasToolOrSubagentWork && !effectiveStreamingTool && streamThinking.length > 0;
   const isLiveStepsDone =
     turn.live &&
     hasFoldableWork &&
     !isLiveRunningStep &&
     !streamThinking.length &&
-    (hasStreamingOrTrailingAnswer || !working);
+    (hasStreamingOrTrailingAnswer || !isActivelyProgressing || !working);
   const liveDoneSummary = useMemo(
     () => (isLiveStepsDone ? summarizeLiveDoneSteps(liveInnerSteps, turn) : ""),
     [isLiveStepsDone, liveInnerSteps, turn],
@@ -462,7 +477,7 @@ function TurnBody({
               isLiveThinkingOnly ? (
                 <>
                   <span className="min-w-0 truncate tabular-nums">
-                    Thinking<ThinkingElapsed since={workingSince} />
+                    Thinking<ThinkingElapsed since={streamThinking[0]?.startedAt ?? workingSince} active={isActivelyProgressing} />
                   </span>
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
                 </>
@@ -471,7 +486,7 @@ function TurnBody({
                   <span className="min-w-0 truncate text-shimmer">
                     {activeStepLabel ?? "Working"}
                   </span>
-                  <CompactElapsed since={workingSince} />
+                  <CompactElapsed since={workingSince} active={isActivelyProgressing} />
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
                 </>
               )
@@ -529,7 +544,7 @@ function TurnBody({
         <>
           {openSwarmLinkNode}
           <div className="mb-3.5 space-y-1">
-            {work.map(row)}
+            {orderContiguousActivityRuns(work).map(row)}
           </div>
           {streamingThinkingNodes}
           {streamingToolNode}
@@ -590,27 +605,29 @@ function StreamingMarkdownBlock({
 }
 
 /** Quiet "8s" elapsed timer shown beside a live running step header once at least 1s has passed. */
-function CompactElapsed({ since }: { since?: number }) {
+function CompactElapsed({ since, active = true }: { since?: number; active?: boolean }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (since == null) return;
+    if (!active || since == null || !Number.isFinite(since)) return;
+    setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [since]);
+  }, [active, since]);
   if (since == null || !Number.isFinite(since)) return null;
   const elapsed = Math.max(0, now - since);
   if (elapsed < 1000) return null;
   return <span className="shrink-0 pl-0.5 tabular-nums text-faint"> {formatDuration(elapsed)}</span>;
 }
 
-/** " for 1s" after Thinking, counting up each second from when the turn started. */
-function ThinkingElapsed({ since }: { since?: number }) {
+/** " for 1s" after Thinking, counting up each second while active from when this thinking block started. */
+function ThinkingElapsed({ since, active = true }: { since?: number; active?: boolean }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (since == null) return;
+    if (!active || since == null || !Number.isFinite(since)) return;
+    setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [since]);
+  }, [active, since]);
   if (since == null || !Number.isFinite(since)) return <span>…</span>;
   return <span className="tabular-nums">{` for ${formatDuration(Math.max(1000, now - since))}`}</span>;
 }
@@ -979,7 +996,7 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false, compactReasoning = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean; compactReasoning?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, agent, webLinksOnly = false, compactReasoning = false, paused = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; agent?: { id: string; name: string }; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
@@ -987,9 +1004,9 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "reasoning":
       return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} compact={compactReasoning} />;
     case "tool":
-      return <ToolCallRow call={item.call} cwd={cwd} sessionId={sessionId} tabId={tabId} todoUpdateCount={todoUpdateCount} progressUpdateCount={progressUpdateCount} linkContext={linkContext} />;
+      return <ToolCallRow call={item.call} cwd={cwd} sessionId={sessionId} tabId={tabId} todoUpdateCount={todoUpdateCount} progressUpdateCount={progressUpdateCount} linkContext={linkContext} paused={paused} />;
     case "tool_group":
-      return <ToolGroupRow name={item.name} calls={item.calls} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />;
+      return <ToolGroupRow name={item.name} calls={item.calls} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} paused={paused} />;
     case "message":
       // Taken while the agent worked (#551): steering, said above the bubble (PRO-380, 03.12).
       if (botAuthored(item)) return <BotMessageCard message={item} className="my-3" />;
@@ -1503,6 +1520,50 @@ function isActivityStep(item: WorkItem): boolean {
   return item.kind === "tool" || item.kind === "tool_group" || item.kind === "subagent";
 }
 
+function isRunningWorkItem(item: WorkItem): boolean {
+  return (
+    (item.kind === "tool" && !item.call.result && !item.call.abandoned) ||
+    (item.kind === "tool_group" && item.calls.some((c) => !c.result && !c.abandoned)) ||
+    (item.kind === "subagent" && !item.done)
+  );
+}
+
+/**
+ * Keep completed steps in chronological order ahead of any still-running steps
+ * within an activity group so a long-running or unresolved step never stays
+ * stuck above steps that have already finished.
+ */
+export function orderActivityGroupItems(items: WorkItem[]): WorkItem[] {
+  if (items.length <= 1) return items;
+  const completed: WorkItem[] = [];
+  const running: WorkItem[] = [];
+  for (const item of items) {
+    if (isRunningWorkItem(item)) running.push(item);
+    else completed.push(item);
+  }
+  if (running.length === 0 || completed.length === 0) return items;
+  return [...completed, ...running];
+}
+
+/** Order completed steps ahead of still-running steps within each contiguous activity run without crossing prose. */
+function orderContiguousActivityRuns(items: WorkItem[]): WorkItem[] {
+  if (items.length <= 1) return items;
+  const out: WorkItem[] = [];
+  let i = 0;
+  while (i < items.length) {
+    if (!isActivityStep(items[i])) {
+      out.push(items[i]);
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < items.length && isActivityStep(items[j])) j++;
+    out.push(...orderActivityGroupItems(items.slice(i, j)));
+    i = j;
+  }
+  return out;
+}
+
 /**
  * Partition folded timeline steps into collapsible activity groups (consecutive tool/subagent
  * runs, bridging intermediate thoughts between tools) while keeping leading/trailing thoughts
@@ -1835,14 +1896,18 @@ function ActivityGroupRow({
 function StreamingThinkingRow({
   text,
   since,
+  active = true,
   linkContext,
   defaultOpen = false,
 }: {
   text: string;
   since?: number;
+  active?: boolean;
   linkContext?: { sessionId: string; cwd: string };
   defaultOpen?: boolean;
 }) {
+  const [mountedAt] = useState(() => Date.now());
+  const effectiveSince = since != null && Number.isFinite(since) ? since : mountedAt;
   const [open, setOpen] = useState(defaultOpen);
   useEffect(() => {
     setOpen(defaultOpen);
@@ -1856,7 +1921,7 @@ function StreamingThinkingRow({
         className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <span className="min-w-0 truncate">
-          Thinking<ThinkingElapsed since={since} />
+          Thinking<ThinkingElapsed since={effectiveSince} active={active} />
         </span>
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>

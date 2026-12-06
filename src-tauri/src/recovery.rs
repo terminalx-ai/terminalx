@@ -529,16 +529,42 @@ pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind
                 unconfirmed = true;
                 if !open && recovery.is_none() { recovery = Some(RecoveryKind::DeliveryUnconfirmed); }
             }
-            Payload::TurnCompleted { .. } => open = false,
+            Payload::TurnCompleted { status, .. } => {
+                open = false;
+                if *status == TurnStatus::Ok && recovery == Some(RecoveryKind::Timeout) {
+                    recovery = None;
+                }
+            }
             Payload::Status { text, .. } if text == SESSION_CLOSED_MESSAGE => { open = false; recovery = None; unconfirmed = false; }
             // Another conversation took the tab's terminal (#437): whatever
             // was owed to the one before is not owed by this one.
             Payload::Conversation { .. } => { open = false; recovery = None; unconfirmed = false; }
             Payload::PermissionDecided { label, .. } if label == "Lapsed" => recovery = Some(RecoveryKind::PermissionExpired),
+            payload if recovery == Some(RecoveryKind::Timeout) && is_timeout_clearing_progress(payload) => {
+                recovery = None;
+            }
             _ => {}
         }
     }
     recovery.or(open.then_some(RecoveryKind::Disconnected))
+}
+
+/// Real agent progress that disproves a prior silence/timeout warning when
+/// replaying a tab's event history.
+fn is_timeout_clearing_progress(payload: &Payload) -> bool {
+    use crate::events::Delta;
+    matches!(
+        payload,
+        Payload::ToolCallStarted { .. }
+            | Payload::ToolCallCompleted { .. }
+            | Payload::AssistantText { .. }
+            | Payload::Reasoning { .. }
+            | Payload::FileEdits { .. }
+            | Payload::ModelRequestStarted
+            | Payload::Delta(
+                Delta::TextDelta { .. } | Delta::ThinkingDelta { .. } | Delta::InputDelta { .. }
+            )
+    )
 }
 
 /// Claude refreshes a rejected login before its second attempt, and on a dead
@@ -1204,6 +1230,58 @@ mod lifecycle_tests {
 
         let real_progress = "\x1b[2K\rCompiling raccoon v0.2.45\n\x1b[33m⠸\x1b[0m Thinking... (14s)";
         assert_ne!(semantic_screen_fingerprint(frame1), semantic_screen_fingerprint(real_progress));
+    }
+
+    #[test]
+    fn from_history_clears_timeout_on_subsequent_progress_but_keeps_real_failures() {
+        let timeout = event(Payload::Recovery { kind: Some(RecoveryKind::Timeout) });
+        let done_ok = event(Payload::TurnCompleted {
+            status: TurnStatus::Ok,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: false,
+            detail: None,
+        });
+
+        for progress in [
+            Payload::ToolCallStarted {
+                call_id: "c1".into(),
+                name: "Bash".into(),
+                tool_type: ToolType::Shell,
+                input: serde_json::json!({}),
+                title: None,
+            },
+            Payload::ToolCallCompleted { call_id: "c1".into(), result: ToolResult::default() },
+            Payload::AssistantText { block: None, text: "still running".into() },
+            Payload::Reasoning { block: None, text: "thinking".into() },
+            Payload::Delta(Delta::TextDelta {
+                block: BlockRef { message_id: "m1".into(), index: 0 },
+                text: "chunk".into(),
+            }),
+            Payload::Delta(Delta::ThinkingDelta {
+                block: BlockRef { message_id: "m1".into(), index: 0 },
+                text: "plan".into(),
+            }),
+        ] {
+            assert_eq!(
+                from_history(&[timeout.clone(), event(progress.clone())]),
+                None,
+                "progress must clear Timeout in history: {progress:?}"
+            );
+        }
+        assert_eq!(from_history(&[timeout.clone(), done_ok]), None);
+
+        // Real failures like SignedOut / Failed stay intact unless explicitly cleared.
+        let signed_out = event(Payload::Recovery { kind: Some(RecoveryKind::SignedOut) });
+        assert_eq!(
+            from_history(&[
+                signed_out,
+                event(Payload::ToolCallCompleted { call_id: "c1".into(), result: ToolResult::default() }),
+            ]),
+            Some(RecoveryKind::SignedOut)
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! everything below still serves them. The manager owns the parts both shapes
 //! share — the child, the seq counter, the log, the queue.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -1392,6 +1392,9 @@ pub struct TabRuntime {
     pending_api_error: Option<[u8; 32]>,
     provider_diagnostics: HashMap<[u8; 32], RecoveryKind>,
     pub last_activity: Instant,
+    /// Tool call IDs currently executing inside the open turn (`ToolCallStarted`
+    /// seen, matching `ToolCallCompleted` not yet received).
+    pub(crate) open_tool_calls: HashSet<String>,
     pub recovery: Option<RecoveryKind>,
     /// The warnings this tab raised and what became of them (#815).
     pub incidents: crate::recovery_log::Tracker,
@@ -1532,6 +1535,10 @@ impl TabRuntime {
         !self.pending.is_empty() || matches!(&self.engine, Engine::Cli(p) if p.input.prompt.shown.is_some())
     }
 
+    pub(crate) fn has_open_tool_call(&self) -> bool {
+        !self.open_tool_calls.is_empty()
+    }
+
     /// A turn opens, starting a fresh activity clock. Whatever the transcript
     /// last said was about a turn before this one, not this one's end.
     fn open_turn(&mut self) {
@@ -1544,6 +1551,7 @@ impl TabRuntime {
             self.turn_opener = Some(("session", "prompt"));
             self.compact_completed = false;
             self.compact_boundary_at = None;
+            self.open_tool_calls.clear();
         }
         self.turn_open = true;
         self.last_activity = Instant::now();
@@ -2464,10 +2472,7 @@ impl SessionManager {
         entry: &index::SessionEntry,
         tab: &TabEntry,
     ) -> StructuredLaunchSpec {
-        use crate::structured_chat::provider::{
-            ProviderKind, StructuredEvent, StructuredSessionConfig,
-        };
-        use crate::structured_chat::structured_event_to_payloads;
+        use crate::structured_chat::provider::{ProviderKind, StructuredSessionConfig};
 
         let provider = ProviderKind::from_harness(&tab.harness);
         let session_id = entry.id.clone();
@@ -2482,110 +2487,13 @@ impl SessionManager {
         let on_event: Arc<
             dyn Fn(&crate::structured_chat::relay_spool::SpooledEvent) + Send + Sync,
         > = Arc::new(move |spooled: &crate::structured_chat::relay_spool::SpooledEvent| {
-            match &spooled.event {
-                StructuredEvent::TurnStarted { .. } => {
-                    streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                }
-                StructuredEvent::TokenDelta { text, .. } => {
-                    streamed_text
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_str(text);
-                }
-                _ => {}
-            }
-            let mut payloads = structured_event_to_payloads(&spooled.event);
-            if matches!(
-                spooled.event,
-                StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. }
-            ) {
-                let fallback_text = {
-                    let mut buf = streamed_text.lock().unwrap_or_else(|e| e.into_inner());
-                    let text = std::mem::take(&mut *buf);
-                    (!text.trim().is_empty()).then_some(text)
-                };
-                if let Some(text) = fallback_text {
-                    for payload in &mut payloads {
-                        if let Payload::TurnCompleted { final_text, .. } = payload {
-                            if final_text.as_deref().is_none_or(|s| s.trim().is_empty()) {
-                                *final_text = Some(text.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            if payloads.is_empty() {
-                return;
-            }
-            let mut closed_turn_err: Option<Option<String>> = None;
-            {
-                let mut rt = rt_cb.lock().unwrap();
-                if let StructuredEvent::TurnStarted {
-                    provider_session_id: Some(psid),
-                    ..
-                } = &spooled.event
-                {
-                    if let Engine::StructuredStdio(state) = &mut rt.engine {
-                        state.provider_session_id = Some(psid.clone());
-                    }
-                    let _ = index::update_tab(&sid_cb, &tid_cb, |t| {
-                        t.provider_session_id = Some(psid.clone());
-                        Ok(())
-                    });
-                }
-                if let StructuredEvent::RuntimeRequest { request } = &spooled.event {
-                    rt.pending.insert(
-                        request.request_id.clone(),
-                        PendingAsk {
-                            tool_use_id: request
-                                .tool_use_id
-                                .clone()
-                                .unwrap_or_else(|| request.request_id.clone()),
-                            tool_name: request
-                                .tool_name
-                                .clone()
-                                .unwrap_or_else(|| "Tool".to_string()),
-                            input: request.input.clone(),
-                            suggestions: Vec::new(),
-                        },
-                    );
-                    mgr.set_status(&mut rt, TabStatus::Waiting);
-                }
-                for payload in payloads {
-                    let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
-                    if let Payload::TurnCompleted {
-                        status,
-                        ref detail,
-                        ref final_text,
-                        ..
-                    } = payload
-                    {
-                        let err = if matches!(status, TurnStatus::Error | TurnStatus::Aborted) {
-                            detail
-                                .clone()
-                                .or_else(|| final_text.clone())
-                                .or_else(|| Some("turn failed".to_string()))
-                        } else {
-                            None
-                        };
-                        closed_turn_err = Some(err);
-                    }
-                    mgr.publish(&mut rt, payload, None);
-                    if closes_turn {
-                        rt.turn_open = false;
-                        rt.pending.clear();
-                        mgr.set_status(&mut rt, TabStatus::Completed);
-                    }
-                }
-            }
-            if let Some(swarm_err) = closed_turn_err {
-                crate::swarm_host::on_turn_completed(
-                    &mgr,
-                    &sid_cb,
-                    &tid_cb,
-                    swarm_err.as_deref(),
-                );
-            }
+            mgr.handle_structured_stdio_event(
+                &rt_cb,
+                &sid_cb,
+                &tid_cb,
+                &spooled.event,
+                &streamed_text,
+            );
         });
 
         let resolved_binary = match &provider {
@@ -2640,6 +2548,176 @@ impl SessionManager {
             system_prompt_append: None,
         };
         (provider, session_key, config, on_event)
+    }
+
+    /// Process a live `StructuredStdio` event on `rt_arc`, keeping the tab's
+    /// activity clock, in-flight tool tracking, and timeout-recovery clearing
+    /// in sync with the other engines.
+    fn handle_structured_stdio_event(
+        &self,
+        rt_arc: &Arc<Mutex<TabRuntime>>,
+        session_id: &str,
+        tab_id: &str,
+        event: &crate::structured_chat::provider::StructuredEvent,
+        streamed_text: &Mutex<String>,
+    ) {
+        use crate::structured_chat::provider::StructuredEvent;
+        use crate::structured_chat::structured_event_to_payloads;
+
+        match event {
+            StructuredEvent::TurnStarted { .. } => {
+                streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            }
+            StructuredEvent::TokenDelta { text, .. } => {
+                streamed_text
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_str(text);
+            }
+            _ => {}
+        }
+
+        let is_live_activity = !matches!(
+            event,
+            StructuredEvent::ConfigOptionsUpdated { .. }
+                | StructuredEvent::SlashCommandsUpdated { .. }
+        );
+
+        let mut payloads = structured_event_to_payloads(event);
+        if matches!(
+            event,
+            StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. }
+        ) {
+            let fallback_text = {
+                let mut buf = streamed_text.lock().unwrap_or_else(|e| e.into_inner());
+                let text = std::mem::take(&mut *buf);
+                (!text.trim().is_empty()).then_some(text)
+            };
+            if let Some(text) = fallback_text {
+                for payload in &mut payloads {
+                    if let Payload::TurnCompleted { final_text, .. } = payload {
+                        if final_text.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                            *final_text = Some(text.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if payloads.is_empty() {
+            if is_live_activity {
+                let mut rt = rt_arc.lock().unwrap();
+                rt.last_activity = Instant::now();
+                rt.incidents.progress("agent_output");
+                self.stall_disproved(&mut rt);
+            }
+            return;
+        }
+        let mut closed_turn_err: Option<Option<String>> = None;
+        {
+            let mut rt = rt_arc.lock().unwrap();
+            if is_live_activity {
+                rt.last_activity = Instant::now();
+            }
+            if let StructuredEvent::TurnStarted {
+                provider_session_id,
+                ..
+            } = event
+            {
+                if !rt.turn_open {
+                    rt.open_turn();
+                    rt.turn_started_at = Some(Instant::now());
+                }
+                if let Some(psid) = provider_session_id {
+                    if let Engine::StructuredStdio(state) = &mut rt.engine {
+                        state.provider_session_id = Some(psid.clone());
+                    }
+                    let _ = index::update_tab(session_id, tab_id, |t| {
+                        t.provider_session_id = Some(psid.clone());
+                        Ok(())
+                    });
+                }
+            }
+            if let StructuredEvent::RuntimeRequest { request } = event {
+                rt.pending.insert(
+                    request.request_id.clone(),
+                    PendingAsk {
+                        tool_use_id: request
+                            .tool_use_id
+                            .clone()
+                            .unwrap_or_else(|| request.request_id.clone()),
+                        tool_name: request
+                            .tool_name
+                            .clone()
+                            .unwrap_or_else(|| "Tool".to_string()),
+                        input: request.input.clone(),
+                        suggestions: Vec::new(),
+                    },
+                );
+                self.set_status(&mut rt, TabStatus::Waiting);
+            }
+            if let StructuredEvent::RuntimeRequestResolved { request_id, reason } = event {
+                rt.pending.remove(request_id);
+                if rt.pending.is_empty()
+                    && rt.status == TabStatus::Waiting
+                    && reason.as_deref() != Some("Lapsed")
+                {
+                    self.set_status(&mut rt, TabStatus::InProgress);
+                }
+            }
+            if is_live_activity
+                && !matches!(
+                    event,
+                    StructuredEvent::TurnCompleted { .. }
+                        | StructuredEvent::TurnFailed { .. }
+                        | StructuredEvent::AuthRequired { .. }
+                        | StructuredEvent::RuntimeRequest { .. }
+                )
+            {
+                self.stall_disproved(&mut rt);
+            }
+            for payload in payloads {
+                self.agent_progress(&mut rt, &payload, true);
+                let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
+                if closes_turn
+                    && rt.stalled_at.take().is_some()
+                    && rt.recovery.take().is_some()
+                {
+                    self.recovery_cleared(&mut rt, "turn_ended");
+                }
+                if let Payload::TurnCompleted {
+                    status,
+                    ref detail,
+                    ref final_text,
+                    ..
+                } = payload
+                {
+                    let err = if matches!(status, TurnStatus::Error | TurnStatus::Aborted) {
+                        detail
+                            .clone()
+                            .or_else(|| final_text.clone())
+                            .or_else(|| Some("turn failed".to_string()))
+                    } else {
+                        None
+                    };
+                    closed_turn_err = Some(err);
+                }
+                self.publish(&mut rt, payload, None);
+                if closes_turn {
+                    rt.turn_open = false;
+                    rt.open_tool_calls.clear();
+                    rt.pending.clear();
+                    self.set_status(&mut rt, TabStatus::Completed);
+                }
+            }
+        }
+        if let Some(swarm_err) = closed_turn_err {
+            crate::swarm_host::on_turn_completed(
+                self,
+                session_id,
+                tab_id,
+                swarm_err.as_deref(),
+            );
+        }
     }
 
     /// Non-blocking background pre-warm for a newly opened `StructuredStdio`
@@ -2984,19 +3062,36 @@ impl SessionManager {
             // content changes) rather than raw ANSI byte timestamps (`drawn_at`),
             // so a redrawing spinner never masks a genuinely stalled turn.
             let semantic_out = drawn.and_then(|d| pane.as_deref().and_then(|p| self.semantic_output_at(p, d)));
+            let structured_out = matches!(&rt.engine, Engine::StructuredStdio(_))
+                .then(|| self.structured_chat.last_activity(&rt.session_id, &rt.tab_id))
+                .flatten();
             if let Some(at) = rt.stalled_at {
-                if rt.last_activity > at || semantic_out.is_some_and(|t| t > at) {
+                if rt.last_activity > at
+                    || semantic_out.is_some_and(|t| t > at)
+                    || structured_out.is_some_and(|t| t > at)
+                {
                     rt.incidents.progress("semantic_progress");
                     self.stall_disproved(&mut rt);
                 }
                 continue;
             }
-            let quiet = semantic_out.map_or(silent, |t| now.saturating_duration_since(t).min(silent));
+            let latest_out = match (semantic_out, structured_out) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            let quiet = latest_out.map_or(silent, |t| now.saturating_duration_since(t).min(silent));
             // A CLI the reader started by hand answers its own questions in
             // its own screen, and nothing says when it is doing so: silence
             // there is not a stall the app can call.
             let by_hand = matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some());
-            if !by_hand && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience) {
+            // An in-flight tool execution (e.g. `gh pr checks --watch`, test
+            // suite, long build) on a live agent process is active work, not a
+            // silent stall with unknown outcome.
+            let active_tool_in_flight = rt.has_open_tool_call() && self.tab_process_alive(&rt);
+            if !by_hand
+                && !active_tool_in_flight
+                && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
+            {
                 let kind = if matches!(&rt.engine, Engine::Cli(p) if p.awaiting_delivery.is_some()) {
                     RecoveryKind::DeliveryUnconfirmed
                 } else {
@@ -3007,6 +3102,15 @@ impl SessionManager {
                 self.needs_recovery(&mut rt, kind, source);
                 rt.stalled_at = Some(now);
             }
+        }
+    }
+
+    fn tab_process_alive(&self, rt: &TabRuntime) -> bool {
+        match &rt.engine {
+            Engine::StructuredStdio(_) => self.structured_chat.is_alive(&rt.session_id, &rt.tab_id),
+            Engine::Cli(p) => self.terminals.is_running(&p.pane_id),
+            Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child.is_some(),
+            Engine::None => false,
         }
     }
 
@@ -3665,6 +3769,7 @@ impl SessionManager {
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: Instant::now(),
+            open_tool_calls: HashSet::new(),
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
@@ -4073,6 +4178,15 @@ impl SessionManager {
     fn agent_progress(&self, rt: &mut TabRuntime, payload: &Payload, main: bool) {
         let Some(progress) = crate::recovery_log::progress_of(payload) else { return };
         rt.incidents.progress(progress);
+        match payload {
+            Payload::ToolCallStarted { call_id, .. } if !call_id.is_empty() => {
+                rt.open_tool_calls.insert(call_id.clone());
+            }
+            Payload::ToolCallCompleted { call_id, .. } if !call_id.is_empty() => {
+                rt.open_tool_calls.remove(call_id);
+            }
+            _ => {}
+        }
         let main_reply = main && matches!(payload, Payload::AssistantText { .. } | Payload::Delta(Delta::TextDelta { .. }) | Payload::ToolCallStarted { .. });
         // A child or a tool finishing can clear the visible warning while the parent
         // still has no answer from its provider. Codex PTY also synthesizes tool starts at completion.
@@ -4092,8 +4206,9 @@ impl SessionManager {
             Some(RecoveryKind::Failed | RecoveryKind::Timeout | RecoveryKind::Disconnected | RecoveryKind::Capacity | RecoveryKind::Tool) => true,
             _ => false,
         };
-        // A late result after a failed ending cannot reopen the turn.
-        if rt.turn_open && !rt.stopping && resumed {
+        // A late result after a failed ending cannot reopen the turn, but real
+        // progress always disproves a prior silence/timeout warning.
+        if !rt.stopping && ((rt.turn_open && resumed) || rt.recovery == Some(RecoveryKind::Timeout)) {
             self.clear_recovery_on_progress(rt, "progress");
         }
     }
@@ -4803,10 +4918,10 @@ impl SessionManager {
         let runtimes: Vec<_> = self.tabs.lock().unwrap().values().cloned().collect();
         runtimes.into_iter().fold((0, 0), |(active, pending), runtime| {
             let runtime = runtime.lock().unwrap();
-            let running = runtime.child.is_some()
-                || matches!(&runtime.engine, Engine::Cli(cli) if self.terminals.is_running(&cli.pane_id));
+            let running = runtime.child.is_some() || self.tab_process_alive(&runtime);
             let last_activity = match &runtime.engine {
                 Engine::Cli(cli) => self.terminals.last_output(&cli.pane_id).map_or(runtime.last_activity, |drawn| drawn.max(runtime.last_activity)),
+                Engine::StructuredStdio(_) => self.structured_chat.last_activity(&runtime.session_id, &runtime.tab_id).map_or(runtime.last_activity, |at| at.max(runtime.last_activity)),
                 _ => runtime.last_activity,
             };
             // The watcher changes the display status to Waiting after five
@@ -6786,6 +6901,7 @@ impl SessionManager {
             let mut rt = rt_arc.lock().unwrap();
             rt.engine = Engine::None;
             rt.turn_open = false;
+            rt.open_tool_calls.clear();
             rt.pending.clear();
             rt.queued.clear();
             if !keep_unread {
@@ -7109,6 +7225,7 @@ impl SessionManager {
             let label = if allow { "Allowed for this browser session" } else { "Denied" };
             self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: None, allowed: allow, label: label.into(), automatic: false }, None);
             if rt.pending.is_empty() {
+                rt.last_activity = Instant::now();
                 self.set_status(&mut rt, TabStatus::InProgress);
             }
             drop(rt);
@@ -7240,6 +7357,7 @@ impl SessionManager {
         rt.pending.remove(request_id);
         self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(ask.tool_use_id), allowed: allow, label, automatic: false }, None);
         if rt.pending.is_empty() && !matches!(rt.engine, Engine::Cli(_)) {
+            rt.last_activity = Instant::now();
             self.set_status(&mut rt, TabStatus::InProgress);
         }
         drop(rt);
@@ -7251,7 +7369,10 @@ impl SessionManager {
         let Some(ask) = rt.pending.remove(request_id) else { return };
         self.publish(rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(ask.tool_use_id), allowed: allow,
             label: if allow { "Allowed".into() } else { "Denied".into() }, automatic: false }, None);
-        if rt.pending.is_empty() { self.set_status(rt, TabStatus::InProgress); }
+        if rt.pending.is_empty() {
+            rt.last_activity = Instant::now();
+            self.set_status(rt, TabStatus::InProgress);
+        }
     }
 
     /// Answer an AskUserQuestion: the answers ride inside an allow.
@@ -7274,6 +7395,7 @@ impl SessionManager {
             rt.pending.remove(request_id);
             self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(tool_use_id), allowed: true, label: "Answered".into(), automatic: false }, None);
             if rt.pending.is_empty() {
+                rt.last_activity = Instant::now();
                 self.set_status(&mut rt, TabStatus::InProgress);
             }
             drop(rt);
@@ -7305,6 +7427,7 @@ impl SessionManager {
         rt.pending.remove(request_id);
         self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(tool_use_id), allowed: true, label: "Answered".into(), automatic: false }, None);
         if rt.pending.is_empty() && !matches!(rt.engine, Engine::Cli(_)) {
+            rt.last_activity = Instant::now();
             self.set_status(&mut rt, TabStatus::InProgress);
         }
         drop(rt);
@@ -9157,6 +9280,7 @@ impl SessionManager {
         rt.engine = Engine::None;
         self.retire_provider(rt);
         rt.turn_open = false;
+        rt.open_tool_calls.clear();
         self.settle_settings_without_process(rt);
         Some(pane)
     }
@@ -12035,6 +12159,7 @@ impl SessionManager {
             Payload::PermissionDecided { request_id, automatic: true, label, .. } => {
                 rt.pending.remove(request_id);
                 if rt.pending.is_empty() && rt.status == TabStatus::Waiting && label != "Lapsed" {
+                    rt.last_activity = Instant::now();
                     self.set_status(rt, TabStatus::InProgress);
                 }
             }
@@ -12113,6 +12238,7 @@ impl SessionManager {
 
         if is_boundary {
             rt.turn_open = false;
+            rt.open_tool_calls.clear();
             rt.auth_retry_loop_aborted = false;
             if let Engine::Cli(p) = &mut rt.engine {
                 p.awaiting_delivery = None;

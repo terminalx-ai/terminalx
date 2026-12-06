@@ -429,6 +429,7 @@ impl Rig {
             pending_api_error: None,
             provider_diagnostics: HashMap::new(),
             last_activity: now,
+            open_tool_calls: HashSet::new(),
             recovery: None,
             incidents: Default::default(),
             stalled_at: None,
@@ -4914,4 +4915,196 @@ fn session_watch_batch_12() {
     a_question_claude_code_drew_itself_has_a_card_and_is_answered_from_the_chat();
     a_question_read_the_same_on_two_passes_is_shown_while_the_pane_keeps_drawing();
     a_question_goes_with_the_cli_and_waits_behind_a_hooks_request();
+}
+
+#[cfg_attr(windows, ignore = "runs a POSIX command in a live pane")]
+#[test]
+fn active_in_flight_tool_call_on_live_process_does_not_trigger_false_timeout() {
+    let rig = Rig::with_live_pane();
+    rig.start_turn();
+
+    // Start a long-running tool call (e.g. `gh pr checks --watch`) inside a live process.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rig.manager.apply(
+            &mut rt,
+            Payload::ToolCallStarted {
+                call_id: "tool-watch-1".into(),
+                name: "Bash".into(),
+                tool_type: ToolType::Shell,
+                input: json!({ "command": "gh pr checks 276 --watch --interval 15" }),
+                title: None,
+            },
+            None,
+        );
+        assert!(rt.has_open_tool_call());
+    }
+
+    // Even well past `PATIENCE.stall` (15 minutes), an active tool call on a
+    // live process must NOT raise a false-positive `RecoveryKind::Timeout`.
+    rig.advance(PATIENCE.stall * 3);
+    rig.tick();
+    assert_eq!(rig.recovery(), None);
+    assert_eq!(rig.banner(), None);
+    assert_eq!(rig.status(), TabStatus::InProgress);
+
+    // Once the tool completes, normal silence detection resumes cleanly.
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rig.manager.apply(
+            &mut rt,
+            Payload::ToolCallCompleted {
+                call_id: "tool-watch-1".into(),
+                result: ToolResult {
+                    text: "all checks passed".into(),
+                    is_error: false,
+                    ..Default::default()
+                },
+            },
+            None,
+        );
+        assert!(!rt.has_open_tool_call());
+    }
+    rig.stamp();
+
+    // No false timeout before the stall limit after completion.
+    rig.advance(PATIENCE.stall - MOMENT);
+    rig.tick();
+    assert_eq!(rig.recovery(), None);
+
+    // Genuine silence after tool completion with no open tool still warns.
+    rig.advance(MOMENT);
+    rig.tick();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+}
+
+#[test]
+fn structured_stdio_progress_refreshes_activity_and_clears_timeout_banner() {
+    use crate::structured_chat::provider::{ProviderKind, StructuredEvent, ToolCallStatus};
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"),
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("psid-1".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    let streamed = Mutex::new(String::new());
+
+    // Simulate a turn running longer than 5 minutes while emitting structured events.
+    // Backdate `last_activity` to just past `PATIENCE.stall`, then emit live progress:
+    // `handle_structured_stdio_event` must refresh `last_activity` so `watch_tabs`
+    // does NOT fire a false timeout.
+    for ev in [
+        StructuredEvent::TokenDelta { text: "Checking PR...".into(), block_id: Some("b1".into()) },
+        StructuredEvent::ThinkingDelta { text: "waiting for checks".into(), block_id: Some("b1".into()) },
+        StructuredEvent::ToolUse {
+            call_id: "tc-1".into(),
+            name: "run_command".into(),
+            input: json!({ "command": "gh pr checks 276 --watch --interval 15" }),
+            status: ToolCallStatus::Running,
+        },
+        StructuredEvent::CommandOutputDelta {
+            call_id: "tc-1".into(),
+            chunk: "check 1 pending\n".into(),
+        },
+        StructuredEvent::ToolResult {
+            call_id: "tc-1".into(),
+            output: "all checks passed".into(),
+            is_error: false,
+            exit_code: Some(0),
+        },
+    ] {
+        rig.rt.lock().unwrap().last_activity = Instant::now() - PATIENCE.stall - Duration::from_secs(5);
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &ev, &streamed);
+        rig.manager.watch_tabs(PATIENCE, Instant::now(), |_| None);
+        assert_eq!(rig.recovery(), None, "live structured event must prevent timeout: {ev:?}");
+        assert_eq!(rig.status(), TabStatus::InProgress, "tab stays InProgress: {ev:?}");
+    }
+
+    // Now verify that if `RecoveryKind::Timeout` WAS raised, ANY subsequent
+    // real progress event automatically clears the recovery state & banner.
+    let clearing_events = [
+        StructuredEvent::ToolUse {
+            call_id: "tc-clear-1".into(),
+            name: "run_command".into(),
+            input: json!({ "command": "echo hi" }),
+            status: ToolCallStatus::Running,
+        },
+        StructuredEvent::ToolResult {
+            call_id: "tc-clear-1".into(),
+            output: "hi".into(),
+            is_error: false,
+            exit_code: Some(0),
+        },
+        StructuredEvent::TokenDelta { text: "Still working".into(), block_id: Some("b2".into()) },
+        StructuredEvent::ThinkingDelta { text: "analyzing".into(), block_id: Some("b2".into()) },
+        StructuredEvent::CommandOutputDelta {
+            call_id: "tc-clear-2".into(),
+            chunk: "output line\n".into(),
+        },
+    ];
+    for ev in clearing_events {
+        let stale_now = rig.rt.lock().unwrap().last_activity + PATIENCE.stall;
+        rig.manager.watch_tabs(PATIENCE, stale_now, |_| None);
+        assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+        assert_eq!(rig.banner(), Some(RecoveryKind::Timeout));
+        assert_eq!(rig.status(), TabStatus::Waiting);
+
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &ev, &streamed);
+        assert_eq!(rig.recovery(), None, "progress event must clear Timeout recovery: {ev:?}");
+        assert_eq!(rig.banner(), None, "progress event must clear Timeout banner in log: {ev:?}");
+        assert_eq!(rig.status(), TabStatus::InProgress, "progress event must restore InProgress: {ev:?}");
+    }
+}
+
+#[test]
+fn assistant_text_and_tool_events_clear_active_timeout_recovery() {
+    let rig = Rig::new();
+    rig.start_turn();
+
+    let payloads = [
+        Payload::ToolCallStarted {
+            call_id: "c1".into(),
+            name: "Bash".into(),
+            tool_type: ToolType::Shell,
+            input: json!({ "command": "ls" }),
+            title: None,
+        },
+        Payload::ToolCallCompleted {
+            call_id: "c1".into(),
+            result: ToolResult::default(),
+        },
+        Payload::AssistantText { block: None, text: "Continuing work".into() },
+        Payload::Delta(Delta::TextDelta {
+            block: BlockRef { message_id: "m1".into(), index: 0 },
+            text: "stream chunk".into(),
+        }),
+        Payload::Delta(Delta::ThinkingDelta {
+            block: BlockRef { message_id: "m1".into(), index: 0 },
+            text: "thinking chunk".into(),
+        }),
+    ];
+
+    for payload in payloads {
+        rig.advance(PATIENCE.stall);
+        rig.tick();
+        assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+        assert_eq!(rig.banner(), Some(RecoveryKind::Timeout));
+
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rig.manager.apply(&mut rt, payload.clone(), None);
+        }
+        rig.stamp();
+        assert_eq!(rig.recovery(), None, "payload must clear Timeout recovery: {payload:?}");
+        assert_eq!(rig.banner(), None, "payload must clear Timeout banner in log: {payload:?}");
+        assert_eq!(rig.status(), TabStatus::InProgress);
+    }
 }
