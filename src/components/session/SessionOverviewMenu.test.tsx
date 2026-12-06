@@ -247,17 +247,19 @@ describe("SessionOverviewMenu", () => {
     expect(prToggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(prsSection).queryByTestId("overview-pr-1757")).toBeNull();
 
-    // Background Tasks starts collapsed -> click header to expand, then See all / See less
+    // Background Tasks starts expanded with 4 items -> toggle collapse & expand, then See all / See less
     const tasksSection = screen.getByTestId("overview-section-tasks");
     const tasksToggle = within(tasksSection).getByTestId("overview-section-toggle-tasks");
+    expect(tasksToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(tasksSection).getByTestId("overview-task-task-1")).toBeTruthy();
+    expect(within(tasksSection).queryByTestId("overview-task-task-5")).toBeNull();
+
+    fireEvent.click(tasksToggle);
     expect(tasksToggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(tasksSection).queryByTestId("overview-task-task-1")).toBeNull();
 
     fireEvent.click(tasksToggle);
     expect(tasksToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(within(tasksSection).getByTestId("overview-task-task-1")).toBeTruthy();
-    expect(within(tasksSection).queryByTestId("overview-task-task-5")).toBeNull();
-
     fireEvent.click(within(tasksSection).getByTestId("overview-tasks-see-all"));
     expect(within(tasksSection).getByTestId("overview-task-task-5")).toBeTruthy();
 
@@ -325,8 +327,7 @@ describe("SessionOverviewMenu", () => {
 
     // Clicking Background Task focuses its terminal pane
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByTestId("overview-section-toggle-tasks"));
-    fireEvent.click(screen.getByTestId("overview-task-task-1"));
+    fireEvent.click(await screen.findByTestId("overview-task-task-1"));
     expect(mocks.selectSessionTab).toHaveBeenCalledWith("sess-1", { kind: "terminal", id: "pane-1" });
 
     // Clicking Artifact opens artifact tab and Artifacts panel
@@ -378,6 +379,52 @@ describe("SessionOverviewMenu", () => {
     expect(screen.queryByTestId("overview-section-goals")).toBeNull();
     expect(screen.queryByTestId("overview-section-artifacts")).toBeNull();
     expect(screen.queryByTestId("overview-section-uploads")).toBeNull();
+  });
+
+  it("renders Review diff stats and Modified Files on both local and cloud/remote git sources", async () => {
+    const cloudGitSource = {
+      key: "machine:m-ubuntu:proj-1",
+      cloud: true,
+      canWrite: true,
+      workingChanges: vi.fn(async () => ({
+        head: "abc1234",
+        files: [
+          { path: "src-tauri/src/session.rs", status: "modified" as const, additions: 42, deletions: 4 },
+          { path: "src-tauri/src/structured_chat/acp/protocol.rs", status: "modified" as const, additions: 232, deletions: 5 },
+          { path: "README.md", status: "modified" as const, additions: 0, deletions: 0 },
+        ],
+      })),
+    } as unknown as import("@/lib/gitSource").GitSource;
+    const onSelectModifiedFile = vi.fn();
+
+    renderMenu({
+      defaultOpen: true,
+      local: false,
+      cloud: true,
+      gitSource: cloudGitSource,
+      pullRequests: [],
+      subagents: [],
+      backgroundTasks: [],
+      goals: [],
+      artifacts: [],
+      uploads: [],
+      onSelectModifiedFile,
+    });
+
+    const stat = await screen.findByTestId("overview-review-diff-stat");
+    expect(stat.textContent).toContain("+274");
+    expect(stat.textContent).toContain("-9");
+
+    const section = screen.getByTestId("overview-section-modifiedFiles");
+    expect(within(section).getByTestId("overview-section-count-modifiedFiles").textContent).toBe("3");
+    const row = within(section).getByTestId("overview-modified-file-src-tauri/src/session.rs");
+    expect(row.textContent).toContain("session.rs");
+    expect(row.textContent).toContain("src-tauri/src");
+
+    fireEvent.click(row);
+    expect(onSelectModifiedFile).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "src-tauri/src/session.rs", additions: 42, deletions: 4 }),
+    );
   });
 
   it("closes on Escape key and on outside pointer interaction", async () => {

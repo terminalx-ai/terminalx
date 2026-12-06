@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import { Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, Ellipsis, Folder, FolderGit2, Pencil, Pin, PinOff, Plus } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, Copy, Ellipsis, Folder, FolderGit2, Pencil, Pin, PinOff, Plus } from "@/icons";
+import { copyText } from "@/lib/clipboard";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -58,7 +59,7 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
   return (
     <div role="group" aria-label={name} data-testid="machine-project" data-project={node.key}>
       <div
-        className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-2 rounded-lg px-2 transition-colors duration-150 hover:bg-surface-hover")}
+        className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg pl-2 pr-1 transition-colors duration-150 hover:bg-surface-hover")}
         title={node.project.path}
         {...menu.surface}
       >
@@ -70,21 +71,12 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
           aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
-          <span className="relative size-4 shrink-0">
-            <span className={cn("absolute inset-0 transition-opacity duration-150", open ? "group-hover/row:opacity-0 group-focus-within/row:opacity-0" : "opacity-0")} aria-hidden>
-              <Glyph className="size-4 text-faint" />
-            </span>
-            <ChevronDown
-              aria-hidden
-              className={cn(
-                "absolute inset-0 size-4 text-muted-foreground transition-[opacity,transform] duration-200",
-                open ? "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100" : "-rotate-90 opacity-100",
-              )}
-            />
+          <span aria-hidden className="flex shrink-0">
+            <Glyph className="size-3.5 text-muted-foreground" />
           </span>
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{name}</span>
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground group-hover/row:text-foreground">{name}</span>
         </button>
-        <RowActions persistent open={menu.open}>
+        <RowActions persistent open={menu.open} trailingInset="chevron">
           <AsyncDropdownMenu {...menu.root}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Project menu for ${name}`}>
@@ -92,6 +84,9 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem onSelect={() => startMachineSession(node.machineId, node.project.projectId)}>
+                <Plus /> New session
+              </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={!canTransfer}
                 title={why}
@@ -111,6 +106,13 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
               >
                 <ArrowLeftRight /> Transfer to another machine…
               </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void copyText(node.project.path)}>
+                <Copy /> Copy path
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={toggle}>
+                <ChevronDown className={cn(!open && "-rotate-90")} /> {open ? "Collapse project" : "Expand project"}
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </AsyncDropdownMenu>
           <WithTooltip label={`New session in ${name}`}>
@@ -119,6 +121,13 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
             </Button>
           </WithTooltip>
         </RowActions>
+        <span
+          aria-hidden
+          className="pointer-events-none flex size-5 shrink-0 items-center justify-center text-faint"
+          data-testid="machine-project-chevron"
+        >
+          <ChevronDown className={cn("size-3 transition-transform duration-200", !open && "-rotate-90")} />
+        </span>
       </div>
       <div
         className={cn("grid", !reduced && "transition-[grid-template-rows,opacity] duration-200 ease-out", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
@@ -127,7 +136,10 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
       >
         <div className="min-h-0 overflow-hidden">
           {sessions.length > 0 && (
-            <ul className="flex flex-col gap-px" data-testid="machine-project-sessions">
+            <ul
+              className="ml-3.5 mt-0.5 flex flex-col gap-px border-l border-border/50 pl-2"
+              data-testid="machine-project-sessions"
+            >
               {sessions.map((row) => (
                 <MachineSessionItem
                   key={row.key}

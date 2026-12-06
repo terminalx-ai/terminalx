@@ -32,13 +32,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { isDrawableImage } from "@/components/chat/AttachmentPreview";
+import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { gh } from "@/lib/api";
 import { useTabLogEvents } from "@/lib/agentEvents";
 import { cn } from "@/lib/cn";
-import { openArtifactTab, openAttachment, setLastFocused } from "@/lib/editors";
+import { openArtifactTab, openAttachment, openDiff, setLastFocused } from "@/lib/editors";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { openImageViewer, type ViewerImage } from "@/lib/imageViewer";
-import { localGitSource } from "@/lib/gitSource";
+import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { useLocalArtifacts, type LocalArtifactRecord } from "@/lib/localArtifacts";
 import { isOptimisticSessionId } from "@/lib/optimisticSession";
 import { showRunView, useRun } from "@/lib/orchestration";
@@ -53,7 +54,7 @@ import { useActiveSwarmId } from "@/lib/swarmCommand";
 import { activateLatestTerminal, selectSessionTab, useTerminals, type TerminalPane } from "@/lib/terminal";
 import type { AgentEvent, Goal } from "@/types/events";
 import type { Run } from "@/types/orchestration";
-import type { SessionEntry } from "@/types/session";
+import type { ChangedFile, SessionEntry } from "@/types/session";
 
 const INITIAL_VISIBLE_COUNT = 4;
 
@@ -95,6 +96,14 @@ export interface OverviewArtifact {
   version?: number;
 }
 
+export interface OverviewModifiedFile {
+  path: string;
+  status?: ChangedFile["status"];
+  additions?: number;
+  deletions?: number;
+  oldPath?: string;
+}
+
 export interface OverviewUpload {
   id: string;
   name: string;
@@ -111,12 +120,13 @@ export interface OverviewCloudTerminal {
   exitCode?: number | null;
 }
 
-export type OverviewSectionKey = "prs" | "subagents" | "tasks" | "goals" | "artifacts" | "uploads";
+export type OverviewSectionKey = "prs" | "subagents" | "tasks" | "goals" | "artifacts" | "modifiedFiles" | "uploads";
 
 export interface SessionOverviewMenuProps {
   session: SessionEntry;
   activeTabId?: string | null;
   logSessionId?: string;
+  gitSource?: GitSource | null;
   isGit?: boolean;
   local?: boolean;
   cloud?: boolean;
@@ -136,6 +146,7 @@ export interface SessionOverviewMenuProps {
   backgroundTasks?: readonly OverviewBackgroundTask[];
   goals?: readonly OverviewGoal[];
   artifacts?: readonly OverviewArtifact[];
+  modifiedFiles?: readonly OverviewModifiedFile[];
   uploads?: readonly OverviewUpload[];
   /** Optional action callback overrides. */
   onOpenReview?: () => void;
@@ -148,6 +159,7 @@ export interface SessionOverviewMenuProps {
   onSelectTask?: (task: OverviewBackgroundTask) => void;
   onSelectGoal?: (goal: OverviewGoal) => void;
   onSelectArtifact?: (artifact: OverviewArtifact) => void;
+  onSelectModifiedFile?: (file: OverviewModifiedFile) => void;
   onSelectUpload?: (upload: OverviewUpload) => void;
 }
 
@@ -528,6 +540,7 @@ export function SessionOverviewMenu({
   session,
   activeTabId,
   logSessionId,
+  gitSource: gitSourceProp,
   isGit = true,
   local = true,
   cloud = false,
@@ -546,6 +559,7 @@ export function SessionOverviewMenu({
   backgroundTasks: backgroundTasksProp,
   goals: goalsProp,
   artifacts: artifactsProp,
+  modifiedFiles: modifiedFilesProp,
   uploads: uploadsProp,
   onOpenReview,
   onOpenFiles,
@@ -557,6 +571,7 @@ export function SessionOverviewMenu({
   onSelectTask,
   onSelectGoal,
   onSelectArtifact,
+  onSelectModifiedFile,
   onSelectUpload,
 }: SessionOverviewMenuProps) {
   const titleId = useId();
@@ -596,9 +611,10 @@ export function SessionOverviewMenu({
   const [expanded, setExpanded] = useState<Record<OverviewSectionKey, boolean>>({
     prs: true,
     subagents: true,
-    tasks: false,
+    tasks: true,
     goals: false,
     artifacts: true,
+    modifiedFiles: true,
     uploads: true,
   });
 
@@ -608,6 +624,7 @@ export function SessionOverviewMenu({
     tasks: false,
     goals: false,
     artifacts: false,
+    modifiedFiles: false,
     uploads: false,
   });
 
@@ -637,15 +654,53 @@ export function SessionOverviewMenu({
     wantsLiveArtifacts,
   );
 
-  // Lazy-fetch session PRs when open.
+  const effectiveGitSource = useMemo<GitSource | null>(() => {
+    if (gitSourceProp) return gitSourceProp;
+    if (isGit && local && !cloud && session.cwd) return localGitSource(session.cwd);
+    return null;
+  }, [gitSourceProp, isGit, local, cloud, session.cwd]);
+
+  // Lazy-fetch modified files & diff stats across Local, Paired Machines, Cloud VMs & Dynamic Adapters.
+  const [liveModifiedFiles, setLiveModifiedFiles] = useState<OverviewModifiedFile[]>([]);
+  const [workingHead, setWorkingHead] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || modifiedFilesProp !== undefined || !effectiveGitSource || optimistic) return;
+    let cancelled = false;
+    void effectiveGitSource
+      .workingChanges()
+      .then((res) => {
+        if (cancelled) return;
+        setWorkingHead(res.head ?? null);
+        setLiveModifiedFiles(
+          (res.files ?? []).map((f) => ({
+            path: f.path,
+            status: f.status,
+            additions: f.additions,
+            deletions: f.deletions,
+            oldPath: f.oldPath,
+          })),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWorkingHead(null);
+          setLiveModifiedFiles([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, modifiedFilesProp, effectiveGitSource, optimistic, refreshTick]);
+
+  // Lazy-fetch session PRs when open (works across Local, Paired Machines, Cloud VMs & Dynamic Adapters).
   const [livePrs, setLivePrs] = useState<OverviewPullRequest[]>([]);
   useEffect(() => {
-    if (!open || pullRequestsProp !== undefined || !isGit || !local || cloud || optimistic) return;
+    if (!open || pullRequestsProp !== undefined || !isGit || !effectiveGitSource || optimistic) return;
     let cancelled = false;
     const loadPrs = async () => {
       try {
         const result = await sessionPrs(
-          localGitSource(session.cwd),
+          effectiveGitSource,
           session.id,
           session.branch ?? null,
           () => !cancelled,
@@ -674,7 +729,7 @@ export function SessionOverviewMenu({
       } catch {
         // Fall through to association batch lookup.
       }
-      if (typeof gh?.associationsBatch !== "function") return;
+      if (!local || cloud || typeof gh?.associationsBatch !== "function") return;
       try {
         const bySession = await gh.associationsBatch([session.id]);
         if (cancelled) return;
@@ -698,7 +753,7 @@ export function SessionOverviewMenu({
       cancelled = true;
       unsub();
     };
-  }, [open, pullRequestsProp, isGit, local, cloud, optimistic, session.id, session.cwd, session.branch, refreshTick]);
+  }, [open, pullRequestsProp, isGit, effectiveGitSource, local, cloud, optimistic, session.id, session.branch, refreshTick]);
 
   // Lazy-fetch live swarm snapshot when open.
   const [swarmSnapshot, setSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
@@ -767,6 +822,17 @@ export function SessionOverviewMenu({
       })),
     [artifactsProp, localArtifacts],
   );
+
+  const modifiedFiles = modifiedFilesProp ?? liveModifiedFiles;
+  const diffTotals = useMemo(() => {
+    let additions = 0;
+    let deletions = 0;
+    for (const file of modifiedFiles) {
+      additions += file.additions ?? 0;
+      deletions += file.deletions ?? 0;
+    }
+    return { additions, deletions };
+  }, [modifiedFiles]);
 
   const uploads = useMemo(
     () => uploadsProp ?? extractOverviewUploads(log.events),
@@ -926,6 +992,32 @@ export function SessionOverviewMenu({
     [onSelectArtifact, local, cloud, session.id, session.cwd, openPanel, closeMenu],
   );
 
+  const handleSelectModifiedFile = useCallback(
+    (file: OverviewModifiedFile) => {
+      if (onSelectModifiedFile) {
+        onSelectModifiedFile(file);
+        closeMenu();
+        return;
+      }
+      if (local && !cloud && workingHead && session.cwd) {
+        try {
+          openDiff(session.id, session.cwd, file.path, {
+            scope: "all",
+            range: { base: workingHead, head: null },
+            oldPath: file.oldPath,
+            target: null,
+            uncommitted: true,
+          });
+          setLastFocused("editor");
+        } catch {
+          // Fall back to Changes panel if path cannot open in diff editor.
+        }
+      }
+      openPanel("changes");
+    },
+    [onSelectModifiedFile, local, cloud, workingHead, session.id, session.cwd, openPanel, closeMenu],
+  );
+
   const handleSelectUpload = useCallback(
     (upload: OverviewUpload) => {
       if (onSelectUpload) {
@@ -974,6 +1066,7 @@ export function SessionOverviewMenu({
       tasks: next,
       goals: next,
       artifacts: next,
+      modifiedFiles: next,
       uploads: next,
     });
     setMoreMenuOpen(false);
@@ -1017,6 +1110,9 @@ export function SessionOverviewMenu({
   const displayedArtifacts = showAll.artifacts
     ? artifacts
     : artifacts.slice(0, INITIAL_VISIBLE_COUNT);
+  const displayedModifiedFiles = showAll.modifiedFiles
+    ? modifiedFiles
+    : modifiedFiles.slice(0, INITIAL_VISIBLE_COUNT);
   const displayedUploads = showAll.uploads
     ? uploads
     : uploads.slice(0, INITIAL_VISIBLE_COUNT);
@@ -1027,6 +1123,7 @@ export function SessionOverviewMenu({
     backgroundTasks.length > 0 ||
     goals.length > 0 ||
     artifacts.length > 0 ||
+    modifiedFiles.length > 0 ||
     uploads.length > 0;
 
   return (
@@ -1147,7 +1244,16 @@ export function SessionOverviewMenu({
               className={ACTION_ROW_CLASS}
             >
               <FileDiff aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate">Review</span>
+              <span className="truncate">Review</span>
+              {(diffTotals.additions > 0 || diffTotals.deletions > 0) && (
+                <span
+                  data-testid="overview-review-diff-stat"
+                  className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums"
+                >
+                  {diffTotals.additions > 0 && <span className="text-added">+{diffTotals.additions}</span>}
+                  {diffTotals.deletions > 0 && <span className="text-removed">-{diffTotals.deletions}</span>}
+                </span>
+              )}
             </button>
 
             <button
@@ -1409,6 +1515,47 @@ export function SessionOverviewMenu({
                   className={SEE_ALL_CLASS}
                 >
                   {showAll.artifacts ? "See less" : "See all"}
+                </button>
+              )}
+            </OverviewSection>
+          )}
+
+          {/* Modified Files */}
+          {modifiedFiles.length > 0 && (
+            <OverviewSection
+              sectionKey="modifiedFiles"
+              label="Modified Files"
+              count={modifiedFiles.length}
+              expanded={expanded.modifiedFiles}
+              onToggle={() => toggleSection("modifiedFiles")}
+            >
+              {displayedModifiedFiles.map((file) => {
+                const slash = file.path.lastIndexOf("/");
+                const name = slash >= 0 ? file.path.slice(slash + 1) : file.path;
+                const dir = slash >= 0 ? file.path.slice(0, slash) : "";
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    data-testid={`overview-modified-file-${file.path}`}
+                    onClick={() => handleSelectModifiedFile(file)}
+                    title={file.path}
+                    className={ITEM_ROW_CLASS}
+                  >
+                    <FileTypeIcon name={name} isDir={false} size={14} className="shrink-0" />
+                    <span className="shrink-0 font-medium text-foreground">{name}</span>
+                    {dir && <span className="min-w-0 flex-1 truncate text-2xs text-faint">{dir}</span>}
+                  </button>
+                );
+              })}
+              {modifiedFiles.length > INITIAL_VISIBLE_COUNT && (
+                <button
+                  type="button"
+                  data-testid="overview-modified-files-see-all"
+                  onClick={() => toggleShowAll("modifiedFiles")}
+                  className={SEE_ALL_CLASS}
+                >
+                  {showAll.modifiedFiles ? "See less" : "See all"}
                 </button>
               )}
             </OverviewSection>

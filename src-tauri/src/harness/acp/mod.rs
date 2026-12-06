@@ -798,7 +798,6 @@ impl Acp {
                 self.auth_method = result["authMethods"].as_array().and_then(|a| a.first()).and_then(|m| m["id"].as_str()).map(String::from);
                 match self.auth_method.clone() {
                     Some(m) => vec![
-                        Action::Emit(Payload::Status { text: "Signing in. If a browser window opened, finish the sign-in there; the agent starts once it is done.".into(), handoff: None }),
                         Action::Write(self.request("authenticate", json!({"methodId": m}), Pending::Authenticate)),
                     ],
                     None => vec![self.open_session()],
