@@ -4,7 +4,7 @@ import { WorkspaceRpcClient, type WorkspaceConnectionState, type WorkspaceTransp
 const localFs = vi.hoisted(() => ({ writeText: vi.fn(async () => 2), createText: vi.fn(async () => 1) }));
 vi.mock("@/lib/api", () => ({ fs: localFs, api: {} }));
 
-const { cloudFileSource, localFileSource } = await import("./workspaceFiles");
+const { cloudFileSource, localFileSource, registerFileSource, StaleRequestError } = await import("./workspaceFiles");
 
 describe("localFileSource.writeText", () => {
   it("creates exclusively when the base says the file must not exist, and overwrites otherwise", async () => {
@@ -293,5 +293,45 @@ describe("a machine session's files in a checkout whose name holds a backslash (
     await cloud.readText("src/file\\name.ts");
     expect(paths("fs.read")).toEqual([`${sibling}/src/file/name.ts`]);
     cloud.dispose();
+  });
+});
+
+describe("cloudFileSource reactivation across StrictMode remounts", () => {
+  it("drops pre-dispose in-flight responses while allowing reads after re-registration", async () => {
+    let releaseFirst: (value: unknown) => void = () => {};
+    let listCalls = 0;
+    const fakeClient = {
+      call: vi.fn((method: string) => {
+        if (method === "fs.list") {
+          listCalls++;
+          if (listCalls === 1) return new Promise((resolve) => (releaseFirst = resolve));
+          return Promise.resolve({
+            path: "",
+            truncated: false,
+            entries: [{ name: "README.md", path: "README.md", kind: "file", size: 4, modifiedMs: 1 }],
+          });
+        }
+        return Promise.resolve({});
+      }),
+      watchFiles: vi.fn(async () => () => {}),
+    };
+    const source = cloudFileSource("machine:m-strict", fakeClient as never, false, "", undefined, true);
+    const unregister1 = registerFileSource(source);
+    const staleList = source.listDir("");
+
+    // Simulated StrictMode cleanup
+    unregister1();
+    source.dispose();
+
+    // Simulated StrictMode remount re-registers the same memoized source
+    const unregister2 = registerFileSource(source);
+    releaseFirst({ path: "", truncated: false, entries: [] });
+    await expect(staleList).rejects.toBeInstanceOf(StaleRequestError);
+
+    // Subsequent calls succeed on the reactivated source
+    const fresh = await source.listDir("");
+    expect(fresh.map((entry) => entry.name)).toEqual(["README.md"]);
+    unregister2();
+    source.dispose();
   });
 });

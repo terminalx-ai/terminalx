@@ -77,7 +77,7 @@ vi.mock("@/lib/terminal", async (importOriginal) => ({
   disposeInstance: (id: string) => void mocks.instances.delete(id),
 }));
 
-const { MachinePage } = await import("./MachinePage");
+const { MachinePage, isLoopbackOnlyPairingOffer } = await import("./MachinePage");
 const { resetMachineUpdateForTests } = await import("@/lib/machineUpdate");
 const { resetMachineAgentSetupForTests } = await import("@/lib/machineAgentSetup");
 
@@ -606,5 +606,135 @@ describe("SSH loopback hosting and Mobile & Anywhere Access", () => {
       }),
     );
     expect(await within(modal).findByTestId("ssh-phone-pair-approved")).toBeTruthy();
+  });
+
+  function encodeOffer(payload: Record<string, unknown>): { code: string; link: string } {
+    const code = btoa(JSON.stringify(payload)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    return { code, link: `terminalx://pair?code=${code}` };
+  }
+
+  it("detects loopback-only phone pairing offers and distinguishes Relay or direct endpoints", () => {
+    expect(isLoopbackOnlyPairingOffer(encodeOffer({ v: 2, endpoint: "ws://127.0.0.1:0" }))).toBe(true);
+    expect(isLoopbackOnlyPairingOffer(encodeOffer({ v: 2, endpoint: "ws://localhost:6768" }))).toBe(true);
+    expect(isLoopbackOnlyPairingOffer(encodeOffer({ v: 2, endpoint: "ws://[::1]:6768" }))).toBe(true);
+    expect(
+      isLoopbackOnlyPairingOffer(
+        encodeOffer({
+          v: 2,
+          endpoint: "ws://127.0.0.1:0",
+          relay: { v: 1, directorUrl: "https://relay.terminalx.ai", cellUrl: "https://cell.terminalx.ai" },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isLoopbackOnlyPairingOffer(
+        encodeOffer({
+          v: 2,
+          endpoint: "ws://127.0.0.1:0",
+          directEndpoints: ["ws://100.64.0.12:6768"],
+        }),
+      ),
+    ).toBe(false);
+    expect(isLoopbackOnlyPairingOffer({ code: "PAIRCODE7", link: "terminalx://pair?code=PAIRCODE7" })).toBe(false);
+  });
+
+  it("shows a calm Relay callout for loopback-only SSH phone QR offers, allows inline Relay enablement, and refreshes QR once authenticated", async () => {
+    const directSsh: MachineConnectionState = {
+      state: "direct",
+      route: { kind: "lan", endpoint: "ws://127.0.0.1:52000/machine/1" },
+      since: 1,
+      rttMs: 15,
+    };
+    const loopbackOffer = encodeOffer({
+      v: 2,
+      endpoint: "ws://127.0.0.1:0",
+      deviceToken: "tok-1",
+      publicKeyB64: "pk-1",
+      pairedDeviceId: "dev-1",
+      scope: "driver",
+      identityMode: "authenticate",
+    });
+    const relayOffer = encodeOffer({
+      v: 2,
+      endpoint: "ws://127.0.0.1:0",
+      deviceToken: "tok-2",
+      publicKeyB64: "pk-2",
+      pairedDeviceId: "dev-2",
+      scope: "driver",
+      identityMode: "authenticate",
+      relay: {
+        v: 1,
+        directorUrl: "https://relay.terminalx.ai",
+        cellUrl: "https://cell-1.terminalx.ai",
+      },
+    });
+    let pairCalls = 0;
+
+    attach(SSH_VM, fakeClient(), directSsh);
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "ssh_start_phone_pair") {
+        pairCalls++;
+        const offer = pairCalls === 1 ? loopbackOffer : relayOffer;
+        return {
+          sessionId: `phone-sess-${pairCalls}`,
+          code: offer.code,
+          link: offer.link,
+          expiresAt: Date.now() + 300_000,
+        };
+      }
+      if (command === "ssh_remote_account_login") {
+        return {
+          loginId: "login-99",
+          alreadyAuthenticated: false,
+          verificationUri: "https://terminalx.ai/activate",
+          verificationUriComplete: "https://terminalx.ai/activate?code=WXYZ-1234",
+          userCode: "WXYZ-1234",
+          expiresIn: 600,
+          account: null,
+        };
+      }
+      return null;
+    });
+
+    render(<MachinePage machineId={SSH_VM.machineId} onBack={() => undefined} />);
+
+    // Open Pair Phone (QR) before Relay is enabled
+    fireEvent.click(within(screen.getByTestId("machine-anywhere-access")).getByTestId("ssh-pair-phone-button"));
+    const modal = await screen.findByTestId("ssh-pair-phone-modal");
+    const callout = await within(modal).findByTestId("ssh-phone-loopback-callout");
+    expect(callout.textContent).toContain("This machine is locked to loopback-only SSH mode.");
+    expect(callout.textContent).toContain("Enable Relay & Anywhere Access so your phone can connect securely from anywhere.");
+    expect(within(modal).queryByTestId("ssh-phone-qr-box")).toBeNull();
+
+    // Secondary toggle reveals loopback QR anyway and allows returning to Relay setup
+    fireEvent.click(within(modal).getByTestId("ssh-phone-show-loopback-toggle"));
+    expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
+    fireEvent.click(within(modal).getByRole("button", { name: "Back to Relay setup" }));
+    expect(await within(modal).findByTestId("ssh-phone-loopback-callout")).toBeTruthy();
+
+    // Trigger Relay & Anywhere Access inline from inside the Phone QR modal
+    fireEvent.click(within(modal).getByTestId("ssh-phone-enable-relay-button"));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("ssh_remote_account_login", {
+        request: expect.objectContaining({
+          target: "ubuntu@37.27.224.90",
+          machineId: SSH_VM.machineId,
+        }),
+      }),
+    );
+    expect((await within(modal).findByTestId("ssh-phone-relay-user-code")).textContent).toBe("WXYZ-1234");
+
+    // Once authenticated, the phone QR session automatically refreshes and renders the Relay-enabled QR code
+    act(() =>
+      emitEvent("ssh_remote_login_status", {
+        loginId: "login-99",
+        status: "authenticated",
+        account: "dev@terminalx.ai",
+      }),
+    );
+    await waitFor(() => expect(pairCalls).toBe(2));
+    expect(await within(modal).findByTestId("ssh-phone-qr-box")).toBeTruthy();
+    expect(within(modal).queryByTestId("ssh-phone-loopback-callout")).toBeNull();
+    expect(modal.textContent).toContain(relayOffer.link);
   });
 });

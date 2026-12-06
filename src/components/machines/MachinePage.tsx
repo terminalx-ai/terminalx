@@ -414,11 +414,114 @@ function MachineAnywhereAccessSection({ machine, ssh }: { machine: PairedMachine
         <SshPairPhoneModal
           machine={machine}
           ssh={ssh}
+          loginState={loginState}
+          copiedCode={copiedCode}
+          onEnableRelay={startRemoteLogin}
+          onCopyUserCode={copyUserCode}
           onClose={() => setPhoneModalOpen(false)}
         />
       )}
     </section>
   );
+}
+
+function extractPairingCode(link: string, fallbackCode?: string): string | null {
+  const trimmed = link.trim();
+  if (trimmed) {
+    try {
+      const parsed = new URL(trimmed);
+      const param = parsed.searchParams.get("code");
+      if (param) return param;
+    } catch {
+      const match = /[?&]code=([^&]+)/.exec(trimmed);
+      if (match?.[1]) {
+        try {
+          return decodeURIComponent(match[1]);
+        } catch {
+          return match[1];
+        }
+      }
+    }
+  }
+  const code = fallbackCode?.trim();
+  return code || null;
+}
+
+function decodeBase64UrlJson(encoded: string): Record<string, unknown> | null {
+  const normalized = encoded.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (!normalized) return null;
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  try {
+    const binary = atob(normalized + "=".repeat(padLen));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "127.0.0.1" ||
+    host.startsWith("127.") ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    host === "::"
+  );
+}
+
+function isReachableUrl(value: unknown): boolean {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.port === "0") return false;
+    return !isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when a phone pairing offer only advertises loopback / port-0
+ * endpoints (such as `ws://127.0.0.1:0` on a loopback-only SSH VM) and has no
+ * reachable Relay URL.
+ */
+export function isLoopbackOnlyPairingOffer(
+  offer: Pick<SshStartPhonePairResult, "link" | "code">,
+): boolean {
+  const rawCode = extractPairingCode(offer.link, offer.code);
+  if (!rawCode) return false;
+  const payload = decodeBase64UrlJson(rawCode);
+  if (!payload) return false;
+
+  const relay = payload.relay;
+  if (typeof relay === "string" && isReachableUrl(relay)) return false;
+  if (relay && typeof relay === "object") {
+    const relayObj = relay as Record<string, unknown>;
+    if (isReachableUrl(relayObj.cellUrl) || isReachableUrl(relayObj.directorUrl)) {
+      return false;
+    }
+  }
+
+  const endpoints: string[] = [];
+  if (typeof payload.endpoint === "string" && payload.endpoint.trim()) {
+    endpoints.push(payload.endpoint.trim());
+  }
+  if (Array.isArray(payload.directEndpoints)) {
+    for (const entry of payload.directEndpoints) {
+      if (typeof entry === "string" && entry.trim()) endpoints.push(entry.trim());
+    }
+  }
+  if (endpoints.length === 0) return false;
+
+  return endpoints.every((endpoint) => !isReachableUrl(endpoint));
 }
 
 type PhonePairModalState =
@@ -437,16 +540,26 @@ type PhonePairModalState =
 function SshPairPhoneModal({
   machine,
   ssh,
+  loginState,
+  copiedCode,
+  onEnableRelay,
+  onCopyUserCode,
   onClose,
 }: {
   machine: PairedMachine;
   ssh: SshMachineTransport;
+  loginState: RemoteLoginUiState;
+  copiedCode: boolean;
+  onEnableRelay: () => Promise<void>;
+  onCopyUserCode: (code: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [state, setState] = useState<PhonePairModalState>({ phase: "loading" });
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showLoopbackAnyway, setShowLoopbackAnyway] = useState(false);
   const copyTimer = useRef<number | null>(null);
+  const prevLoginPhase = useRef(loginState.phase);
 
   useEffect(() => () => void (copyTimer.current != null && window.clearTimeout(copyTimer.current)), []);
 
@@ -471,6 +584,15 @@ function SshPairPhoneModal({
   useEffect(() => {
     void startSession();
   }, [startSession]);
+
+  useEffect(() => {
+    const previous = prevLoginPhase.current;
+    prevLoginPhase.current = loginState.phase;
+    if (previous !== "authenticated" && loginState.phase === "authenticated") {
+      setShowLoopbackAnyway(false);
+      void startSession();
+    }
+  }, [loginState.phase, startSession]);
 
   const activeSession =
     state.phase === "offer" || state.phase === "pending" ? state.session : null;
@@ -593,43 +715,157 @@ function SshPairPhoneModal({
             </div>
           )}
 
-          {state.phase === "offer" && (
-            <div className="grid w-full min-w-0 justify-items-center gap-3">
-              <div
-                data-testid="ssh-phone-qr-box"
-                className="flex size-[216px] items-center justify-center overflow-hidden rounded-xl bg-white p-1.5"
-              >
-                {qrDataUrl ? (
-                  <img
-                    src={qrDataUrl}
-                    alt={`Phone pairing QR code for ${machine.name}`}
-                    className="size-full"
-                  />
-                ) : (
-                  <Loader2 className="size-5 animate-spin text-black/50" aria-hidden />
+          {state.phase === "offer" && (() => {
+            const loopbackOnly = isLoopbackOnlyPairingOffer(state.session);
+            if (loopbackOnly && !showLoopbackAnyway) {
+              return (
+                <div
+                  data-testid="ssh-phone-loopback-callout"
+                  className="grid gap-3 rounded-xl border border-hairline-strong bg-well px-4 py-4 text-xs"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md bg-background text-muted-foreground">
+                      <Globe className="size-4" aria-hidden />
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="font-medium text-foreground">Enable Relay to pair your phone</div>
+                      <p className="text-muted-foreground">
+                        This machine is locked to loopback-only SSH mode. Enable Relay &amp; Anywhere Access so your phone can connect securely from anywhere.
+                      </p>
+                    </div>
+                  </div>
+
+                  {loginState.phase === "waiting" ? (
+                    <div
+                      role="status"
+                      data-testid="ssh-phone-relay-login-code"
+                      className="grid gap-2 rounded-lg border border-hairline bg-background px-3 py-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Approve sign-in in your browser using this code:
+                        </span>
+                        {(loginState.result.verificationUriComplete ?? loginState.result.verificationUri) && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              const uri = loginState.result.verificationUriComplete ?? loginState.result.verificationUri;
+                              if (uri) void openExternalWebUrl(uri).catch(() => undefined);
+                            }}
+                            className="h-6 shrink-0 gap-1 px-2 text-xs"
+                          >
+                            <ExternalLink className="size-3" /> Open browser
+                          </Button>
+                        )}
+                      </div>
+                      {loginState.result.userCode && (
+                        <div className="flex items-center gap-2">
+                          <code
+                            data-testid="ssh-phone-relay-user-code"
+                            className="rounded-md border border-hairline bg-well px-2.5 py-1 font-mono text-sm font-semibold tracking-wider text-foreground"
+                          >
+                            {loginState.result.userCode}
+                          </code>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => void onCopyUserCode(loginState.result.userCode!)}
+                            aria-label={copiedCode ? "Code copied" : "Copy verification code"}
+                            className="h-6 gap-1 px-2 text-xs"
+                          >
+                            {copiedCode ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
+                            {copiedCode ? "Copied" : "Copy"}
+                          </Button>
+                          <span className="ml-auto inline-flex items-center gap-1.5 text-muted-foreground">
+                            <Loader2 className="size-3 animate-spin" aria-hidden /> Waiting…
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="accent"
+                      disabled={loginState.phase === "starting"}
+                      onClick={() => void onEnableRelay()}
+                      data-testid="ssh-phone-enable-relay-button"
+                      className="w-full"
+                    >
+                      {loginState.phase === "starting" ? <Loader2 className="animate-spin" /> : <Globe />}
+                      Enable Relay &amp; Anywhere Access
+                    </Button>
+                  )}
+
+                  {loginState.phase === "error" && (
+                    <p role="alert" className="text-xs text-destructive">
+                      {loginState.message}
+                    </p>
+                  )}
+
+                  <div className="flex justify-center pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowLoopbackAnyway(true)}
+                      data-testid="ssh-phone-show-loopback-toggle"
+                      className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                      Show loopback QR anyway
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+            return (
+              <div className="grid w-full min-w-0 justify-items-center gap-3">
+                <div
+                  data-testid="ssh-phone-qr-box"
+                  className="flex size-[216px] items-center justify-center overflow-hidden rounded-xl bg-white p-1.5"
+                >
+                  {qrDataUrl ? (
+                    <img
+                      src={qrDataUrl}
+                      alt={`Phone pairing QR code for ${machine.name}`}
+                      className="size-full"
+                    />
+                  ) : (
+                    <Loader2 className="size-5 animate-spin text-black/50" aria-hidden />
+                  )}
+                </div>
+                <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
+                  <code className="min-w-0 flex-1 truncate" title={state.session.link}>
+                    {state.session.link}
+                  </code>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => void copyPairingLink(state.session.link)}
+                    aria-label={copiedLink ? "Pairing link copied" : "Copy pairing link"}
+                    className="h-6 shrink-0 gap-1 px-2 text-xs"
+                  >
+                    {copiedLink ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
+                    {copiedLink ? "Copied" : "Copy"}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Waiting for your phone to scan this QR code…
+                </p>
+                {loopbackOnly && (
+                  <button
+                    type="button"
+                    onClick={() => setShowLoopbackAnyway(false)}
+                    className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                  >
+                    Back to Relay setup
+                  </button>
                 )}
               </div>
-              <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
-                <code className="min-w-0 flex-1 truncate" title={state.session.link}>
-                  {state.session.link}
-                </code>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => void copyPairingLink(state.session.link)}
-                  aria-label={copiedLink ? "Pairing link copied" : "Copy pairing link"}
-                  className="h-6 shrink-0 gap-1 px-2 text-xs"
-                >
-                  {copiedLink ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
-                  {copiedLink ? "Copied" : "Copy"}
-                </Button>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Waiting for your phone to scan this QR code…
-              </p>
-            </div>
-          )}
+            );
+          })()}
 
           {state.phase === "pending" && (
             <div

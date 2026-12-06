@@ -202,13 +202,18 @@ function RootedFileTreeView({
   const editors = useEditors();
   const activeRel = editors.editors.find((e) => e.id === editors.active[sessionId])?.rel;
 
+  const readerRef = useRef(reader);
+  readerRef.current = reader;
+
   const load = useCallback(
     async (rel: string) => {
       try {
         const list: SourceEntry[] = await reader.listDir(rel);
+        if (readerRef.current !== reader) return;
         setChildren((c) => ({ ...c, [rel]: list }));
         setError(null);
       } catch (e) {
+        if (readerRef.current !== reader) return;
         if (e instanceof StaleRequestError) return;
         if (source) {
           // A directory that went away (deleted by an agent) just closes.
@@ -247,32 +252,43 @@ function RootedFileTreeView({
     };
   }, [wanted, reader, refreshTick, source]);
 
-  // First listing on show; a refresh re-lists every directory still open.
-  useEffect(() => {
-    if (!active) return;
-    if (children[""] === undefined) void load("");
-  }, [active, load]);
-  useEffect(() => {
-    if (refreshTick === 0) return;
-    for (const rel of expanded) void load(rel);
-    setTick((t) => t + 1);
-  }, [refreshTick]);
-
   // A cloud workspace says what changed: re-list the open directories that
   // hold a changed path (all of them after a reconnect) and re-read Git
   // status, a beat later so a burst of writes is one refresh.
+  const childrenRef = useRef(children);
+  childrenRef.current = children;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const loadedSourceRef = useRef<FileSource | undefined>(undefined);
   // Changes made while the tree was hidden were not heard: catch up on showing it again.
   const shownBefore = useRef(false);
   useEffect(() => {
-    if (!active || !source) return;
-    if (shownBefore.current) {
-      for (const rel of expandedRef.current) void load(rel);
-      setTick((t) => t + 1);
+    if (!active) return;
+    if (source) {
+      const sourceChanged = loadedSourceRef.current !== undefined && loadedSourceRef.current !== source;
+      loadedSourceRef.current = source;
+      if (sourceChanged) {
+        setChildren({});
+        setError(null);
+        setAllFiles(null);
+        for (const rel of expandedRef.current) void load(rel);
+        setTick((t) => t + 1);
+      } else if (shownBefore.current) {
+        for (const rel of expandedRef.current) void load(rel);
+        setTick((t) => t + 1);
+      } else if (childrenRef.current[""] === undefined) {
+        void load("");
+      }
+      shownBefore.current = true;
+      return;
     }
-    shownBefore.current = true;
+    if (childrenRef.current[""] === undefined) void load("");
   }, [active, source, load]);
+  useEffect(() => {
+    if (refreshTick === 0 || !active) return;
+    for (const rel of expandedRef.current) void load(rel);
+    setTick((t) => t + 1);
+  }, [refreshTick]);
   useEffect(() => {
     if (!active || !source?.watch) return;
     let timer: number | undefined;
