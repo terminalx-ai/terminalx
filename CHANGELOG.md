@@ -1,5 +1,35 @@
 # TerminalX changelog
 
+## 0.2.54
+
+- Right-panel UX overhaul: opening the right panel now lands directly on the
+  `+` launcher Hub (instead of auto-opening Checks or Changes), selecting a
+  file from the right panel opens it in a top-level right-panel file tab
+  without replacing the chat pane, and opening Terminal launches directly
+  into top-level `Terminal 1`, `Terminal 2`, ... tabs with no splash
+  screen or nested tab bar (#1827, #1829).
+- Cleaner session startup and top-bar context handoff: replaced the
+  `"Starting the session"` startup box with a minimal shimmering `Working`
+  status line, moved Context Handoff out of the composer model picker to a
+  dedicated top-bar button beside Open In, kept the right panel closed on
+  New Session entry, and kept `/swarm` launches and worker inspection inside
+  the right panel without cluttering top workspace tabs (#1826, #1828).
+- Calmer notifications and compact alerts: suppressed both bottom-right
+  in-app toasts and OS desktop banners on task completion (keeping the left
+  sidebar unread dot, dock badge, and completion chime), clubbed waiting and
+  error alerts cleanly above the status bar with hover expansion, and moved
+  local runtime notices into the same compact bottom-right alert stack
+  (#1824, #1825, #1826, #1827, #1828).
+- Experimental `New worktrees from remote main` toggle (enabled by default)
+  to fetch and branch new default-branch worktrees from the latest remote
+  main without mutating the main checkout, falling back cleanly when offline
+  (#1826).
+- Fixed false-positive timeout recovery banners during active structured
+  stdio sessions and long-running tools, tool label flicker on hover and
+  reused call IDs, runaway thinking timers, unified 5-stage collapsible turn
+  headers, collapsible Settings Projects list, and hidden Orchestration runs
+  toggle (#1824, #1825).
+
 ## 0.2.53
 
 - Unified permission-mode dropdown in both active chat and new session
