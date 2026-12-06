@@ -126,37 +126,37 @@ try {
         return { box, buttons, options: !!document.querySelector('[aria-label="More options"]'), overflow: document.documentElement.scrollWidth - innerWidth };
       });
       const names = row.buttons.map((b) => b.name);
-      const hasVoiceBypass = names.includes("composer-bypass-toggle") || names.includes("composer-mic-button");
+      const hasMic = names.includes("composer-mic-button");
       assert.deepEqual(
         names,
-        hasVoiceBypass
-          ? ["composer-options-menu", "model-picker", "composer-bypass-toggle", "composer-mic-button", "Send"]
-          : ["composer-options-menu", "model-picker", "Send"],
+        hasMic
+          ? ["composer-options-menu", "model-picker", "permission-mode", "composer-mic-button", "Send"]
+          : ["composer-options-menu", "model-picker", "permission-mode", "Send"],
         `${scheme}: clean composer toolbar order ${JSON.stringify(names)}`,
       );
       assert.ok(!row.options, `${scheme}: no legacy More options menu`);
       const byName = Object.fromEntries(row.buttons.map((b) => [b.name, b]));
       const plusButton = byName["composer-options-menu"];
       const modelChip = byName["model-picker"];
+      const modeButton = byName["permission-mode"];
       const sendButton = byName.Send;
       assert.equal(modelChip.text, "Opus 5.5High", `${scheme}: model chip reads 'Opus 5.5 High'`);
+      assert.equal(modeButton.text, "Ask", `${scheme}: permission dropdown reads 'Ask' in composer toolbar`);
       const mid = (row.box.left + row.box.right) / 2;
-      if (hasVoiceBypass) {
-        const bypassButton = byName["composer-bypass-toggle"];
+      assert.ok(plusButton.rect.right <= modelChip.rect.left + 0.5 && modelChip.rect.right < mid, `${scheme}: + and model chip at the left`);
+      if (hasMic) {
         const micButton = byName["composer-mic-button"];
         assert.ok(
-          plusButton.rect.right <= modelChip.rect.left + 0.5
-            && modelChip.rect.right <= bypassButton.rect.left + 0.5
-            && bypassButton.rect.right < mid,
-          `${scheme}: +, model chip, and Bypass toggle at the left`,
-        );
-        assert.ok(
-          micButton.rect.left > mid && micButton.rect.right <= sendButton.rect.left + 0.5,
-          `${scheme}: Mic and circular Send buttons at the right`,
+          modeButton.rect.left > mid
+            && modeButton.rect.right <= micButton.rect.left + 0.5
+            && micButton.rect.right <= sendButton.rect.left + 0.5,
+          `${scheme}: Permission dropdown, Mic, and circular Send buttons at the right`,
         );
       } else {
-        assert.ok(plusButton.rect.right <= modelChip.rect.left + 0.5 && modelChip.rect.right < mid, `${scheme}: + and model chip at the left`);
-        assert.ok(sendButton.rect.left > mid, `${scheme}: circular Send button at the right`);
+        assert.ok(
+          modeButton.rect.left > mid && modeButton.rect.right <= sendButton.rect.left + 0.5,
+          `${scheme}: Permission dropdown and circular Send button at the right`,
+        );
       }
       assert.ok(row.buttons.every((b) => inside(b.rect, row.box) && b.rect.height >= 24 && b.hit), `${scheme}: every control inside the composer and clickable ${JSON.stringify(row.buttons)}`);
       assert.ok(row.buttons.every((a, i) => row.buttons.slice(i + 1).every((b) => !overlaps(a.rect, b.rect))), `${scheme}: no two controls overlap`);
@@ -165,24 +165,22 @@ try {
       assert.ok(row.overflow <= 1, `${scheme}: no sideways scroll`);
       await shot(page, "row");
 
-      // ── The + popover exposes tucked secondary controls (attach, slash, mention, AI editor, voice, permissions, 12% context).
+      // ── The + popover exposes tucked secondary controls (attach, slash, mention, AI editor, voice, 12% context).
       await page.getByTestId("composer-options-menu").click();
       const plusPopover = page.getByTestId("composer-plus-popover");
       await plusPopover.waitFor();
       await plusPopover.getByText("12%", { exact: true }).waitFor();
       const popoverCheck = await plusPopover.evaluate((el) => {
         const r = el.getBoundingClientRect();
-        const mode = el.querySelector('[data-testid="permission-mode-label"]')?.textContent ?? null;
         const context = el.querySelector('[aria-label="Context 12% used"]')?.textContent ?? null;
         const attach = !!el.querySelector('[data-testid="composer-overflow-attach"]');
         const slash = !!el.querySelector('[data-testid="composer-overflow-slash"]');
         const mention = !!el.querySelector('[data-testid="composer-overflow-mention"]');
         const aiEditor = !!el.querySelector('[data-testid="composer-overflow-ai-editor"]');
         const voice = !!el.querySelector('[data-testid="composer-option-voice-mode"]');
-        return { rect: r.toJSON(), mode, context, attach, slash, mention, aiEditor, voice };
+        return { rect: r.toJSON(), context, attach, slash, mention, aiEditor, voice };
       });
       assert.ok(inside(popoverCheck.rect, viewport), `${scheme}: + popover fits in viewport`);
-      assert.equal(popoverCheck.mode, "Ask", `${scheme}: permission chip reads 'Ask' inside + popover`);
       assert.equal(popoverCheck.context, "12%", `${scheme}: context ring shows 12% inside + popover`);
       assert.ok(popoverCheck.attach && popoverCheck.slash && popoverCheck.mention && popoverCheck.aiEditor && popoverCheck.voice, `${scheme}: secondary controls present inside + popover ${JSON.stringify(popoverCheck)}`);
       await shot(page, "plus-popover");

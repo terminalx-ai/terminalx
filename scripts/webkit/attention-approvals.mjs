@@ -3,7 +3,7 @@
 // Real app notices and command approvals; native OS banners are recorded by the bridge.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { launch, open, openComposerPlus, openConversation, serve, sidebar, tab } from "./harness.mjs";
+import { launch, open, openConversation, serve, sidebar, tab } from "./harness.mjs";
 
 const title = "TerminalX — Codex needs attention";
 const extra = `
@@ -225,10 +225,10 @@ try {
       await raise(page);
       assert.equal(await notices(page).count(), 4);
     }
-    const plus = await openComposerPlus(page, page.locator('main [role="tabpanel"]:not([aria-hidden="true"])').first());
-    await plus.locator('[data-testid="permission-mode"]').focus();
+    const modeButton = page.locator('main [role="tabpanel"]:not([aria-hidden="true"]) [data-testid="permission-mode"]').first();
+    await modeButton.focus();
     await page.keyboard.press("Enter");
-    await page.getByRole("menuitemradio", { name: /Bypass permissions/ }).focus();
+    await page.getByRole("menuitemradio", { name: /^Bypass\b/ }).focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog");
     await dialog.waitFor();
