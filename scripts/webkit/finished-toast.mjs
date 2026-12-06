@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// In WebKit: an "agent finished" notice for another session anchors in the bottom-right notice
-// stack inside the window at the common window widths.
+// In WebKit: a completed turn updates the left sidebar's unread dot without raising a bottom-right
+// toast while focused, whereas a waiting turn anchors its notice in the bottom-right stack above
+// the status bar at the common window widths.
 //   pnpm build && node scripts/webkit/finished-toast.mjs
 //   WEBKIT_LAYOUT_SCREENSHOTS=/path/to/shots node scripts/webkit/finished-toast.mjs
 import assert from "node:assert/strict";
@@ -59,17 +60,31 @@ try {
         backend.emit("tab_status", { sessionId: "ft-other", tabId: "ft-other-t", status });
       }, status);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      const otherRow = page.locator('[data-row-sessions~="ft-other"]');
+      await otherRow.waitFor();
+      assert.equal(await otherRow.locator('[aria-label="Unread"]').count(), 0, `${label}: idle session has no completed dot yet`);
       await turn("in_progress");
-      // The turn is seen running before it ends: "finished" is said of a turn that was in progress.
+      // The turn is seen running before it ends: "completed" is said of a turn that was in progress.
       await painted(page);
       await turn("completed");
-      const notice = page.locator('[data-notice-column] [role="status"]').filter({ hasText: /finished/ });
+      await otherRow.locator('[aria-label="Unread"]').waitFor();
+      await painted(page);
+      assert.equal(
+        await page.locator('[data-notice-column] [role="status"]').count(),
+        0,
+        `${label}: completed turn shows no bottom-right toast while focused`,
+      );
+      // A waiting turn on another session still raises its bottom-right toast cleanly above the status bar.
+      await turn("in_progress");
+      await painted(page);
+      await turn("waiting");
+      const notice = page.locator('[data-notice-column] [role="status"]').filter({ hasText: /needs attention/ });
       await notice.first().waitFor();
       await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
       await painted(page);
       const layout = await page.evaluate(() => {
         const box = (el) => el.getBoundingClientRect();
-        const cardEl = [...document.querySelectorAll('[data-notice-column="bottom"] [role="status"]')].find((el) => /finished/.test(el.textContent));
+        const cardEl = [...document.querySelectorAll('[data-notice-column="bottom"] [role="status"]')].find((el) => /needs attention/.test(el.textContent));
         const card = box(cardEl);
         const statusBarEl = document.querySelector("[data-status-bar]");
         const statusBar = statusBarEl ? box(statusBarEl) : null;
@@ -87,7 +102,7 @@ try {
       assert.ok(layout.inside, `${label}: notice inside the window ${JSON.stringify(layout)}`);
       assert.ok(layout.aboveStatusBar, `${label}: notice clears the bottom status bar ${JSON.stringify(layout)}`);
       assert.ok(layout.bottomRight, `${label}: notice anchored bottom-right above status bar ${JSON.stringify(layout)}`);
-      console.log(`ok ${label}: finished notice at bottom-right ${Math.round(layout.card.left)},${Math.round(layout.card.top)}`);
+      console.log(`ok ${label}: completed stayed quiet with sidebar dot; waiting notice at bottom-right ${Math.round(layout.card.left)},${Math.round(layout.card.top)}`);
       await page.close();
     }
   }

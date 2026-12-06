@@ -7,7 +7,7 @@ import type { SessionEntry, TabEntry } from "@/types/session";
  * them says so, and a banner about the floating window's session brings that
  * window back.
  */
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), sendNotification: vi.fn(), setBadgeCount: vi.fn(async () => undefined) }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), sendNotification: vi.fn(), setBadgeCount: vi.fn(async (_count?: number) => undefined) }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {} }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -117,14 +117,92 @@ describe("helper session attention", () => {
     const audio = vi.fn(function () { throw new Error("No audio device"); });
     vi.stubGlobal("AudioContext", audio);
     const { renderHook } = await import("@testing-library/react");
-    for (const next of ["completed", "waiting"] as const) {
-      notify.noteStatusChange({ ...chat, parent }, tab, "in_progress", next);
-      const notices = renderHook(() => notify.useNotices()).result.current;
-      expect(notices).toHaveLength(1);
-      expect(notices[0].kind).toBe(next === "completed" ? "done" : "waiting");
-      notify.dismissNotice(notices[0].id);
-    }
+    // Completion plays the sound without raising an in-app bottom-right toast.
+    notify.noteStatusChange({ ...chat, parent }, tab, "in_progress", "completed");
+    expect(renderHook(() => notify.useNotices()).result.current).toEqual([]);
+    // Waiting still raises an in-app bottom-right toast and plays the sound.
+    notify.noteStatusChange({ ...chat, parent }, tab, "in_progress", "waiting");
+    const notices = renderHook(() => notify.useNotices()).result.current;
+    expect(notices).toHaveLength(1);
+    expect(notices[0].kind).toBe("waiting");
+    notify.dismissNotice(notices[0].id);
     expect(audio).toHaveBeenCalledTimes(2);
+  });
+
+  it("plays the completion sound and updates unread/badge state without an in-app toast when focused on another session", async () => {
+    const { notify, sessions } = await openWindow("main", true);
+    const otherChat: SessionEntry = { ...chat, id: "chat-2", title: "Active conversation", tabs: [{ ...tab, id: "t2", status: "idle" }], activeTab: "t2" };
+    sessions.upsertSession({ ...chat, tabs: [{ ...tab, status: "in_progress" }] });
+    sessions.upsertSession(otherChat);
+    sessions.selectSession("chat-2");
+    (await import("./prefs")).setPrefs({ sounds: true });
+    const audio = vi.fn(function () { throw new Error("No audio device"); });
+    vi.stubGlobal("AudioContext", audio);
+    const { renderHook } = await import("@testing-library/react");
+    const { isUnread } = await import("./dashboard");
+
+    // Transition another session's tab from in_progress -> completed while focused on chat-2.
+    sessions.patchTab(chat.id, tab.id, { status: "completed" });
+    notify.noteStatusChange(chat, { ...tab, status: "completed" }, "in_progress", "completed");
+    await settle();
+
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(renderHook(() => notify.useNotices()).result.current).toEqual([]);
+    expect(isUnread(sessions.getSessions().sessions.find((s) => s.id === chat.id)!)).toBe(true);
+    expect(mocks.setBadgeCount.mock.calls.at(-1)?.[0]).toBe(1);
+
+    // Waiting on that same session still shows an in-app toast.
+    notify.noteStatusChange(chat, { ...tab, status: "waiting" }, "in_progress", "waiting");
+    const notices = renderHook(() => notify.useNotices()).result.current;
+    expect(notices).toHaveLength(1);
+    expect(notices[0].kind).toBe("waiting");
+    expect(audio).toHaveBeenCalledTimes(2);
+  });
+
+  it("suppresses focused cloud completion toasts while keeping completion sound, waiting/failed toasts, and unfocused banners", async () => {
+    const { notify } = await openWindow("main", true);
+    (await import("./prefs")).setPrefs({ sounds: true });
+    const audio = vi.fn(function () { throw new Error("No audio device"); });
+    vi.stubGlobal("AudioContext", audio);
+    const { renderHook } = await import("@testing-library/react");
+    const cloudSession = { key: "cloud:org:ws:s1", title: "Cloud work", orgName: "Acme" };
+    const cloudTab = { tabId: "ct1", harness: "claude" };
+
+    notify.raiseCloudAttention({
+      kind: "done",
+      session: cloudSession,
+      tab: cloudTab,
+    } as unknown as Parameters<typeof notify.raiseCloudAttention>[0]);
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(renderHook(() => notify.useNotices()).result.current).toEqual([]);
+
+    notify.raiseCloudAttention({
+      kind: "waiting",
+      session: cloudSession,
+      tab: cloudTab,
+    } as unknown as Parameters<typeof notify.raiseCloudAttention>[0]);
+    expect(renderHook(() => notify.useNotices()).result.current).toEqual([
+      expect.objectContaining({ sessionId: cloudSession.key, kind: "waiting" }),
+    ]);
+
+    notify.raiseCloudAttention({
+      kind: "failed",
+      session: cloudSession,
+      tab: { tabId: "ct2", harness: "claude" },
+    } as unknown as Parameters<typeof notify.raiseCloudAttention>[0]);
+    expect(renderHook(() => notify.useNotices()).result.current).toHaveLength(2);
+    expect(renderHook(() => notify.useNotices()).result.current[1].kind).toBe("failed");
+
+    // Unfocused cloud completion still sends an OS desktop banner.
+    const away = await openWindow("main", false);
+    away.notify.raiseCloudAttention({
+      kind: "done",
+      session: cloudSession,
+      tab: cloudTab,
+    } as unknown as Parameters<typeof away.notify.raiseCloudAttention>[0]);
+    await settle();
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
+    expect(mocks.sendNotification.mock.calls[0][0].title).toContain("finished");
   });
 });
 

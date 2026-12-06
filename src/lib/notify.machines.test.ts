@@ -78,14 +78,39 @@ class FakeMachine {
     this.connection = { state: "connected", capabilities: ["machine/1", "session/2"], authority: "manage" } as unknown as WorkspaceConnectionState;
     for (const listener of [...this.stateListeners]) listener(this.connection);
   }
-  /** The runtime says a session's tab changed: its sessions list again, as it sends them. */
+  /** The runtime says a session's tab changed: its sessions list (and agent tabs, when tracked) again, as it sends them. */
   setTab(status: RuntimeSession["tabs"][number]["status"]) {
     this.sessions = [session(status)];
+    if (this.tabs.length > 0) {
+      this.tabs = [agentTab(status)];
+      for (const listener of [...this.notificationListeners]) listener({ event: "session.tabs", params: { tabs: this.tabs } } as WorkspaceNotification);
+    }
     for (const listener of [...this.notificationListeners]) listener({ event: "session.sessions", params: { sessions: this.sessions } } as WorkspaceNotification);
   }
   asConnection(): CloudWorkspaceConnection {
     return { target: { kind: "machine", machineId: MINI.machineId }, client: this as never, activate: async () => {}, close: () => {} };
   }
+}
+
+function agentTab(status: RuntimeSession["tabs"][number]["status"]): AgentTabInfo {
+  return {
+    sessionId: "s1",
+    tabId: "t1",
+    title: null,
+    harness: "claude",
+    model: "opus",
+    effort: null,
+    permissionMode: "default",
+    status,
+    process: status === "in_progress" ? "running" : "exited",
+    pendingPermissions: [],
+    followUps: [],
+    lastSeq: 1,
+    created: "2026-11-14T10:00:00Z",
+    modified: "2026-11-14T10:05:00Z",
+    lastMessageAt: "2026-11-14T10:05:00Z",
+    hasMessages: true,
+  };
 }
 
 function session(status: RuntimeSession["tabs"][number]["status"]): RuntimeSession {
@@ -207,5 +232,45 @@ describe("machine session notices", () => {
     await settle();
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
     expect(mocks.sendNotification.mock.calls[0][0]).toMatchObject({ title: expect.stringContaining("needs attention"), body: expect.stringContaining("Mac mini") });
+  });
+
+  it("plays the completion sound and updates badge without an in-app toast when focused, and still banners when unfocused", async () => {
+    const mini = new FakeMachine();
+    mini.sessions = [session("in_progress")];
+    mini.tabs = [agentTab("in_progress")];
+    const { notify } = await boot(true);
+    (await import("./prefs")).setPrefs({ sounds: true });
+    const audio = vi.fn(function () { throw new Error("No audio device"); });
+    vi.stubGlobal("AudioContext", audio);
+    pair(mini);
+    mini.connect();
+    await settle();
+    await settle();
+    const { renderHook } = await import("@testing-library/react");
+    const { result } = renderHook(() => notify.useNotices());
+
+    mini.setTab("completed");
+    await settle();
+    await settle();
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(result.current.filter((n) => n.sessionId === KEY)).toEqual([]);
+    expect(lastBadge()).toBe(1);
+    vi.unstubAllGlobals();
+
+    // Unfocused: machine completion still sends an OS desktop banner.
+    mocks.sendNotification.mockReset();
+    const awayMini = new FakeMachine();
+    awayMini.sessions = [session("in_progress")];
+    awayMini.tabs = [agentTab("in_progress")];
+    await boot(false);
+    pair(awayMini);
+    awayMini.connect();
+    await settle();
+    await settle();
+    awayMini.setTab("completed");
+    await settle();
+    await settle();
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
+    expect(mocks.sendNotification.mock.calls[0][0]).toMatchObject({ title: expect.stringContaining("finished"), body: expect.stringContaining("Mac mini") });
   });
 });
