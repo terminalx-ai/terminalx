@@ -1,5 +1,37 @@
 # TerminalX changelog
 
+## 0.2.53
+
+- Unified permission-mode dropdown in both active chat and new session
+  composers across Local, Paired Machines, BYOC, and Cloud VM workspaces,
+  replacing the separate Bypass toggle and secondary mode chip with one
+  calm selector listing Plan, Ask every time, Auto, Accept edits, and
+  Bypass (#1822, #1823).
+- Structured ACP and Antigravity reliability: fixed permission approval
+  handling, automatic session recovery after cancellation, final reply
+  persistence on turn completion, receipt confirmation on "Retry in a new
+  chat", and native Bypass/Turbo and Accept-edits mapping (#1820, #1821).
+- One-click SSH machine auto-pairing, hardened loopback-only SSH fleet
+  transport, host-key verification, automatic Keychain token recovery,
+  remote folder browser, sidebar SSH host shortcut, indented Machines
+  project tree, and fixed remote Files tree and phone QR relay (#1793,
+  #1795, #1796, #1803, #1804, #1805, #1810, #1811, #1812, #1819).
+- Bidirectional project and workspace transfer between local and paired
+  SSH machines, preserving uncommitted edits when launching a transferred
+  session (#1815, #1816, #1817, #1819).
+- Unified calm chat, Session Overview menu (Review, Modified Files, Pull
+  Requests, Subagents, Background Tasks, Goals, Artifacts, Uploads), and
+  `/`, `;`, and `@` pickers across local, SSH, and cloud composers (#1794,
+  #1813, #1814, #1818, #1820).
+- Collapsible "Worked for" timeline rows with human-readable command
+  leaves and scrollable leaf output cards, `/swarm` support in New Chat,
+  and grouped titled Settings cards (#1792, #1793, #1798, #1799, #1800,
+  #1801, #1802, #1806).
+- Paired phone filesystem and git RPCs, viewport-clamped dropdowns with
+  visible scrollbars, DutiesCalendar and narrow CloudSchedulesDialog
+  layout fixes, and modal/swarm/dock polish (#1781, #1790, #1791, #1797,
+  #1807, #1808, #1809).
+
 ## 0.2.52
 
 - Codex tabs no longer share one Codex server across different tabs, so
