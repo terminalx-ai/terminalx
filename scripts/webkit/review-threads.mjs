@@ -93,6 +93,7 @@ try {
     await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /make-slugify|Local long session/ }).first().click();
 
     // Checks section: the list with its counts and Add all.
+    await openRightPanelTab(page, "branch");
     const list = page.locator('[data-testid="review-threads"]:visible');
     await list.getByTestId("review-thread-counts").filter({ hasText: "1 open · 1 resolved" }).waitFor();
     const listLayout = await list.evaluate(layout);

@@ -4,7 +4,7 @@
 // The pull request's header, its state pill and the order of its sections are the Checks tab's (PRO-394, design 05.02).
 //   pnpm build && node scripts/webkit/pr-panel-design.mjs [screenshot-dir]
 import { mkdir } from "node:fs/promises";
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openRightPanelTab, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.argv[2];
 if (shots) await mkdir(shots, { recursive: true });
@@ -101,7 +101,7 @@ try {
         }, geometry);
       } else {
         // The panel's tab is "Checks" since PRO-394 (design 05.02); it was "Branch".
-        await page.getByRole("tab", { name: "Checks", exact: true }).click();
+        await openRightPanelTab(page, "branch");
         const section = page.getByTestId("branch-pull-request");
         if (mode === "merged") {
           await section.getByTestId("pr-merged-card").waitFor();

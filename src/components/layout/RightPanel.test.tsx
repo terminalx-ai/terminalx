@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 const {
@@ -89,30 +89,89 @@ afterEach(() => {
   prefsState.panelWidth = 360;
 });
 
-it("shows files without mounting Git panels or resolving branch labels for folders", () => {
+it("defaults to the + New Tab Hub with zero auto-opened tabs and inactive background views", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" computer browser terminals sessionId="s-default" />);
+
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.getByTestId("right-panel-new-tab").getAttribute("aria-pressed")).toBe("true");
+  const tablist = screen.getByRole("tablist", { name: "Panel views" });
+  expect(within(tablist).queryAllByRole("tab")).toHaveLength(0);
+  expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-browser")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-swarm")).toBeNull();
+  expect(gitPanelMounted).not.toHaveBeenCalled();
+  expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: false, isGit: true }));
+
+  // Clicking + while already on the hub with zero open tabs stays on the hub.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(within(tablist).queryAllByRole("tab")).toHaveLength(0);
+
+  // Picking Files from the Hub opens only Files and activates FileTree.
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  expect(screen.queryByTestId("right-panel-new-tab-hub")).toBeNull();
+  expect(screen.getByTestId("panel-core-tab-files").getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
+  expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: true, isGit: true }));
+
+  // Clicking + from an open tab toggles the Hub; clicking + again returns to the open tab.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: false }));
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.queryByTestId("right-panel-new-tab-hub")).toBeNull();
+  expect(screen.getByTestId("panel-core-tab-files").getAttribute("aria-selected")).toBe("true");
+
+  // Closing the last open tab returns to the Hub.
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
+  expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});
+
+it("opens on the + Hub without mounting Git panels or resolving branch labels for non-git folders", () => {
   render(<RightPanel cwd="/tmp/folder" isGit={false} labelMode="base" />);
-  expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
   expect(screen.getByText("Folder")).toBeTruthy();
+  expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: false, isGit: false }));
+  expect(gitPanelMounted).not.toHaveBeenCalled();
+  expect(workStatus).not.toHaveBeenCalled();
+  expect((screen.getByTestId("hub-open-changes") as HTMLButtonElement).disabled).toBe(true);
+
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
   expect(filesMounted).toHaveBeenLastCalledWith(expect.objectContaining({ active: true, isGit: false }));
   expect(gitPanelMounted).not.toHaveBeenCalled();
   expect(workStatus).not.toHaveBeenCalled();
 });
 
-it("renders dynamic open-tabs-only header (never all 8 static legacy tabs) and opens tabs on demand", () => {
+it("renders dynamic open-tabs-only header (never all 8 static legacy tabs) and opens tabs on demand", async () => {
   const view = render(<RightPanel cwd="/tmp/folder" isGit={false} />);
   const tablist = screen.getByRole("tablist", { name: "Panel views" });
+  expect(within(tablist).queryAllByRole("tab")).toHaveLength(0);
+
+  fireEvent.click(screen.getByTestId("hub-open-files"));
   expect(within(tablist).getAllByRole("tab", { selected: true }).map((b) => b.textContent)).toEqual(["Files"]);
 
-  // Switching to a Git repo automatically activates Checks alongside the already-open Files tab, never mounting all 8 static tabs.
+  // Switching to a Git repo keeps only the user's open tabs without auto-opening Checks or Review.
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" computer browser sessionId="s1" />);
   expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
-  expect(screen.getByTestId("panel-core-tab-branch")).toBeTruthy();
+  expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-swarm")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-browser")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-computer")).toBeNull();
+
+  // Opening Checks via the Hub overflow menu mounts BranchTab on demand.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByTestId("hub-menu-branch"));
+  expect(screen.getByTestId("panel-core-tab-branch")).toBeTruthy();
   expect(screen.getByText("Branch overview")).toBeTruthy();
 
   // Roving arrow-key navigation across open tabs inside the tablist.
@@ -132,6 +191,18 @@ it("renders dynamic open-tabs-only header (never all 8 static legacy tabs) and o
   fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
   expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});
+
+it("opens a requested tab directly when showPanelTab is called while mounted", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" browser sessionId="s-explicit" />);
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+
+  act(() => showPanelTab("changes"));
+  expect(screen.getByTestId("panel-core-tab-changes").getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByText("Commit changes")).toBeTruthy();
+
+  act(() => showPanelTab("browser"));
+  expect(screen.getByTestId("panel-core-tab-browser").getAttribute("aria-selected")).toBe("true");
 });
 
 it("keeps a Checks tab for a cloud workspace when programmatically opened, showing its pull request alone", () => {
@@ -220,8 +291,7 @@ it("never reopens a closed core tab when an auxiliary tab closes", () => {
   const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((tab) => tab.textContent);
   const selected = () => within(screen.getByRole("tablist", { name: "Panel views" })).queryAllByRole("tab", { selected: true }).map((tab) => tab.textContent);
 
-  // Review and Files open, Files shown; Terminal from +.
-  fireEvent.click(screen.getByTestId("panel-core-tab-close-branch"));
+  // Review and Files open from the default Hub, Files shown; Terminal from +.
   fireEvent.click(screen.getByTestId("hub-open-changes"));
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-files"));
@@ -239,6 +309,7 @@ it("never reopens a closed core tab when an auxiliary tab closes", () => {
 
 it("never reopens a closed core tab when a subagent tab closes or the + launcher toggles back", () => {
   setActiveSwarmId("swarm-1");
+  showPanelTab("branch");
   render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s1" />);
   const tablist = () => screen.getByRole("tablist", { name: "Panel views" });
   const tabs = () => within(tablist()).getAllByRole("tab").map((tab) => tab.textContent);
@@ -266,9 +337,10 @@ it("never reopens a closed core tab when a subagent tab closes or the + launcher
   expect(selected()).toEqual(["Checks"]);
 });
 
-it("going back to a session never reopens a tab closed there since it was remembered", () => {
+it("scopes tabs per session: fresh sessions open on the Hub and returning restores only still-open tabs", () => {
+  showPanelTab("branch");
   const view = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="a" />);
-  const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((tab) => tab.textContent);
+  const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).queryAllByRole("tab").map((tab) => tab.textContent);
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-files"));
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
@@ -277,7 +349,12 @@ it("going back to a session never reopens a tab closed there since it was rememb
   fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
   expect(tabs()).toEqual(["Checks", "Terminal"]);
 
+  // Switching to session "b" with no explicitly opened tabs shows the + Hub with zero tabs.
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="b" />);
+  expect(tabs()).toEqual([]);
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+
+  // Returning to session "a" restores only the still-open Checks tab (never the closed Files tab).
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="a" />);
   expect(tabs()).toEqual(["Checks"]);
   expect(screen.getByTestId("panel-core-tab-branch").getAttribute("aria-selected")).toBe("true");
@@ -383,48 +460,52 @@ it("pins + button outside scrollable tablist, clears maximized on resize, preser
   expect(aside.getAttribute("data-maximized")).toBe("false");
 
   // Side Question scratch notes survive switching to another tab and back.
+  fireEvent.click(screen.getByTestId("hub-open-files"));
   fireEvent.click(newTabBtn);
   fireEvent.click(screen.getByTestId("hub-open-side-question"));
   fireEvent.change(screen.getByTestId("side-question-input"), { target: { value: "Keep me alive" } });
   fireEvent.click(screen.getByTestId("side-question-submit"));
   expect(screen.getByTestId("panel-hub-side-question").textContent).toContain("Keep me alive");
-  fireEvent.click(screen.getByTestId("panel-core-tab-branch"));
+  fireEvent.click(screen.getByTestId("panel-core-tab-files"));
   fireEvent.click(screen.getByTestId("panel-hub-tab-side-question"));
   expect(screen.getByTestId("panel-hub-side-question").textContent).toContain("Keep me alive");
 
-  // Switching to a different defined session scopes open tabs per session.
-  fireEvent.click(newTabBtn);
-  fireEvent.click(screen.getByTestId("hub-open-files"));
+  // Switching to a different defined session scopes open tabs per session and opens on the Hub.
   expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
   view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals browser sessionId="session-b" />);
   expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
   expect(screen.queryByTestId("panel-hub-tab-side-question")).toBeNull();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 });
 
-it("never auto-opens Review for cloud sessions or remembered changes tabs, and opens it only on explicit user action", () => {
+it("never auto-opens Review, Checks, or Files on fresh mount even when previously remembered", () => {
   const source = { cloud: true, key: "cloud:w|repo", workStatus } as never;
   workStatus.mockResolvedValue({ branch: "main" });
   rememberPanelTab("cloud-session", "changes");
   const cloudView = render(<RightPanel cwd="/w" branch="main" sessionId="cloud-session" gitSource={source} />);
-  expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
   expect(screen.queryByText("Commit changes")).toBeNull();
   cloudView.unmount();
 
-  rememberPanelTab("local-session", "changes");
+  rememberPanelTab("local-session", "branch");
   const localView = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="local-session" />);
-  expect(screen.getByTestId("panel-core-tab-branch")).toBeTruthy();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
   expect(screen.queryByText("Commit changes")).toBeNull();
 
-  // Switching to another session with a remembered changes tab also never auto-opens Review.
+  // Switching to another session with a remembered changes tab also opens on the Hub.
   rememberPanelTab("local-session-2", "changes");
   localView.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="local-session-2" />);
-  expect(screen.getByTestId("panel-core-tab-branch")).toBeTruthy();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
   expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
 
-  // Explicitly opening Review via + launcher mounts ChangesPanel on demand.
-  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  // Explicitly opening Review from the Hub mounts ChangesPanel on demand.
   fireEvent.click(screen.getByTestId("hub-open-changes"));
   expect(screen.getByTestId("panel-core-tab-changes").getAttribute("aria-selected")).toBe("true");
   expect(screen.getByText("Commit changes")).toBeTruthy();

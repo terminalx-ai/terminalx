@@ -53,8 +53,15 @@ const openChanges = () => {
   fireEvent.click(screen.getByTestId("hub-open-changes"));
 };
 
-it("opens on Checks, opens Review dynamically via +, and counts the branch's files (PRO-394)", async () => {
+it("opens on the + Hub by default, opens Checks and Review dynamically, and counts the branch's files (PRO-394)", async () => {
   render(<RightPanel cwd={cwd} branch="fix/test" />);
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.queryByText("Branch overview")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-branch")).toBeNull();
+  expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
+
+  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByTestId("hub-menu-branch"));
   expect(screen.getByText("Branch overview")).toBeTruthy();
   expect(screen.getByTestId("panel-core-tab-branch").getAttribute("aria-selected")).toBe("true");
   openChanges();

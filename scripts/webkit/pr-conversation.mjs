@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
-import { launch, open, openConversation, serve } from "./harness.mjs";
+import { launch, open, openConversation, openRightPanelTab, serve } from "./harness.mjs";
 
 const server = await serve();
 const browser = process.env.PR_BROWSER === "chrome" ? await chromium.launch({ channel: "chrome" })
@@ -45,8 +45,7 @@ let page;
 try {
   page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true }, { width: 1100, height: 860 }, { extra });
   await openConversation(page, "Local long session");
-  const branch = page.getByRole("tab", { name: "Checks", exact: true });
-  await branch.click();
+  await openRightPanelTab(page, "branch");
   const conversation = page.getByLabel("Conversation for PR #214", { exact: true });
   await conversation.getByRole("heading", { name: "Activity", exact: true }).waitFor();
   assert.equal(await conversation.getByTestId("pr-activity-item").count(), 200);

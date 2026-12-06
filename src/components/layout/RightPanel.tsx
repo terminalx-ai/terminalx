@@ -239,9 +239,46 @@ export const RightPanel = memo(function RightPanel({
   const editorsState = useEditors();
   const terminalsState = useTerminals();
 
+  const { status: account } = useAccount();
+  const privacy = useDataPrivacy();
+  const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
+  const hasLocalArtifacts = !!sessionId && !gitSource?.cloud && !readOnlyReason;
+  const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
+
+  const isCoreTabAvailable = useCallback(
+    (candidate: PanelTab): boolean => {
+      if (candidate === "swarm") return true;
+      if (candidate === "artifacts") return hasArtifactsTab;
+      if (candidate === "ports") return !!ports;
+      if (candidate === "computer") return computer;
+      if (candidate === "browser") return browser && !!sessionId;
+      return isGit || candidate === "files";
+    },
+    [hasArtifactsTab, ports, computer, browser, sessionId, isGit],
+  );
+
+  // Open core tabs and active core tab of sessions this panel showed before, so going back
+  // restores the user's explicitly opened tabs while fresh sessions open on the + launcher Hub.
+  const openCoreTabsBySessionRef = useRef<Map<string, PanelTab[]>>(new Map());
+  const activeCoreTabBySessionRef = useRef<Map<string, PanelTab | null>>(new Map());
+
+  // On fresh mount, default to the + New Tab Hub with zero auto-opened tabs unless an explicit
+  // panel tab was requested via `takePanelTab()` (e.g. /swarm, Review/Changes pill, Ports and
+  // previews, or a panel shortcut), or a cloud session reconnects while its Ports tab was active.
+  const initialCoreTabRef = useRef<PanelTab | null | undefined>(undefined);
+  if (initialCoreTabRef.current === undefined) {
+    const asked = takePanelTab();
+    const candidate =
+      asked ?? (ports && sessionId && rememberedPanelTab(sessionId) === "ports" ? "ports" : null);
+    initialCoreTabRef.current = candidate && isCoreTabAvailable(candidate) ? candidate : null;
+  }
+  const initialCoreTab = initialCoreTabRef.current;
+
   const [openHubTabs, setOpenHubTabs] = useState<OpenableHubTabId[]>([]);
   const [openSubagents, setOpenSubagents] = useState<SwarmWorker[]>([]);
-  const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(null);
+  const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(() =>
+    initialCoreTab ? null : "hub",
+  );
   const [maximized, setMaximized] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   // The bottom terminal dock stays hidden on cold session load unless `panelTerminalDock` is
@@ -293,28 +330,10 @@ export const RightPanel = memo(function RightPanel({
   const [selectedDiffRequest, setSelectedDiffRequest] = useState<{ path: string; seq: number } | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
 
-  // A session's panel reopens on the tab it last showed (PRO-130), after a switch to another session or a relaunch.
-  // Null until a tab is picked: the first one depends on the Git source, which a cloud session learns after drawing.
-  // Review ("changes") is never auto-restored on session load so diffs stay hidden unless explicitly opened.
-  const rememberedNonDiffTab = (id: string | undefined): PanelTab | null => {
-    const saved = id ? rememberedPanelTab(id) : null;
-    return saved && saved !== "changes" ? saved : null;
-  };
-  // Open core tabs of the sessions this panel showed before, so going back reopens the same ones.
-  const openCoreTabsBySessionRef = useRef<Map<string, PanelTab[]>>(new Map());
-  // Going back to a session picks its remembered tab only while that tab is still open there:
-  // one closed since must not come back, so the last still-open tab (other than Review) is shown instead.
-  const sessionStartTab = (id: string | undefined): PanelTab | null => {
-    const remembered = rememberedNonDiffTab(id);
-    const restored = id ? openCoreTabsBySessionRef.current.get(id) : undefined;
-    if (!restored || restored.length === 0 || (remembered && restored.includes(remembered))) return remembered;
-    return restored.filter((item) => item !== "changes").at(-1) ?? remembered;
-  };
   const [choice, setChoice] = useState<{ sessionId: string | undefined; tab: PanelTab | null }>(() => ({
     sessionId,
-    tab: takePanelTab() ?? rememberedNonDiffTab(sessionId),
+    tab: initialCoreTab,
   }));
-  const picked = choice.sessionId === sessionId ? choice.tab : sessionStartTab(sessionId);
   const current = useRef(sessionId);
   current.current = sessionId;
 
@@ -332,45 +351,17 @@ export const RightPanel = memo(function RightPanel({
   const optimistic = isOptimisticSessionId(sessionId);
   const [status, setStatus] = useState<WorkStatus | null>(() => (!optimistic && isGit && !gitSource ? peekWorkStatus(cwd) : null));
   const branchPicture = !gitSource?.cloud;
-  const fallback: PanelTab = isGit && branchPicture ? "branch" : "files";
-  const selectedTab: PanelTab = picked ?? (branchPicture ? "branch" : "files");
-  const { status: account } = useAccount();
-  const privacy = useDataPrivacy();
-  const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
-  const hasLocalArtifacts = !!sessionId && !gitSource?.cloud && !readOnlyReason;
-  const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
-
-  const isCoreTabAvailable = useCallback(
-    (candidate: PanelTab): boolean => {
-      if (candidate === "swarm") return true;
-      if (candidate === "artifacts") return hasArtifactsTab;
-      if (candidate === "ports") return !!ports;
-      if (candidate === "computer") return computer;
-      if (candidate === "browser") return browser && !!sessionId;
-      return isGit || candidate === "files";
-    },
-    [hasArtifactsTab, ports, computer, browser, sessionId, isGit],
-  );
-
-  const tab: PanelTab = isCoreTabAvailable(selectedTab) ? selectedTab : fallback;
 
   // Dynamic open-tabs-only state scoped per session when switching between real sessions.
-  const [openCoreTabs, setOpenCoreTabs] = useState<PanelTab[]>(() => [tab]);
+  const [openCoreTabs, setOpenCoreTabs] = useState<PanelTab[]>(() =>
+    initialCoreTab ? [initialCoreTab] : [],
+  );
   const prevSessionIdRef = useRef<string | undefined>(sessionId);
-
-  useEffect(() => {
-    const prevId = prevSessionIdRef.current;
-    prevSessionIdRef.current = sessionId;
-    if (!prevId || !sessionId || prevId === sessionId) return;
-    openCoreTabsBySessionRef.current.set(prevId, openCoreTabs);
-    const restored = openCoreTabsBySessionRef.current.get(sessionId);
-    const nextTab = sessionStartTab(sessionId) ?? (branchPicture ? "branch" : "files");
-    const safeTab = isCoreTabAvailable(nextTab) ? nextTab : fallback;
-    setOpenCoreTabs(restored && restored.length > 0 ? restored : [safeTab]);
-    setOpenHubTabs([]);
-    setOpenSubagents([]);
-    setActiveAuxTab(null);
-  }, [sessionId]);
+  const isSwitchingSession =
+    prevSessionIdRef.current !== undefined &&
+    sessionId !== undefined &&
+    prevSessionIdRef.current !== sessionId;
+  const picked = isSwitchingSession ? null : choice.tab;
 
   // Keep openCoreTabs synchronized when availability changes or a new core tab is activated.
   const visibleOpenCoreTabs = useMemo(
@@ -378,30 +369,84 @@ export const RightPanel = memo(function RightPanel({
     [openCoreTabs, isCoreTabAvailable],
   );
 
+  const tab: PanelTab | null =
+    picked && isCoreTabAvailable(picked)
+      ? picked
+      : visibleOpenCoreTabs.at(-1) ?? null;
+
   useEffect(() => {
-    if (activeAuxTab !== null) return;
+    const prevId = prevSessionIdRef.current;
+    prevSessionIdRef.current = sessionId;
+    if (!prevId || !sessionId || prevId === sessionId) {
+      setChoice((prev) => (prev.sessionId === sessionId ? prev : { sessionId, tab: prev.tab }));
+      return;
+    }
+    openCoreTabsBySessionRef.current.set(prevId, openCoreTabs);
+    const prevActive =
+      choice.sessionId === prevId && choice.tab && openCoreTabs.includes(choice.tab)
+        ? choice.tab
+        : openCoreTabs.at(-1) ?? null;
+    activeCoreTabBySessionRef.current.set(prevId, prevActive);
+
+    const restored = (openCoreTabsBySessionRef.current.get(sessionId) ?? []).filter((id) =>
+      isCoreTabAvailable(id),
+    );
+    setOpenHubTabs([]);
+    setOpenSubagents([]);
+    if (restored.length > 0) {
+      const savedActive = activeCoreTabBySessionRef.current.get(sessionId);
+      const nextTab = savedActive && restored.includes(savedActive) ? savedActive : restored.at(-1)!;
+      setOpenCoreTabs(restored);
+      setChoice({ sessionId, tab: nextTab });
+      setActiveAuxTab(null);
+    } else {
+      setOpenCoreTabs([]);
+      setChoice({ sessionId, tab: null });
+      setActiveAuxTab("hub");
+    }
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (isSwitchingSession) return;
     setOpenCoreTabs((prev) => {
       const filtered = prev.filter((id) => isCoreTabAvailable(id));
-      if (filtered.includes(tab)) {
-        return filtered.length === prev.length ? prev : filtered;
+      if (activeAuxTab === null && tab !== null && !filtered.includes(tab)) {
+        return [...filtered, tab];
       }
-      return [...filtered, tab];
+      return filtered.length === prev.length ? prev : filtered;
     });
-  }, [tab, activeAuxTab, isCoreTabAvailable]);
-
-  const openCoreTab = useCallback((nextTab: PanelTab) => {
-    setOpenCoreTabs((prev) => (prev.includes(nextTab) ? prev : [...prev, nextTab]));
-    setActiveAuxTab(null);
-    setChoice({ sessionId: current.current, tab: nextTab });
-    if (nextTab === "swarm" && current.current) {
-      void refreshSessionSwarms(current.current);
+    if (activeAuxTab === null && tab === null) {
+      if (openHubTabs.length > 0) {
+        setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
+      } else if (openSubagents.length > 0) {
+        setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
+      } else {
+        setActiveAuxTab("hub");
+      }
     }
-  }, []);
+  }, [isSwitchingSession, tab, activeAuxTab, isCoreTabAvailable, openHubTabs, openSubagents]);
+
+  const openCoreTab = useCallback(
+    (nextTab: PanelTab) => {
+      if (!isCoreTabAvailable(nextTab)) return;
+      setOpenCoreTabs((prev) => (prev.includes(nextTab) ? prev : [...prev, nextTab]));
+      setActiveAuxTab(null);
+      setChoice({ sessionId: current.current, tab: nextTab });
+      if (nextTab === "swarm" && current.current) {
+        void refreshSessionSwarms(current.current);
+      }
+    },
+    [isCoreTabAvailable],
+  );
 
   /** Back from an auxiliary tab to the core tabs, on the picked one if still open, else the last one open. */
   const showOpenCoreTab = useCallback(() => {
+    if (visibleOpenCoreTabs.length === 0) {
+      setActiveAuxTab("hub");
+      return;
+    }
     setActiveAuxTab(null);
-    if (visibleOpenCoreTabs.includes(tab)) return;
+    if (tab !== null && visibleOpenCoreTabs.includes(tab)) return;
     const last = visibleOpenCoreTabs.at(-1);
     if (last) setChoice({ sessionId: current.current, tab: last });
   }, [visibleOpenCoreTabs, tab]);
@@ -654,7 +699,7 @@ export const RightPanel = memo(function RightPanel({
   const resolvedBranch = branch === undefined ? (status?.branch ?? null) : branch;
   const targetLabel = !isGit
     ? "Folder"
-    : tab === "changes" && labelMode === "base"
+    : activeAuxTab === null && tab === "changes" && labelMode === "base"
       ? null
       : labelMode === "base"
         ? `base: ${status?.defaultBranch ?? "default"}`
@@ -772,7 +817,10 @@ export const RightPanel = memo(function RightPanel({
     return openSubagents.find((worker) => worker.name === targetName) ?? null;
   }, [activeAuxTab, openSubagents]);
 
-  const effectiveCoreTab = activeAuxTab === null && visibleOpenCoreTabs.includes(tab) ? tab : null;
+  const effectiveCoreTab =
+    !isSwitchingSession && activeAuxTab === null && tab !== null && visibleOpenCoreTabs.includes(tab)
+      ? tab
+      : null;
   const hasAnySelectedTab =
     effectiveCoreTab !== null ||
     (activeAuxTab !== null && activeAuxTab !== "hub");
@@ -1102,8 +1150,14 @@ export const RightPanel = memo(function RightPanel({
               activeAuxTab === "hub" && "bg-veil-strong text-foreground",
             )}
             onClick={() => {
-              if (activeAuxTab === "hub" && visibleOpenCoreTabs.length > 0) {
-                showOpenCoreTab();
+              if (activeAuxTab === "hub") {
+                if (visibleOpenCoreTabs.length > 0) {
+                  showOpenCoreTab();
+                } else if (openHubTabs.length > 0) {
+                  setActiveAuxTab(openHubTabs[openHubTabs.length - 1]);
+                } else if (openSubagents.length > 0) {
+                  setActiveAuxTab(`subagent:${openSubagents[openSubagents.length - 1].name}`);
+                }
               } else {
                 openHubTab("hub");
               }
@@ -1265,41 +1319,43 @@ export const RightPanel = memo(function RightPanel({
           )}
           {isGit && (
             <>
-              <div className={cn("h-full", effectiveCoreTab !== "branch" && "hidden")}>
-                <BranchTab
-                  key={`${sessionId ?? ""}:${refreshTick}`}
-                  focusPr={focusPr}
-                  branch={branchPicture ? { cwd, active: !optimistic && effectiveCoreTab === "branch", version, sessionId, from } : null}
-                  pr={{
-                    sessionId,
-                    onFixErrors,
-                    fixBusy,
-                    cwd,
-                    source: gitSource,
-                    branch: resolvedBranch,
-                    active: !optimistic && effectiveCoreTab === "branch",
-                    busy: live,
-                    machineWorkspace,
-                    onSettle:
-                      settleSessionId && workspace
-                        ? () =>
-                            openWorkspaceRemove({
-                              projectPath: workspace.projectPath,
-                              path: cwd,
-                              name: workspace.name,
-                              mode: "settle",
-                              sessionId: settleSessionId,
-                            })
+              {visibleOpenCoreTabs.includes("branch") && (
+                <div className={cn("h-full", effectiveCoreTab !== "branch" && "hidden")}>
+                  <BranchTab
+                    key={`${sessionId ?? ""}:${refreshTick}`}
+                    focusPr={focusPr}
+                    branch={branchPicture ? { cwd, active: !optimistic && effectiveCoreTab === "branch", version, sessionId, from } : null}
+                    pr={{
+                      sessionId,
+                      onFixErrors,
+                      fixBusy,
+                      cwd,
+                      source: gitSource,
+                      branch: resolvedBranch,
+                      active: !optimistic && effectiveCoreTab === "branch",
+                      busy: live,
+                      machineWorkspace,
+                      onSettle:
+                        settleSessionId && workspace
+                          ? () =>
+                              openWorkspaceRemove({
+                                projectPath: workspace.projectPath,
+                                path: cwd,
+                                name: workspace.name,
+                                mode: "settle",
+                                sessionId: settleSessionId,
+                              })
+                          : undefined,
+                      workspace: workspace
+                        ? {
+                            projectPath: workspace.projectPath,
+                            onDelete: () => openWorkspaceDelete(workspace.projectPath, cwd, workspace.name),
+                          }
                         : undefined,
-                    workspace: workspace
-                      ? {
-                          projectPath: workspace.projectPath,
-                          onDelete: () => openWorkspaceDelete(workspace.projectPath, cwd, workspace.name),
-                        }
-                      : undefined,
-                  }}
-                />
-              </div>
+                    }}
+                  />
+                </div>
+              )}
               {visibleOpenCoreTabs.includes("changes") && (
                 <div className={cn("h-full", effectiveCoreTab !== "changes" && "hidden")}>
                   <ChangesPanel

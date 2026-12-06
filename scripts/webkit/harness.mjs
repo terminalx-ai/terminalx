@@ -253,7 +253,9 @@ export async function openRightPanelTab(page, id) {
     await hub.click();
     return hub;
   }
-  await page.getByTestId("right-panel-new-tab").click();
+  if (!(await page.getByTestId("right-panel-new-tab-hub").isVisible().catch(() => false))) {
+    await page.getByTestId("right-panel-new-tab").click();
+  }
   const action = page.getByTestId(`hub-open-${id}`);
   if (await action.isVisible().catch(() => false)) {
     await action.click();
@@ -269,10 +271,13 @@ export async function openRightPanelTab(page, id) {
 /** Toggle the optional legacy bottom terminal dock visible inside the RightPanel. */
 export async function showLegacyBottomDock(page) {
   if (await page.getByTestId("panel-terminal").isVisible().catch(() => false)) return;
-  await page.getByTestId("right-panel-new-tab").click();
+  const wasOnHub = await page.getByTestId("right-panel-new-tab-hub").isVisible().catch(() => false);
+  if (!wasOnHub) {
+    await page.getByTestId("right-panel-new-tab").click();
+  }
   await page.getByTestId("hub-overflow-menu").click();
   await page.getByTestId("hub-toggle-legacy-dock").click();
-  if (await page.getByTestId("right-panel-new-tab-hub").isVisible().catch(() => false)) {
+  if (!wasOnHub && await page.getByTestId("right-panel-new-tab-hub").isVisible().catch(() => false)) {
     await page.getByTestId("right-panel-new-tab").click();
   }
 }
