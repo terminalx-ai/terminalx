@@ -404,12 +404,24 @@ describe("the conversation list", () => {
     expect(within(web).getAllByRole("button", { name: /, Talk/ }).map((row) => row.getAttribute("aria-label"))).toEqual(["landed (merged), Talk landed", "fresh, Talk fresh"]);
   });
 
-  it("adds a project from the Projects header: a folder, a GitHub clone, or a new empty one", async () => {
+  it("adds a project or connects an SSH host from the Projects header", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "discover_ssh_hosts") return [];
+      return base(command, args);
+    });
     await boot([session("a", "/repos/web", new Date(Date.UTC(2026, 9, 1)).toISOString())]);
     mount();
     const trigger = screen.getByRole("button", { name: "Add a project" });
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
-    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent?.trim())).toEqual(["Open local project", "Open GitHub project", "Quick start"]);
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent?.trim())).toEqual([
+      "Open local project",
+      "Open GitHub project",
+      "Quick start",
+      "Connect SSH host…",
+    ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Connect SSH host…" }));
+    expect(await screen.findByRole("dialog", { name: "Open SSH Host" })).toBeTruthy();
   });
 
   it("names a worktree by what its agent has checked out there now, a bare commit included", async () => {

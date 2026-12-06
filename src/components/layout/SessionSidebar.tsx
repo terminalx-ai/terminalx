@@ -83,6 +83,7 @@ import { statusText, type StatusDescription } from "@terminalx/portable/sessionS
 import { useSessionRowStatus } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
 import { MachinesSection } from "@/components/machines/MachinesSection";
+import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
 import { CloudOrganizations, useHasCloudOrganizations } from "./CloudOrganizations";
 import { RenameBranchDialog } from "./RenameBranchDialog";
 import { isPlaceholderBranch } from "@/lib/worktreeNames";
@@ -482,7 +483,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
   const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")].filter((button) => {
     if (button.tabIndex < 0) return false;
-    if (button.closest("[inert], [aria-hidden='true'], [data-row-actions], [data-testid='list-heading']")) return false;
+    if (button.closest("[inert], [aria-hidden='true'], [data-row-actions], [data-testid='list-heading'], [data-testid='machines-heading']")) return false;
     if (button.getAttribute("data-testid") === "lead-fold") return false;
     // Skip trailing project collapse buttons (the project name button already participates).
     if (button.querySelector("[data-testid='project-fold']")) return false;
@@ -523,6 +524,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const metaHeld = useMetaHeld();
   useAutoPin(store.sessions, prefs.sidebarAutoPin);
   const [error, setError] = useState<string | null>(null);
+  const [sshHostOpen, setSshHostOpen] = useState(false);
   // A chat on its way into a project: the dialog that chooses how its new session starts there.
   const [moving, setMoving] = useState<{ session: SessionEntry; source: TabEntry; project: Project; worktree: boolean } | null>(null);
   const chatsPath = store.chatsPath ? canon(store.chatsPath) : null;
@@ -655,7 +657,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     })),
     [sectionedSessions.sections, store.selectedSessionId, showArchived, sidebarSort, order],
   );
-  const addProjectMenu = <AddProjectMenu run={(action) => run(async () => action.run())()} />;
+  const addProjectMenu = <AddProjectMenu run={(action) => run(async () => action.run())()} onConnectSsh={() => setSshHostOpen(true)} />;
   const navRef = useRef<HTMLElement | null>(null);
   const scrollRestore = useSidebarScrollRestore(navRef);
 
@@ -781,6 +783,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
           onLateError={setError}
         />
       )}
+      <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
 
       <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} />
@@ -1627,8 +1630,8 @@ function CleanupLine() {
 
 const START_ICON: Record<StartAction["id"], typeof FolderOpen> = { local: FolderOpen, github: Github, quick: FolderPlus };
 
-/** The Projects header's new-project action: open a folder, clone from GitHub, or start a new empty project. */
-function AddProjectMenu({ run }: { run: (action: StartAction) => void }) {
+/** The Projects header's new-project action: open a folder, clone from GitHub, start a new empty project, or connect an SSH host. */
+function AddProjectMenu({ run, onConnectSsh }: { run: (action: StartAction) => void; onConnectSsh: () => void }) {
   return (
     <DropdownMenu>
       <WithTooltip label="Add a project">
@@ -1652,6 +1655,10 @@ function AddProjectMenu({ run }: { run: (action: StartAction) => void }) {
             </DropdownMenuItem>
           );
         })}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onConnectSsh} data-testid="sidebar-connect-ssh-host">
+          <SquareTerminal /> Connect SSH host…
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
