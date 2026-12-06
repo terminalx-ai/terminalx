@@ -140,6 +140,151 @@ export function cloudComposerFiles(target: { workspaceKey: string; sessionId: st
   };
 }
 
+/**
+ * Pre-session file discovery for a paired machine project (`client.forProject(projectId)`)
+ * or a connected cloud workspace (`fs/1`): walks directories breadth-first via `fs.list`,
+ * caches the bounded file index briefly, and ranks matches by filename/path for `@` mentions.
+ */
+const IGNORED_PROJECT_DIRS = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  ".raccoon",
+  "node_modules",
+  "target",
+  "dist",
+  "build",
+  ".next",
+  ".turbo",
+  ".cache",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".DS_Store",
+]);
+const MAX_PROJECT_FILES = 400;
+const MAX_PROJECT_LIST_DIRS = 40;
+const MAX_PROJECT_LIST_DEPTH = 4;
+const PROJECT_LIST_CONCURRENCY = 6;
+const PROJECT_FILES_TTL_MS = 60_000;
+
+const projectFileIndexes = new Map<string, { files: FileHit[]; at: number }>();
+const projectFileLoading = new Map<string, Promise<FileHit[]>>();
+
+interface RemoteListEntryLike {
+  name?: unknown;
+  path?: unknown;
+  kind?: unknown;
+  escapes?: unknown;
+}
+
+function isSubsequence(needle: string, haystack: string): boolean {
+  let j = 0;
+  for (let i = 0; i < haystack.length && j < needle.length; i++) {
+    if (haystack[i] === needle[j]) j++;
+  }
+  return j === needle.length;
+}
+
+function scoreRemoteFile(hit: FileHit, queryLower: string): number {
+  const depth = hit.path.split("/").length - 1;
+  if (!queryLower) return Math.max(1, 100 - depth);
+  const nameLower = hit.name.toLowerCase();
+  const pathLower = hit.path.toLowerCase();
+  let base = 0;
+  if (nameLower === queryLower) base = 300;
+  else if (nameLower.startsWith(queryLower)) base = 220;
+  else if (pathLower.startsWith(queryLower)) base = 180;
+  else if (nameLower.includes(queryLower)) base = 140;
+  else if (pathLower.includes(queryLower)) base = 100;
+  else if (isSubsequence(queryLower, pathLower)) base = 50;
+  if (base === 0) return 0;
+  return Math.max(1, base - depth);
+}
+
+async function listRemoteProjectFiles(client: WorkspaceRpcClient): Promise<FileHit[]> {
+  const collected: FileHit[] = [];
+  let frontier: Array<{ path: string; depth: number }> = [{ path: "", depth: 0 }];
+  let listedDirs = 0;
+
+  while (frontier.length > 0 && collected.length < MAX_PROJECT_FILES && listedDirs < MAX_PROJECT_LIST_DIRS) {
+    const batch = frontier.slice(0, PROJECT_LIST_CONCURRENCY);
+    frontier = frontier.slice(PROJECT_LIST_CONCURRENCY);
+    listedDirs += batch.length;
+
+    const results = await Promise.all(
+      batch.map(async (dir) => {
+        try {
+          const listing = await client.call<{ entries?: unknown }>("fs.list", { path: dir.path });
+          return { dir, entries: Array.isArray(listing.entries) ? (listing.entries as RemoteListEntryLike[]) : [], ok: true as const };
+        } catch (error) {
+          if (dir.path === "") throw error;
+          return { dir, entries: [] as RemoteListEntryLike[], ok: false as const };
+        }
+      }),
+    );
+
+    for (const { dir, entries } of results) {
+      for (const entry of entries) {
+        if (!entry || typeof entry.name !== "string" || !entry.name || typeof entry.path !== "string" || !entry.path) continue;
+        if (entry.escapes === true) continue;
+        if (entry.kind === "directory") {
+          if (IGNORED_PROJECT_DIRS.has(entry.name)) continue;
+          if (dir.depth + 1 <= MAX_PROJECT_LIST_DEPTH && listedDirs + frontier.length < MAX_PROJECT_LIST_DIRS) {
+            frontier.push({ path: entry.path, depth: dir.depth + 1 });
+          }
+        } else if (entry.kind === "file") {
+          collected.push({ path: entry.path, name: entry.name, score: 0 });
+          if (collected.length >= MAX_PROJECT_FILES) break;
+        }
+      }
+      if (collected.length >= MAX_PROJECT_FILES) break;
+    }
+  }
+
+  return collected;
+}
+
+/**
+ * Project-scoped remote file search for pre-session `@` mentions (e.g. `NewSessionView`
+ * targeting a paired SSH machine via `client.forProject(projectId)` or a connected BYOC
+ * cloud workspace). Returns null while disconnected or when the runtime lacks `fs/1`.
+ */
+export function remoteProjectFiles(target: { key: string; client: WorkspaceRpcClient | null }): ComposerFiles | null {
+  const { client, key } = target;
+  if (!client || client.connection.state !== "connected" || !client.hasCapability("fs/1")) return null;
+  const loadIndex = (): Promise<FileHit[]> => {
+    const cached = projectFileIndexes.get(key);
+    if (cached && Date.now() - cached.at < PROJECT_FILES_TTL_MS) {
+      return Promise.resolve(cached.files);
+    }
+    const pending = projectFileLoading.get(key);
+    if (pending) return pending;
+    const loading = listRemoteProjectFiles(client)
+      .then((files) => {
+        projectFileIndexes.set(key, { files, at: Date.now() });
+        return files;
+      })
+      .finally(() => projectFileLoading.delete(key));
+    projectFileLoading.set(key, loading);
+    return loading;
+  };
+  return {
+    key,
+    search: async (query, limit) => {
+      const files = await loadIndex();
+      const q = query.trim().toLowerCase();
+      const ranked: FileHit[] = [];
+      for (const file of files) {
+        const score = scoreRemoteFile(file, q);
+        if (score > 0) ranked.push({ ...file, score });
+      }
+      ranked.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+      return ranked.slice(0, Math.max(0, limit));
+    },
+  };
+}
+
 /** A runtime from before `composer/3` cannot take an image. */
 export const CLOUD_IMAGES_OLD_RUNTIME = "Images need a newer workspace runtime. They can be sent here once this workspace's runtime is updated.";
 /**
@@ -363,4 +508,6 @@ function utf8Base64(text: string): string {
 export function resetCloudComposer() {
   lists.clear();
   asking.clear();
+  projectFileIndexes.clear();
+  projectFileLoading.clear();
 }

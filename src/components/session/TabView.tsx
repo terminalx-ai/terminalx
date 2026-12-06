@@ -8,7 +8,7 @@ import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { localAiEditor } from "@/lib/aiEdit";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
-import { agent as agentApi, errorMessage, pty, type FileInput, type ImageInput } from "@/lib/api";
+import { agent as agentApi, errorMessage, experimental, pty, type FileInput, type ImageInput } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
 import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, useTabLog } from "@/lib/agentEvents";
 import type { Transcript } from "@/lib/transcript";
@@ -23,6 +23,8 @@ import { hasEscapeOverlay, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys
 import { changeRange, useChanges } from "@/lib/changes";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { localSessionBackend, RESEND_ATTACHMENTS, terminalViewOf, type HandoffActions, type SessionBackend } from "@/lib/sessionBackend";
+import { applyLiveTab, syncLiveTabs } from "@/lib/cloudAgents";
+import { machineAgentScope } from "@/lib/machineCatalog";
 import { CloudOutbox, SignInNotice, commandError as cloudCommandError } from "@/components/cloud/CloudAgents";
 import { CloudPendingMessages, usePendingCloudMessages } from "@/components/cloud/CloudPendingMessages";
 import { cloudAgentLabel } from "@/lib/cloudRowState";
@@ -55,7 +57,7 @@ import { forkNotice, showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { AgentMark } from "@/components/AgentMark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
-import { openTerminal, useTerminals } from "@/lib/terminal";
+import { openTerminal, selectSessionTab, useTerminals } from "@/lib/terminal";
 import { cn } from "@/lib/cn";
 import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
@@ -92,7 +94,7 @@ import { agentAccounts, supportsHeadlessSignIn, waitForSignIn, type AgentAccount
 import type { InlineSignInPhase, InlineSignInState } from "./InlineSignInAction";
 import { MentionPeopleContext, useMentionPeople } from "@/components/chat/useMentionPeople";
 import { SESSION_STARTING_REASON, isOptimisticSessionId } from "@/lib/optimisticSession";
-import { cloudSessionKey, parseCloudWorkspaceKey } from "@/types/target";
+import { cloudSessionKey, parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
 import { markMentionsRead, useMentionMarked } from "@/lib/mentionMarks";
 
 const newLoginIncident = () => ({
@@ -647,25 +649,78 @@ export function TabView({
     [backend, tab.id, send, setError],
   );
 
+  const openRemoteAgentTab = useCallback(async (params: { agent: string; model?: string; effort?: string | null; mode?: string }): Promise<boolean> => {
+    const client = backend.modelClient;
+    const canAdd =
+      !!client &&
+      client.connection.state === "connected" &&
+      client.hasCapability("session/2") &&
+      (!shared?.you || shared.you.listed === false || shared.you.role === "manager");
+    if (!canAdd) return false;
+    const nativeCodex = (await experimental.nativeCodexFor(params.agent)) || undefined;
+    const added = await client.addSessionTab(backend.logSessionId, {
+      agent: params.agent,
+      model: params.model || undefined,
+      effort: params.effort ?? undefined,
+      mode: params.mode || undefined,
+      nativeCodex,
+    });
+    const cloudParsed = parseCloudWorkspaceKey(backend.key);
+    const machineParsed = cloudParsed ? null : parseMachineKey(backend.key);
+    const scope = cloudParsed
+      ? { organizationId: cloudParsed.orgId, workspaceId: cloudParsed.workspaceId }
+      : machineParsed
+        ? machineAgentScope(machineParsed.machineId)
+        : null;
+    if (scope) {
+      if (added.tab) applyLiveTab(scope, added.tab);
+      else void syncLiveTabs(scope, client).catch(() => undefined);
+    }
+    selectSessionTab(backend.key, { kind: "agent", id: added.tabId });
+    return true;
+  }, [backend.key, backend.logSessionId, backend.modelClient, shared?.you]);
+
   // TerminalX app slash commands (/clear, /restart, /plan, /compact, /fast, /add-dir) (PRO-211).
   const handleAppSlashCommand = useCallback(async (command: AppSlashCommandName, args: string): Promise<boolean> => {
-    if (blockedRef.current || !local) return false;
+    if (blockedRef.current || optimistic) return false;
+    if (!local && !backend.caps.write) return false;
     if (command === "clear") {
       const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
-      try {
-        await addTab(session.id, tab.harness, tab.model, tab.effort ?? null, mode);
-      } catch (e) {
-        setError(safeError(e));
+      if (local) {
+        try {
+          await addTab(session.id, tab.harness, tab.model, tab.effort ?? null, mode);
+        } catch (e) {
+          setError(safeError(e));
+        }
+        return true;
       }
-      return true;
+      try {
+        return await openRemoteAgentTab({
+          agent: tab.harness,
+          model: tab.model,
+          effort: tab.effort ?? null,
+          mode,
+        });
+      } catch (e) {
+        setError(commandError(e));
+        return true;
+      }
     }
     if (command === "restart") {
       if (byHand) return false;
+      if (gate && !gate.mayStop) {
+        setError(STOP_REFUSED);
+        return true;
+      }
       try {
         await backend.stop(tab.id);
-        await startTabAgent(session, tab);
+        if (local) {
+          await startTabAgent(session, tab);
+        } else if (args.trim()) {
+          await backend.send(tab.id, args.trim(), []);
+        }
       } catch (e) {
-        setError(safeError(e));
+        setError(local ? safeError(e) : commandError(e));
       }
       return true;
     }
@@ -674,7 +729,7 @@ export function TabView({
       try {
         await backend.setPermissionMode(tab.id, "plan");
       } catch (e) {
-        setError(safeError(e));
+        setError(local ? safeError(e) : commandError(e));
       }
       return true;
     }
@@ -686,11 +741,12 @@ export function TabView({
       try {
         await backend.setFastMode(tab.id, next);
       } catch (e) {
-        setError(safeError(e));
+        setError(local ? safeError(e) : commandError(e));
       }
       return true;
     }
     if (command === "add-dir") {
+      if (!local) return false;
       if (args.trim()) {
         try {
           await filesApi.addTabDirectory(session.id, tab.id, args.trim());
@@ -703,7 +759,7 @@ export function TabView({
       return true;
     }
     return false;
-  }, [backend, byHand, gate, local, session, tab, setError]);
+  }, [backend, byHand, gate, local, openRemoteAgentTab, optimistic, session, tab, setError]);
 
   const sessionShells = useMemo(
     () => (local ? terms.panes.filter((p) => p.sessionId === session.id && !p.hidden && !p.owned) : []),
@@ -935,7 +991,8 @@ export function TabView({
   });
   // Apply a favourite model slot (PRO-219): switches live on matching agent, opens a new tab otherwise.
   const applyFavouriteSlot = useCallback(async (slot: FavouriteModelSlot) => {
-    if (blockedRef.current || !local) return;
+    if (blockedRef.current || optimistic) return;
+    if (!local && !backend.caps.write) return;
     if (gate && !gate.mayConfigure) return;
     if (slot.agent === tab.harness) {
       try {
@@ -949,20 +1006,29 @@ export function TabView({
           await backend.setFastMode(tab.id, slot.fast === true);
         }
       } catch (e) {
-        setError(safeError(e));
+        setError(local ? safeError(e) : commandError(e));
       }
       return;
     }
     const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
     try {
-      const created = await addTab(session.id, slot.agent, slot.model, slot.effort ?? null, mode);
-      if (slot.agent === "claude" && slot.fast && backend.setFastMode && created?.id) {
-        void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
+      if (local) {
+        const created = await addTab(session.id, slot.agent, slot.model, slot.effort ?? null, mode);
+        if (slot.agent === "claude" && slot.fast && backend.setFastMode && created?.id) {
+          void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
+        }
+      } else {
+        await openRemoteAgentTab({
+          agent: slot.agent,
+          model: slot.model,
+          effort: slot.effort ?? null,
+          mode,
+        });
       }
     } catch (e) {
-      setError(safeError(e));
+      setError(local ? safeError(e) : commandError(e));
     }
-  }, [backend, gate, local, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
+  }, [backend, gate, local, openRemoteAgentTab, optimistic, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
 
   const applyFavouriteByIndex = useCallback((index: number) => {
     const slot = getFavouriteSlots()[index];
@@ -971,7 +1037,17 @@ export function TabView({
     return true;
   }, [applyFavouriteSlot]);
 
-  const favEnabled = focused && active && local && !continuationOpen && !terminalMode;
+  const canConfigureTab = !optimistic && !readOnly && !gate?.blocked && (!gate || gate.mayConfigure) && (backend.caps.write || !!backend.sendHeldReason);
+  const canAppSlashCommands = (local && ptyFirst) || (!local && canConfigureTab);
+  const availableAppCommands = useMemo<readonly AppSlashCommandName[] | undefined>(() => {
+    if (!canAppSlashCommands) return undefined;
+    const list: AppSlashCommandName[] = ["clear", "restart", "plan", "compact"];
+    if (tab.harness === "claude" && backend.setFastMode) list.push("fast");
+    if (local) list.push("add-dir");
+    return list;
+  }, [canAppSlashCommands, tab.harness, backend.setFastMode, local]);
+
+  const favEnabled = focused && active && (local || canConfigureTab) && !continuationOpen && !terminalMode;
   useShortcut("composer.favouriteModel1", () => applyFavouriteByIndex(0), { global: true, enabled: favEnabled });
   useShortcut("composer.favouriteModel2", () => applyFavouriteByIndex(1), { global: true, enabled: favEnabled });
   useShortcut("composer.favouriteModel3", () => applyFavouriteByIndex(2), { global: true, enabled: favEnabled });
@@ -1575,14 +1651,14 @@ export function TabView({
               if ((gate && !gate.mayConfigure) || optimistic) return;
               void backend.cyclePermissionMode!(tab.id).catch((e) => setError(safeError(e)));
             } : undefined,
-            onSetFastMode: local && tab.harness === "claude" && backend.setFastMode ? (enabled) => {
+            onSetFastMode: tab.harness === "claude" && backend.setFastMode ? (enabled) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
-              void backend.setFastMode!(tab.id, enabled).catch((e) => setError(safeError(e)));
+              void backend.setFastMode!(tab.id, enabled).catch((e) => setError(local ? safeError(e) : commandError(e)));
             } : undefined,
-            onDismissFastModeNotice: local && backend.dismissFastModeNotice ? () => {
-              void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(safeError(e)));
+            onDismissFastModeNotice: backend.dismissFastModeNotice ? () => {
+              void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(local ? safeError(e) : commandError(e)));
             } : undefined,
-            onApplyFavouriteSlot: local ? (slot) => { void applyFavouriteSlot(slot); } : undefined,
+            onApplyFavouriteSlot: local || canConfigureTab ? (slot) => { void applyFavouriteSlot(slot); } : undefined,
             reportedModel: transcript.model,
             turns: transcript.turns,
             compacting: transcript.compacting,
@@ -1604,7 +1680,8 @@ export function TabView({
             autoFocus: active && focused,
             onOpenCodexTab: counterpart?.id === "codex" ? () => openAgentHandoff(session, tab, "codex")
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
-            onAppSlashCommand: local && ptyFirst ? handleAppSlashCommand : undefined,
+            onAppSlashCommand: canAppSlashCommands ? handleAppSlashCommand : undefined,
+            availableAppCommands,
             onSwarmCreated: local ? () => showRunView(session.id, true) : undefined,
             mentionExtras,
           }}

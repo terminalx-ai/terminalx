@@ -232,6 +232,7 @@ export function Composer({
   autoFocus,
   onOpenCodexTab,
   onAppSlashCommand,
+  availableAppCommands,
   onSwarmCreated,
   mentionExtras,
   beforeSend,
@@ -405,6 +406,8 @@ export function Composer({
   onOpenCodexTab?: () => void;
   /** Runs a TerminalX app slash command (/clear, /restart, /plan, /fast, /add-dir); return true if handled without sending to the CLI (PRO-211). */
   onAppSlashCommand?: (command: AppSlashCommandName, args: string) => Promise<boolean> | boolean;
+  /** Optional subset of TerminalX app commands to surface in the `/` menu (defaults to all supported for this harness). */
+  availableAppCommands?: readonly AppSlashCommandName[];
   /** Called after `/swarm <goal>` creates a live Swarm via `swarm_create` (PRO-616). */
   onSwarmCreated?: (snapshot: SwarmSnapshot) => void;
   /** Extra `@` menu sources and linked-directory controls for local agent tabs (PRO-213). */
@@ -662,6 +665,7 @@ export function Composer({
   useEffect(() => {
     void loadSnippets();
   }, []);
+  const hasAppCommands = !!onAppSlashCommand && (!availableAppCommands || availableAppCommands.length > 0);
   const pickerOpen =
     !!token &&
     token.kind !== "pr" &&
@@ -670,7 +674,7 @@ export function Composer({
       ? (!!fileSource || !!mentionExtras || mentioning)
       : token.kind === "snippet"
         ? snippets.length > 0
-        : !!onAppSlashCommand || !!onSwarmCreated || commands.length > 0 || snippets.length > 0 || !!commandList?.note);
+        : hasAppCommands || !!onSwarmCreated || commands.length > 0 || snippets.length > 0 || !!commandList?.note);
 
   // Reset terminal output drill-down when the `@` token closes or changes.
   useEffect(() => {
@@ -737,7 +741,8 @@ export function Composer({
         commands,
         snippets,
         includeAppCommands: !!onAppSlashCommand,
-        includeSwarmCommand: Boolean(onSwarmCreated || onAppSlashCommand),
+        availableAppCommands,
+        includeSwarmCommand: Boolean(onSwarmCreated || (!remote && onAppSlashCommand)),
         fastEnabled: tab.fastMode === true,
       });
     }
@@ -762,7 +767,7 @@ export function Composer({
       stacked: true,
     }));
     return [...persons, ...baseMentions.map((entry) => (entry.group ? entry : { ...entry, section: "Files" }))];
-  }, [token, tab.harness, tab.fastMode, tab.id, commands, fileHits, fileSource, snippets, onAppSlashCommand, onSwarmCreated, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
+  }, [token, tab.harness, tab.fastMode, tab.id, commands, fileHits, fileSource, snippets, onAppSlashCommand, availableAppCommands, onSwarmCreated, remote, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A
@@ -1024,7 +1029,7 @@ export function Composer({
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
     if (!sendable.length && !pasteChips.length && onAppSlashCommand) {
       const appCommand = parseAppSlashCommand(text);
-      if (appCommand) {
+      if (appCommand && (!availableAppCommands || availableAppCommands.includes(appCommand.name))) {
         const handled = await onAppSlashCommand(appCommand.name, appCommand.args);
         if (handled) {
           onDraftChange("");
@@ -1033,7 +1038,7 @@ export function Composer({
         }
       }
     }
-    const parsedSwarm = parseSwarmCommand(text);
+    const parsedSwarm = !remote || onSwarmCreated ? parseSwarmCommand(text) : null;
     if (parsedSwarm !== null) {
       const problem = swarmCommandProblem(text, !!sendable.length);
       if (problem) {
@@ -1219,7 +1224,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, onSwarmCreated, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, onSwarmCreated, remote, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
 
   const voiceMode = useVoiceModeSession({
     disabled,

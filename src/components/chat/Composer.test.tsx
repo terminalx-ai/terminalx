@@ -2050,4 +2050,83 @@ describe("the composer's model picker (PRO-397)", () => {
     expect(button.textContent).toBe("GPT-6.1 Sol");
     listed.loaded = false;
   });
+
+  it("surfaces shared TerminalX app commands alongside remote CLI commands and snippets while hiding omitted local-only commands", async () => {
+    setPrefs({
+      promptSnippets: [{ id: "snip-remote", name: "deploy-check", keyword: "deploy-check", text: "Verify deployment readiness" }],
+    });
+    const onSend = vi.fn();
+    const onAppSlashCommand = vi.fn(async (cmd: string) => cmd === "plan");
+    const remoteCommands = {
+      key: "cloud:o:w|s-1|claude|all|live",
+      known: () => ({
+        commands: [
+          { name: "compact", description: "CLI compact", source: "builtin" as const },
+          { name: "review", description: "Review remote diff", source: "user" as const },
+          { name: "ship", description: "Run ship skill", source: "skill" as const },
+        ],
+        note: null,
+      }),
+      load: vi.fn(async () => ({
+        commands: [
+          { name: "compact", description: "CLI compact", source: "builtin" as const },
+          { name: "review", description: "Review remote diff", source: "user" as const },
+          { name: "ship", description: "Run ship skill", source: "skill" as const },
+        ],
+        note: null,
+      })),
+    };
+
+    function RemoteSlashComposer() {
+      const [draft, setDraft] = useState("");
+      return (
+        <Composer
+          tab={tab}
+          remote
+          modelsAreLocal={false}
+          commands={remoteCommands}
+          busy={false}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={onSend}
+          onStop={vi.fn()}
+          onSetModel={vi.fn()}
+          onSetEffort={vi.fn()}
+          onSetMode={vi.fn()}
+          onAppSlashCommand={onAppSlashCommand}
+          availableAppCommands={["clear", "restart", "plan", "compact"]}
+        />
+      );
+    }
+
+    render(<RemoteSlashComposer />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/", selectionStart: 1 } });
+
+    const options = await screen.findAllByRole("option");
+    const labels = options.map((opt) => opt.textContent ?? "");
+    expect(labels.some((text) => text.includes("/clear"))).toBe(true);
+    expect(labels.some((text) => text.includes("/restart"))).toBe(true);
+    expect(labels.some((text) => text.includes("/plan"))).toBe(true);
+    expect(labels.some((text) => text.includes("/compact"))).toBe(true);
+    expect(labels.some((text) => text.includes("/deploy-check"))).toBe(true);
+    expect(labels.some((text) => text.includes("/review"))).toBe(true);
+    expect(labels.some((text) => text.includes("/ship"))).toBe(true);
+    expect(labels.some((text) => text.includes("/add-dir"))).toBe(false);
+    expect(labels.some((text) => text.includes("/fast"))).toBe(false);
+    expect(labels.some((text) => text.includes("/swarm"))).toBe(false);
+
+    // Executing /plan goes through onAppSlashCommand and clears the draft.
+    fireEvent.change(box, { target: { value: "/plan", selectionStart: 5 } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onAppSlashCommand).toHaveBeenCalledWith("plan", ""));
+    await waitFor(() => expect(box.value).toBe(""));
+    expect(onSend).not.toHaveBeenCalled();
+
+    // Executing /compact returns false from onAppSlashCommand and falls through to onSend.
+    fireEvent.change(box, { target: { value: "/compact focus on auth", selectionStart: 22 } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("/compact focus on auth", []));
+  });
 });

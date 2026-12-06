@@ -20,6 +20,7 @@ import {
   cloudComposerPrs,
   cloudFilesBlocked,
   cloudImagesBlocked,
+  remoteProjectFiles,
   resetCloudComposer,
   uploadCloudImages,
   uploadAgentFiles,
@@ -338,5 +339,62 @@ describe("a cloud tab's files (#1329)", () => {
     expect(cloudFilesBlocked(null, false)).toBe(CLOUD_FILES_NEED_CONNECTION);
     expect(cloudFilesBlocked(runtime({}, ["composer/3"]).client, false)).toBe(CLOUD_FILES_OLD_RUNTIME);
     expect(cloudFilesBlocked(runtime({}, ["composer/3", "composer/4"]).client, false)).toBeNull();
+  });
+});
+
+describe("pre-session remote project file mentions (remoteProjectFiles)", () => {
+  it("walks fs.list recursively, skips ignored dirs and escaping symlinks, ranks matches, and caches the index", async () => {
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method !== "fs.list") throw new Error(`unexpected ${method}`);
+      if (params?.path === "") {
+        return {
+          path: "",
+          entries: [
+            { name: "README.md", path: "README.md", kind: "file" },
+            { name: "src", path: "src", kind: "directory" },
+            { name: "node_modules", path: "node_modules", kind: "directory" },
+            { name: ".git", path: ".git", kind: "directory" },
+            { name: "outside", path: "outside", kind: "symlink", escapes: true },
+          ],
+          truncated: false,
+        };
+      }
+      if (params?.path === "src") {
+        return {
+          path: "src",
+          entries: [
+            { name: "index.ts", path: "src/index.ts", kind: "file" },
+            { name: "auth.ts", path: "src/auth.ts", kind: "file" },
+          ],
+          truncated: false,
+        };
+      }
+      return { path: String(params?.path ?? ""), entries: [], truncated: false };
+    });
+    const client = {
+      connection: { state: "connected" },
+      hasCapability: (cap: string) => cap === "fs/1",
+      call,
+    } as unknown as WorkspaceRpcClient;
+
+    const files = remoteProjectFiles({ key: "machine:m1:p1", client })!;
+    expect(files).not.toBeNull();
+
+    const emptyHits = await files.search("", 10);
+    expect(emptyHits.map((hit) => hit.path)).toEqual(["README.md", "src/auth.ts", "src/index.ts"]);
+
+    const queried = await files.search("index", 10);
+    expect(queried.map((hit) => hit.path)).toEqual(["src/index.ts"]);
+
+    // Ignored directories were never listed, and the second query hit the cache.
+    expect(call.mock.calls.map(([, params]) => (params as { path?: string })?.path)).toEqual(["", "src"]);
+  });
+
+  it("returns null while disconnected or without fs/1", () => {
+    expect(remoteProjectFiles({ key: "cloud:o:w", client: null })).toBeNull();
+    const noFs = runtime({}, ["composer/1"]).client;
+    expect(remoteProjectFiles({ key: "cloud:o:w", client: noFs })).toBeNull();
+    const offline = { connection: { state: "suspended" }, hasCapability: () => true, call: vi.fn() } as unknown as WorkspaceRpcClient;
+    expect(remoteProjectFiles({ key: "cloud:o:w", client: offline })).toBeNull();
   });
 });

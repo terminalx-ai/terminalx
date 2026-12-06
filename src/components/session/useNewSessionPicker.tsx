@@ -4,7 +4,7 @@ import { files as filesApi, type FileHit } from "@/lib/api";
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, matchSnippets, useSnippets } from "@/lib/snippets";
-import type { ComposerCommandList } from "@/lib/cloudComposer";
+import type { ComposerCommandList, ComposerFiles } from "@/lib/cloudComposer";
 import { CaretPopover } from "@/components/chat/CaretPopover";
 import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
 
@@ -43,7 +43,9 @@ function storeFileHits(cwd: string, query: string, hits: FileHit[]): void {
  * and `;` snippets against the selected project root, cached per repo (PRO-208).
  */
 export function useNewSessionPicker({
+  enabled = true,
   cwd,
+  remoteFiles = null,
   harness,
   draft,
   caret,
@@ -51,7 +53,10 @@ export function useNewSessionPicker({
   field,
   onCaret,
 }: {
+  enabled?: boolean;
   cwd: string | null;
+  /** Optional remote project file source (paired SSH machine or BYOC cloud workspace) for `@` mentions. */
+  remoteFiles?: ComposerFiles | null;
   harness: string | null;
   draft: string;
   caret: number;
@@ -59,9 +64,11 @@ export function useNewSessionPicker({
   field: RefObject<HTMLTextAreaElement | null>;
   onCaret: (caret: number) => void;
 }) {
-  const token = useMemo(() => tokenAtCaret(draft, caret), [draft, caret]);
+  const token = useMemo(() => (enabled ? tokenAtCaret(draft, caret) : null), [enabled, draft, caret]);
   const tokenKind = token?.kind === "slash" || token?.kind === "mention" || token?.kind === "snippet" ? token.kind : null;
-  const key = tokenKind && token ? JSON.stringify([cwd, harness, tokenKind, token.start, token.query]) : null;
+  const fileSourceKey = remoteFiles ? `remote:${remoteFiles.key}` : cwd;
+  const canMentionFiles = enabled && !!fileSourceKey;
+  const key = tokenKind && token ? JSON.stringify([fileSourceKey, harness, tokenKind, token.start, token.query]) : null;
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [selection, setSelection] = useState({ key: "", row: 0 });
   const [fileResult, setFileResult] = useState<{ key: string; hits: FileHit[] } | null>(null);
@@ -96,22 +103,24 @@ export function useNewSessionPicker({
     };
   }, [commandSource]);
 
-  const mentionOpen = tokenKind === "mention" && !!cwd && key !== null && key !== dismissed;
+  const mentionOpen = tokenKind === "mention" && canMentionFiles && key !== null && key !== dismissed;
   const mentionQuery = mentionOpen && token ? token.query : null;
 
   useEffect(() => {
-    if (!mentionOpen || !cwd || mentionQuery === null || !key) return;
-    const hit = cachedFileHits(cwd, mentionQuery);
+    if (!mentionOpen || !fileSourceKey || mentionQuery === null || !key) return;
+    const hit = cachedFileHits(fileSourceKey, mentionQuery);
     if (hit) {
       setFileResult({ key, hits: hit });
       return;
     }
     let live = true;
     const timer = window.setTimeout(() => {
-      filesApi
-        .search(cwd, mentionQuery, 30)
+      const request = remoteFiles
+        ? remoteFiles.search(mentionQuery, 30)
+        : filesApi.search(cwd!, mentionQuery, 30);
+      request
         .then((hits) => {
-          storeFileHits(cwd, mentionQuery, hits);
+          storeFileHits(fileSourceKey, mentionQuery, hits);
           if (live) setFileResult({ key, hits });
         })
         .catch(() => {
@@ -122,20 +131,21 @@ export function useNewSessionPicker({
       live = false;
       window.clearTimeout(timer);
     };
-  }, [mentionOpen, cwd, mentionQuery, key]);
+  }, [mentionOpen, fileSourceKey, cwd, remoteFiles, mentionQuery, key]);
 
   const commands = commandList?.commands ?? [];
   const open =
+    enabled &&
     key !== null &&
     key !== dismissed &&
     (tokenKind === "mention"
-      ? !!cwd
+      ? canMentionFiles
       : tokenKind === "snippet"
         ? snippets.length > 0
         : tokenKind === "slash" && (commands.length > 0 || snippets.length > 0 || !!commandList?.note));
 
-  const hits = mentionOpen ? (cachedFileHits(cwd!, mentionQuery!) ?? fileResult?.hits ?? []) : [];
-  const loadingFiles = mentionOpen && !cachedFileHits(cwd!, mentionQuery!) && fileResult?.key !== key;
+  const hits = mentionOpen && fileSourceKey ? (cachedFileHits(fileSourceKey, mentionQuery!) ?? fileResult?.hits ?? []) : [];
+  const loadingFiles = mentionOpen && !!fileSourceKey && !cachedFileHits(fileSourceKey, mentionQuery!) && fileResult?.key !== key;
 
   const items: PickerItem[] = useMemo(() => {
     if (!open || !token) return [];
@@ -275,7 +285,7 @@ export function useNewSessionPicker({
         <CaretPopover
           field={field}
           index={token.start}
-          anchorKey={JSON.stringify([cwd, tokenKind, token.start])}
+          anchorKey={JSON.stringify([fileSourceKey, tokenKind, token.start])}
           label={title}
           onDismiss={() => setDismissed(key)}
           testId={tokenKind === "mention" ? "file-mention-popover" : "new-session-picker-popover"}
