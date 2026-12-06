@@ -766,30 +766,31 @@ describe("the new-session box as designed (PRO-396)", () => {
     expect(screen.getByTestId("new-session-create").getAttribute("aria-label")).toBe("Create");
   });
 
-  it("keeps a non-default permission mode visible in the bottom row, and its chip opens the modes", async () => {
+  it("keeps the unified permission mode dropdown visible in the bottom row for every mode", async () => {
     const { chooseMode } = await import("@/lib/dialogs");
     savedAgent.lastMode = "plan";
     const { unmount } = render(<NewSessionView />);
     const toolbar = screen.getByTestId("new-session-toolbar");
-    const chip = within(toolbar).getByTestId("new-session-mode-chip");
+    const chip = within(toolbar).getByTestId("new-session-permission-mode");
     // This file stubs the mode list down to Bypass, so the label is the mode id as the agent reports it.
     expect(chip.getAttribute("aria-label")).toMatch(/^Permission mode: plan$/i);
-    expect(within(toolbar).getByTestId("new-session-bypass-toggle").getAttribute("data-bypass-active")).toBe("false");
+    expect(chip.getAttribute("data-bypass-active")).toBe("false");
     const { mouseClick } = await import("@/test/press");
     mouseClick(chip);
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Bypass/ }));
     expect(chooseMode).toHaveBeenCalledWith("claude", "bypassPermissions", expect.any(Function));
     unmount();
 
-    // The default mode shows no chip; Bypass marks itself on its toggle.
     savedAgent.lastMode = "manual";
     const view = render(<NewSessionView />);
-    expect(screen.queryByTestId("new-session-mode-chip")).toBeNull();
+    expect(screen.getByTestId("new-session-permission-mode").getAttribute("data-bypass-active")).toBe("false");
     view.unmount();
+
     savedAgent.lastMode = "bypassPermissions";
     render(<NewSessionView />);
-    expect(screen.queryByTestId("new-session-mode-chip")).toBeNull();
-    expect(screen.getByTestId("new-session-bypass-toggle").getAttribute("data-bypass-active")).toBe("true");
+    const bypassChip = screen.getByTestId("new-session-permission-mode");
+    expect(bypassChip.getAttribute("data-bypass-active")).toBe("true");
+    expect(within(bypassChip).getByTestId("new-session-permission-mode-label").textContent).toBe("Bypass");
   });
 
   it("says what stands in the way inside the box, not under it, with no legacy footer", async () => {

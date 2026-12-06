@@ -232,7 +232,7 @@ describe("NewSessionView unified /, ;, and @ pickers on remote targets", () => {
     // Selecting /plan switches permission mode to Plan and removes /plan token.
     fireEvent.mouseDown(screen.getByRole("option", { name: /\/plan/ }));
     await waitFor(() => expect(box.value).toBe(""));
-    expect(screen.getByTestId("new-session-mode-chip").textContent).toContain("Plan");
+    expect(screen.getByTestId("new-session-permission-mode").textContent).toContain("Plan");
 
     // `;` expands saved snippets even when local cwd is null.
     fireEvent.change(box, { target: { value: ";rev", selectionStart: 4 } });
@@ -280,7 +280,7 @@ describe("NewSessionView unified /, ;, and @ pickers on remote targets", () => {
     fireEvent.keyDown(box, { key: "Escape" });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(box.value).toBe(""));
-    expect(screen.getByTestId("new-session-mode-chip").textContent).toContain("Plan");
+    expect(screen.getByTestId("new-session-permission-mode").textContent).toContain("Plan");
     expect(startInWorkspace).not.toHaveBeenCalled();
 
     // `@` autocompletes real remote files from the connected cloud workspace.

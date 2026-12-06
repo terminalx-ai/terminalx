@@ -32,7 +32,10 @@ vi.mock("@/lib/models", async (original) => ({
   // The pure helpers stay real; only the list and its loading are stubbed.
   ...(await original<typeof import("@/lib/models")>()),
   EFFORT_LABEL: {},
-  PERMISSION_MODES: [{ id: "auto", label: "Auto", hint: "" }],
+  PERMISSION_MODES: [
+    { id: "auto", label: "Auto", hint: "" },
+    { id: "bypassPermissions", label: "Bypass permissions", hint: "" },
+  ],
   refreshModels: vi.fn(),
   upgradeHint: () => null,
   useModels: () => listed.models,
@@ -635,7 +638,10 @@ describe("the pickers show what the agent is running (#404)", () => {
     expect(screen.getByTestId("permission-mode-label").textContent).toBe("Plan");
     const menu = await openPermissionModes();
     expect(ticked(menu)).toEqual([]);
-    expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Autoswitching…"]);
+    expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+      "Autoswitching…",
+      "BypassRun all commands without restrictions.",
+    ]);
   });
 
   it("names a waiting mode alongside a waiting model", () => {
@@ -651,7 +657,11 @@ describe("the pickers show what the agent is running (#404)", () => {
     const menu = await openPermissionModes();
     // It is the one ticked, and what the picker does offer is still there to choose.
     expect(ticked(menu)).toEqual(["never, workspace-writeSet in the terminal."]);
-    expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["never, workspace-writeSet in the terminal.", "Auto"]);
+    expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+      "never, workspace-writeSet in the terminal.",
+      "Auto",
+      "BypassRun all commands without restrictions.",
+    ]);
   });
 
   it("ticks the picker's entry for a mode stored under an older spelling", async () => {
@@ -708,7 +718,7 @@ describe("a shared cloud tab's limits (PRO-30 review)", () => {
     const { rerender } = render(<Composer {...base} disabled disabledReason="You can view this workspace; ask an admin for driver access" />);
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("composer-mic-button") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByTestId("composer-bypass-toggle") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("permission-mode") as HTMLButtonElement).disabled).toBe(true);
     await openPlusMenu();
     expect((screen.getByTestId("composer-overflow-attach") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("composer-overflow-dictate") as HTMLButtonElement).disabled).toBe(true);
@@ -717,7 +727,7 @@ describe("a shared cloud tab's limits (PRO-30 review)", () => {
     expect(openDialog).not.toHaveBeenCalled();
     rerender(<Composer {...base} />);
     expect((screen.getByTestId("composer-mic-button") as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByTestId("composer-bypass-toggle") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("permission-mode") as HTMLButtonElement).disabled).toBe(false);
     await openPlusMenu();
     expect((screen.getByTestId("composer-overflow-attach") as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByTestId("composer-overflow-dictate") as HTMLButtonElement).disabled).toBe(false);
@@ -1894,15 +1904,13 @@ describe("the composer's model picker (PRO-397)", () => {
     listed.models = [];
   });
 
-  it("surfaces +, Model, Bypass and a non-default mode on the left and Mic, Send on the right while tucking secondary controls into the + popover", async () => {
+  it("surfaces +, Model on the left and Permissions dropdown, Mic, Send on the right while tucking secondary controls into the + popover", async () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    // The tab is in Auto, not the default: its mode stays in view beside Bypass, not only in the + popover.
-    expect(order).toEqual(["composer-options-menu", "model-picker", "composer-bypass-toggle", "permission-mode", "composer-mic-button", "Send"]);
+    expect(order).toEqual(["composer-options-menu", "model-picker", "permission-mode", "composer-mic-button", "Send"]);
     expect(within(toolbar as HTMLElement).getByTestId("permission-mode-label").textContent).toBe("Auto");
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
-    expect(screen.getByTestId("composer-bypass-toggle").textContent).toBe("Bypass");
 
     const popover = await openPlusMenu();
     expect(within(popover).queryByTestId("permission-mode")).toBeNull();
@@ -1914,17 +1922,18 @@ describe("the composer's model picker (PRO-397)", () => {
     expect(within(popover).getByTestId("composer-option-voice-mode")).toBeTruthy();
   });
 
-  it("toggles bypassPermissions directly from the toolbar Bypass pill and returns to the prior guarded mode", async () => {
+  it("switches to Bypass and back via the unified permission mode dropdown", async () => {
     const { chooseMode } = await import("@/lib/dialogs");
     vi.mocked(chooseMode).mockImplementation((_harness, mode, apply) => apply(mode));
     const onSetMode = vi.fn();
     const { rerender } = show({ onSetMode, tab: { ...onOpus, permissionMode: "auto" } });
 
-    const toggle = screen.getByTestId("composer-bypass-toggle");
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
-    expect(toggle.getAttribute("data-bypass-active")).toBe("false");
+    const trigger = screen.getByTestId("permission-mode");
+    expect(trigger.getAttribute("data-bypass-active")).toBe("false");
+    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Auto");
 
-    fireEvent.click(toggle);
+    const menu = await openPermissionModes();
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Bypass/ }));
     expect(chooseMode).toHaveBeenCalledWith("claude", "bypassPermissions", onSetMode);
     expect(onSetMode).toHaveBeenLastCalledWith("bypassPermissions");
 
@@ -1941,23 +1950,25 @@ describe("the composer's model picker (PRO-397)", () => {
         onSetMode={onSetMode}
       />,
     );
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    expect(toggle.getAttribute("data-bypass-active")).toBe("true");
+    expect(trigger.getAttribute("data-bypass-active")).toBe("true");
+    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Bypass");
 
-    fireEvent.click(toggle);
+    const menu2 = await openPermissionModes();
+    fireEvent.click(within(menu2).getByRole("menuitemradio", { name: /^Auto/ }));
     expect(onSetMode).toHaveBeenLastCalledWith("auto");
     vi.mocked(chooseMode).mockReset();
   });
 
-  it("disables the Bypass pill when permission mode is locked and reflects pending bypass switches", () => {
+  it("disables the permission dropdown when mode is locked and reflects pending bypass switches", () => {
     const onSetMode = vi.fn();
     const { rerender } = show({
       onSetMode,
       tab: { ...onOpus, permissionMode: "manual", requestedPermissionMode: "bypassPermissions" },
     });
-    const toggle = screen.getByTestId("composer-bypass-toggle") as HTMLButtonElement;
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    expect(toggle.disabled).toBe(false);
+    const trigger = screen.getByTestId("permission-mode") as HTMLButtonElement;
+    expect(trigger.getAttribute("data-bypass-active")).toBe("true");
+    expect(within(trigger).getByTestId("permission-mode-label").textContent).toBe("Ask");
+    expect(trigger.disabled).toBe(false);
 
     rerender(
       <Composer
@@ -1973,8 +1984,8 @@ describe("the composer's model picker (PRO-397)", () => {
         modeLockedReason="Started in the terminal"
       />,
     );
-    expect(toggle.disabled).toBe(true);
-    expect(toggle.getAttribute("title")).toBe("Started in the terminal");
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.getAttribute("title")).toBe("Started in the terminal");
   });
 
   it("opens slash commands from the + popover menu and uses a circular Send button", async () => {
