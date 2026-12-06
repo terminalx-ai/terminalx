@@ -3,7 +3,7 @@
   "description": "TerminalX — a desktop workbench for coding agents",
   "private": true,
   "license": "MIT",
-  "version": "0.2.52",
+  "version": "0.2.53",
   "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=24"
