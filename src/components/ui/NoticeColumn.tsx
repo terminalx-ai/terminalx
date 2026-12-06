@@ -15,7 +15,7 @@ type Place = { top: string; bottom: string; width: string };
 const PLACES: Record<"main" | "floating", Place> = {
   main: {
     top: "top-22 right-4 max-h-[calc(100dvh-8rem)]",
-    bottom: "bottom-4 right-4 max-h-[calc(100dvh-2rem)]",
+    bottom: "bottom-8 right-4 max-h-[calc(100dvh-3rem)]",
     width: "w-[380px]",
   },
   floating: {

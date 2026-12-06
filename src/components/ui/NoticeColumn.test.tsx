@@ -36,7 +36,7 @@ it("anchors the toast stack at the bottom-right and keeps waiting notices in the
   expect(columnOf("Notifications are off")).toBe("top");
 
   const bottom = screen.getByText("Claude Code finished").closest<HTMLElement>('[data-notice-column="bottom"]')!;
-  expect(bottom.className).toContain("bottom-4");
+  expect(bottom.className).toContain("bottom-8");
   expect(bottom.className).toContain("right-4");
 });
 
@@ -252,7 +252,7 @@ it("takes a notice raised deep in a page in with the toasts, after them", async 
 it("takes the bottom corner on its own when the page has no notice column", () => {
   render(<InNoticeColumn><div role="alert">Can't save settings</div></InNoticeColumn>);
   const own = screen.getByRole("alert").parentElement!;
-  expect(own.className).toContain("bottom-4");
+  expect(own.className).toContain("bottom-8");
   expect(own.className).toContain("right-4");
 });
 
