@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/menu";
 import { DictationStatus, MicButton, NEW_SESSION_TARGET, useDictationInto, useDictationShortcuts } from "@/components/chat/Dictation";
 import { insertNewLine } from "@/components/chat/Composer";
-import { ComposerBypassToggle } from "@/components/chat/ComposerBypassToggle";
+import { ComposerPermissionMenu } from "@/components/chat/ComposerPermissionMenu";
 import { AttachButton, DropHint, useAttachments } from "@/components/chat/useImageAttachments";
 import { AttachmentChips } from "@/components/chat/ComposerAttachments";
 import { isRoleRefusal, refreshAccountRoles } from "@/lib/accountRoles";
@@ -54,7 +54,7 @@ import { preloadChatChunks, preloadChatChunksNow } from "@/lib/preloadChunks";
 import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient } from "@/lib/cloudModels";
 import { useSessionAgent } from "@/lib/useSessionAgent";
-import { BYPASS_MODE, EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
+import { EFFORT_LABEL, PERMISSION_MODES, modeIsUnguarded, modelGroups, modelNote, runningModelName } from "@/lib/models";
 import { readinessBlock, useAgentReadinessList } from "@/lib/agentReadiness";
 import { AgentSetupNotice } from "./AgentSetup";
 import { AccountRadioItems } from "./SessionAgentControls";
@@ -1467,14 +1467,6 @@ export function NewSessionView({
   const permission = PERMISSION_MODES.find((m) => m.id === menuSelection.mode);
   const modeText = permission?.label ?? menuSelection.mode;
   const bypass = modeIsUnguarded(menuSelection.mode);
-  const lastNonBypassMode = useRef<string>(bypass ? FIRST_RUN_PERMISSION_MODE : menuSelection.mode);
-  useEffect(() => {
-    if (!modeIsUnguarded(menuSelection.mode)) lastNonBypassMode.current = menuSelection.mode;
-  }, [menuSelection.mode]);
-  const toggleBypass = () => {
-    if (busy) return;
-    menuSelection.selectMode(bypass ? lastNonBypassMode.current : BYPASS_MODE);
-  };
 
   if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
@@ -2120,17 +2112,6 @@ export function NewSessionView({
                   </DropdownMenuContent>
                 </DropdownMenu>
 
-                <ComposerBypassToggle
-                  active={bypass}
-                  disabled={busy}
-                  onToggle={toggleBypass}
-                  testId="new-session-bypass-toggle"
-                />
-                {/* A mode other than the default stays in view (Bypass marks itself above); a click opens the modes. */}
-                {!bypass && menuSelection.mode !== FIRST_RUN_PERMISSION_MODE && (
-                  <NewSessionModeChip mode={menuSelection.mode} label={modeText} disabled={busy} onSelect={menuSelection.selectMode} />
-                )}
-
                 {!remote && harness && !available && (
                   <span className="min-w-0 truncate text-xs text-warning" title={harness.installHint || undefined}>
                     {harness.name} isn't installed
@@ -2138,6 +2119,16 @@ export function NewSessionView({
                 )}
 
                 <div className="ml-auto flex shrink-0 items-center gap-1">
+                  <ComposerPermissionMenu
+                    picked={permission?.id ?? null}
+                    reported={menuSelection.mode}
+                    label={modeText}
+                    disabled={busy}
+                    heading={remote ? "Remote Permissions" : "Local Permissions"}
+                    settingsMode={prefs.lastMode}
+                    onChoose={menuSelection.selectMode}
+                    testId="new-session-permission-mode"
+                  />
                   <MicButton dictation={dictation} disabled={busy} />
                   {/* Clean circular → submit button on the right. */}
                   <button
@@ -2244,42 +2235,4 @@ export function NewSessionView({
   );
 }
 
-/**
- * The New Session permission mode, in the bottom row whenever it is not the default (Ask every time): Plan, Auto and
- * Accept edits change what the agent may do without asking, so they are on screen, not only in the + menu.
- */
-function NewSessionModeChip({ mode, label, disabled, onSelect }: { mode: string; label: string; disabled?: boolean; onSelect: (mode: string) => void }) {
-  const menu = useRowMenu();
-  const plan = mode === "plan";
-  return (
-    <DropdownMenu {...menu.root}>
-      <DropdownMenuTrigger asChild {...menu.trigger} disabled={disabled}>
-        <button
-          type="button"
-          data-testid="new-session-mode-chip"
-          aria-label={`Permission mode: ${label}`}
-          title={`Permission mode: ${label}`}
-          className={cn(
-            "flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 text-xs transition-colors disabled:opacity-50",
-            plan ? "border-info/30 bg-info/10 text-info" : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-          )}
-        >
-          <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
-          <span className="max-w-32 truncate">{label}</span>
-          <ChevronDown className="size-3 shrink-0 text-faint" aria-hidden />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[16rem]">
-        <DropdownMenuLabel>Permissions</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={mode} onValueChange={onSelect}>
-          {PERMISSION_MODES.map((m) => (
-            <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-col items-start gap-0">
-              <span>{m.label}</span>
-              <span className="text-2xs text-faint">{m.hint}</span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
+

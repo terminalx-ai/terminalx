@@ -215,7 +215,8 @@ describe("NewSessionView voice dictation and Bypass mode controls", () => {
     expect(screen.queryByTestId("dictation-status")).toBeNull();
   });
 
-  it("confirms Bypass once, launches the new session in bypassPermissions, and toggles in 1 click afterwards", async () => {
+  it("confirms Bypass once via the permission dropdown, launches in bypassPermissions, and switches cleanly afterwards", async () => {
+    const { mouseClick } = await import("@/test/press");
     const onCreated = vi.fn();
     render(
       <>
@@ -224,29 +225,31 @@ describe("NewSessionView voice dictation and Bypass mode controls", () => {
       </>,
     );
 
-    const bypassBtn = screen.getByTestId("new-session-bypass-toggle");
-    expect(bypassBtn.textContent).toBe("Bypass");
-    expect(bypassBtn.getAttribute("aria-pressed")).toBe("false");
+    const modeBtn = screen.getByTestId("new-session-permission-mode");
+    expect(modeBtn.getAttribute("data-bypass-active")).toBe("false");
 
-    // First click opens the Bypass confirmation dialog when bypassConfirmed is false.
-    fireEvent.click(bypassBtn);
+    // Selecting Bypass opens the confirmation dialog when bypassConfirmed is false.
+    mouseClick(modeBtn);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Bypass/ }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Let Claude Code run without asking?");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /Don.t ask again/i }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Bypass permissions" }));
 
-    await waitFor(() => expect(bypassBtn.getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(modeBtn.getAttribute("data-bypass-active")).toBe("true"));
     expect(getPrefs().lastMode).toBe("bypassPermissions");
     expect(getPrefs().bypassConfirmed).toBe(true);
 
-    // Toggle Bypass off -> restores previous guarded mode ("manual").
-    fireEvent.click(bypassBtn);
-    await waitFor(() => expect(bypassBtn.getAttribute("aria-pressed")).toBe("false"));
+    // Switch back to Ask every time from the same dropdown.
+    mouseClick(modeBtn);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Ask every time/ }));
+    await waitFor(() => expect(modeBtn.getAttribute("data-bypass-active")).toBe("false"));
     expect(getPrefs().lastMode).toBe("manual");
 
-    // Toggle Bypass on again -> 1-click immediate activation with no dialog.
-    fireEvent.click(bypassBtn);
-    await waitFor(() => expect(bypassBtn.getAttribute("aria-pressed")).toBe("true"));
+    // Select Bypass again -> immediate activation with no confirmation dialog.
+    mouseClick(modeBtn);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Bypass/ }));
+    await waitFor(() => expect(modeBtn.getAttribute("data-bypass-active")).toBe("true"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(getPrefs().lastMode).toBe("bypassPermissions");
 

@@ -7,7 +7,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageSquare, Shield, ShieldAlert, ShieldCheck, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageSquare, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -35,7 +35,6 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
-  MenuShortcut,
 } from "@/components/ui/menu";
 import { AgentMark } from "@/components/AgentMark";
 import { getSessionStore } from "@/lib/sessions";
@@ -44,7 +43,7 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { matchesShortcut, joinKeycaps } from "@/lib/shortcuts";
-import { BYPASS_MODE, EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, aliasRuns, effortChoices, modeIsUnguarded, modeLabel, modelForTab, modelGroups, modelNote, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, useModels } from "@/lib/models";
+import { EFFORT_LABEL, PERMISSION_MODES, aliasRuns, effortChoices, modeLabel, modelForTab, modelGroups, modelNote, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, useModels } from "@/lib/models";
 import { usePickerModels } from "@/lib/cloudModels";
 import { ModelPickerEmpty } from "@/components/chat/ModelPickerEmpty";
 import { TranscriptionInputSubmenu } from "./TranscriptionInputPicker";
@@ -70,7 +69,7 @@ import { subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
-import { ComposerBypassToggle } from "./ComposerBypassToggle";
+import { ComposerPermissionMenu } from "./ComposerPermissionMenu";
 import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
 import { composerPlaceholder } from "./composerPlaceholder";
 import { filterModels, ModelSearchInput, nextEffortChoice } from "./ModelPickerSearch";
@@ -171,7 +170,6 @@ const SIGN_INS: Record<string, string> = { codex: "ChatGPT" };
 /** The picker's Model row when the agent answered with no models. Never the button's label. */
 const NONE_FOUND = "None found";
 /** The permission chip's word for a mode, shorter than the menu's. */
-const shortMode = (mode: string | null | undefined) => (mode === "manual" ? "Ask" : mode === BYPASS_MODE ? "Bypass" : null);
 
 /**
  * The composer inside a session. Enter sends, Shift+Enter breaks a line.
@@ -497,16 +495,9 @@ export function Composer({
   const measuredNarrow = containerWidth > 0 && containerWidth < 460;
   const isNarrow = narrowOverride ?? measuredNarrow;
   const lastNonPlanMode = useRef<string>("auto");
-  const lastNonBypassMode = useRef<string>(
-    (() => {
-      const initial = pickerMode(tab.permissionMode)?.id;
-      return initial && initial !== BYPASS_MODE ? initial : FIRST_RUN_PERMISSION_MODE;
-    })(),
-  );
   useEffect(() => {
     const currentMode = pickerMode(tab.permissionMode)?.id;
     if (currentMode && currentMode !== "plan") lastNonPlanMode.current = currentMode;
-    if (currentMode && currentMode !== BYPASS_MODE) lastNonBypassMode.current = currentMode;
   }, [tab.permissionMode]);
   // A model picked mid-chat waits for the reader's word (the prompt cache is rebuilt); once given, it can be undone.
   const [confirmModel, setConfirmModel] = useState<string | null>(null);
@@ -1444,29 +1435,9 @@ export function Composer({
   const modeLock = settingsLockedReason ?? modeLockedReason;
   // The picker's own id for the tab's mode; none when the agent reported one the picker does not offer (#417).
   const pickedMode = pickerMode(tab.permissionMode)?.id;
-  const effectivePermissionMode = tab.requestedPermissionMode || tab.permissionMode;
-  const bypassActive = modeIsUnguarded(effectivePermissionMode);
-  const bypassPending = !modeIsUnguarded(tab.permissionMode) && tab.requestedPermissionMode === BYPASS_MODE;
-  const permissionChoice: PermissionChoice = {
-    label: permissionLabel,
-    tone: modeIsUnguarded(tab.permissionMode) ? "danger" : pickedMode === "plan" ? "plan" : null,
-    lock: modeLock,
-    picked: pickedMode ?? null,
-    reported: tab.permissionMode,
-    requested: tab.requestedPermissionMode ?? null,
-    onChoose: (mode) => chooseMode(tab.harness, mode, onSetMode),
-  };
   const planShortcut = onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined;
-  // Bypass shows itself on its own toggle; any other mode than the default is shown as a chip when the toolbar has room,
-  // and folds back into the + menu in narrow composers so controls never overflow the composer box.
-  const showModeChip = !bypassActive && pickedMode !== FIRST_RUN_PERMISSION_MODE;
-  const showModeChipInline = showModeChip && !isNarrow;
-  const showTurnTrackInline = showTurnTrackPill && !isNarrow && (!showModeChipInline || containerWidth === 0 || containerWidth >= 580);
+  const showTurnTrackInline = showTurnTrackPill && !isNarrow && (containerWidth === 0 || containerWidth >= 580);
   const steerDisabledReason = compacting ? "Steering is unavailable while compacting context" : undefined;
-  const toggleBypass = () => {
-    if (disabled || modeLock) return;
-    chooseMode(tab.harness, bypassActive ? lastNonBypassMode.current : BYPASS_MODE, onSetMode);
-  };
   // Once there is a conversation, a new model rebuilds the prompt cache: asked first. Before the first turn it applies at once.
   const midChat = hasConversation || history.length > 0 || busy;
   const labelOf = (id: string) => models.find((m) => m.id === id)?.label ?? prettyModelId(id);
@@ -1833,14 +1804,6 @@ export function Composer({
             onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
             voiceModeActive={voiceMode.state.enabled}
             voiceBarOpen={voiceMode.open}
-            permissionControl={showModeChipInline ? undefined : (
-              <PermissionChip
-                onOpen={setModeMenuOpen}
-                microphone={dictation.available === true}
-                planShortcut={planShortcut}
-                permissions={permissionChoice}
-              />
-            )}
             mcpStatus={mcpStatus}
             contextControl={
               <ContextPopover
@@ -2067,23 +2030,6 @@ export function Composer({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <ComposerBypassToggle
-            active={bypassActive}
-            pending={bypassPending}
-            disabled={disabled}
-            lockReason={modeLock}
-            onToggle={toggleBypass}
-          />
-          {/* A mode other than the default (Ask every time) stays in view beside Bypass, which marks itself; a click
-              opens the mode menu, which leaves the + popover while it is shown here. */}
-          {showModeChipInline && (
-            <PermissionChip
-              onOpen={setModeMenuOpen}
-              microphone={dictation.available === true}
-              planShortcut={planShortcut}
-              permissions={permissionChoice}
-            />
-          )}
           {/* While a turn runs, what a message sent now does (queue, steer or interrupt) is in view too when it fits. */}
           {showTurnTrackInline && (
             <TurnTrackChip
@@ -2097,6 +2043,20 @@ export function Composer({
           )}
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            <ComposerPermissionMenu
+              picked={pickedMode ?? null}
+              reported={tab.permissionMode}
+              label={permissionLabel}
+              requested={tab.requestedPermissionMode ?? null}
+              lockReason={modeLock}
+              disabled={disabled}
+              heading={remote ? "Remote Permissions" : "Local Permissions"}
+              settingsMode={getPrefs().lastMode}
+              planShortcut={planShortcut}
+              onOpenChange={setModeMenuOpen}
+              onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
+              footer={dictation.available === true ? (<><DropdownMenuSeparator /><TranscriptionInputSubmenu /></>) : undefined}
+            />
             <MicButton dictation={dictation} disabled={disabled} />
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}
             {/* What is on its way is drawn in the chat, as sending (#727); the button waits for it. */}
@@ -2207,80 +2167,6 @@ export function Composer({
         </div>
       )}
     </div>
-  );
-}
-
-/** The permission mode, as its chip shows and changes it. */
-interface PermissionChoice {
-  label: string;
-  /** A mode worth seeing without opening the menu: one that asks nothing (danger), or plan. */
-  tone: "danger" | "plan" | null;
-  /** Why it cannot be changed from here, if it cannot. */
-  lock: string | null;
-  /** The picker's own id for the tab's mode; none when the agent reported one the picker does not offer (#417). */
-  picked: string | null;
-  reported: string;
-  requested: string | null;
-  onChoose: (mode: string) => void;
-}
-
-/** The permission row's icon: a shield, open to warning in a mode that asks nothing, and tinted for plan. */
-function PermissionIcon({ tone }: { tone: PermissionChoice["tone"] }) {
-  if (tone === "danger") return <ShieldAlert className="text-destructive" data-testid="permission-mode-icon" />;
-  if (tone === "plan") return <Shield className="text-info" data-testid="permission-mode-icon" />;
-  return <ShieldCheck data-testid="permission-mode-icon" />;
-}
-
-/**
- * The permission mode as a chip beside the model (`Ask ⌄`): the mode in force
- * is always on screen, and its menu picks another.
- */
-function PermissionChip({ permissions: p, onOpen, microphone, planShortcut }: { permissions: PermissionChoice; onOpen: (open: boolean) => void; microphone: boolean; planShortcut?: string[] }) {
-  // Opens on a click and an accessibility press too, like the model picker.
-  const menu = useRowMenu({ onOpenChange: onOpen });
-  const short = shortMode(p.picked) ?? p.label;
-  return (
-    <DropdownMenu {...menu.root}>
-      <DropdownMenuTrigger asChild {...menu.trigger} disabled={!!p.lock}>
-        <Button
-          variant="ghost"
-          size="sm"
-          className={cn("shrink-0 gap-1.5 rounded-full border border-transparent px-2.5 hover:border-border-subtle hover:bg-surface-hover", p.tone === "danger" ? "text-destructive" : p.tone === "plan" ? "text-info" : "text-muted-foreground")}
-          title={p.lock ?? `Permission mode: ${p.label}`}
-          aria-label={`Permission mode: ${p.lock ?? p.label}`}
-          data-testid="permission-mode"
-        >
-          <PermissionIcon tone={p.tone} />
-          <span className="max-w-40 truncate" data-testid="permission-mode-label">{short}</span>
-          <ChevronDown className="size-3 text-faint" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[16rem]">
-        <DropdownMenuLabel>Permissions</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={p.picked ?? p.reported} onValueChange={p.onChoose}>
-          {/* A mode set in the terminal that the picker does not offer is still the one in force. */}
-          {!p.picked && (
-            <DropdownMenuRadioItem value={p.reported} className="flex-col items-start gap-0" data-testid="permission-mode-reported">
-              <span>{p.label}</span>
-              <span className="text-2xs text-faint">Set in the terminal.</span>
-            </DropdownMenuRadioItem>
-          )}
-          {PERMISSION_MODES.map((m) => (
-            <DropdownMenuRadioItem key={m.id} value={m.id} className="flex-col items-start gap-0">
-              <span className="flex w-full items-center gap-1.5">
-                <span>
-                  {m.label}
-                  {m.id === p.requested ? <span className="ml-1.5 text-faint">switching…</span> : null}
-                </span>
-                {m.id === "plan" && planShortcut && planShortcut.length > 0 && <MenuShortcut keys={planShortcut} />}
-              </span>
-              <span className="text-2xs text-faint">{m.hint}</span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        {microphone && <><DropdownMenuSeparator /><TranscriptionInputSubmenu /></>}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 

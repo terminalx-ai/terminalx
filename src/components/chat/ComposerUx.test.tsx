@@ -424,17 +424,18 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(onSetMode).toHaveBeenLastCalledWith("manual");
   });
 
-  it("shows no mode chip in the default mode, and Bypass marks itself on its own toggle", () => {
+  it("shows the unified permission dropdown for every mode (default, Auto, and Bypass)", async () => {
     const { container, rerender } = render(<Composer {...baseProps} tab={{ ...baseTab, permissionMode: "manual" }} />);
     const toolbar = container.querySelector("[data-composer-toolbar]") as HTMLElement;
-    expect(within(toolbar).queryByTestId("permission-mode")).toBeNull();
-    expect(within(toolbar).getByTestId("composer-bypass-toggle").getAttribute("data-bypass-active")).toBe("false");
+    const chip = within(toolbar).getByTestId("permission-mode");
+    expect(chip.getAttribute("data-bypass-active")).toBe("false");
+    expect(within(chip).getByTestId("permission-mode-label").textContent).toBe("Ask");
 
     rerender(<Composer {...baseProps} tab={{ ...baseTab, permissionMode: "bypassPermissions" }} />);
-    expect(within(toolbar).queryByTestId("permission-mode")).toBeNull();
-    const bypass = within(toolbar).getByTestId("composer-bypass-toggle");
-    expect(bypass.getAttribute("data-bypass-active")).toBe("true");
-    expect(bypass.getAttribute("aria-label")).toBe("Bypass permissions on");
+    const bypassChip = within(toolbar).getByTestId("permission-mode");
+    expect(bypassChip.getAttribute("data-bypass-active")).toBe("true");
+    expect(within(bypassChip).getByTestId("permission-mode-label").textContent).toBe("Bypass");
+    expect(bypassChip.getAttribute("aria-label")).toBe("Permission mode: Bypass permissions");
   });
 
   it("routes Queue, Steer, and Interrupt seamlessly via onSendWithTrack and allows consecutive queued messages", async () => {
