@@ -5,6 +5,8 @@ const {
   tauriInvoke,
   tauriListen,
   workStatus,
+  ptySpawn,
+  ptyKill,
   gitPanelMounted,
   filesMounted,
   liveSwarmMounted,
@@ -18,6 +20,8 @@ const {
   tauriListen: vi.fn(async () => () => {}),
   prefsState: { panelWidth: 360 } as Record<string, unknown>,
   workStatus: vi.fn(),
+  ptySpawn: vi.fn(async () => {}),
+  ptyKill: vi.fn(async () => {}),
   gitPanelMounted: vi.fn(),
   filesMounted: vi.fn(),
   liveSwarmMounted: vi.fn(),
@@ -32,6 +36,13 @@ vi.mock("@/lib/api", () => ({
   invoke: tauriInvoke,
   api: { workStatus, reviewRange: vi.fn(() => new Promise(() => {})) },
   gh: { associationsBatch: vi.fn(async () => ({})) },
+  pty: {
+    spawn: ptySpawn,
+    kill: ptyKill,
+    detachAll: vi.fn(async () => {}),
+    shells: vi.fn(async () => []),
+    agents: vi.fn(async () => []),
+  },
   errorMessage: String,
 }));
 vi.mock("@/lib/browser", async (importOriginal) => ({
@@ -49,7 +60,45 @@ vi.mock("@/lib/sessions", () => ({ setActiveTab: setActiveTabMock, openTarget: o
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/components/changes/ChangesPanel", () => ({ ChangesPanel: () => { gitPanelMounted(); return <div>Commit changes</div>; } }));
 vi.mock("@/components/changes/BranchTab", () => ({ BranchTab: ({ branch }: { branch: unknown }) => { gitPanelMounted(); return <div>{branch ? "Branch overview" : "Pull request only"}</div>; } }));
-vi.mock("@/components/files/FileTree", () => ({ FileTree: (props: { active: boolean; isGit: boolean }) => { filesMounted(props); return <div>Folder files</div>; } }));
+vi.mock("@/components/files/FileTree", () => ({
+  FileTree: (props: {
+    active: boolean;
+    isGit: boolean;
+    activeRel?: string | null;
+    onOpenFile?: (rel: string, line?: number) => void;
+  }) => {
+    filesMounted(props);
+    return (
+      <div data-testid="mock-file-tree" data-active-rel={props.activeRel ?? ""}>
+        Folder files
+        <button type="button" onClick={() => props.onOpenFile?.("src/app.ts")}>
+          Open src/app.ts
+        </button>
+        <button type="button" onClick={() => props.onOpenFile?.("README.md")}>
+          Open README.md
+        </button>
+      </div>
+    );
+  },
+}));
+vi.mock("@/components/editor/EditorSplit", () => ({
+  FileViewer: ({ entry, visible }: { entry: { id: string; rel: string; name: string }; visible: boolean }) => (
+    <div data-testid={`mock-file-viewer-${entry.rel}`} data-visible={String(visible)}>
+      File viewer: {entry.rel}
+    </div>
+  ),
+}));
+vi.mock("@/components/terminal/TerminalView", () => ({
+  TerminalView: ({ id, visible, focused }: { id: string; visible: boolean; focused?: boolean }) => (
+    <div
+      data-testid={`mock-terminal-view-${id}`}
+      data-visible={String(visible)}
+      data-focused={String(Boolean(focused))}
+    >
+      Terminal view: {id}
+    </div>
+  ),
+}));
 vi.mock("@/components/terminal/TerminalDock", () => ({
   TerminalDock: (props: unknown) => {
     terminalDockMounted(props);
@@ -82,10 +131,15 @@ const { computerPanel } = vi.hoisted(() => ({ computerPanel: vi.fn() }));
 vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: unknown) => { computerPanel(props); return <div>Computer panel</div>; } }));
 const { resetSwarmSessionCache, setActiveSwarmId } = await import("@/lib/swarmCommand");
 const { rememberPanelTab, resetPanelTabs, showPanelTab } = await import("@/lib/panelTab");
+const { dropEditors, getEditors, isPanelEditor, isTabEditor } = await import("@/lib/editors");
+const { dropSessionTerminals, getTerminalState } = await import("@/lib/terminal");
 const { RightPanel, resetRightPanelDockInit } = await import("./RightPanel");
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  dropEditors(() => true);
+  const paneSessionIds = [...new Set(getTerminalState().panes.map((pane) => pane.sessionId))];
+  if (paneSessionIds.length > 0) dropSessionTerminals(paneSessionIds);
   tauriInvoke.mockImplementation(async () => []);
   setActiveSwarmId(null);
   resetSwarmSessionCache();
@@ -292,23 +346,24 @@ it("shows the bottom dock whenever something unfolds it, keeps it pinned when fo
   expect(screen.queryByTestId("machine-dock")).toBeNull();
 });
 
-it("never reopens a closed core tab when an auxiliary tab closes", () => {
-  render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s1" />);
+it("never reopens a closed core tab when an auxiliary tab closes", async () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s1" />);
   const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).getAllByRole("tab").map((tab) => tab.textContent);
   const selected = () => within(screen.getByRole("tablist", { name: "Panel views" })).queryAllByRole("tab", { selected: true }).map((tab) => tab.textContent);
 
-  // Review and Files open from the default Hub, Files shown; Terminal from +.
+  // Review and Files open from the default Hub, Files shown; Terminal 1 from +.
   fireEvent.click(screen.getByTestId("hub-open-changes"));
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-files"));
   expect(selected()).toEqual(["Files"]);
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-terminal"));
-  expect(selected()).toEqual(["Terminal"]);
+  await waitFor(() => expect(selected()).toEqual(["Terminal 1"]));
+  const termPane = getTerminalState().panes.find((pane) => pane.sessionId === "s1")!;
 
-  // Closing Files while Terminal is shown, then Terminal, lands on Review.
+  // Closing Files while Terminal 1 is shown, then Terminal 1, lands on Review.
   fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
-  fireEvent.click(screen.getByTestId("panel-hub-tab-close-terminal"));
+  fireEvent.click(screen.getByTestId(`panel-terminal-tab-close-${termPane.id}`));
   expect(tabs()).toEqual(["Review"]);
   expect(selected()).toEqual(["Review"]);
 });
@@ -343,27 +398,27 @@ it("never reopens a closed core tab when a subagent tab closes or the + launcher
   expect(selected()).toEqual(["Checks"]);
 });
 
-it("scopes tabs per session: fresh sessions open on the Hub and returning restores only still-open tabs", () => {
+it("scopes tabs per session: fresh sessions open on the Hub and returning restores only still-open tabs", async () => {
   showPanelTab("branch");
-  const view = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="a" />);
+  const view = render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="a" />);
   const tabs = () => within(screen.getByRole("tablist", { name: "Panel views" })).queryAllByRole("tab").map((tab) => tab.textContent);
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-files"));
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-terminal"));
-  // Files (remembered for "a") closes behind the Terminal tab.
+  await waitFor(() => expect(tabs()).toEqual(["Checks", "Files", "Terminal 1"]));
+  // Files (remembered for "a") closes behind the Terminal 1 tab.
   fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
-  expect(tabs()).toEqual(["Checks", "Terminal"]);
+  expect(tabs()).toEqual(["Checks", "Terminal 1"]);
 
   // Switching to session "b" with no explicitly opened tabs shows the + Hub with zero tabs.
-  view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="b" />);
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="b" />);
   expect(tabs()).toEqual([]);
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 
-  // Returning to session "a" restores only the still-open Checks tab (never the closed Files tab).
-  view.rerender(<RightPanel cwd="/repo" isGit branch="main" sessionId="a" />);
-  expect(tabs()).toEqual(["Checks"]);
-  expect(screen.getByTestId("panel-core-tab-branch").getAttribute("aria-selected")).toBe("true");
+  // Returning to session "a" restores only the still-open Checks and Terminal 1 tabs (never the closed Files tab).
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="a" />);
+  expect(tabs()).toEqual(["Checks", "Terminal 1"]);
 });
 
 it("renders the first-class Swarm tab synced with activeSwarmId and inspects workers in the right panel without focusing workspace tabs", () => {
@@ -448,10 +503,14 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
   fireEvent.click(screen.getByTestId("panel-hub-tab-close-side-question"));
   expect(screen.queryByTestId("panel-hub-tab-side-question")).toBeNull();
 
-  // Open Terminal & Plugins from + launcher
+  // Open Terminal directly & Plugins from + launcher
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-terminal"));
-  expect(screen.getByTestId("panel-hub-terminal")).toBeTruthy();
+  await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(1));
+  const spawnedPane = getTerminalState().panes.find((pane) => pane.sessionId === "session-2")!;
+  expect(screen.getByTestId(`panel-terminal-tab-${spawnedPane.id}`)).toBeTruthy();
+  expect(await screen.findByTestId(`mock-terminal-view-${spawnedPane.id}`)).toBeTruthy();
+  expect(screen.queryByText("Open shell terminal")).toBeNull();
 
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   fireEvent.click(screen.getByTestId("hub-open-plugins"));
@@ -639,4 +698,139 @@ it("uses onClose instead of mutating prefs.panelOpen when provided", async () =>
 
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(setPrefs).not.toHaveBeenCalledWith({ panelOpen: false });
+});
+
+it("opens files from FileTree directly as top-level RightPanel tabs without creating center editor tabs", async () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-files" />);
+
+  // Open Files tree from the Hub and click a file inside it.
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  fireEvent.click(screen.getByRole("button", { name: "Open src/app.ts" }));
+
+  const appTab = screen.getByTestId("panel-file-tab-src/app.ts");
+  expect(appTab.getAttribute("aria-selected")).toBe("true");
+  expect(appTab.textContent).toContain("app.ts");
+  const appViewer = await screen.findByTestId("mock-file-viewer-src/app.ts");
+  expect(appViewer.getAttribute("data-visible")).toBe("true");
+
+  // Stored as a panel-only editor: never a center workspace tab and never selects a center review tab.
+  const entries = getEditors().editors.filter((entry) => entry.sessionId === "sess-files");
+  expect(entries).toHaveLength(1);
+  expect(isPanelEditor(entries[0]!)).toBe(true);
+  expect(isTabEditor(entries[0]!)).toBe(false);
+  expect(getEditors().active["sess-files"]).toBeUndefined();
+  expect(getTerminalState().selected["sess-files"]).toBeUndefined();
+
+  // Open a second file from Files: both stay mounted, inactive hidden.
+  fireEvent.click(screen.getByTestId("panel-core-tab-files"));
+  fireEvent.click(screen.getByRole("button", { name: "Open README.md" }));
+  const readmeTab = screen.getByTestId("panel-file-tab-README.md");
+  expect(readmeTab.getAttribute("aria-selected")).toBe("true");
+  const readmeViewer = await screen.findByTestId("mock-file-viewer-README.md");
+  expect(readmeViewer.getAttribute("data-visible")).toBe("true");
+  expect(screen.getByTestId("mock-file-viewer-src/app.ts").getAttribute("data-visible")).toBe("false");
+
+  // + toggle from a file tab returns directly to that file tab.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  expect(screen.getByTestId("hub-open-files-section").textContent).toContain("app.ts");
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.getByTestId("panel-file-tab-README.md").getAttribute("aria-selected")).toBe("true");
+
+  // Closing the active file tab focuses the sibling file tab; closing all tabs returns to the Hub.
+  fireEvent.click(screen.getByTestId("panel-file-tab-close-README.md"));
+  await waitFor(() => expect(screen.queryByTestId("panel-file-tab-README.md")).toBeNull());
+  expect(screen.getByTestId("panel-file-tab-src/app.ts").getAttribute("aria-selected")).toBe("true");
+
+  fireEvent.click(screen.getByTestId("panel-core-tab-close-files"));
+  fireEvent.click(screen.getByTestId("panel-file-tab-close-src/app.ts"));
+  await waitFor(() => expect(screen.queryByTestId("panel-file-tab-src/app.ts")).toBeNull());
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});
+
+it("spawns direct multi-tab top-level terminals from the + Hub with no splash screen or nested tab bar", async () => {
+  // Without terminals support, the Hub Terminal action is cleanly disabled.
+  const disabledView = render(<RightPanel cwd="/repo" isGit branch="main" sessionId="sess-no-term" />);
+  expect((screen.getByTestId("hub-open-terminal") as HTMLButtonElement).disabled).toBe(true);
+  disabledView.unmount();
+
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-terms" />);
+  expect((screen.getByTestId("hub-open-terminal") as HTMLButtonElement).disabled).toBe(false);
+
+  // First click spawns Terminal 1 directly in the top strip (no splash, no inner tab bar).
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(1));
+  const firstPane = getTerminalState().panes.find((pane) => pane.sessionId === "sess-terms")!;
+  expect(firstPane.title).toBe("Terminal 1");
+  expect(screen.getByTestId(`panel-terminal-tab-${firstPane.id}`).textContent).toBe("Terminal 1");
+  expect(screen.getByTestId(`panel-terminal-tab-${firstPane.id}`).getAttribute("aria-selected")).toBe("true");
+  expect(await screen.findByTestId(`mock-terminal-view-${firstPane.id}`)).toBeTruthy();
+  expect(screen.getByTestId(`mock-terminal-view-${firstPane.id}`).getAttribute("data-visible")).toBe("true");
+  expect(screen.queryByText("Open shell terminal")).toBeNull();
+  expect(screen.queryByTestId("hub-terminal-new")).toBeNull();
+  expect(screen.queryByTestId("hub-terminal-launch")).toBeNull();
+
+  // Clicking + -> Terminal a second time spawns Terminal 2 as a second top-level tab beside Terminal 1.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(2));
+  const sessionPanes = getTerminalState().panes.filter((pane) => pane.sessionId === "sess-terms");
+  expect(sessionPanes.map((pane) => pane.title)).toEqual(["Terminal 1", "Terminal 2"]);
+  const secondPane = sessionPanes[1]!;
+
+  expect(screen.getByTestId(`panel-terminal-tab-${firstPane.id}`).getAttribute("aria-selected")).toBe("false");
+  expect(screen.getByTestId(`panel-terminal-tab-${secondPane.id}`).getAttribute("aria-selected")).toBe("true");
+  expect(await screen.findByTestId(`mock-terminal-view-${secondPane.id}`)).toBeTruthy();
+  // Both terminals stay mounted while switching so scrollback and processes survive.
+  expect(screen.getByTestId(`mock-terminal-view-${firstPane.id}`).getAttribute("data-visible")).toBe("false");
+  expect(screen.getByTestId(`mock-terminal-view-${secondPane.id}`).getAttribute("data-visible")).toBe("true");
+
+  // Switching back to Terminal 1 keeps both mounted and flips visibility cleanly.
+  fireEvent.click(screen.getByTestId(`panel-terminal-tab-${firstPane.id}`));
+  expect(screen.getByTestId(`mock-terminal-view-${firstPane.id}`).getAttribute("data-visible")).toBe("true");
+  expect(screen.getByTestId(`mock-terminal-view-${secondPane.id}`).getAttribute("data-visible")).toBe("false");
+
+  // + toggle from Terminal 1 returns directly to Terminal 1.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  expect(screen.getByTestId(`panel-terminal-tab-${firstPane.id}`).getAttribute("aria-selected")).toBe("true");
+
+  // Closing Terminal 1 kills its shell and focuses Terminal 2; closing Terminal 2 returns to the Hub.
+  fireEvent.click(screen.getByTestId(`panel-terminal-tab-close-${firstPane.id}`));
+  await waitFor(() => expect(ptyKill).toHaveBeenCalledWith(firstPane.id));
+  expect(screen.queryByTestId(`panel-terminal-tab-${firstPane.id}`)).toBeNull();
+  expect(screen.getByTestId(`panel-terminal-tab-${secondPane.id}`).getAttribute("aria-selected")).toBe("true");
+
+  fireEvent.click(screen.getByTestId(`panel-terminal-tab-close-${secondPane.id}`));
+  await waitFor(() => expect(ptyKill).toHaveBeenCalledWith(secondPane.id));
+  expect(screen.queryByTestId(`panel-terminal-tab-${secondPane.id}`)).toBeNull();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});
+
+it("preserves open right-panel terminal and file tabs across RightPanel unmount/remount without orphaning PTYs", async () => {
+  const first = render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-remount" />);
+
+  // Open Terminal 1, Terminal 2, and a file tab.
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(2));
+
+  const panes = getTerminalState().panes.filter((pane) => pane.sessionId === "sess-remount");
+  expect(panes.map((pane) => pane.title)).toEqual(["Terminal 1", "Terminal 2"]);
+  const [term1, term2] = panes;
+  expect(screen.getByTestId(`panel-terminal-tab-${term2!.id}`).getAttribute("aria-selected")).toBe("true");
+
+  // Unmount RightPanel (simulating closing the panel or AppShell remounting on session switch).
+  first.unmount();
+
+  // Remount for the same session: both Terminal 1 and Terminal 2 return in the top strip with Terminal 2 active.
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-remount" />);
+  expect(screen.getByTestId(`panel-terminal-tab-${term1!.id}`).textContent).toBe("Terminal 1");
+  expect(screen.getByTestId(`panel-terminal-tab-${term2!.id}`).textContent).toBe("Terminal 2");
+  expect(screen.getByTestId(`panel-terminal-tab-${term2!.id}`).getAttribute("aria-selected")).toBe("true");
+  expect(await screen.findByTestId(`mock-terminal-view-${term2!.id}`)).toBeTruthy();
+  expect(ptySpawn).toHaveBeenCalledTimes(2);
 });

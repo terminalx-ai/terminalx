@@ -51,6 +51,11 @@ interface EditorBase {
 export interface FileEditorEntry extends EditorBase {
   kind: FileKind;
   /**
+   * When `"panel"`, this file belongs to the right side panel's own top tab strip
+   * rather than the center workspace tab strip or center `EditorSplit` pane.
+   */
+  placement?: "panel";
+  /**
    * A file attached to a sent message (PRO-290, screen 03.22): read-only,
    * with Copy and Download in place of Save. `root` is the session's
    * attachments folder, `rel` is `<folder>/<name>`.
@@ -156,13 +161,19 @@ function hasFileTabs(sessionId: string): boolean {
   return !sessionId.startsWith("checkout:") && isLocalKey(sessionId);
 }
 
+/** Whether an editor entry belongs to the right side panel's top tab strip. */
+export function isPanelEditor(entry: EditorEntry): entry is FileEditorEntry & { placement: "panel" } {
+  return !isReviewEditor(entry) && entry.placement === "panel";
+}
+
 /**
  * A file a local session opened: a tab in the session's tab strip, beside the
  * chat tab and never over it (PRO-402). A cloud workspace's file (`source`),
  * a cloud session's and a checkout's stay in the editor pane (`EditorSplit`).
+ * Right-panel files (`placement === "panel"`) stay in the right side panel.
  */
 export function isFileTab(entry: EditorEntry): boolean {
-  return !isReviewEditor(entry) && !entry.source && hasFileTabs(entry.sessionId);
+  return !isReviewEditor(entry) && entry.placement !== "panel" && !entry.source && hasFileTabs(entry.sessionId);
 }
 
 /** An editor that can be a tab of its session: a review, or a file. */
@@ -318,7 +329,7 @@ let nonce = 0;
  */
 export function openFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string) {
   recordRecentFile(source ?? `local:${root}`, rel);
-  const existing = state.editors.find((e) => !isReviewEditor(e) && !e.attachment && e.sessionId === sessionId && e.root === root && e.rel === rel);
+  const existing = state.editors.find((e) => !isReviewEditor(e) && !isPanelEditor(e) && !e.attachment && e.sessionId === sessionId && e.root === root && e.rel === rel);
   const tab = !source && hasFileTabs(sessionId);
   const selected = getTerminalState().selected[sessionId];
   if (!tab && selected?.kind === "review") clearSelectedReview(sessionId, selected.id);
@@ -357,6 +368,40 @@ export function openFile(sessionId: string, root: string, rel: string, at?: { li
   };
   set({ editors: [...state.editors, entry], active: { ...state.active, [sessionId]: id }, collapsed });
   show(id);
+  return id;
+}
+
+/**
+ * Open (or focus) a file inside the right side panel's top tab strip without
+ * creating a center workspace tab or hijacking the center editor pane.
+ */
+export function openPanelFile(sessionId: string, root: string, rel: string, at?: { line: number; col?: number }, workspaceRoot = root, source?: string) {
+  recordRecentFile(source ?? `local:${root}`, rel);
+  const existing = state.editors.find((e) => isPanelEditor(e) && e.sessionId === sessionId && e.root === root && e.rel === rel);
+  const kind = fileKind(rel);
+  const jump = at && kind === "text" ? { ...at, nonce: ++nonce } : undefined;
+  if (existing) {
+    set({
+      editors: state.editors.map((e) => (e.id === existing.id ? { ...e, workspaceRoot, jump: jump ?? e.jump, viewMode: jump ? "source" : e.viewMode } : e)),
+    });
+    return existing.id;
+  }
+  const id = JSON.stringify(["panel", sessionId, root, rel]);
+  const entry: FileEditorEntry = {
+    id,
+    sessionId,
+    workspaceRoot,
+    root,
+    ...(source ? { source } : {}),
+    rel,
+    name: fileName(rel),
+    dirty: false,
+    kind,
+    placement: "panel",
+    viewMode: jump ? "source" : isMarkdown(rel) ? "preview" : "source",
+    jump,
+  };
+  set({ editors: [...state.editors, entry] });
   return id;
 }
 
@@ -565,10 +610,14 @@ export async function closeEditor(id: string) {
   if (e.dirty && !(await confirmDiscard([e.name]))) return false;
   discardStashedBuffers([id]);
   const rest = state.editors.filter((x) => x.id !== id);
-  const siblings = rest.filter((x) => x.sessionId === e.sessionId && (e.sessionId.startsWith("checkout:") || !isReviewEditor(x)));
+  if (isPanelEditor(e)) {
+    set({ editors: rest });
+    return true;
+  }
+  const siblings = rest.filter((x) => x.sessionId === e.sessionId && !isPanelEditor(x) && (e.sessionId.startsWith("checkout:") || !isReviewEditor(x)));
   const wasActive = state.active[e.sessionId] === id;
   // The neighbour to the left takes over, like a browser closing a tab.
-  const idx = state.editors.filter((x) => x.sessionId === e.sessionId && (e.sessionId.startsWith("checkout:") || !isReviewEditor(x))).findIndex((x) => x.id === id);
+  const idx = state.editors.filter((x) => x.sessionId === e.sessionId && !isPanelEditor(x) && (e.sessionId.startsWith("checkout:") || !isReviewEditor(x))).findIndex((x) => x.id === id);
   const next = siblings[Math.max(0, Math.min(idx, siblings.length - 1))]?.id ?? null;
   set({
     editors: rest,
@@ -578,9 +627,9 @@ export async function closeEditor(id: string) {
   return true;
 }
 
-/** Close every editor of a session, asking once if any is unsaved. */
+/** Close every center editor of a session, asking once if any is unsaved. */
 export async function closeAllEditors(sessionId: string, filesOnly = false) {
-  const mine = state.editors.filter((x) => x.sessionId === sessionId && (!filesOnly || !isReviewEditor(x)));
+  const mine = state.editors.filter((x) => x.sessionId === sessionId && !isPanelEditor(x) && (!filesOnly || !isReviewEditor(x)));
   if (!mine.length) return;
   if (!(await confirmDiscard(mine.filter((x) => x.dirty).map((x) => x.name)))) return;
   discardStashedBuffers(mine.map((x) => x.id));
@@ -604,6 +653,7 @@ export function dropEditors(match: (entry: EditorEntry) => boolean) {
 
 export function setActiveEditor(sessionId: string, id: string | null) {
   const entry = state.editors.find((e) => e.id === id && e.sessionId === sessionId);
+  if (entry && isPanelEditor(entry)) return;
   if (entry && isTabEditor(entry)) {
     selectSessionTab(sessionId, { kind: "review", id: entry.id });
     // A file tab is also the session's active file, which the file tree marks.
@@ -615,7 +665,7 @@ export function setActiveEditor(sessionId: string, id: string | null) {
 /** Called only after the backend's complete session list has arrived. */
 export function pruneReviewTabs(sessions: readonly { id: string; worktreeRemoved?: boolean }[]) {
   const kept = new Set(sessions.filter((s) => !s.worktreeRemoved).map((s) => s.id));
-  dropEditors((e) => isTabEditor(e) && !e.sessionId.startsWith("checkout:") && !kept.has(e.sessionId));
+  dropEditors((e) => (isTabEditor(e) || isPanelEditor(e)) && !e.sessionId.startsWith("checkout:") && !kept.has(e.sessionId));
 }
 
 export function setEditorDirty(id: string, dirty: boolean) {

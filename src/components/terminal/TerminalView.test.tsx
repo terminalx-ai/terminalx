@@ -236,6 +236,19 @@ describe("the header row", () => {
     expect(bare.queryByTestId("terminal-header")).toBeNull();
     bare.unmount();
   });
+
+  it("renders Redraw terminal with proper spacing instead of collapsing into Redrawterminal", () => {
+    const inst = instance();
+    const view = render(<TerminalView id="p1" visible create={() => inst} shell />);
+    try {
+      const redrawBtn = view.getByRole("button", { name: "Redraw terminal" });
+      expect(redrawBtn.textContent).toBe("Redraw terminal");
+      const labelSpan = redrawBtn.querySelector("span");
+      expect(labelSpan?.className ?? "").not.toContain("inline-flex");
+    } finally {
+      view.unmount();
+    }
+  });
 });
 
 describe("the Option key setting", () => {

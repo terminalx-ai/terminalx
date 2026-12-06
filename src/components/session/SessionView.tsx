@@ -39,7 +39,7 @@ import { activateLatestTerminal, selectSessionTab, useTerminals, type SelectedSe
 import { TerminalChatProvider } from "@/components/terminal/TerminalChat";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { bootBrowser, pagesFor, useBrowser } from "@/lib/browser";
-import { isFileTab, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
+import { isFileTab, isPanelEditor, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
 import { useFileTabShortcuts } from "@/components/editor/useFileTabShortcuts";
 import { RightPanel } from "@/components/layout/RightPanel";
 import { useTabLogEvents } from "@/lib/agentEvents";
@@ -802,7 +802,7 @@ export const SessionView = memo(function SessionView({
   const machineStripVisible = !!machine && !compact && showMachineTabStrip(session, activeInTerminal);
   // The header's own switch, where no pane strip ends with one: the location chip gives way to it in a narrow header, and only to it.
   const switchInHeader = !!activeTab && !!terminalOffer?.available && (!activeIsTerminal || terminalHasConversation) && !(machine && !compact) && !switchInPaneStrip;
-  const hasEditors = !filesInPanes && ed.editors.some((e) => e.sessionId === session.id);
+  const hasEditors = !filesInPanes && ed.editors.some((e) => e.sessionId === session.id && !isPanelEditor(e));
   const shownFile = filesInPanes && selected?.kind === "review" ? (ed.editors.find((e) => e.id === selected.id && e.sessionId === session.id && isFileTab(e))?.id ?? null) : null;
   useFileTabShortcuts(session.id, shownFile, filesInPanes);
   // The same switch as a row of the title bar's '…' menu (hidden when Experimental handoff is OFF).

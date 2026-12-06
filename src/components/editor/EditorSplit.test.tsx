@@ -13,14 +13,14 @@ vi.mock("@/components/ui/tooltip", () => ({
   KbdGroup: ({ keys }: { keys: string[] }) => <span data-slot="kbd">{keys.map((k, i) => <kbd key={i}>{k}</kbd>)}</span>,
 }));
 import { api, fs, git } from "@/lib/api";
-import { closeAllEditors, closeEditor, getEditors, openFile, openDiff, setActiveEditor, setLastFocused } from "@/lib/editors";
+import { closeAllEditors, closeEditor, dropEditors, getEditors, openFile, openDiff, openPanelFile, setActiveEditor, setLastFocused, type FileEditorEntry } from "@/lib/editors";
 import { confirmInApp as ask } from "@/lib/confirm";
 import { liveEditorsFor } from "@/lib/editorViews";
 import { selectSessionTab } from "@/lib/terminal";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setPrefs } from "@/lib/prefs";
 import { copyText } from "@/lib/clipboard";
-import { EditorSplit } from "./EditorSplit";
+import { EditorSplit, FileViewer } from "./EditorSplit";
 import { useChatFind } from "@/components/chat/ChatFind";
 import { buildTranscript } from "@/lib/transcript";
 import { useShortcut } from "@/lib/hotkeys";
@@ -55,7 +55,7 @@ beforeEach(() => {
 });
 // A checkout with no session: its files are the editor pane's own tabs.
 const CHECKOUT = "checkout:/workspace";
-afterEach(async () => { cleanup(); await closeAllEditors("split"); await closeAllEditors(CHECKOUT); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(async () => { cleanup(); await closeAllEditors("split"); await closeAllEditors(CHECKOUT); dropEditors(() => true); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 it("draws a local session's files as tabs of the session, one at a time, with no Open files strip of its own (PRO-402)", async () => {
   const image = openFile("split", "/workspace", "photo.png");
@@ -389,4 +389,36 @@ it("exposes keyboard-accessible resize separator and un-nested close buttons on 
   // Close button is a sibling of role="tab", never nested inside it.
   expect(container.querySelector('[role="tab"] button')).toBeNull();
   expect(screen.getByRole("button", { name: "Close alpha.ts" })).toBeTruthy();
+});
+
+it("preserves unsaved local right-panel edits across unmount/remount while keeping Markdown preview", async () => {
+  vi.mocked(fs.readText).mockResolvedValue({ content: "initial content", binary: false, truncated: false, mtimeMs: 1, size: 15 });
+  const id = openPanelFile("split", "/workspace", "notes.ts");
+  const entry = () => getEditors().editors.find((e): e is FileEditorEntry => e.id === id)!;
+
+  const first = render(<TooltipProvider><FileViewer entry={entry()} visible /></TooltipProvider>);
+  await waitFor(() => expect(liveEditorsFor("/workspace/notes.ts")).toHaveLength(1));
+  const view = liveEditorsFor("/workspace/notes.ts")[0]!.view;
+  act(() => {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "unsaved local edit" } });
+  });
+  await waitFor(() => expect(entry().dirty).toBe(true));
+
+  // Unmount (e.g. session switch or closing right panel) stashes the unsaved buffer.
+  first.unmount();
+
+  // Remount restores the unsaved text and keeps dirty=true without overwriting from disk.
+  const second = render(<TooltipProvider><FileViewer entry={entry()} visible /></TooltipProvider>);
+  await waitFor(() => expect(liveEditorsFor("/workspace/notes.ts")).toHaveLength(1));
+  expect(liveEditorsFor("/workspace/notes.ts")[0]!.view.state.doc.toString()).toBe("unsaved local edit");
+  expect(entry().dirty).toBe(true);
+  second.unmount();
+
+  // Markdown right-panel files still support Preview/Source toggle (embedded stays false).
+  vi.mocked(fs.readText).mockResolvedValue({ content: "# Hello panel", binary: false, truncated: false, mtimeMs: 1, size: 13 });
+  const mdId = openPanelFile("split", "/workspace", "README.md");
+  const mdEntry = getEditors().editors.find((e): e is FileEditorEntry => e.id === mdId)!;
+  render(<TooltipProvider><FileViewer entry={mdEntry} visible /></TooltipProvider>);
+  expect(await screen.findByText("# Hello panel")).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Preview" }).getAttribute("aria-checked")).toBe("true");
 });

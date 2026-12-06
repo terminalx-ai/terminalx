@@ -248,7 +248,9 @@ export async function openRightPanelTab(page, id) {
     await core.click();
     return core;
   }
-  const hub = page.getByTestId(`panel-hub-tab-${id}`);
+  const hub = id === "terminal"
+    ? page.locator('[data-testid^="panel-terminal-tab-"]:not([data-testid^="panel-terminal-tab-close-"])').first()
+    : page.getByTestId(`panel-hub-tab-${id}`);
   if (await hub.isVisible().catch(() => false)) {
     await hub.click();
     return hub;
