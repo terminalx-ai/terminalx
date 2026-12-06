@@ -37,14 +37,22 @@ try {
       buttons.map((button) => button.textContent),
     );
     const repositories = nav.getByRole("group", { name: "Projects", exact: true });
+    const projectsToggle = repositories.getByRole("button", { name: "Projects", exact: true });
     const notInProject = nav.getByRole("group", { name: "Not in Project", exact: true });
+    const collapsedByDefault = (await projectsToggle.getAttribute("aria-expanded")) === "false"
+      && (await repositories.locator("button[title]").count()) === 0;
+    const conversationsVisibleWhenCollapsed = await notInProject.getByRole("button", { name: "Conversations", exact: true }).isVisible();
+
+    await projectsToggle.click();
+    const expandedOnClick = (await projectsToggle.getAttribute("aria-expanded")) === "true";
     const repoCount = await repositories.locator("button[title]").count();
 
     const checks = {
       "three grouped nav sections in order": JSON.stringify(groups) === JSON.stringify(["Settings", "Projects", "Not in Project"]),
       "Settings lists all six primary items": JSON.stringify(settingsButtons) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Models", "Browser"]),
-      "all repositories appear dynamically under Projects": repoCount === projectCount,
-      "Not in Project lists Conversations": await notInProject.getByRole("button", { name: "Conversations", exact: true }).isVisible(),
+      "Projects starts collapsed by default": collapsedByDefault,
+      "Projects expands on click to reveal all repositories": expandedOnClick && repoCount === projectCount,
+      "Not in Project lists Conversations": conversationsVisibleWhenCollapsed,
       "Give Feedback and Account are pinned at bottom": (await nav.getByRole("button", { name: "Give Feedback", exact: true }).isVisible())
         && (await nav.getByRole("button", { name: "Account", exact: true }).isVisible()),
     };
@@ -85,6 +93,11 @@ try {
     checks["navigation and content stay in separate columns"] = layout.separateColumns;
     checks["nothing scrolls horizontally"] = !layout.pageOverflow && !layout.contentOverflow && layout.outside === 0;
     checks["long repository names truncate"] = layout.nameTruncates;
+
+    // Collapsing Projects hides the nested list again.
+    await projectsToggle.click();
+    checks["Projects collapses on second click"] = (await projectsToggle.getAttribute("aria-expanded")) === "false"
+      && (await repositories.locator("button[title]").count()) === 0;
 
     // Appearance renders grouped pill-row cards with collapsed Advanced Settings fold.
     await nav.getByRole("button", { name: "Appearance", exact: true }).click();

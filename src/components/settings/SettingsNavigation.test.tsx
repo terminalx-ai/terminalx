@@ -97,6 +97,7 @@ describe("registry navigation", () => {
   it("opens a repository's cleanup controls directly from Projects in the left nav, then saves its Scripts from the Scripts page", async () => {
     render(<SettingsPage onBack={vi.fn()} />);
     const group = within(screen.getByRole("group", { name: "Projects" }));
+    fireEvent.click(group.getByRole("button", { name: "Projects" }));
     fireEvent.click(group.getByRole("button", { name: "Two" }));
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
@@ -135,6 +136,7 @@ describe("registry navigation", () => {
   it("opens each repository's cleanup controls from the Projects group in the left nav", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
     const group = within(screen.getByRole("group", { name: "Projects" }));
+    fireEvent.click(group.getByRole("button", { name: "Projects" }));
     expect(group.queryByRole("button", { name: "Archived" })).toBeNull();
     expect(group.getByRole("button", { name: "Notes" })).toBeTruthy();
     expect(group.queryByRole("button", { name: "Workspace cleanup" })).toBeNull();
@@ -155,7 +157,9 @@ describe("registry navigation", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
     view.rerender(<SettingsPage initialTab="repositories.scripts" initialProjectPath="/repos/two" openRequest={1} onBack={vi.fn()} />);
     const group = within(screen.getByRole("group", { name: "Projects" }));
-    expect(group.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
+    expect(group.getByRole("button", { name: "Projects" }).getAttribute("aria-expanded")).toBe("true");
+    const list = within(document.getElementById("settings-projects-list")!);
+    expect(list.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-current")).toBe("page");
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
@@ -318,6 +322,61 @@ describe("row search over repository rows (PRO-127)", () => {
   });
 });
 
+
+describe("collapsible Projects sidebar group", () => {
+  it("starts collapsed by default, expands on click, and collapses on second click", () => {
+    render(<SettingsPage onBack={vi.fn()} />);
+    const group = within(screen.getByRole("group", { name: "Projects" }));
+    const toggle = group.getByRole("button", { name: "Projects" });
+
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-controls")).toBe("settings-projects-list");
+    expect(toggle.textContent).toContain("3");
+    expect(document.getElementById("settings-projects-list")).toBeNull();
+    expect(group.queryByRole("button", { name: "One" })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe("Projects");
+    const list = document.getElementById("settings-projects-list");
+    expect(list).toBeTruthy();
+    expect(within(list!).getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("3");
+    expect(document.getElementById("settings-projects-list")).toBeNull();
+    expect(group.queryByRole("button", { name: "One" })).toBeNull();
+  });
+
+  it("auto-expands when opening a project directly and still lets the user collapse it", () => {
+    render(<SettingsPage initialTab="repositories" initialProjectPath="/repos/two" onBack={vi.fn()} />);
+    const group = within(screen.getByRole("group", { name: "Projects" }));
+    const toggle = group.getByRole("button", { name: "Projects" });
+
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-current")).toBe("page");
+    expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(group.queryByRole("button", { name: "Two" })).toBeNull();
+  });
+
+  it("auto-expands when opening a project setting from settings search", () => {
+    render(<SettingsPage onBack={vi.fn()} />);
+    const group = within(screen.getByRole("group", { name: "Projects" }));
+    const toggle = group.getByRole("button", { name: "Projects" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
+    fireEvent.change(screen.getByRole("combobox", { name: "Search settings" }), { target: { value: "worktreeinclude" } });
+    fireEvent.click(screen.getByRole("row", { name: /Files to copy/ }));
+
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(group.getByRole("button", { name: "One" }).getAttribute("aria-current")).toBe("page");
+  });
+});
 
 it("labels the title-bar fallback as personal when the selected project has neither settings file (#1090)", async () => {
   const personalPath = "/Users/me/.raccoon/settings.json";

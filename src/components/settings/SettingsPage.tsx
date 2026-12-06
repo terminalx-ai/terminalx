@@ -256,8 +256,17 @@ const MAIN_SETTINGS_TAB_IDS: readonly PrimarySettingsTab[] = [
   "browser",
 ];
 
+const navSectionHeadingClass = "px-2.5 pb-1.5 text-2xs font-semibold uppercase tracking-[0.06em] text-faint";
+
 const navClass = (selected: boolean) => cn(
   "flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+  selected
+    ? "bg-selected font-medium text-foreground"
+    : "text-foreground/85 hover:bg-surface-hover hover:text-foreground",
+);
+
+const projectNavClass = (selected: boolean) => cn(
+  "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
   selected
     ? "bg-selected font-medium text-foreground"
     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -387,6 +396,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const repositories = projects.filter((project) => !project.archived);
   const project = repositories.find((candidate) => candidate.path === projectPath)
     ?? (section === "repositories" && target ? repositories[0] : undefined);
+  const [projectsOpen, setProjectsOpen] = useState(
+    () => initial.section === "repositories" && Boolean(project?.path),
+  );
+  const hasActiveProject = !searching && !dedicated && section === "repositories" && Boolean(project?.path);
 
   const organizationPageShown: OrganizationPage = organization
     ? (() => {
@@ -435,6 +448,12 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     if (section !== "organizations" || !activeOrganizationId || !target || settingById(target)?.scope !== "organization") return;
     setOrganizationId((open) => open ?? activeOrganizationId);
   }, [section, target, activeOrganizationId, openRequest]);
+
+  useEffect(() => {
+    if (section === "repositories" && project?.path) {
+      setProjectsOpen(true);
+    }
+  }, [section, project?.path, openRequest]);
 
   useEffect(() => {
     const root = content.current;
@@ -522,6 +541,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     setSection(next);
     setProjectPath(to.path);
     setProjectPage(to.page ?? null);
+    if (next === "repositories" && to.path) setProjectsOpen(true);
     setOrganizationId(to.organization);
     setOrganizationPage(to.organizationPage ?? null);
     setTarget(to.row ?? null);
@@ -631,7 +651,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               </div>
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 pt-3 scrollbar-thin">
               <div role="group" aria-labelledby="settings-group-settings" className="flex flex-col gap-0.5">
-                <div id="settings-group-settings" className="px-2.5 pb-1.5 text-2xs font-medium text-faint">Settings</div>
+                <div id="settings-group-settings" className={navSectionHeadingClass}>Settings</div>
                 {mainSettingsTabs.map((tab) => {
                   const active = !searching && primaryTab === tab.id;
                   return (
@@ -648,37 +668,79 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 })}
               </div>
 
-              <div role="group" aria-labelledby="settings-group-projects" className="mt-5 flex flex-col gap-0.5">
-                <div id="settings-group-projects" className="px-2.5 pb-1.5 text-2xs font-medium text-faint">Projects</div>
-                {repositories.length > 0 ? repositories.map((repository) => {
-                  const selectedRepo = !searching && !dedicated && section === "repositories" && project?.path === repository.path;
-                  return (
+              <div role="group" aria-labelledby="settings-group-projects" className="mt-4 flex flex-col border-t border-hairline/60 pt-3.5">
+                {repositories.length > 0 ? (
+                  <>
                     <button
-                      key={repository.path}
                       type="button"
-                      title={repository.path}
-                      aria-current={selectedRepo ? "page" : undefined}
-                      aria-pressed={selectedRepo}
-                      onClick={() => choose("repositories", { path: repository.path, page: "general" })}
-                      className={navClass(selectedRepo)}
+                      aria-expanded={projectsOpen}
+                      aria-controls="settings-projects-list"
+                      onClick={() => setProjectsOpen((open) => !open)}
+                      className={cn(
+                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-2xs font-semibold uppercase tracking-[0.06em] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        hasActiveProject && !projectsOpen
+                          ? "bg-selected/70 text-foreground hover:bg-selected"
+                          : "text-faint hover:bg-surface-hover/70 hover:text-muted-foreground",
+                      )}
                     >
-                      <span className="truncate">{repository.name}</span>
+                      <ChevronRight
+                        aria-hidden
+                        className={cn(
+                          "size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+                          projectsOpen && "rotate-90",
+                        )}
+                      />
+                      <span id="settings-group-projects" className="truncate">Projects</span>
+                      {!projectsOpen && (
+                        <span
+                          aria-hidden
+                          className="ml-auto shrink-0 rounded-full bg-well px-1.5 py-0.5 text-2xs font-medium leading-none tabular-nums text-faint"
+                        >
+                          {repositories.length}
+                        </span>
+                      )}
                     </button>
-                  );
-                }) : (
-                  <button
-                    type="button"
-                    aria-current={!searching && primaryTab === "project" ? "page" : undefined}
-                    onClick={() => choosePrimaryTab(projectTabSpec)}
-                    className={navClass(!searching && primaryTab === "project")}
-                  >
-                    <span className="truncate">Projects</span>
-                  </button>
+                    {projectsOpen && (
+                      <div
+                        id="settings-projects-list"
+                        className="ml-2.5 mt-1 flex flex-col gap-0.5 border-l border-hairline/70 pl-2"
+                      >
+                        {repositories.map((repository) => {
+                          const selectedRepo = !searching && !dedicated && section === "repositories" && project?.path === repository.path;
+                          return (
+                            <button
+                              key={repository.path}
+                              type="button"
+                              title={repository.path}
+                              aria-current={selectedRepo ? "page" : undefined}
+                              aria-pressed={selectedRepo}
+                              onClick={() => choose("repositories", { path: repository.path, page: "general" })}
+                              className={projectNavClass(selectedRepo)}
+                            >
+                              <span className="truncate">{repository.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div id="settings-group-projects" className={navSectionHeadingClass}>Projects</div>
+                    <button
+                      type="button"
+                      aria-current={!searching && primaryTab === "project" ? "page" : undefined}
+                      onClick={() => choosePrimaryTab(projectTabSpec)}
+                      className={navClass(!searching && primaryTab === "project")}
+                    >
+                      <span className="truncate">Projects</span>
+                    </button>
+                  </>
                 )}
               </div>
 
-              <div role="group" aria-labelledby="settings-group-not-in-project" className="mt-5 flex flex-col gap-0.5">
-                <div id="settings-group-not-in-project" className="px-2.5 pb-1.5 text-2xs font-medium text-faint">Not in Project</div>
+              <div role="group" aria-labelledby="settings-group-not-in-project" className="mt-4 flex flex-col gap-0.5 border-t border-hairline/60 pt-3.5">
+                <div id="settings-group-not-in-project" className={navSectionHeadingClass}>Not in Project</div>
                 <button
                   type="button"
                   aria-current={!searching && primaryTab === "conversations" ? "page" : undefined}
