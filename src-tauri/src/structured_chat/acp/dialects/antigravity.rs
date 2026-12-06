@@ -306,13 +306,25 @@ impl AcpDialect for AntigravityDialect {
         desired: &str,
         advertised_modes: &[String],
     ) -> Option<String> {
-        // `agy` rejects `yolo` and `auto_edit` via `session/set_mode`; keep the
-        // session in `default` (or `auto`/`plan` when advertised) and enforce the
-        // user's permission policy in `permission_auto_disposition` so live
-        // mid-session bypass toggling works immediately in both directions.
+        // Map Bypass / Turbo to native `turbo` or `auto` when advertised so edits
+        // and safe commands run without permission round-trips, while keeping
+        // `permission_auto_disposition` as the client-side auto-approval guard so
+        // live mid-session bypass toggling works in both directions.
         let lower = desired.trim().to_ascii_lowercase();
+        if is_bypass_permission_mode(&lower) {
+            for candidate in ["turbo", "auto"] {
+                if advertised_modes.iter().any(|m| m == candidate) {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
         if lower == "auto" && advertised_modes.iter().any(|m| m == "auto") {
             return Some("auto".to_string());
+        }
+        if is_accept_edits_permission_mode(&lower)
+            && advertised_modes.iter().any(|m| m == "accept-edits")
+        {
+            return Some("accept-edits".to_string());
         }
         if is_plan_permission_mode(&lower) && advertised_modes.iter().any(|m| m == "plan") {
             return Some("plan".to_string());

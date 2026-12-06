@@ -719,6 +719,7 @@ pub fn is_bypass_permission_mode(mode: &str) -> bool {
             | "full_access"
             | "full"
             | "yolo"
+            | "turbo"
     )
 }
 

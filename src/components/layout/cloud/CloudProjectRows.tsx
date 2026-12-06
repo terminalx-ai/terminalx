@@ -344,7 +344,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
         data-testid="cloud-project-sessions"
       >
         <div className="min-h-0 overflow-hidden">
-          <ul className="ml-3.5 mt-0.5 flex flex-col gap-px border-l border-border/50 pl-2 [--indent:10px]">
+          <ul className="flex flex-col [--indent:10px]">
             {project.workspaces.length === 0 && <li className="py-1 pl-[26px] pr-2 text-xs text-faint">{project.blank ? "No sessions yet. + starts one." : "No workspace yet."}</li>}
             {project.workspaces.map((node) => (
               <WorkspaceRows key={node.key} node={node} named={grouped} open={open} onLifecycle={onLifecycle} flat />
