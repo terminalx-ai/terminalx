@@ -322,3 +322,104 @@ describe("connection states the person sees (PRO-352, 21.09)", () => {
     expect(commands("machine_remote_attach").filter(([, args]) => (args as { machineId: string }).machineId === "m1")).toHaveLength(2);
   });
 });
+
+describe("machine attach error formatting and SSH Keychain recovery", () => {
+  const SSH_VM = pairedMachine({
+    machineId: "m-ssh",
+    name: "Ubuntu-VM",
+    os: { family: "linux", version: null },
+    ssh: {
+      target: "root@37.27.224.90",
+      sshPort: 22,
+      identityFile: "~/.ssh/projectx",
+      configPath: null,
+      remotePort: 6768,
+    },
+  });
+
+  it("translates raw attach error codes into user-facing copy and recovery actions", () => {
+    expect(store.formatMachineAttachError("machine_token_missing", SSH_VM)).toEqual({
+      message: "SSH credentials missing from Keychain.",
+      action: "reconnect-ssh",
+      actionLabel: "Reconnect",
+    });
+    expect(store.formatMachineAttachError("machine_token_missing", MAC_MINI)).toEqual({
+      message: "Credentials missing from Keychain. Pair again to reconnect.",
+      action: "pair-again",
+      actionLabel: "Pair again",
+    });
+    expect(store.formatMachineAttachError("machine_unknown", MAC_MINI)).toEqual({
+      message: "This machine is no longer paired.",
+      action: "pair-again",
+      actionLabel: "Pair again",
+    });
+    expect(store.formatMachineAttachError("SSH host key changed", SSH_VM)).toEqual({
+      message: "SSH host key changed. Verify the host before reconnecting.",
+      action: "retry",
+      actionLabel: "Try again",
+    });
+  });
+
+  it("auto-heals machine_token_missing for an SSH-backed machine when host key is still trusted", async () => {
+    paired = [SSH_VM];
+    views = [{ machineId: "m-ssh", state: { state: "idle" } }];
+    let attachAttempts = 0;
+    mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      switch (command) {
+        case "machines_list":
+          return paired;
+        case "machines_connections":
+          return views;
+        case "machine_remote_attach":
+          attachAttempts++;
+          if (attachAttempts === 1) throw "machine_token_missing";
+          return "conn-m-ssh";
+        case "inspect_ssh_host_key":
+          return { known: true, changed: false, host: "37.27.224.90", fingerprints: ["SHA256:abc"] };
+        case "ssh_connect_and_pair":
+          return { machine: SSH_VM, fallbackToManualPair: false };
+        case "cloud_remote_detach":
+        case "cloud_remote_send":
+          return null;
+        default:
+          throw new Error(`Unexpected command: ${command} (${JSON.stringify(args)})`);
+      }
+    });
+
+    stop = store.startMachineConnections();
+    await vi.waitFor(() => expect(store.getMachineConnections().connections["m-ssh"]).toBeTruthy());
+    expect(store.getMachineConnections().attachErrors["m-ssh"]).toBeUndefined();
+    expect(commands("inspect_ssh_host_key")).toHaveLength(1);
+    expect(commands("ssh_connect_and_pair")).toHaveLength(1);
+    expect(attachAttempts).toBe(2);
+  });
+
+  it("refuses automatic SSH re-auth when the remote host key changed", async () => {
+    paired = [SSH_VM];
+    views = [{ machineId: "m-ssh", state: { state: "idle" } }];
+    mocks.invoke.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "machines_list":
+          return paired;
+        case "machines_connections":
+          return views;
+        case "machine_remote_attach":
+          throw "machine_token_missing";
+        case "inspect_ssh_host_key":
+          return { known: true, changed: true, host: "37.27.224.90", fingerprints: ["SHA256:new"] };
+        case "ssh_connect_and_pair":
+          throw new Error("should not auto-pair when host key changed");
+        case "cloud_remote_detach":
+        case "cloud_remote_send":
+          return null;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+
+    stop = store.startMachineConnections();
+    await vi.waitFor(() => expect(store.getMachineConnections().attachErrors["m-ssh"]).toBe("SSH host key changed"));
+    expect(store.getMachineConnections().connections["m-ssh"]).toBeUndefined();
+    expect(commands("ssh_connect_and_pair")).toHaveLength(0);
+  });
+});

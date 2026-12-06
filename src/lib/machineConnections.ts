@@ -5,6 +5,7 @@ import { detachCloudTerminals } from "@/lib/cloudTerminals";
 import { machinesApi } from "@/lib/machines";
 import { dropMachineConnected, noteMachineConnected } from "@/lib/machineToasts";
 import { getSessionStore, selectCloudWorkspace } from "@/lib/sessions";
+import { inspectSshHostKey, sshConnectAndPair } from "@/lib/sshFleet";
 import { isMachineKey } from "@/types/target";
 import type { MachineConnectionState, MachineConnectionView, PairedMachine } from "@/types/machines";
 
@@ -78,6 +79,56 @@ let holders = 0;
 const attaching = new Set<string>();
 /** Events seen per machine, so a slower `machines_connections` read never overwrites a newer event. */
 const eventCount = new Map<string, number>();
+/** SSH machines already auto-repaired once after `machine_token_missing` in this session. */
+const sshReauthAttempted = new Set<string>();
+
+export interface FormattedMachineAttachError {
+  message: string;
+  action: "reconnect-ssh" | "pair-again" | "retry";
+  actionLabel: string;
+}
+
+/**
+ * Translate raw backend attach error codes (`machine_token_missing`, etc.)
+ * into calm user-facing copy with a clear recovery action.
+ */
+export function formatMachineAttachError(error: string, machine?: PairedMachine | null): FormattedMachineAttachError {
+  const trimmed = error.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.includes("machine_token_missing")) {
+    if (machine?.ssh) {
+      return {
+        message: "SSH credentials missing from Keychain.",
+        action: "reconnect-ssh",
+        actionLabel: "Reconnect",
+      };
+    }
+    return {
+      message: "Credentials missing from Keychain. Pair again to reconnect.",
+      action: "pair-again",
+      actionLabel: "Pair again",
+    };
+  }
+  if (lower.includes("machine_unknown")) {
+    return {
+      message: "This machine is no longer paired.",
+      action: "pair-again",
+      actionLabel: "Pair again",
+    };
+  }
+  if (lower.includes("host key") || lower.includes("remote host identification")) {
+    return {
+      message: "SSH host key changed. Verify the host before reconnecting.",
+      action: "retry",
+      actionLabel: "Try again",
+    };
+  }
+  return {
+    message: trimmed || "Could not connect to machine.",
+    action: machine?.ssh ? "reconnect-ssh" : "retry",
+    actionLabel: machine?.ssh ? "Reconnect" : "Try again",
+  };
+}
 let listening: Promise<void> | null = null;
 /** Bumped by each read of the list, so only the latest one applies. */
 let reads = 0;
@@ -192,7 +243,48 @@ async function attach(machineId: string): Promise<void> {
     const { [machineId]: _cleared, ...attachErrors } = state.attachErrors;
     set({ connections: { ...state.connections, [machineId]: connection }, attachErrors });
   } catch (error) {
-    set({ attachErrors: { ...state.attachErrors, [machineId]: errorMessage(error) } });
+    const message = errorMessage(error);
+    let attachError = message;
+    const record = state.machines.find((machine) => machine.machineId === machineId);
+    if (message.includes("machine_token_missing") && record?.ssh && !sshReauthAttempted.has(machineId)) {
+      sshReauthAttempted.add(machineId);
+      set({ states: { ...state.states, [machineId]: { state: "connecting", trying: ["lan"] } } });
+      try {
+        const hostKey = await inspectSshHostKey({
+          target: record.ssh.target,
+          sshPort: record.ssh.sshPort ?? null,
+          configPath: record.ssh.configPath ?? null,
+        });
+        if (hostKey.changed) {
+          attachError = "SSH host key changed";
+        } else if (hostKey.known) {
+          const repaired = await sshConnectAndPair({
+            target: record.ssh.target,
+            sshPort: record.ssh.sshPort ?? null,
+            identityFile: record.ssh.identityFile ?? null,
+            configPath: record.ssh.configPath ?? null,
+            remotePort: record.ssh.remotePort,
+          });
+          if (repaired.machine && !repaired.fallbackToManualPair) {
+            const connection = await workspaceConnection(target(machineId));
+            const stillPaired = state.machines.some((machine) => machine.machineId === machineId);
+            if (connection && holders > 0 && stillPaired && !disconnected.has(machineId)) {
+              const { [machineId]: _cleared, ...attachErrors } = state.attachErrors;
+              set({ connections: { ...state.connections, [machineId]: connection }, attachErrors });
+              void refreshPairedMachines();
+              return;
+            }
+            if (connection) closeWorkspaceConnection(target(machineId));
+          }
+        }
+      } catch {
+        // Fall through and surface the missing-token error with a 1-click Reconnect action.
+      }
+      if (!state.connections[machineId]) {
+        set({ states: { ...state.states, [machineId]: IDLE } });
+      }
+    }
+    set({ attachErrors: { ...state.attachErrors, [machineId]: attachError } });
   } finally {
     attaching.delete(machineId);
   }
@@ -234,6 +326,7 @@ export async function reconnectMachine(machineId: string): Promise<void> {
   const { [machineId]: _cleared, ...attachErrors } = state.attachErrors;
   set({ attachErrors });
   disconnected.delete(machineId);
+  sshReauthAttempted.delete(machineId);
   retried.add(machineId);
   if (holders > 0 && !state.connections[machineId]) {
     await attach(machineId);
@@ -269,6 +362,7 @@ export function isMachineDisconnected(machineId: string): boolean {
 export function resetMachineConnectionsForTests() {
   disconnected.clear();
   retried.clear();
+  sshReauthAttempted.clear();
   state = { ready: false, machines: [], states: {}, connections: {}, attachErrors: {}, error: null };
   holders = 0;
   attaching.clear();

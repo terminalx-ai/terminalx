@@ -449,7 +449,9 @@ export async function transferProject(opts: TransferProjectOptions): Promise<Tra
       if (continuationPrompt) {
         openMachineDraft(destination.machineId, { prompt: continuationPrompt });
       }
-      startMachineSessionIn(destination.machineId, outcome.machineProject.projectId);
+      startMachineSessionIn(destination.machineId, outcome.machineProject.projectId, {
+        useWorktree: !outcome.hasUncommitted,
+      });
     } else if (destination.kind === "cloud") {
       const item = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
       const repoIdentity = item?.workspace.repositories?.[0]?.identity ?? null;

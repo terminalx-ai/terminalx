@@ -95,7 +95,7 @@ export interface SessionStoreState {
    * clears `cloudSessionPreset`, and by any local or cloud preset: choosing
    * This Mac again leaves no machine state behind.
    */
-  machineSessionPreset: { machineId: string; projectId: string | null } | null;
+  machineSessionPreset: { machineId: string; projectId: string | null; useWorktree?: boolean } | null;
   /** The cloud project the reader last clicked (`cloud:<orgId>:<identity>`); any local project focus clears it. */
   selectedCloudProject: string | null;
 }
@@ -691,12 +691,16 @@ export function startCloudSessionIn(projectKey: string) {
  * its "Where it runs" menu, an issue or a handoff: the same form, with the
  * project, branch and agents of that machine. `projectId` null lets the form choose.
  */
-export function startMachineSessionIn(machineId: string, projectId: string | null) {
+export function startMachineSessionIn(machineId: string, projectId: string | null, options?: { useWorktree?: boolean }) {
   set({
     newSessionReturn: null,
     selectedSessionId: null,
     view: "new",
-    machineSessionPreset: { machineId, projectId },
+    machineSessionPreset: {
+      machineId,
+      projectId,
+      ...(options?.useWorktree !== undefined ? { useWorktree: options.useWorktree } : {}),
+    },
     navigationVersion: state.navigationVersion + 1,
     selectedAutomationId: null,
   });

@@ -507,8 +507,8 @@ export function NewSessionView({
   const project = projectless ? null : (store.projects.find((p) => p.path === wanted) ?? (preset ? null : store.projects[0]) ?? null);
   // A projectless chat cuts no worktree, whatever the folder it is pointed at.
   const isGit = projectless ? false : machine ? machine.project?.kind !== "folder" : cloud ? true : project?.kind !== "folder";
-  // On a machine a session always gets a new worktree beside its project there.
-  const useWorktree = isGit && (!!machine || !!pullRequest || !!preset?.fromBranch || (controlledUseWorktree ?? localUseWorktree));
+  // On a machine a session gets a new worktree beside its project there, unless a fresh transfer preserved uncommitted edits in place.
+  const useWorktree = isGit && ((machine ? machine.useWorktree !== false : false) || !!pullRequest || !!preset?.fromBranch || (controlledUseWorktree ?? localUseWorktree));
   const defaultCloudPlan = cloud?.project && cloud.mayStart ? planCloudStart(cloud.project) : null;
   const [placementChoice, setPlacementChoice] = useState<PlacementChoice | null>(null);
   const [visibility, setVisibility] = useState<{ orgId: string; mode: CloudCreatePlacement["accessMode"] } | null>(null);

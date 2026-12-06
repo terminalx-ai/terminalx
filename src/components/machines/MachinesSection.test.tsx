@@ -225,9 +225,9 @@ describe("the Machines section", () => {
     attachRefusal = "machine_token_missing";
     await mount();
     await screen.findByTestId("machines-section");
-    expect((await within(section("Mac mini")).findByRole("alert")).textContent).toBe("Could not connect: machine_token_missing");
+    expect((await within(section("Mac mini")).findByRole("alert")).textContent).toContain("Credentials missing from Keychain");
     fireEvent.click(headerButton("Mac mini"));
-    expect(within(screen.getByTestId("machine-main-empty")).getByRole("alert").textContent).toBe("Could not connect to Mac mini: machine_token_missing");
+    expect(within(screen.getByTestId("machine-main-empty")).getByRole("alert").textContent).toContain("Credentials missing from Keychain");
     attachRefusal = null;
     fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
     await screen.findByTestId("workspace-view");

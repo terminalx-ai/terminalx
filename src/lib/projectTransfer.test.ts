@@ -256,7 +256,7 @@ describe("transferProject", () => {
     expect(machineClient.receivedChunks.map((c) => atob(c.dataB64)).join("")).toBe(payload);
     expect(machineClient.transferCommitApply).toHaveBeenCalledWith("tx-100", true);
     expect(mocks.machineConnections.refreshPairedMachines).toHaveBeenCalledTimes(1);
-    expect(mocks.sessions.startMachineSessionIn).toHaveBeenCalledWith("m-ubuntu", "proj-remote-1");
+    expect(mocks.sessions.startMachineSessionIn).toHaveBeenCalledWith("m-ubuntu", "proj-remote-1", { useWorktree: false });
     expect(mocks.api.transferCancelLocal).toHaveBeenCalledWith("tx-100");
     // Destination committed successfully, so cancel must NOT be called on destination.
     expect(machineClient.transferCancel).not.toHaveBeenCalled();
@@ -361,7 +361,7 @@ describe("transferProject", () => {
       totalBytes: 12,
     }));
     expect(destClient.receivedChunks.map((c) => atob(c.dataB64)).join("")).toBe("peer-to-peer");
-    expect(mocks.sessions.startMachineSessionIn).toHaveBeenCalledWith("m-b", "proj-dest");
+    expect(mocks.sessions.startMachineSessionIn).toHaveBeenCalledWith("m-b", "proj-dest", { useWorktree: false });
     expect(sourceClient.transferCancel).toHaveBeenCalledWith("tx-100");
     expect(destClient.transferCancel).not.toHaveBeenCalled();
     expect(outcome.destinationKind).toBe("machine");
@@ -597,7 +597,20 @@ describe("transferProject", () => {
     expect(mocks.machineNewSession.openMachineDraft).toHaveBeenCalledWith("m1", {
       prompt: outcome.continuationPrompt,
     });
-    expect(mocks.sessions.startMachineSessionIn).toHaveBeenCalledWith("m1", "proj-remote-1");
+    expect(mocks.sessions.startMachineSessionIn).toHaveBeenCalledWith("m1", "proj-remote-1", { useWorktree: false });
+  });
+
+  it("uses a fresh worktree on machine handoff when there are no uncommitted changes", async () => {
+    mocks.api.transferPackLocal.mockResolvedValue(makePack({ totalBytes: 4, chunkSize: 4, hasUncommitted: false }));
+    mocks.api.transferReadLocalChunk.mockResolvedValue({ dataB64: btoa("abcd"), offset: 0, eof: true });
+    const destClient = makeFakeRemoteClient();
+
+    await transferProject({
+      source: { kind: "local", path: "/Users/dev/code/demo-app", projectName: "demo-app" },
+      destination: { kind: "machine", machineId: "m1", machineName: "Ubuntu", client: destClient },
+    });
+
+    expect(mocks.sessions.startMachineSessionIn).toHaveBeenCalledWith("m1", "proj-remote-1", { useWorktree: true });
   });
 
   it("carries conversation context on Machine -> Local and fails softly when prepareContinuation throws", async () => {
