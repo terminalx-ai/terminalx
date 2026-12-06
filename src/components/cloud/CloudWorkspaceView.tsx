@@ -304,18 +304,9 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-unified-rpc-target={unified.targetKey}>
-      {(cloudTarget || collab.available) && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-raised/50 px-3 py-1" data-testid="cloud-collab-bar">
-          <ParticipantsBar collabKey={key} you={shared} tabLabel={tabLabel} />
-          {cloudTarget && (
-            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setSharing(true)}>
-              <UserPlus className="size-3.5" /> Share
-            </Button>
-          )}
-        </div>
-      )}
       {sharing && cloudTarget && <CloudShareDialog orgId={cloudTarget.organizationId} workspaceId={cloudTarget.workspaceId} name={opened.name} onClose={() => setSharing(false)} />}
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto scrollbar-none border-b border-hairline bg-raised/60 px-3 py-1" role="tablist">
+      <div className="flex min-h-9 shrink-0 items-center gap-1.5 border-b border-hairline bg-background px-2.5 py-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-none" role="tablist">
         {terminals.map((terminal) => (
           <div key={terminal.id} className="flex items-center" data-testid="cloud-terminal-tab">
             <Button
@@ -427,6 +418,17 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
           >
             <Globe className="size-3.5" /> Ports
           </Button>
+        )}
+        </div>
+        {(cloudTarget || collab.available) && (
+          <div className="flex shrink-0 items-center gap-1.5" data-testid="cloud-collab-bar">
+            <ParticipantsBar collabKey={key} you={shared} tabLabel={tabLabel} />
+            {cloudTarget && (
+              <Button size="xs" variant="ghost" onClick={() => setSharing(true)}>
+                <UserPlus className="size-3.5" /> Share
+              </Button>
+            )}
+          </div>
         )}
       </div>
       {!connected && (

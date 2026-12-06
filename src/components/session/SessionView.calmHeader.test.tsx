@@ -139,4 +139,82 @@ describe("the calm local header", () => {
     expect(within(popover).getByTestId("overview-action-terminal")).toBeTruthy();
     expect(within(popover).getByTestId("overview-action-plugins")).toBeTruthy();
   });
+
+  it("extends the calm single-row header to paired-machine sessions with only the machine chip, title, overview menu, and panel toggle", async () => {
+    const { pairedMachine } = await import("@/components/machines/machineFixtures.test-utils");
+    const machineRecord = pairedMachine({ machineId: "m-1", name: "Ubuntu-resolute" });
+    const remoteSession = sessionEntry("machine:m-1:p-1:s-1", "/root/projects/cloud-demo", [tab("t1", 1)], { title: "Remote task", branch: "main" });
+    const cloudModel = {
+      session: remoteSession,
+      workspaceKey: "machine:m-1",
+      workspaceId: "m-1",
+      orgId: "",
+      workspaceName: "Ubuntu-resolute",
+      projectName: "cloud-demo",
+      root: "/root/projects/cloud-demo",
+      connected: true,
+      manage: true,
+      canAddTabs: true,
+      locked: null,
+      asleep: false,
+      unavailable: null,
+      client: null,
+      agents: [{ id: "claude", name: "Claude Code" }],
+      terminals: [],
+      terminalBase: () => ({}),
+      mayControlTerminals: true,
+      openAgentTab: vi.fn(async () => undefined),
+      openTerminal: vi.fn(async () => undefined),
+      recheckAccess: vi.fn(),
+      selectRepository: vi.fn(),
+      repositories: null,
+      repository: null,
+      fileSource: undefined,
+      gitSource: undefined,
+      removableWorkspace: undefined,
+      location: { provider: "ssh", org: "Ubuntu-resolute" },
+      connection: { label: "Live", tone: "live" as const },
+      collab: { live: false, key: "machine:m-1", you: null },
+      ports: { offered: true, connectionId: "conn-1", state: { state: "connected", capabilities: ["machine/1", "pty/1"] } },
+      backend: {
+        logSessionId: "s-1",
+        generation: 1,
+        caps: { local: false },
+        openTab: () => () => undefined,
+        send: vi.fn(async () => undefined),
+        stop: vi.fn(async () => undefined),
+        respond: vi.fn(async () => undefined),
+        configure: vi.fn(async () => undefined),
+        markRead: vi.fn(async () => undefined),
+      },
+      machine: {
+        machineId: "m-1",
+        projectId: "p-1",
+        name: "Ubuntu-resolute",
+        record: machineRecord,
+        state: { state: "direct", route: { kind: "lan", endpoint: "ws://127.0.0.1:51234/machine/1" }, since: 1, rttMs: 9 },
+        branchGit: null,
+        checkoutGitSource: undefined,
+      },
+    } as never;
+
+    render(
+      <TooltipProvider>
+        <SessionView session={remoteSession} cloud={cloudModel} sidebarOpen onToggleSidebar={() => undefined} />
+      </TooltipProvider>,
+    );
+    await flush();
+
+    expect(screen.getByTestId("machine-chip")).toBeTruthy();
+    expect(screen.getByTestId("session-title").textContent).toBe("Remote task");
+    expect(screen.getByTestId("session-overview-menu-button")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Toggle panel" })).toBeTruthy();
+    expect(screen.getByTestId("header-tab-actions")).toBeTruthy();
+    expect(screen.getByTestId("port-forward-chip")).toBeTruthy();
+    // Redundant legacy chrome and single-tab strips stay hidden in calm mode.
+    expect(screen.queryByTestId("machine-tab-strip")).toBeNull();
+    expect(screen.queryByTestId("machine-location")).toBeNull();
+    expect(screen.queryByTestId("machine-branch-button")).toBeNull();
+    expect(screen.queryByTestId("run-menu-trigger")).toBeNull();
+  });
 });

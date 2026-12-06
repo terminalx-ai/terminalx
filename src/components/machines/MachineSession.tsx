@@ -45,9 +45,19 @@ const STATUS_DOT: Partial<Record<TabStatus, string>> = {
 };
 
 /**
+ * Whether a machine session's tab strip row is shown: hidden for a single
+ * active agent tab in chat view (matching local single-tab chat cleanliness),
+ * shown once there are 2+ agent tabs or terminal view is active.
+ */
+export function showMachineTabStrip(session: Pick<SessionEntry, "tabs">, terminalViewOn: boolean): boolean {
+  return session.tabs.length > 1 || terminalViewOn;
+}
+
+/**
  * Under a machine session's title bar (21.08): its agent tabs with the "+"
- * that adds one, the terminal view switch, then where it runs and how that
- * machine is reached, and what it hides or why it cannot be reached (21.09).
+ * that adds one (only when 2+ tabs exist or terminal view is active), the
+ * terminal view switch, optional legacy location strip, and what it hides or
+ * why it cannot be reached (21.09).
  */
 export function MachineSessionStrips({
   session,
@@ -55,6 +65,7 @@ export function MachineSessionStrips({
   cloud,
   newTab,
   terminalView,
+  showLocationBanner = false,
 }: {
   session: SessionEntry;
   selected: SelectedSessionTab | null;
@@ -63,9 +74,12 @@ export function MachineSessionStrips({
   newTab: ReactNode;
   /** The chat or terminal switch of the open tab, when it has one. */
   terminalView: { on: boolean; disabled: boolean; toggle: () => void } | null;
+  /** Opt-in legacy full-width location banner ("Runs on <machine>..."). Default false. */
+  showLocationBanner?: boolean;
 }) {
   const machine = cloud.machine!;
   const view = machineVersionView(machine.record, machine.state, cloud.client, cloud.ports.state, useThisVersion());
+  const stripVisible = showMachineTabStrip(session, !!terminalView?.on);
   const viewLabel = terminalView?.on ? "Back to chat" : "Show terminal view";
   const [closeError, setCloseError] = useState<string | null>(null);
   const [closingTabs, setClosingTabs] = useState<ReadonlySet<string>>(() => new Set());
@@ -93,67 +107,69 @@ export function MachineSessionStrips({
   };
   return (
     <>
-      <div className="flex h-9 shrink-0 items-stretch border-b border-hairline pl-2" role="tablist" aria-label="Tabs" data-testid="machine-tab-strip">
-        <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
-          {session.tabs.map((tab) => {
-            const on = selected?.kind === "agent" && selected.id === tab.id;
-            const dot = tab.status ? STATUS_DOT[tab.status] : undefined;
-            return (
-              <div key={tab.id} className={cn("group relative flex min-w-[4.75rem] max-w-56 shrink items-center", on && "after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-foreground")}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  onClick={() => selectSessionTab(session.id, { kind: "agent", id: tab.id })}
-                  className={cn("flex h-full min-w-0 items-center gap-1.5 pr-6 pl-2 text-xs", on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
-                  title={tab.title ?? undefined}
-                >
-                  <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative />
-                  <span className="truncate">{tab.title || tab.harness}</span>
-                  {/* Which of the machine's accounts its agent runs on, when it has several there (PRO-408). */}
-                  <TabAccountMark tab={tab} />
-                  {dot && <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-label={TAB_STATUS_LABEL[tab.status!]} />}
-                </button>
-                {cloud.manage && (
+      {stripVisible && (
+        <div className="flex h-9 shrink-0 items-stretch border-b border-hairline pl-2" role="tablist" aria-label="Tabs" data-testid="machine-tab-strip">
+          <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
+            {session.tabs.map((tab) => {
+              const on = selected?.kind === "agent" && selected.id === tab.id;
+              const dot = tab.status ? STATUS_DOT[tab.status] : undefined;
+              return (
+                <div key={tab.id} className={cn("group relative flex min-w-[4.75rem] max-w-56 shrink items-center", on && "after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-t-full after:bg-foreground")}>
                   <button
                     type="button"
-                    aria-label={`Close ${tab.title || tab.harness}`}
-                    disabled={closingTabs.has(tab.id)}
-                    onClick={() => void close(tab.id)}
-                    className="absolute right-1 flex size-4 items-center justify-center rounded-sm text-faint opacity-0 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+                    role="tab"
+                    aria-selected={on}
+                    onClick={() => selectSessionTab(session.id, { kind: "agent", id: tab.id })}
+                    className={cn("flex h-full min-w-0 items-center gap-1.5 pr-6 pl-2 text-xs", on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
+                    title={tab.title ?? undefined}
                   >
-                    <X className="size-3" />
+                    <AgentMark id={tab.harness} className="size-3.5 shrink-0" decorative />
+                    <span className="truncate">{tab.title || tab.harness}</span>
+                    {/* Which of the machine's accounts its agent runs on, when it has several there (PRO-408). */}
+                    <TabAccountMark tab={tab} />
+                    {dot && <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-label={TAB_STATUS_LABEL[tab.status!]} />}
                   </button>
+                  {cloud.manage && (
+                    <button
+                      type="button"
+                      aria-label={`Close ${tab.title || tab.harness}`}
+                      disabled={closingTabs.has(tab.id)}
+                      onClick={() => void close(tab.id)}
+                      className="absolute right-1 flex size-4 items-center justify-center rounded-sm text-faint opacity-0 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <div className="flex shrink-0 items-center [&_button]:size-7">{newTab}</div>
+          </div>
+          {terminalView && (
+            <WithTooltip label={viewLabel} shortcut="session.toggleTerminalView">
+              <button
+                type="button"
+                aria-label={viewLabel}
+                aria-pressed={terminalView.on}
+                disabled={terminalView.disabled}
+                onClick={terminalView.toggle}
+                className={cn("flex shrink-0 items-center gap-1.5 px-3 text-xs", terminalView.on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
+                data-testid="machine-terminal-view"
+              >
+                {terminalView.on ? <MessageSquare className="size-3.5" aria-hidden /> : (
+                  <><KbdGroup keys={shortcutKeys("session.toggleTerminalView")} /><SquareTerminal className="size-3.5" aria-hidden /></>
                 )}
-              </div>
-            );
-          })}
-          <div className="flex shrink-0 items-center [&_button]:size-7">{newTab}</div>
+              </button>
+            </WithTooltip>
+          )}
         </div>
-        {terminalView && (
-          <WithTooltip label={viewLabel} shortcut="session.toggleTerminalView">
-            <button
-              type="button"
-              aria-label={viewLabel}
-              aria-pressed={terminalView.on}
-              disabled={terminalView.disabled}
-              onClick={terminalView.toggle}
-              className={cn("flex shrink-0 items-center gap-1.5 px-3 text-xs", terminalView.on ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
-              data-testid="machine-terminal-view"
-            >
-              {terminalView.on ? <MessageSquare className="size-3.5" aria-hidden /> : (
-                <><KbdGroup keys={shortcutKeys("session.toggleTerminalView")} /><SquareTerminal className="size-3.5" aria-hidden /></>
-              )}
-            </button>
-          </WithTooltip>
-        )}
-      </div>
+      )}
       {closeError && (
         <p role="alert" className="border-b border-hairline px-3 py-1 text-xs text-destructive">
           {closeError}
         </p>
       )}
-      <MachineLocation machine={machine.record} name={machine.name} state={machine.state} />
+      {showLocationBanner && <MachineLocation machine={machine.record} name={machine.name} state={machine.state} />}
       <MachineHiddenFeatures machineId={machine.machineId} view={view} />
       <MachineConnectionNotice machineId={machine.machineId} name={machine.name} state={machine.state} />
     </>
@@ -307,12 +323,11 @@ export function MachineTerminalDock({ cloud }: { cloud: CloudSessionModel }) {
     setPrefs({ panelTerminalOpen: true });
   };
   const closeOne = (terminal: CloudTerminal) => void closeCloudTerminal(cloud.workspaceKey, cloud.client, terminal.id).catch((e: unknown) => setError(errorMessage(e)));
-  // A terminal another surface opened (the "+" menu, a shortcut) shows here, in the open dock.
+  // When another surface selects a terminal (shortcut, "+" menu, Session Overview), leave Setup/Run view without auto-expanding on initial sync.
   const shown = useRef(selected);
   useLayoutEffect(() => {
     if (selected && selected !== shown.current && terminals.some((terminal) => terminal.id === selected)) {
       setFixed(null);
-      setPrefs({ panelTerminalOpen: true });
     }
     shown.current = selected;
   }, [selected, terminals]);

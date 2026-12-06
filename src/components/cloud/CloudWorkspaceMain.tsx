@@ -237,7 +237,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
     <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip" data-testid="cloud-workspace-main">
       <header
         data-tauri-drag-region="deep"
-        className="flex h-(--titlebar-h) shrink-0 items-center gap-2 border-b border-hairline bg-background/95 px-2"
+        className="flex h-(--titlebar-h) shrink-0 items-center gap-1.5 border-b border-hairline bg-transparent px-2"
         style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(TITLEBAR_INSET) }}
       >
         {!sidebarOpen && (

@@ -14,6 +14,7 @@ import { AgentLoginsLink } from "./AgentLoginsLink";
 import { managesOrganization } from "@/lib/multiOrg";
 import { openAgentLogins } from "@/lib/settingsLinks";
 import type { AgentLoginProvider } from "@/lib/api";
+import { PipelineLaunchControls } from "@/components/session/PipelineLaunchControls";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
 import { useSessionStore } from "@/lib/sessions";
 import { machineAgentSignInReason, useRuntimeModels } from "@/lib/cloudModels";
@@ -210,7 +211,7 @@ export function CloudAgentSessions({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agents" data-unified-bridge={_unifiedClient ? "active" : undefined}>
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-raised/60 px-3 py-1.5">
+      <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-background px-3 py-1.5">
         <span className="text-xs font-medium text-muted-foreground">
           {machine ? `Agent sessions on ${machine.name}` : "Agent sessions in this workspace"}
         </span>
@@ -475,6 +476,7 @@ function NewAgentForm({
   const pipelineLaunch = usePipelineLaunch(null, pipelineSettings(null), "This session starts on the base checkout. Start a worktree session from the cloud project to automate conflicts.", "Cloud workspaces require a person to merge.");
   const { harness, modelId, effort, mode } = selection;
   const [busy, setBusy] = useState(false);
+  const [automationOpen, setAutomationOpen] = useState(false);
   // A project the machine no longer lists is no choice.
   const chosen = projects ? (projects.find((entry) => entry.projectId === project) ?? (projects.length === 1 ? projects[0] : null)) : null;
   const missingProject = !!projects && !chosen;
@@ -483,7 +485,7 @@ function NewAgentForm({
   const signInReason = machine ? machineAgentSignInReason(runtime?.agents, harness?.id, machine.name) : null;
   return (
     <form
-      className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-well/60 px-3 py-2 text-xs"
+      className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-well/40 px-3 py-2 text-xs"
       data-testid="cloud-agent-new"
       data-project={chosen?.projectId}
       onSubmit={(event) => {
@@ -494,13 +496,28 @@ function NewAgentForm({
       }}
     >
       {projects && <ProjectPicker projects={projects} chosen={chosen} onProject={(id) => onProject?.(id)} />}
-      <SessionAgentControls selection={selection} pipeline={pipelineLaunch} />
+      <SessionAgentControls selection={selection} />
+      <button
+        type="button"
+        aria-expanded={automationOpen}
+        data-testid="cloud-agent-automation-toggle"
+        onClick={() => setAutomationOpen((open) => !open)}
+        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+      >
+        <span>Automation options</span>
+        {automationOpen ? <ChevronDown className="size-3 text-faint" aria-hidden /> : <ChevronRight className="size-3 text-faint" aria-hidden />}
+      </button>
       <Button size="sm" type="submit" disabled={busy || !harness || missingProject} title={missingProject ? "Choose a project first" : undefined}>
         Start agent
       </Button>
       <Button size="sm" type="button" variant="ghost" onClick={onCancel}>
         Cancel
       </Button>
+      {automationOpen && (
+        <div className="w-full pt-1" data-testid="cloud-agent-automation-panel">
+          <PipelineLaunchControls launch={pipelineLaunch} disabled={busy} plain />
+        </div>
+      )}
       {signInReason && machine && (
         <p className="flex w-full flex-wrap items-center gap-x-2 text-xs text-warning" role="status" data-testid="agent-sign-in-reason">
           <span>{signInReason}</span>

@@ -350,7 +350,10 @@ describe("the Machines section", () => {
     expect(dialog.textContent).toContain("Add a project on cloud-gpu");
     fireEvent.click(await within(dialog).findByText("my-app"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Add project" }));
-    await waitFor(() => expect(sessions.getSessionStore().selectedCloudWorkspace).toBe("machine:m-ssh"));
+    await waitFor(() => {
+      expect(sessions.getSessionStore().view).toBe("new");
+      expect(sessions.getSessionStore().machineSessionPreset).toEqual({ machineId: "m-ssh", projectId: "proj-my-app" });
+    });
 
     // When machine goes offline with 0 projects, + becomes disabled
     setState("m-ssh", { state: "offline", lastSeenAt: null, retryInMs: 10_000 });

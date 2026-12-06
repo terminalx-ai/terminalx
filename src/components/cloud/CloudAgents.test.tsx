@@ -607,6 +607,22 @@ describe("a machine's new agent tab is created in one of its projects (PRO-346)"
     await waitFor(() => expect(client.createAgentTab).toHaveBeenCalledTimes(1));
     expect(client.createAgentTab.mock.calls[0][0]).not.toHaveProperty("projectId");
   });
+
+  it("collapses automation switches behind a calm Automation options disclosure by default", async () => {
+    render(view(connected()));
+    fireEvent.click(await screen.findByRole("button", { name: "New agent session" }));
+    const form = await screen.findByTestId("cloud-agent-new");
+    const toggle = within(form).getByTestId("cloud-agent-automation-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(form).queryByTestId("cloud-agent-automation-panel")).toBeNull();
+    expect(within(form).queryByLabelText("Resolve conflicts automatically")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const panel = within(form).getByTestId("cloud-agent-automation-panel");
+    expect(within(panel).getByLabelText("Resolve conflicts automatically")).toBeTruthy();
+    expect(within(panel).getByLabelText("Merge when green")).toBeTruthy();
+  });
 });
 
 describe("a tab list that fails to read (3.7)", () => {

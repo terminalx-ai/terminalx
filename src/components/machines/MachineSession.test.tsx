@@ -13,7 +13,11 @@ vi.mock("@/lib/machineConnections", () => ({
 }));
 vi.mock("@/lib/sessions", () => ({ selectCloudWorkspace: calls.select }));
 
-const { MACHINE_LOCAL_ONLY, MachineConnectionNotice } = await import("./MachineSession");
+const { MACHINE_LOCAL_ONLY, MachineConnectionNotice, MachineSessionStrips, MachineTerminalDock } = await import("./MachineSession");
+const { TooltipProvider } = await import("@/components/ui/tooltip");
+const { getPrefs, setPrefs } = await import("@/lib/prefs");
+const { resetCloudTerminals, selectCloudTerminal } = await import("@/lib/cloudTerminals");
+const { pairedMachine } = await import("./machineFixtures.test-utils");
 
 afterEach(cleanup);
 
@@ -70,5 +74,144 @@ describe("a machine session while its machine is away (21.09, PRO-347)", () => {
 
   it("keeps the local-only line as 21.09 words it", () => {
     expect(MACHINE_LOCAL_ONLY).toBe("Browser and computer use aren't available on another machine.");
+  });
+});
+
+describe("MachineSessionStrips and MachineTerminalDock calm UX parity", () => {
+  const makeCloud = (state: Record<string, unknown> = { state: "direct", route: { kind: "lan", endpoint: "ws://127.0.0.1:51234/machine/1" }, since: 1, rttMs: 9 }, terminals: unknown[] = []) => ({
+    session: { id: "machine:m1:p1:s1" },
+    workspaceKey: "machine:m1",
+    connected: state.state === "direct" || state.state === "relay",
+    manage: true,
+    client: null,
+    terminals,
+    terminalBase: () => ({}),
+    mayControlTerminals: true,
+    openTerminal: vi.fn(async () => undefined),
+    ports: { offered: true, connectionId: "conn-1", state: { state: "connected", capabilities: ["machine/1", "pty/1"] } },
+    machine: {
+      machineId: "m1",
+      projectId: "p1",
+      name: "Ubuntu-resolute",
+      record: pairedMachine({ machineId: "m1", name: "Ubuntu-resolute" }),
+      state,
+    },
+  }) as never;
+
+  const makeSession = (tabCount: number) => ({
+    id: "machine:m1:p1:s1",
+    kind: "project",
+    projectPath: "/root/projects/cloud-demo",
+    cwd: "/root/projects/cloud-demo",
+    worktreeName: null,
+    branch: "main",
+    baseRef: null,
+    worktreeRemoved: false,
+    title: "Remote work",
+    created: "2026-12-06T00:00:00Z",
+    modified: "2026-12-06T00:00:00Z",
+    archived: false,
+    pinned: false,
+    activeTab: "t1",
+    tabs: Array.from({ length: tabCount }, (_, idx) => ({
+      id: `t${idx + 1}`,
+      harness: "claude",
+      model: "claude-opus-4-6",
+      effort: null,
+      permissionMode: "manual",
+      status: "idle",
+      title: `Tab ${idx + 1}`,
+      created: "2026-12-06T00:00:00Z",
+      modified: "2026-12-06T00:00:00Z",
+    })),
+  }) as never;
+
+  it("hides the redundant tab strip and location banner when connected with a single agent tab", () => {
+    render(
+      <TooltipProvider>
+        <MachineSessionStrips
+          session={makeSession(1)}
+          selected={{ kind: "agent", id: "t1" }}
+          cloud={makeCloud()}
+          newTab={<button type="button">+</button>}
+          terminalView={{ on: false, disabled: false, toggle: vi.fn() }}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("machine-tab-strip")).toBeNull();
+    expect(screen.queryByTestId("machine-location")).toBeNull();
+  });
+
+  it("shows the tab strip once there are 2+ agent tabs or terminal view is active, and keeps connection notices", () => {
+    const first = render(
+      <TooltipProvider>
+        <MachineSessionStrips
+          session={makeSession(2)}
+          selected={{ kind: "agent", id: "t1" }}
+          cloud={makeCloud()}
+          newTab={<button type="button">+</button>}
+          terminalView={{ on: false, disabled: false, toggle: vi.fn() }}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("machine-tab-strip")).toBeTruthy();
+    expect(screen.queryByTestId("machine-location")).toBeNull();
+    first.unmount();
+
+    const second = render(
+      <TooltipProvider>
+        <MachineSessionStrips
+          session={makeSession(1)}
+          selected={{ kind: "agent", id: "t1" }}
+          cloud={makeCloud({ state: "offline", lastSeenAt: null, retryInMs: 10_000 })}
+          newTab={<button type="button">+</button>}
+          terminalView={{ on: true, disabled: false, toggle: vi.fn() }}
+          showLocationBanner
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("machine-tab-strip")).toBeTruthy();
+    expect(screen.getByTestId("machine-location")).toBeTruthy();
+    expect(screen.getByTestId("machine-session-unreachable")).toBeTruthy();
+    second.unmount();
+  });
+
+  it("keeps MachineTerminalDock collapsed by default even when a terminal selection hydrates", () => {
+    resetCloudTerminals();
+    setPrefs({ panelTerminalOpen: false });
+    const term = {
+      id: "machine:m1:pty-1",
+      ptyId: "pty-1",
+      number: 1,
+      title: "Terminal 1",
+      epoch: "e1",
+      pid: 1,
+      exited: false,
+      exitCode: null,
+      control: "you",
+      controllerId: null,
+      cols: 100,
+      rows: 30,
+      gone: null,
+      inputError: null,
+      sessionId: "s1",
+      tabId: null,
+      live: false,
+      run: null,
+      createdAt: 1,
+    };
+    const { rerender } = render(
+      <TooltipProvider>
+        <MachineTerminalDock cloud={makeCloud(undefined, [term])} />
+      </TooltipProvider>,
+    );
+    selectCloudTerminal("machine:m1", term.id);
+    rerender(
+      <TooltipProvider>
+        <MachineTerminalDock cloud={makeCloud(undefined, [term])} />
+      </TooltipProvider>,
+    );
+    expect(getPrefs().panelTerminalOpen).toBe(false);
+    expect(screen.getByRole("button", { name: "Show terminal" }).getAttribute("aria-expanded")).toBe("false");
   });
 });

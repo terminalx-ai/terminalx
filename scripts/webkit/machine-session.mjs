@@ -194,33 +194,33 @@ for (const colorScheme of ["light", "dark"]) {
   const row = page.locator(`[data-testid="machine-session-row"][title$="${TITLE}"]`);
   await row.waitFor();
   await row.click();
-  const strip = page.locator('main [data-testid="machine-tab-strip"]');
-  await strip.waitFor();
-  await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
   const header = page.locator("main header");
-  await header.getByRole("button", { name: "Create PR", exact: true }).waitFor();
+  await header.locator('[data-testid="machine-chip"]').waitFor();
+  await page.locator("main [data-chat-scroller]").getByText("The feed now carries a readAt marker").waitFor();
+  await header.locator('[data-testid="session-overview-menu-button"]').waitFor();
   if (!(await page.locator("main aside").count())) await page.getByRole("button", { name: "Toggle panel" }).click();
   await page.locator("aside[data-right-panel]").waitFor();
   await showLegacyBottomDock(page);
   await page.waitForTimeout(250);
   await shoot(page, `21.08-session-${colorScheme}`);
 
-  // ---- 21.08: the session, as a local one is laid out.
+  // ---- 21.08: the session, as a local one is laid out (calm single-row header).
   {
     const m = await page.evaluate(() => {
       const header = document.querySelector("main header");
       const chip = header?.querySelector('[data-testid="machine-chip"]');
       const title = header?.querySelector('[data-testid="session-title"]');
       const location = document.querySelector('main [data-testid="machine-location"]');
-      const stripBox = document.querySelector('main [data-testid="machine-tab-strip"]')?.getBoundingClientRect();
+      const strip = document.querySelector('main [data-testid="machine-tab-strip"]');
+      const overview = header?.querySelector('[data-testid="session-overview-menu-button"]');
       return {
         chip: chip?.textContent ?? null,
         chipBeforeTitle: !!chip && !!title && chip.getBoundingClientRect().right <= title.getBoundingClientRect().left + 1,
         title: title?.textContent ?? null,
-        tabs: [...document.querySelectorAll('main [data-testid="machine-tab-strip"] [role="tab"]')].map((t) => t.textContent),
+        stripVisible: !!strip,
         terminalView: !!document.querySelector('main [data-testid="machine-terminal-view"]'),
-        location: location?.textContent ?? null,
-        locationUnderStrip: !!location && !!stripBox && location.getBoundingClientRect().top >= stripBox.bottom - 1,
+        locationVisible: !!location,
+        overviewVisible: !!overview,
         composer: !!document.querySelector("main textarea[placeholder]"),
         cloudLocation: !!document.querySelector('main header [data-testid="session-location"]'),
         dock: !!document.querySelector('main [data-testid="machine-terminal-dock"]'),
@@ -231,12 +231,10 @@ for (const colorScheme of ["light", "dark"]) {
       "the header's chip names the machine and its route": /Mac mini/.test(m.chip ?? "") && /Direct/.test(m.chip ?? ""),
       "the chip comes before the title": m.chipBeforeTitle,
       "the title is the session's": m.title?.includes(TITLE) ?? false,
-      "Git shows the live branch, diff size and PR count": (await header.getByTestId("session-branch").textContent()) === "read-markers-v2"
-        && (await header.getByTestId("machine-diff-size").textContent()) === "+42"
-        && await header.getByText("0 PRs", { exact: true }).isVisible(),
-      "the agent tab strip has the session's tab": m.tabs.some((t) => t?.includes("Read markers")),
+      "the calm header offers Session overview": m.overviewVisible,
+      "single-tab strip stays hidden in calm mode": !m.stripVisible,
       "no cloud location chip": !m.cloudLocation,
-      "Runs on Mac mini sits under the strip": /Runs on Mac mini/.test(m.location ?? "") && m.locationUnderStrip,
+      "redundant location banner stays hidden while connected": !m.locationVisible,
       "the composer is there": m.composer,
       "the side panel docks the machine's terminals": m.dock,
       "the side panel has no Browser or Computer tab": !m.panelTabs.some((t) => /Browser|Computer/.test(t ?? "")),
@@ -246,7 +244,7 @@ for (const colorScheme of ["light", "dark"]) {
 
   // ---- The "+" menu: a terminal on the machine, and what stays on this Mac.
   {
-    await strip.getByRole("button", { name: "New tab" }).click();
+    await header.getByRole("button", { name: "New tab" }).click();
     const menu = page.getByRole("menu");
     await menu.waitFor();
     const items = await menu.getByRole("menuitem").allTextContents();
@@ -330,7 +328,7 @@ for (const colorScheme of ["light", "dark"]) {
   // ---- 21.09: reconnecting.
   {
     await page.locator(`[data-testid="machine-session-row"][title$="${TITLE}"]`).click();
-    await strip.waitFor();
+    await header.locator('[data-testid="machine-chip"]').waitFor();
     await page.evaluate(() => window.__PW_MACHINE__({ state: "reconnecting", lostAt: Date.now() - 12_000, attempt: 1, retryInMs: 2000, trying: ["lan", "relay"] }));
     const notice = page.locator('main [data-testid="machine-session-reconnecting"]');
     await notice.waitFor({ timeout: 5_000 }).catch(() => undefined);
