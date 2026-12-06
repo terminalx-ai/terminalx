@@ -191,6 +191,53 @@ function hasNonEmptyToolInput(input: unknown): boolean {
   return true;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Merge repeated start payloads for one tool call without wiping populated fields like `description`. */
+function mergeToolInput(existing: unknown, incoming: unknown): unknown {
+  if (!hasNonEmptyToolInput(incoming)) return existing;
+  if (!hasNonEmptyToolInput(existing)) return incoming;
+  if (isPlainObject(existing) && isPlainObject(incoming)) {
+    const merged: Record<string, unknown> = { ...existing };
+    for (const [key, value] of Object.entries(incoming)) {
+      if (value != null && value !== "") {
+        merged[key] = value;
+      }
+    }
+    return merged;
+  }
+  return incoming;
+}
+
+const SHELL_CD_PREFIX_RE = /^(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*)+/;
+
+function stripShellCdPrefix(target: string): string {
+  return target.trim().replace(SHELL_CD_PREFIX_RE, "").trim();
+}
+
+/**
+ * Whether an incoming `tool_call_started` with the same `callId` describes the same
+ * invocation (empty -> populated streaming update, prefix growth, or enriched metadata)
+ * rather than a distinct command/target colliding on a reused `callId`.
+ */
+function isSameToolCallTarget(existing: ToolCall, incomingInput: unknown, incomingName: string): boolean {
+  const existingTarget = callTarget(existing)?.trim() ?? "";
+  const incomingTarget = callTarget({ ...existing, name: incomingName || existing.name, input: incomingInput })?.trim() ?? "";
+  if (!existingTarget || !incomingTarget) return true;
+  if (existingTarget === incomingTarget) return true;
+  const cleanExisting = stripShellCdPrefix(existingTarget);
+  const cleanIncoming = stripShellCdPrefix(incomingTarget);
+  if (cleanExisting && cleanIncoming && cleanExisting === cleanIncoming) return true;
+  if (existing.result) return false;
+  if (incomingTarget.startsWith(existingTarget) || existingTarget.startsWith(incomingTarget)) return true;
+  if (cleanExisting && cleanIncoming && (cleanIncoming.startsWith(cleanExisting) || cleanExisting.startsWith(cleanIncoming))) {
+    return true;
+  }
+  return false;
+}
+
 function visibleUserText(text: string): string {
   if (!text.startsWith(EFFECTIVE_USER_PREFIX)) return text;
   const lineEnd = text.indexOf("\n", EFFECTIVE_USER_PREFIX.length);
@@ -644,31 +691,38 @@ export class TranscriptReducer {
       }
       case "tool_call_started": {
         const turn = this.ensureTurn(event);
+        const rawCallId = payload.callId?.trim() ?? "";
         // One id names one call: repeated streaming/reconciled starts for the same callId
         // update the existing tool row in place instead of appending duplicate spinning rows.
-        const existing = payload.callId ? this.calls.get(payload.callId) : undefined;
-        if (existing) {
-          const mergedInput =
-            hasNonEmptyToolInput(payload.input) || !hasNonEmptyToolInput(existing.input)
-              ? payload.input
-              : existing.input;
+        // Guard against empty or reused callIds from providers so distinct commands never
+        // overwrite an earlier call's label/input in place or collide on React/disclosure keys.
+        const existing = rawCallId ? this.calls.get(rawCallId) : undefined;
+        const existingTurn = existing ? this.callTurn.get(existing) : undefined;
+        const incomingHasInput = hasNonEmptyToolInput(payload.input);
+        const canUpdateInPlace =
+          !!existing &&
+          (!existingTurn || existingTurn === turn) &&
+          (!incomingHasInput || isSameToolCallTarget(existing, payload.input, payload.name));
+        if (existing && canUpdateInPlace) {
+          const mergedInput = mergeToolInput(existing.input, payload.input);
           const mergedToolType =
             payload.toolType && payload.toolType !== "other"
               ? payload.toolType
               : existing.toolType || payload.toolType;
+          const mergedTitle = payload.title?.trim() ? payload.title : existing.title;
           const call: ToolCall = {
             ...existing,
             name: payload.name || existing.name,
             toolType: mergedToolType,
             input: mergedInput,
-            title: payload.title ?? existing.title,
+            title: mergedTitle,
             subagent: event.subagent ?? existing.subagent,
             startedTs: existing.startedTs ?? event.ts,
           };
           this.unresolved.delete(existing);
-          this.calls.set(payload.callId, call);
+          this.calls.set(rawCallId, call);
+          if (call.callId !== rawCallId) this.calls.set(call.callId, call);
           if (!call.result) this.unresolved.add(call);
-          const existingTurn = this.callTurn.get(existing);
           if (existingTurn) {
             this.callTurn.delete(existing);
             this.callTurn.set(call, existingTurn);
@@ -678,15 +732,20 @@ export class TranscriptReducer {
             }
             this.touch(existingTurn);
           } else if (!event.subagent) {
-            turn.work.push({ kind: "tool", call, key: `c${payload.callId}` });
+            turn.work.push({ kind: "tool", call, key: `c${call.callId}` });
             this.callTurn.set(call, turn);
             turn.toolCount++;
           }
           if (!event.subagent) this.modelRequestOpen = false;
           break;
         }
+        const uniqueCallId = !rawCallId
+          ? `anon-${event.seq}`
+          : existing
+            ? `${rawCallId}@${event.seq}`
+            : rawCallId;
         const call: ToolCall = {
-          callId: payload.callId,
+          callId: uniqueCallId,
           name: payload.name,
           toolType: payload.toolType,
           input: payload.input,
@@ -695,10 +754,11 @@ export class TranscriptReducer {
           subagent: event.subagent,
           startedTs: event.ts,
         };
-        this.calls.set(payload.callId, call);
+        this.calls.set(rawCallId, call);
+        if (uniqueCallId !== rawCallId) this.calls.set(uniqueCallId, call);
         this.unresolved.add(call);
         if (!event.subagent) {
-          turn.work.push({ kind: "tool", call, key: `c${payload.callId}` });
+          turn.work.push({ kind: "tool", call, key: `c${uniqueCallId}` });
           this.callTurn.set(call, turn);
           turn.toolCount++;
           this.modelRequestOpen = false;
@@ -706,7 +766,8 @@ export class TranscriptReducer {
         break;
       }
       case "tool_call_completed": {
-        const call = this.calls.get(payload.callId);
+        const lookupId = payload.callId?.trim() ?? "";
+        const call = this.calls.get(lookupId) ?? this.calls.get(payload.callId);
         if (call) {
           call.result = payload.result;
           call.abandoned = false;
@@ -715,7 +776,7 @@ export class TranscriptReducer {
           else this.unresolved.add(call);
           this.touchCall(call);
           const paths = payload.result.images?.map((image) => image.url).filter(Boolean) ?? [];
-          if (paths.length && !call.subagent) this.ensureTurn(event).work.push({ kind: "media", paths, key: `v${payload.callId}`, seq: event.seq });
+          if (paths.length && !call.subagent) this.ensureTurn(event).work.push({ kind: "media", paths, key: `v${call.callId}`, seq: event.seq });
         }
         break;
       }

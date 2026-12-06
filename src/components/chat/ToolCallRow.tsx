@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUpFromLine, Check, ChevronRight, CircleAlert, Copy, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, ListChecks, Loader2, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
+import { ArrowUpFromLine, Check, ChevronRight, CircleAlert, Clock, Copy, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, ListChecks, Loader2, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
@@ -335,6 +335,7 @@ export function ToolCallRow({
   todoUpdateCount,
   progressUpdateCount,
   loadSubagentTranscript,
+  paused = false,
 }: ToolCardProps) {
   const comment = reviewComment(call);
   if (comment) return <ReviewCommentCard call={call} comment={comment} linkContext={linkContext} />;
@@ -355,9 +356,9 @@ export function ToolCallRow({
 
   const Renderer = resolveToolRenderer(call);
   if (Renderer) {
-    const fallback = <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} />;
+    const fallback = <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} paused={paused} />;
     return (
-      <ToolErrorBoundary callKey={call.callId} fallback={fallback}>
+      <ToolErrorBoundary callKey={call.callId || `seq-${call.seq}`} fallback={fallback}>
         <Renderer
           call={call}
           cwd={cwd}
@@ -368,12 +369,13 @@ export function ToolCallRow({
           todoUpdateCount={todoUpdateCount}
           progressUpdateCount={progressUpdateCount}
           loadSubagentTranscript={loadSubagentTranscript}
+          paused={paused}
         />
       </ToolErrorBoundary>
     );
   }
 
-  return <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} />;
+  return <GenericToolCallRow call={call} cwd={cwd} defaultOpen={defaultOpen} linkContext={linkContext} paused={paused} />;
 }
 
 /**
@@ -473,11 +475,12 @@ function ShellLeafCard({
   );
 }
 
-export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { call: ToolCall; cwd?: string; defaultOpen?: boolean; linkContext?: ChatLinkContext }) {
-  const [open, setOpen] = useDisclosure(`call:${call.callId}`, defaultOpen ?? false);
-  const outputSection = useSearchSection(`output:${call.callId}`);
-  const commandSection = useSearchSection(`command:${call.callId}`);
-  const searching = useSearchRevealed(`call:${call.callId}`);
+export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused = false }: { call: ToolCall; cwd?: string; defaultOpen?: boolean; linkContext?: ChatLinkContext; paused?: boolean }) {
+  const rowKey = call.callId || `seq-${call.seq}`;
+  const [open, setOpen] = useDisclosure(`call:${rowKey}`, defaultOpen ?? false);
+  const outputSection = useSearchSection(`output:${rowKey}`);
+  const commandSection = useSearchSection(`command:${rowKey}`);
+  const searching = useSearchRevealed(`call:${rowKey}`);
   const done = !!call.result || !!call.abandoned;
   const pending = !done;
   const failed = call.result?.isError;
@@ -523,7 +526,11 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
   const SafetyIcon = failed ? ShieldX : ShieldCheck;
 
   const leadingVisual = pending ? (
-    <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" data-testid="tool-running" />
+    paused ? (
+      <Clock className="size-3.5 shrink-0 text-warning" data-testid="tool-paused" />
+    ) : (
+      <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" data-testid="tool-running" />
+    )
   ) : failed && !shellNonZeroExit ? (
     <CircleAlert className="size-3.5 shrink-0 text-destructive" />
   ) : mcpCall ? (
@@ -630,7 +637,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext }: { ca
       {open && hasBody && (
         <div className={cn("mb-1.5 mr-1", shell ? "ml-2" : "ml-5")}>
           {call.edits?.length ? (
-            <InlineEditDiffs key={call.callId} edits={call.edits} cwd={cwd} resultText={call.result?.text} />
+            <InlineEditDiffs key={rowKey} edits={call.edits} cwd={cwd} resultText={call.result?.text} />
           ) : null}
           {shell && (
             <ShellLeafCard
@@ -733,9 +740,16 @@ export function EditCounts({ edits }: { edits: NonNullable<ToolCall["edits"]> })
   );
 }
 
-export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }: { name: string; calls: ToolCall[]; cwd?: string; sessionId?: string; tabId?: string; linkContext?: ChatLinkContext }) {
-  const [open, setOpen] = useDisclosure(`group:${calls[0].callId}`);
+export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, paused = false }: { name: string; calls: ToolCall[]; cwd?: string; sessionId?: string; tabId?: string; linkContext?: ChatLinkContext; paused?: boolean }) {
+  const groupKey = calls[0].callId || `seq-${calls[0].seq}`;
+  const [open, setOpen] = useDisclosure(`group:${groupKey}`);
   const done = calls.every((c) => c.result || c.abandoned);
+  const orderedCalls = done
+    ? calls
+    : [
+        ...calls.filter((c) => !!c.result || !!c.abandoned),
+        ...calls.filter((c) => !c.result && !c.abandoned),
+      ];
   const isShellGroup =
     name === "Bash" ||
     name === "shell" ||
@@ -771,7 +785,11 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
           {!done && !open ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+            paused ? (
+              <Clock className="size-3.5 shrink-0 text-warning" />
+            ) : (
+              <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
+            )
           ) : endedFailed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : showGroupIcon ? (
@@ -796,8 +814,8 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext }
       </div>
       {open && (
         <div className="ml-2.5 border-l border-border-subtle/50 pl-2">
-          {calls.map((c) => (
-            <ToolCallRow key={c.callId} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} />
+          {orderedCalls.map((c) => (
+            <ToolCallRow key={`${c.callId}:${c.seq}`} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} paused={paused} />
           ))}
         </div>
       )}

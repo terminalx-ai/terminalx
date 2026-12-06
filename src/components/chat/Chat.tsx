@@ -693,8 +693,17 @@ export const Chat = memo(function Chat({
     return () => ro.disconnect();
   }, []);
 
-  const working = progressing && !!transcript.workingSince && (transcript.modelRequestOpen || !stream.length);
-  const streamingTool = stream.find((s) => s.kind === "tool_use" && !s.done);
+  const hasActiveStream = stream.some((s) => !s.done || (s.kind === "text" && s.text.length > 0));
+  const working = progressing && !!transcript.workingSince && (transcript.modelRequestOpen || !hasActiveStream);
+  let streamingTool: StreamBlock | undefined;
+  if (progressing) {
+    for (let i = stream.length - 1; i >= 0; i--) {
+      if (stream[i].kind === "tool_use" && !stream[i].done) {
+        streamingTool = stream[i];
+        break;
+      }
+    }
+  }
   const hasPendingAsk = transcript.pendingAsks.length > 0;
   const isStreaming = live && (progressing || stream.length > 0);
   const lastTurn = turns[turns.length - 1];
@@ -792,7 +801,8 @@ export const Chat = memo(function Chat({
                 checkpoints={checkpoints}
                 stream={isLast && live ? stream : NO_STREAM}
                 working={isLast && working && !transcript.pendingAsks.length && !transcript.compacting}
-                streamingTool={isLast && live ? streamingTool : undefined}
+                progressing={isLast && progressing}
+                streamingTool={isLast && live && progressing ? streamingTool : undefined}
                 // Only what waits behind the running turn can go now; a note left in a turn that is over cannot (#551).
                 onSendQueuedNow={live && t.live ? onSendQueuedNow : undefined}
                 onSendAgain={live ? onSendAgain : undefined}

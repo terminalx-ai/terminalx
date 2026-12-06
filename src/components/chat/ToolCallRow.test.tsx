@@ -555,3 +555,75 @@ it("shows only one spinner for a ToolGroupRow with an active call whether collap
   expect(screen.getByTestId("tool-running")).toBeDefined();
   expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
 });
+
+it("keeps a running shell row label stable across hover, expand, and collapse alongside other shell rows", () => {
+  const gitCall: ToolCall = {
+    callId: "",
+    name: "execute",
+    toolType: "shell",
+    seq: 2,
+    input: { command: "git checkout main && git log -n 5", description: "Check out main and git log" },
+    result: { text: "Switched to branch 'main'", isError: false, exitCode: 0 },
+  };
+  const prChecksCall: ToolCall = {
+    callId: "",
+    name: "execute",
+    toolType: "shell",
+    seq: 8,
+    input: { command: "cd /Users/dev/worktrees/review-latest-pr-dev && gh pr checks 276 --watch --interval 15" },
+  };
+
+  render(
+    <>
+      <ToolCallRow call={gitCall} cwd="/Users/dev/worktrees/review-latest-pr-dev" />
+      <ToolCallRow call={prChecksCall} cwd="/Users/dev/worktrees/review-latest-pr-dev" />
+    </>,
+  );
+
+  const rows = screen.getAllByTestId("tool-row");
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toContain("Ran");
+  expect(rows[0].textContent).toContain("check out main and git log");
+  expect(rows[1].textContent).toContain("Running");
+  expect(rows[1].textContent).toContain("check pull request #276");
+
+  // Hovering the running PR checks row must never mutate its label to another command.
+  fireEvent.pointerEnter(rows[1]);
+  fireEvent.mouseEnter(rows[1]);
+  expect(rows[1].textContent).toContain("Running");
+  expect(rows[1].textContent).toContain("check pull request #276");
+  expect(rows[1].textContent).not.toContain("check out main and git log");
+
+  // Clicking expands only the PR checks row and keeps its label intact.
+  fireEvent.click(rows[1]);
+  expect(rows[1].textContent).toContain("check pull request #276");
+  expect(screen.getAllByTestId("shell-leaf-card")).toHaveLength(1);
+  expect(screen.getByTestId("shell-leaf-command").textContent).toContain("gh pr checks 276 --watch --interval 15");
+
+  // Collapsing keeps the exact same label.
+  fireEvent.click(rows[1]);
+  expect(screen.queryByTestId("shell-leaf-card")).toBeNull();
+  expect(rows[1].textContent).toContain("check pull request #276");
+});
+
+it("stops spinning unresolved rows when paused and orders completed calls ahead of running calls in ToolGroupRow", () => {
+  const calls: ToolCall[] = [
+    { callId: "g-live", name: "Bash", toolType: "shell", seq: 1, input: { command: "gh pr checks 276 --watch" } },
+    { callId: "g-done-1", name: "Bash", toolType: "shell", seq: 2, input: { command: "dotnet build" }, result: { text: "ok", isError: false, exitCode: 0 } },
+    { callId: "g-done-2", name: "Bash", toolType: "shell", seq: 3, input: { command: "dotnet test" }, result: { text: "ok", isError: false, exitCode: 0 } },
+  ];
+  const { container, rerender } = render(<ToolGroupRow name="Bash" calls={calls} cwd="/repo" />);
+  fireEvent.click(screen.getByTestId("tool-group-row"));
+  const rows = screen.getAllByTestId("tool-row");
+  expect(rows.map((r) => r.textContent)).toEqual([
+    expect.stringContaining("run dotnet"),
+    expect.stringContaining("run dotnet"),
+    expect.stringContaining("check pull request #276"),
+  ]);
+  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+
+  // When paused (e.g. recovery / Needs attention), no spinner animates.
+  rerender(<ToolGroupRow name="Bash" calls={calls} cwd="/repo" paused />);
+  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+  expect(screen.getByTestId("tool-paused")).toBeDefined();
+});

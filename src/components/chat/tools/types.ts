@@ -16,6 +16,8 @@ export interface ToolCardProps {
   progressUpdateCount?: number;
   /** Optional injected transcript loader for tests. */
   loadSubagentTranscript?: (sessionId: string, tabId: string, callId: string, promptHint?: string) => Promise<SidechainTranscript>;
+  /** True when the enclosing turn is paused (e.g. recovery/waiting) so unresolved rows stop spinning. */
+  paused?: boolean;
 }
 
 export type ToolCardRenderer = ComponentType<ToolCardProps>;
