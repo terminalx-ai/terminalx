@@ -24,6 +24,7 @@ import { archiveSession, unlinkSessionIssue, useSessionStore } from "@/lib/sessi
 import type { ShortcutId } from "@/lib/shortcuts";
 import type { SessionEntry } from "@/types/session";
 import { parseCloudWorkspaceKey, parseMachineKey } from "@/types/target";
+import { cn } from "@/lib/cn";
 import { RepoMirrorButton, useRepoMirror } from "./RepoMirrorControl";
 
 /** The tab's chat or terminal switch, as the header has it. */
@@ -50,7 +51,7 @@ function pathBasename(path: string): string {
  * (the sidebar's menus, the Changes panel, the tab's view switch); a row
  * with a shortcut shows the keys the keymap has for it now.
  */
-export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue }: {
+export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue, className }: {
   session: SessionEntry;
   /** The branch checked out in the session's folder, or null when detached. */
   branch: string | null;
@@ -62,6 +63,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
   activeTabId?: string | null;
   terminalView: SessionMenuTerminalView | null;
   onContinue: (() => void) | null;
+  className?: string;
 }) {
   // The crumb has no room for another control: starting a mirror is a row
   // here, and a running one shows in the title bar, where it can be stopped.
@@ -156,7 +158,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
       <DropdownMenu open={open} onOpenChange={onOpenChange}>
         <WithTooltip label="Session actions">
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-xs" aria-label="Session actions" className="ml-0.5 shrink-0 text-faint transition-colors hover:bg-surface-hover hover:text-foreground" data-testid="session-menu-trigger">
+            <Button variant="ghost" size="icon-xs" aria-label="Session actions" className={cn("ml-0.5 shrink-0 text-faint transition-colors hover:bg-surface-hover hover:text-foreground", className)} data-testid="session-menu-trigger">
               <Ellipsis />
             </Button>
           </DropdownMenuTrigger>
