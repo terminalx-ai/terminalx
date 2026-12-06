@@ -672,7 +672,7 @@ export function NewSessionView({
   // `/` commands, `@` files (local or remote project), and `;` snippets reuse PickerMenu across local, paired machines, and cloud (PRO-208).
   const pickerCwd = !remote && !busy ? (projectless ? quickCwd : preset?.cwd ?? project?.path ?? null) : null;
   const machineFilesClient = useMemo(
-    () => (machine?.client && machine.project ? machine.client.forProject(machine.project.projectId) : null),
+    () => (machine?.client && machine.project && typeof machine.client.forProject === "function" ? machine.client.forProject(machine.project.projectId) : null),
     [machine?.client, machine?.project?.projectId],
   );
   const remoteFiles = useMemo<ComposerFiles | null>(() => {

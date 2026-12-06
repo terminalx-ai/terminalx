@@ -149,6 +149,7 @@ const IGNORED_PROJECT_DIRS = new Set([
   ".git",
   ".hg",
   ".svn",
+  ".raccoon",
   "node_modules",
   "target",
   "dist",
