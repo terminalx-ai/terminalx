@@ -1354,7 +1354,7 @@ export function NewSessionView({
   });
   const whereMenu = whereShown ? (
     <WhereMenu
-      lead={!!machine}
+      lead={false}
       current={machine ? { kind: "machine", machineId: machine.machineId, name: machine.name, machine: machine.machine } : cloud?.project ? { kind: "cloud", orgId: cloud.project.orgId, orgName: cloud.orgName, provider: placement.offer?.id ?? selectedProvider ?? undefined, providerLabel: placement.offer?.label } : { kind: "local" }}
       localProject={project ? { name: project.name, path: project.path } : null}
       localWorktree={useWorktree}
@@ -1475,9 +1475,9 @@ export function NewSessionView({
             <div className={cn("flex min-h-9 flex-wrap items-center gap-1 px-2 py-0.5")} data-testid="new-session-header">
               {machine ? (
                 <>
-                  {whereMenu}
                   <MachineProjectMenu draft={machine} disabled={busy} />
                   <MachineBranchMenu draft={machine} base={machineBase} onBase={setMachineBase} disabled={busy} />
+                  {whereMenu}
                 </>
               ) : projectless ? (
                 <DropdownMenu {...folderMenu.root}>

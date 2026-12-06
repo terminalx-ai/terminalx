@@ -283,30 +283,33 @@ describe("a machine's sidebar section (PRO-346)", () => {
     expect(section("Mac mini").getAttribute("data-reachable")).toBe("false");
   });
 
-  it("+ opens a menu of the machine's projects and opens the machine's view on the one chosen; with one project it goes straight in", async () => {
+  it("+ opens a menu of the machine's projects and routes into NewSessionView for the one chosen; with one project it goes straight in", async () => {
     await mountTwo();
+    const beforeNav = sessions.getSessionStore().navigationVersion;
     fireEvent.click(screen.getByRole("button", { name: "New session on Mac mini" }));
     expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent?.trim())).toEqual(["terminalx", "terminalx-server"]);
     fireEvent.click(screen.getByRole("menuitem", { name: "terminalx-server" }));
-    expect(sessions.getSessionStore().selectedCloudWorkspace).toBe("machine:m-mini");
+    expect(sessions.getSessionStore().view).toBe("new");
+    expect(sessions.getSessionStore().selectedSessionId).toBeNull();
+    expect(sessions.getSessionStore().selectedCloudWorkspace).toBeNull();
+    expect(sessions.getSessionStore().machineSessionPreset).toEqual({ machineId: "m-mini", projectId: "p-server" });
+    expect(sessions.getSessionStore().navigationVersion).toBe(beforeNav + 1);
     expect(newSession.useMachineNewSession).toBeTypeOf("function");
 
-    let seen: ReturnType<typeof newSession.useMachineNewSession> = null;
-    function Probe() {
-      seen = newSession.useMachineNewSession("m-mini");
-      return null;
-    }
-    render(<Probe />);
-    expect(seen).toMatchObject({ machineId: "m-mini", projectId: "p-server" });
+    // Project row "+" also opens NewSessionView pre-targeted to that remote project.
+    fireEvent.click(within(section("Mac mini")).getByRole("button", { name: "New session in terminalx" }));
+    expect(sessions.getSessionStore().view).toBe("new");
+    expect(sessions.getSessionStore().selectedCloudWorkspace).toBeNull();
+    expect(sessions.getSessionStore().machineSessionPreset).toEqual({ machineId: "m-mini", projectId: "p-tx" });
 
     // dev-server with one project left (the other archived and empty): straight in.
     server.projects = [project("p-lab", "tx-review-lab"), project("p-tx2", "terminalx", { archived: true })];
     act(() => server.connect());
     await waitFor(() => expect(projectNames("dev-server")).toEqual(["tx-review-lab"]));
     fireEvent.click(screen.getByRole("button", { name: "New session on dev-server" }));
-    expect(sessions.getSessionStore().selectedCloudWorkspace).toBe("machine:m-server");
-    render(<Probe />);
-    expect(seen).toBeNull();
+    expect(sessions.getSessionStore().view).toBe("new");
+    expect(sessions.getSessionStore().selectedCloudWorkspace).toBeNull();
+    expect(sessions.getSessionStore().machineSessionPreset).toEqual({ machineId: "m-server", projectId: "p-lab" });
   });
 
   it("Needs you and Unread count machine sessions, and show only the projects with one", async () => {

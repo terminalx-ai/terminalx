@@ -3,6 +3,7 @@ import { ThisComputer, thisComputer } from "@/lib/platform";
 import { Check, ChevronDown, Folder, GitBranch, Laptop, Plus, RefreshCw } from "@/icons";
 import { WorkspaceRpcError, type MachineProject, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { RemoteGit, type RemoteBranch } from "@terminalx/portable/workspaceGit";
+import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cloudProviderIcon, useCloudProviderDescriptors } from "@/lib/cloudProviders";
@@ -12,6 +13,7 @@ import { useRuntimeModels } from "@/lib/cloudModels";
 import { useMachineCatalog } from "@/lib/machineCatalog";
 import { machineConnection, useMachineConnections } from "@/lib/machineConnections";
 import { machineFeatureMessage } from "@/lib/machineFeatures";
+import { openMachinePage } from "@/lib/machinePage";
 import { useClientState } from "@/lib/machineUpdate";
 import { agentSignIn, machineWhereRow, pickMachineProject, type MachineAgentReport } from "@/lib/machineNewSession";
 import { runningSessionCount, useFreeMemory } from "@/components/machines/useRunningSessions";
@@ -235,7 +237,7 @@ export function WhereMenu({
   const { machines } = useMachineConnections();
   const label = current.kind === "local" ? ThisComputer : current.kind === "machine" ? current.name : current.providerLabel ? `${current.orgName} · ${current.providerLabel}` : `${current.orgName} cloud`;
   const ProviderIcon = cloudProviderIcon(current.kind === "cloud" ? current.provider : null);
-  const icon = current.kind === "local" ? <Laptop className="size-[13px]" /> : current.kind === "machine" ? <MachineIcon machine={current.machine} className="size-[13px]" /> : <ProviderIcon className="size-[13px] shrink-0 text-info" />;
+  const icon = current.kind === "local" ? <Laptop className="size-[13px] shrink-0" /> : current.kind === "machine" ? <MachineIcon machine={current.machine} className="size-[13px] shrink-0" /> : <ProviderIcon className="size-[13px] shrink-0 text-info" />;
   return (
     <DropdownMenu {...menu.root}>
       <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -244,12 +246,17 @@ export function WhereMenu({
           disabled={disabled}
           aria-label={`Where it runs: ${label}`}
           data-testid={current.kind === "cloud" ? "cloud-runs-in" : "where-it-runs"}
-          title="Where it runs"
-          className={cn(chip, showCloudPlacementNote && "max-w-full shrink", lead ? "bg-sel text-foreground" : "ml-auto text-xs text-muted-foreground")}
+          title={current.kind === "machine" ? `${label} · Where it runs` : "Where it runs"}
+          className={cn(
+            chip,
+            showCloudPlacementNote && "max-w-full shrink",
+            current.kind === "machine" && "max-w-[11rem] shrink",
+            lead ? "bg-veil-raised text-foreground" : "ml-auto text-xs text-muted-foreground hover:text-foreground",
+          )}
         >
           {icon}
           <span className="truncate">{label}</span>
-          <ChevronDown className="size-3 text-faint" />
+          <ChevronDown className="size-3 shrink-0 text-faint" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={lead ? "start" : "end"} className="w-96 max-w-[calc(100vw-2rem)] p-1.5" data-testid="where-menu">
@@ -319,10 +326,10 @@ export function MachineProjectMenu({ draft, disabled }: { draft: MachineDraft; d
   return (
     <DropdownMenu {...menu.root}>
       <DropdownMenuTrigger asChild {...menu.trigger}>
-        <button type="button" className={cn(chip, "text-foreground")} disabled={disabled} aria-label={draft.project ? `Project: ${draft.project.name}` : "Choose a project"} data-testid="machine-project">
-          <Folder className="size-[13px]" />
+        <button type="button" className={cn(chip, "max-w-[14rem] shrink text-muted-foreground hover:text-foreground")} disabled={disabled} aria-label={draft.project ? `Project: ${draft.project.name}` : "Choose a project"} data-testid="machine-project">
+          <Folder className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate">{draft.project?.name ?? "Choose a project"}</span>
-          <ChevronDown className="size-3 text-faint" />
+          <ChevronDown className="size-3 shrink-0 text-faint" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-w-[20rem]">
@@ -408,9 +415,10 @@ export function MachineBranchMenu({ draft, base, onBase, disabled }: { draft: Ma
 }
 
 /**
- * The line under the form (21.07): where it runs, that the chosen agent is
- * signed in there, and that the project exists there. While the machine is
- * not connected it says so instead, and Create waits.
+ * Quiet inline guidance below the composer for a paired machine: only shown
+ * when something needs attention (disconnected, missing project, no agents
+ * installed, or chosen agent signed out) so a ready machine draft stays just as
+ * calm and uncluttered as a local New Session.
  */
 export function MachineFormLine({ draft, agentId, agentName }: { draft: MachineDraft; agentId: string | null; agentName: string | null }) {
   const signIn = agentSignIn(draft.agents, agentId);
@@ -421,32 +429,53 @@ export function MachineFormLine({ draft, agentId, agentName }: { draft: MachineD
       </div>
     );
   }
+  const noAgents = draft.agents !== null && (draft.agents.length === 0 || draft.harnesses.length === 0);
+  const signedOut = !noAgents && !!agentName && signIn === "signedOut";
+  if (!draft.missingProject && !noAgents && !signedOut) return null;
   return (
-    <>
-    {draft.missingProject && <MachineMessage kind="projectMissing" name={draft.name} project={draft.missingProject} className="mt-2" />}
-    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-xs text-faint" data-testid="machine-form-line">
-      <span>Runs on {draft.name}; {thisComputer} can sleep</span>
-      <span className="ml-auto flex items-center gap-x-4">
-        {agentName && signIn === "signedIn" && (
-          <span className="flex items-center gap-1" data-testid="machine-agent-signed-in">
-            <Check className="size-3 text-add" aria-hidden />
-            {agentName} signed in
+    <div className="mt-2 space-y-2" data-testid="machine-form-line">
+      {draft.missingProject && <MachineMessage kind="projectMissing" name={draft.name} project={draft.missingProject} />}
+      {noAgents && (
+        <div
+          role="status"
+          data-testid="machine-no-agents"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-well/60 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <span className="min-w-0 flex-1">
+            No coding agents are installed on <span className="font-medium text-foreground">{draft.name}</span> yet. Install Claude Code, Codex, or Antigravity to start a chat.
           </span>
-        )}
-        {agentName && signIn === "signedOut" && (
-          <span className="text-warning" data-testid="machine-agent-signed-out">
-            {agentName} is not signed in on {draft.name}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="open-machine-settings"
+            onClick={() => openMachinePage(draft.machineId)}
+          >
+            Open machine settings
+          </Button>
+        </div>
+      )}
+      {signedOut && (
+        <div
+          role="status"
+          data-testid="machine-agent-signed-out"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-well/60 px-3 py-2 text-xs text-warning"
+        >
+          <span className="min-w-0 flex-1">
+            {agentName} is not signed in on {draft.name}.
           </span>
-        )}
-        {draft.project && (
-          <span className="flex items-center gap-1" data-testid="machine-project-there">
-            <Check className="size-3 text-add" aria-hidden />
-            {draft.project.name} is a project there
-          </span>
-        )}
-      </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="open-machine-settings"
+            onClick={() => openMachinePage(draft.machineId)}
+          >
+            Open machine settings
+          </Button>
+        </div>
+      )}
     </div>
-    </>
   );
 }
 

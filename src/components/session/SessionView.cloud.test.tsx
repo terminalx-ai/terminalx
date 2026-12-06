@@ -439,10 +439,10 @@ function setCatalog(item: CloudWorkspaceListItem) {
 }
 
 /** SessionView itself, fed the cloud model, exactly as AppShell's host does. */
-function CloudHarness() {
+function CloudHarness({ showLegacyHeaderActions = false }: { showLegacyHeaderActions?: boolean }) {
   const cloud = useCloudSession(KEY);
   if (!cloud) return null;
-  return <SessionView session={cloud.session} cloud={cloud} sidebarOpen onToggleSidebar={() => undefined} />;
+  return <SessionView session={cloud.session} cloud={cloud} sidebarOpen onToggleSidebar={() => undefined} showLegacyHeaderActions={showLegacyHeaderActions} />;
 }
 
 const wrap = (node: React.ReactNode) => <TooltipProvider>{node}</TooltipProvider>;
@@ -487,9 +487,9 @@ const composer = () => screen.getByTestId("composer");
 /** The session's terminals as the store has them (the tab strip's and the sidebar's source). */
 const getCloudSessionTerminals = () => sessionTerminals(cloudTerminalsOf(`cloud:${ORG}:${WS}`).terminals, "s-1").map((terminal) => terminal.title);
 
-async function openConnected(authority: "manage" | "participate" = "manage") {
+async function openConnected(authority: "manage" | "participate" = "manage", options?: { showLegacyHeaderActions?: boolean }) {
   runtime.tabs = [tabInfo()];
-  render(wrap(<CloudHarness />));
+  render(wrap(<CloudHarness showLegacyHeaderActions={options?.showLegacyHeaderActions} />));
   await waitFor(() => expect(mocks.workspaceConnection).toHaveBeenCalled());
   await act(async () => runtime.connect(authority));
   await screen.findByText("Fix login redirect");
@@ -1096,8 +1096,15 @@ describe("the session header's location and connection chips", () => {
     fireEvent.click(element, { button: 0 });
   };
 
-  it("has Run, Git and Share where a local session has them: Run off with why, Git opening Changes, Share the workspace's people (#1289)", async () => {
+  it("hides legacy Run, Git and Share pills in the calm header by default, and renders them when showLegacyHeaderActions is enabled (#1289)", async () => {
     await openConnected();
+    expect(screen.queryByTestId("cloud-run-menu-unavailable")).toBeNull();
+    expect(screen.queryByTestId("cloud-git-button")).toBeNull();
+    expect(screen.queryByTestId("cloud-share-button")).toBeNull();
+    expect(screen.getByTestId("session-overview-menu-button")).toBeDefined();
+    cleanup();
+
+    await openConnected("manage", { showLegacyHeaderActions: true });
     const run = screen.getByTestId("cloud-run-menu-unavailable");
     expect(run.getAttribute("title")).toContain("Saved actions and previews run on this computer");
     expect((within(run).getByRole("button") as HTMLButtonElement).disabled).toBe(true);

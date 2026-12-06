@@ -1,12 +1,12 @@
 import { useSyncExternalStore } from "react";
-import { openCloudWorkspace } from "@/lib/sessions";
-import { machineSectionKey } from "@/types/target";
+import { startMachineSessionIn } from "@/lib/sessions";
 
 /**
- * "New session in this project" on a paired machine (PRO-346). The sidebar's
- * + chooses a project; the machine's view opens with its agent view's
- * new-agent form open for that project, since `session.create` on a machine
- * needs a `projectId`. The request is kept here until the view takes it.
+ * "New session in this project" on a paired machine (PRO-346): routes remote
+ * project launches (sidebar `+`, SSH auto-pair project pickers) straight into
+ * our clean centered `NewSessionView` pre-targeted to that machine + project
+ * while closing Settings automatically (`navigationVersion + 1`). The pending
+ * request helpers remain available for `MachineMain` when opened explicitly.
  */
 export interface MachineNewSessionRequest {
   machineId: string;
@@ -16,7 +16,6 @@ export interface MachineNewSessionRequest {
 }
 
 let request: MachineNewSessionRequest | null = null;
-let nonce = 0;
 const listeners = new Set<() => void>();
 
 function publish() {
@@ -28,11 +27,13 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Open the machine's view with the new-agent form open for one of its projects. */
+/** Open the clean centered new-session composer pre-targeted to one of the machine's projects. */
 export function startMachineSession(machineId: string, projectId: string) {
-  request = { machineId, projectId, nonce: ++nonce };
-  publish();
-  openCloudWorkspace(machineSectionKey(machineId));
+  if (request) {
+    request = null;
+    publish();
+  }
+  startMachineSessionIn(machineId, projectId);
 }
 
 /** The request for one machine, if one is waiting. */
