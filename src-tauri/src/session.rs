@@ -2729,6 +2729,7 @@ impl SessionManager {
     /// Dispatch a prompt on a `StructuredStdio` tab through `structured_chat`
     /// without spawning any PTY or holding `Mutex<TabRuntime>` across process
     /// spawn or stdin I/O (PRO-606).
+    #[allow(clippy::too_many_arguments)]
     fn send_structured_stdio<'a>(
         &self,
         mut rt: std::sync::MutexGuard<'a, TabRuntime>,

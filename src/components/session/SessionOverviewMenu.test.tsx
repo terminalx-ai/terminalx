@@ -389,8 +389,8 @@ describe("SessionOverviewMenu", () => {
       workingChanges: vi.fn(async () => ({
         head: "abc1234",
         files: [
-          { path: "src-tauri/src/session.rs", status: "modified" as const, additions: 42, deletions: 4 },
-          { path: "src-tauri/src/structured_chat/acp/protocol.rs", status: "modified" as const, additions: 232, deletions: 5 },
+          { path: "src/components/session/SessionView.tsx", status: "modified" as const, additions: 42, deletions: 4 },
+          { path: "src/lib/gitSource.ts", status: "modified" as const, additions: 232, deletions: 5 },
           { path: "README.md", status: "modified" as const, additions: 0, deletions: 0 },
         ],
       })),
@@ -417,13 +417,13 @@ describe("SessionOverviewMenu", () => {
 
     const section = screen.getByTestId("overview-section-modifiedFiles");
     expect(within(section).getByTestId("overview-section-count-modifiedFiles").textContent).toBe("3");
-    const row = within(section).getByTestId("overview-modified-file-src-tauri/src/session.rs");
-    expect(row.textContent).toContain("session.rs");
-    expect(row.textContent).toContain("src-tauri/src");
+    const row = within(section).getByTestId("overview-modified-file-src/components/session/SessionView.tsx");
+    expect(row.textContent).toContain("SessionView.tsx");
+    expect(row.textContent).toContain("src/components/session");
 
     fireEvent.click(row);
     expect(onSelectModifiedFile).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "src-tauri/src/session.rs", additions: 42, deletions: 4 }),
+      expect.objectContaining({ path: "src/components/session/SessionView.tsx", additions: 42, deletions: 4 }),
     );
   });
 

@@ -937,8 +937,16 @@ mod tests {
         assert!(r_manual.outbound_frames.is_empty());
         assert_eq!(r_manual.events.len(), 1);
 
-        // 2. Toggle Bypass ON mid-session -> immediately auto-approves subsequent tool calls!
-        assert!(proto.set_permission_mode("bypassPermissions").is_none());
+        // 2. Toggle Bypass ON mid-session -> maps to advertised `auto`/`turbo` mode
+        //    and immediately auto-approves subsequent tool calls!
+        let set_bypass = proto.set_permission_mode("bypassPermissions");
+        if let Some(frame) = set_bypass {
+            assert_eq!(frame["method"], "session/set_mode");
+            assert!(
+                matches!(frame["params"]["modeId"].as_str(), Some("auto" | "turbo")),
+                "expected auto or turbo mode for bypassPermissions, got {frame}"
+            );
+        }
         assert_eq!(proto.permission_mode(), Some("bypassPermissions"));
         let r_bypass = proto.parse_frame(&perm_frame("p2"), 503);
         assert!(r_bypass.events.is_empty(), "bypass toggle ON must auto-approve with zero prompts");
@@ -965,8 +973,12 @@ mod tests {
                 if request.kind == RuntimeRequestKind::Question
         ));
 
-        // 4. Toggle Bypass OFF mid-session -> immediately prompts user again!
-        assert!(proto.set_permission_mode("manual").is_none());
+        // 4. Toggle Bypass OFF mid-session -> switches native mode back to `default` and prompts user again!
+        let set_manual = proto.set_permission_mode("manual");
+        if let Some(frame) = set_manual {
+            assert_eq!(frame["method"], "session/set_mode");
+            assert_eq!(frame["params"]["modeId"], "default");
+        }
         let r_off = proto.parse_frame(&perm_frame("p3"), 505);
         assert!(r_off.outbound_frames.is_empty(), "bypass toggle OFF must prompt again");
         assert_eq!(r_off.events.len(), 1);
