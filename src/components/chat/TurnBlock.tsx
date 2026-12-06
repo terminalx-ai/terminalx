@@ -11,7 +11,8 @@ import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
-import { compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { callTarget, compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@/lib/transcript";
+import { shortPath } from "@/lib/paths";
 import type { StreamBlock } from "@/lib/agentEvents";
 import { MessageTime } from "./MessageTime";
 import { dividerLabel } from "@/lib/turnDivider";
@@ -21,7 +22,8 @@ import { usePacedTextReveal } from "@/lib/textReveal";
 import { stripSycophanticOpener } from "@/lib/replyFilter";
 import { LinkedText } from "./LinkedText";
 import { ChatLink } from "./ChatLink";
-import { humanizeStreamingTool, ToolCallRow, ToolGroupRow } from "./ToolCallRow";
+import { cleanShellCommandLabel, extractShellDescription, gitStep, humanizeStreamingTool, shellSummaryOf, ToolCallRow, ToolGroupRow, toolVerb } from "./ToolCallRow";
+import { humanizeToolSearchQuery } from "./tools/OneLineToolCards";
 import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
 import { swarmMcpToolName } from "./tools/SwarmToolCards";
 import { AnsweredAskRow } from "./AskCards";
@@ -271,6 +273,23 @@ function TurnBody({
     }
     return true;
   };
+  const hasVisibleRunningTool = useMemo(
+    () =>
+      work.some((w) => {
+        if (w.kind === "tool" && w.call.name === "TodoWrite" && todoState.latestKey && w.key !== todoState.latestKey) {
+          return false;
+        }
+        if (w.kind === "tool" && isProgressUpdateTool(w.call.name) && progressState.latestKey && w.key !== progressState.latestKey) {
+          return false;
+        }
+        return (
+          (w.kind === "tool" && !w.call.result && !w.call.abandoned) ||
+          (w.kind === "tool_group" && w.calls.some((c) => !c.result && !c.abandoned))
+        );
+      }),
+    [work, todoState.latestKey, progressState.latestKey],
+  );
+  const hasActiveToolSpinner = hasVisibleRunningTool || !!effectiveStreamingTool;
   const renderWorkItem = (w: WorkItem, compact = false) => {
     if (!isVisibleWorkItem(w)) return null;
     const item = prefs.hideSycophanticOpener && w.kind === "text" && w.key === firstTextKey
@@ -328,6 +347,20 @@ function TurnBody({
     const segments = segmentTimelineWork(visible);
     const lastSeg = segments[segments.length - 1];
     const attachStreamToLastGroup = Boolean(trailingStreamTool && lastSeg?.kind === "activity_group");
+    // Pure shell command turns render their indented command rows directly without a redundant "Ran commands" sub-toggle.
+    const unwrapSingleShellGroup =
+      segments.length === 1 &&
+      segments[0].kind === "activity_group" &&
+      segments[0].items.every(isShellWorkItem) &&
+      (!effectiveStreamingTool || !trailingStreamTool || (effectiveStreamingTool.toolName ? SHELL_TOOL_NAMES.has(effectiveStreamingTool.toolName) : false));
+    if (unwrapSingleShellGroup && segments[0].kind === "activity_group") {
+      return (
+        <>
+          {segments[0].items.map((item) => renderWorkItem(item, true))}
+          {trailingStreamTool ?? null}
+        </>
+      );
+    }
     return (
       <>
         {segments.map((segment, index) => {
@@ -336,8 +369,15 @@ function TurnBody({
           }
           const withStream = attachStreamToLastGroup && index === segments.length - 1 ? effectiveStreamingTool : undefined;
           const label = summarizeActivityGroup(segment.items, withStream);
+          const groupHasRunning =
+            Boolean(withStream) ||
+            segment.items.some(
+              (item) =>
+                (item.kind === "tool" && !item.call.result && !item.call.abandoned) ||
+                (item.kind === "tool_group" && item.calls.some((c) => !c.result && !c.abandoned)),
+            );
           return (
-            <ActivityGroupRow key={`ag:${segment.key}`} name={`ag:${segment.key}`} label={label}>
+            <ActivityGroupRow key={`ag:${segment.key}`} name={`ag:${segment.key}`} label={label} running={groupHasRunning}>
               {segment.items.map((item) => renderWorkItem(item, true))}
               {attachStreamToLastGroup && index === segments.length - 1 ? trailingStreamTool : null}
             </ActivityGroupRow>
@@ -354,8 +394,40 @@ function TurnBody({
     </div>
   ) : null;
 
+  const hasStreamingOrTrailingAnswer =
+    streamText.length > 0 || liveTrailing.some((w) => w.kind === "text");
+  const activeStepLabel = useMemo(
+    () => (turn.live ? liveActiveStepLabel(work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd) : null),
+    [turn.live, work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd],
+  );
+  const isLiveRunningStep = Boolean(activeStepLabel);
   const isLiveActivelyWorking = working || hasRunningTool || !!effectiveStreamingTool || streamThinking.length > 0;
   const isLiveThinkingOnly = !hasToolOrSubagentWork && !effectiveStreamingTool && streamThinking.length > 0;
+  const isLiveStepsDone =
+    turn.live &&
+    hasFoldableWork &&
+    !isLiveRunningStep &&
+    !streamThinking.length &&
+    (hasStreamingOrTrailingAnswer || !working);
+  const liveDoneSummary = useMemo(
+    () => (isLiveStepsDone ? summarizeLiveDoneSteps(liveInnerSteps, turn) : ""),
+    [isLiveStepsDone, liveInnerSteps, turn],
+  );
+  const showWorkingLine =
+    working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveToolSpinner;
+
+  // Collapse the live timeline automatically when steps finish and the reply starts streaming, or when the turn completes.
+  const wasLiveRef = useRef(turn.live);
+  const wasLiveStepsDoneRef = useRef(isLiveStepsDone);
+  useEffect(() => {
+    const justEnteredLiveStepsDone = !wasLiveStepsDoneRef.current && isLiveStepsDone;
+    const justCompletedTurn = wasLiveRef.current && !turn.live;
+    if (justEnteredLiveStepsDone || justCompletedTurn) {
+      setExpanded(false);
+    }
+    wasLiveRef.current = turn.live;
+    wasLiveStepsDoneRef.current = isLiveStepsDone;
+  }, [turn.live, isLiveStepsDone, setExpanded]);
 
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
@@ -381,7 +453,12 @@ function TurnBody({
             className="mb-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             data-testid="turn-fold"
           >
-            {isLiveActivelyWorking ? (
+            {isLiveStepsDone ? (
+              <>
+                <span className="min-w-0 truncate tabular-nums">{liveDoneSummary}</span>
+                <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
+              </>
+            ) : isLiveActivelyWorking ? (
               isLiveThinkingOnly ? (
                 <>
                   <span className="min-w-0 truncate tabular-nums">
@@ -391,10 +468,10 @@ function TurnBody({
                 </>
               ) : (
                 <>
-                  <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />
-                  <span className="min-w-0 truncate tabular-nums">
-                    Working<Elapsed since={workingSince} />
+                  <span className="min-w-0 truncate text-shimmer">
+                    {activeStepLabel ?? "Working"}
                   </span>
+                  <CompactElapsed since={workingSince} />
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
                 </>
               )
@@ -474,12 +551,13 @@ function TurnBody({
         );
       })}
 
-      {working && !liveFoldable && !streamText.length && !streamThinking.length && !effectiveStreamingTool && (
-        <div role="status" className="mb-3.5 inline-flex items-center gap-2 text-xs text-warning" data-testid="working-line">
-          <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
-          <span>Working<Elapsed since={workingSince} /></span>
+      {showWorkingLine ? (
+        <div role="status" className="mb-3.5 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground" data-testid="working-line">
+          <span className="text-shimmer">Working</span>
         </div>
-      )}
+      ) : working && !liveFoldable && hasActiveToolSpinner ? (
+        <span role="status" className="sr-only" data-testid="working-live-status">Working</span>
+      ) : null}
 
       {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} onCompact={onCompact} retryInNewChatUnavailable={retryInNewChatUnavailable} />}
 
@@ -511,8 +589,8 @@ function StreamingMarkdownBlock({
   );
 }
 
-/** "· 18s" after Working, counting up each second from when the agent started. */
-function Elapsed({ since }: { since?: number }) {
+/** Quiet "8s" elapsed timer shown beside a live running step header once at least 1s has passed. */
+function CompactElapsed({ since }: { since?: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (since == null) return;
@@ -520,7 +598,9 @@ function Elapsed({ since }: { since?: number }) {
     return () => window.clearInterval(id);
   }, [since]);
   if (since == null || !Number.isFinite(since)) return null;
-  return <span className="tabular-nums">{` · ${formatDuration(Math.max(0, now - since))}`}</span>;
+  const elapsed = Math.max(0, now - since);
+  if (elapsed < 1000) return null;
+  return <span className="shrink-0 pl-0.5 tabular-nums text-faint"> {formatDuration(elapsed)}</span>;
 }
 
 /** " for 1s" after Thinking, counting up each second from when the turn started. */
@@ -1614,13 +1694,119 @@ export function summarizeActivityGroup(items: WorkItem[], streamingTool?: Stream
   return joined.charAt(0).toUpperCase() + joined.slice(1);
 }
 
+function isShellWorkItem(item: WorkItem): boolean {
+  if (item.kind === "tool") {
+    return item.call.toolType === "shell" || SHELL_TOOL_NAMES.has(item.call.name);
+  }
+  if (item.kind === "tool_group") {
+    return item.calls.length > 0 && item.calls.every((call) => call.toolType === "shell" || SHELL_TOOL_NAMES.has(call.name));
+  }
+  return false;
+}
+
+/** Concise human-readable header label for an actively running tool call (e.g. "Running git pull"). */
+function runningToolStepLabel(call: ToolCall, cwd?: string): string {
+  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
+  if (call.name === "ToolSearch" || call.name === "tool_search") {
+    const query = typeof input.query === "string" ? input.query : "";
+    const { verb, target } = humanizeToolSearchQuery(query, false);
+    return target ? `${verb} ${target}` : verb;
+  }
+  const swarmTool = swarmMcpToolName(call.name);
+  if (swarmTool === "manage_swarm" || swarmTool === "swarm") {
+    const action = typeof input.action === "string" ? input.action.toLowerCase() : "";
+    const verbByAction: Record<string, string> = {
+      add: "Spawning worker",
+      kill: "Killing worker",
+      status: "Checking swarm status",
+      publish_overview: "Updating swarm overview",
+      model: "Switching swarm model",
+      title: "Titling swarm",
+    };
+    return verbByAction[action] ?? "Updating swarm";
+  }
+  if (call.name === "TodoWrite") return "Updating todo list";
+  if (isProgressUpdateTool(call.name)) {
+    const title = typeof input.title === "string" && input.title.trim() ? input.title.trim() : "";
+    return title || "Updating progress";
+  }
+  if (call.toolType === "shell" || SHELL_TOOL_NAMES.has(call.name)) {
+    const command = callTarget(call) ?? "";
+    const cleaned = cleanShellCommandLabel(command);
+    const described = extractShellDescription(call, command);
+    const git = !described ? gitStep(cleaned) : null;
+    if (git) {
+      if (git.kind === "push") {
+        const pushTarget = cleaned.replace(/^git\s+(?:-\S+\s+)*push\b(?:\s+-[a-zA-Z]+)*\s*/, "").trim() || "branch";
+        return `${git.running} ${pushTarget}`;
+      }
+      return git.running;
+    }
+    const summary = shellSummaryOf(call);
+    return summary ? `Running ${summary}` : "Running command";
+  }
+  const verb = toolVerb(call.name, false);
+  if (call.toolType === "search" && typeof input.pattern === "string" && input.pattern) {
+    return `${verb} "${input.pattern}"`;
+  }
+  const rawTarget = callTarget(call);
+  if (!rawTarget) return verb;
+  const target =
+    call.toolType === "file_read" || call.toolType === "file_edit" || call.toolType === "file_write"
+      ? shortPath(rawTarget, cwd)
+      : rawTarget;
+  return target ? `${verb} ${target}` : verb;
+}
+
+/** Label of the most recent active step while a turn is running, or null when no step is currently active. */
+function liveActiveStepLabel(
+  work: WorkItem[],
+  streamingTool: StreamBlock | undefined,
+  latestTodoKey: string | null,
+  latestProgressKey: string | null,
+  cwd?: string,
+): string | null {
+  if (streamingTool) {
+    const rawPreview = previewFromPartialJson(streamingTool.partialJson);
+    const { verb, preview } = humanizeStreamingTool(streamingTool.toolName, rawPreview, streamingTool.partialJson);
+    return preview ? `${verb} ${preview}` : verb;
+  }
+  for (let i = work.length - 1; i >= 0; i--) {
+    const w = work[i];
+    if (w.kind === "tool") {
+      if (w.call.name === "TodoWrite" && latestTodoKey && w.key !== latestTodoKey) continue;
+      if (isProgressUpdateTool(w.call.name) && latestProgressKey && w.key !== latestProgressKey) continue;
+      if (!w.call.result && !w.call.abandoned) return runningToolStepLabel(w.call, cwd);
+    } else if (w.kind === "tool_group") {
+      for (let j = w.calls.length - 1; j >= 0; j--) {
+        const call = w.calls[j];
+        if (!call.result && !call.abandoned) return runningToolStepLabel(call, cwd);
+      }
+    } else if (w.kind === "subagent" && !w.done) {
+      return w.label?.trim() || "Running subagent";
+    }
+  }
+  return null;
+}
+
+/** Calm summary for a live turn whose tool/command steps finished while the assistant reply streams (e.g. "Ran commands"). */
+function summarizeLiveDoneSteps(items: WorkItem[], turn: Turn): string {
+  const activity = items.filter(isActivityStep);
+  if (activity.length > 0) {
+    return summarizeActivityGroup(activity);
+  }
+  return summarize(turn);
+}
+
 function ActivityGroupRow({
   name,
   label,
+  running = false,
   children,
 }: {
   name: string;
   label: string;
+  running?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useDisclosure(name, true);
@@ -1633,6 +1819,7 @@ function ActivityGroupRow({
         data-testid="activity-group-toggle"
         className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
+        {running && !open && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />}
         <span className="min-w-0 truncate">{label}</span>
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>

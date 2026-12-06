@@ -117,26 +117,26 @@ async function refresh() {
     connectThemeFile(save);
   }
   apply(file);
-  unfoldToolCallsOnce(file);
+  foldToolCallsOnce(file);
 }
 
 /**
- * Fold tool calls turned off by default (steps stay in view, in order), but moving preferences into the settings
- * file wrote every value of the time into it, defaults included, so for most people `true` there is the old default,
- * not a choice. Once per computer, a `true` becomes the new default; turned back on after that, it stays on.
+ * Fold tool calls returned to on by default (live and completed turns collapse under one minimal status header),
+ * and an earlier one-time migration had written `foldToolCalls: false` into existing settings files. Once per
+ * computer, restore `false` to the current default (`true`); turning it off after that stays off.
  */
-const UNFOLDED = "raccoon.migrated.foldToolCallsOff";
-function unfoldToolCallsOnce(file: SettingsFileStatus) {
+const FOLDED_DEFAULT = "raccoon.migrated.foldToolCallsOn";
+function foldToolCallsOnce(file: SettingsFileStatus) {
   if (!connected || file.error) return;
   try {
-    if (localStorage.getItem(UNFOLDED)) return;
+    if (localStorage.getItem(FOLDED_DEFAULT)) return;
   } catch {
     return;
   }
-  const done = () => { try { localStorage.setItem(UNFOLDED, "1"); } catch { /* storage unavailable */ } };
-  if (file.preferences?.foldToolCalls !== true) return done();
+  const done = () => { try { localStorage.setItem(FOLDED_DEFAULT, "1"); } catch { /* storage unavailable */ } };
+  if (file.preferences?.foldToolCalls !== false) return done();
   // Marked done only once the file says so: a save that failed is tried again at the next start.
-  void save({ foldToolCalls: false }).then(() => { if (state.file?.preferences?.foldToolCalls === false) done(); }).catch(() => {});
+  void save({ foldToolCalls: true }).then(() => { if (state.file?.preferences?.foldToolCalls === true) done(); }).catch(() => {});
 }
 
 /** Subscribe before reading so edits during startup cannot be missed. */

@@ -62,21 +62,21 @@ describe("user preference files", () => {
     expect(mocks.invoke.mock.calls.filter(([command, args]) => command === "update_user_preferences" && args.migrate)).toHaveLength(1);
   });
 
-  it("unfolds tool calls once for a file that still holds the old default, and never again", async () => {
-    file = { ...file, exists: true, preferences: { foldToolCalls: true } };
+  it("restores folded tool calls once for a file that still holds the old unfolded migration value, and never again", async () => {
+    file = { ...file, exists: true, preferences: { foldToolCalls: false } };
     const prefs = await import("./prefs");
     const settings = await import("./settingsFile");
     await settings.bootSettingsFile();
-    await waitFor(() => expect(file.preferences.foldToolCalls).toBe(false));
-    expect(prefs.getPrefs().foldToolCalls).toBe(false);
+    await waitFor(() => expect(file.preferences.foldToolCalls).toBe(true));
+    expect(prefs.getPrefs().foldToolCalls).toBe(true);
 
-    // Turned back on by the reader: the next start leaves it on.
-    file.preferences = { foldToolCalls: true };
+    // Turned back off by the reader (Verbose mode): the next start leaves it off.
+    file.preferences = { foldToolCalls: false };
     vi.resetModules();
     const again = await import("./settingsFile");
     await again.bootSettingsFile();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(file.preferences.foldToolCalls).toBe(true);
+    expect(file.preferences.foldToolCalls).toBe(false);
   });
 
   it("keeps the second opinion button off for an existing file until enabled, then restores the choice on startup", async () => {
