@@ -30,6 +30,7 @@ import {
   SWARM_LAUNCHED_EVENT,
 } from "@/lib/swarmCommand";
 import { onPanelTab, resetPanelTabs } from "@/lib/panelTab";
+import { resetRunsForTests, useRunViewShown } from "@/lib/orchestration";
 
 const tab: TabEntry = {
   id: "tab-swarm-1",
@@ -72,10 +73,12 @@ function makeSnapshot(swarmId: string, goal: string): SwarmSnapshot {
 
 function SwarmComposerHarness({
   onSend = vi.fn(),
-  onSwarmCreated = vi.fn(),
+  allowSwarm = false,
+  onSwarmCreated = allowSwarm ? undefined : vi.fn(),
   initialDraft = "",
 }: {
   onSend?: () => void;
+  allowSwarm?: boolean;
   onSwarmCreated?: (snapshot: SwarmSnapshot) => void;
   initialDraft?: string;
 }) {
@@ -92,6 +95,7 @@ function SwarmComposerHarness({
       onSetModel={vi.fn()}
       onSetEffort={vi.fn()}
       onSetMode={vi.fn()}
+      allowSwarm={allowSwarm}
       onSwarmCreated={onSwarmCreated}
       richEditor={false}
     />
@@ -104,6 +108,7 @@ beforeEach(() => {
   setActiveSwarmId(null);
   consumePendingSwarmOpen();
   resetPanelTabs();
+  resetRunsForTests();
 });
 
 afterEach(() => {
@@ -111,6 +116,7 @@ afterEach(() => {
   setActiveSwarmId(null);
   consumePendingSwarmOpen();
   resetPanelTabs();
+  resetRunsForTests();
 });
 
 describe("Composer /swarm slash command wiring (PRO-616)", () => {
@@ -204,6 +210,45 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
       expect(launchedEvents[0]?.swarmId).toBe("swarm-99");
     } finally {
       window.removeEventListener(SWARM_LAUNCHED_EVENT, listener);
+      stopPanelListener();
+    }
+  });
+
+  it("offers and launches /swarm with allowSwarm alone (TabView local wiring), opening only the Swarm panel and never the Orchestration Run view", async () => {
+    const snapshot = makeSnapshot("swarm-local-only", "Audit logs");
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "swarm_create") return snapshot;
+      return [];
+    });
+
+    const onSend = vi.fn();
+    const openedPanelTabs: string[] = [];
+    const stopPanelListener = onPanelTab((panelTab) => openedPanelTabs.push(panelTab));
+
+    function RunViewObserver() {
+      return <output data-testid="run-view-open">{String(useRunViewShown("session-local-1"))}</output>;
+    }
+
+    try {
+      render(
+        <>
+          <SwarmComposerHarness onSend={onSend} allowSwarm onSwarmCreated={undefined} />
+          <RunViewObserver />
+        </>,
+      );
+
+      const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "/sw", selectionStart: 3 } });
+      expect(await screen.findByRole("option", { name: /\/swarm/ })).toBeTruthy();
+
+      fireEvent.change(box, { target: { value: "/swarm Audit logs", selectionStart: 17 } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(openedPanelTabs).toEqual(["swarm"]);
+      expect(getActiveSwarmId()).toBe("swarm-local-only");
+      expect(screen.getByTestId("run-view-open").textContent).toBe("false");
+    } finally {
       stopPanelListener();
     }
   });

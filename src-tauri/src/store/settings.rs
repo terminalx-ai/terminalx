@@ -824,6 +824,14 @@ fn default_computer_use_own_app() -> bool {
     true
 }
 
+/// Orchestration runs are temporarily hidden and forced off for all users
+/// (including existing settings files that previously saved `true`) until
+/// the UX is redesigned. Still validates that the JSON value is a boolean.
+fn deserialize_disabled_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<bool, D::Error> {
+    let _ = bool::deserialize(deserializer)?;
+    Ok(false)
+}
+
 /// Features that are experimental. Most start off; `agent_tools_mcp` defaults on
 /// so new Claude Code and Codex tabs get TerminalX's built-in MCP tools (PRO-229).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -837,8 +845,11 @@ pub struct ExperimentalSettings {
     /// `terminalx sessions usage` answers either way.
     pub session_cost: bool,
     /// Show orchestration runs in the app (PRO-274): a session's Run view,
-    /// with the plan to approve, and Settings → Orchestrator. The `terminalx
-    /// runs` commands work either way.
+    /// with the plan to approve, and Settings → Orchestrator. Temporarily
+    /// forced off for all users (including existing settings files that saved
+    /// `true`) and hidden from Settings → Experimental until UX is redesigned.
+    /// The `terminalx runs` commands work either way.
+    #[serde(default, deserialize_with = "deserialize_disabled_bool")]
     pub orchestrator_runs: bool,
     /// Local VM tasks and chosen computers (PRO-114): Settings → Local VMs,
     /// a tab's computer choice and its Local VM task cards. Off, every agent
@@ -935,6 +946,8 @@ impl ExperimentalSettings {
     /// from a Mac) reads as off, so nothing offers what would only fail. The
     /// desktop and the local runtime both read and publish switches this way.
     pub(crate) fn supported_only(mut self) -> Self {
+        // Orchestration runs are temporarily hidden and forced off for all users.
+        self.orchestrator_runs = false;
         if !LOCAL_VM_TASKS_SUPPORTED {
             self.local_vm_tasks = false;
         }
@@ -1238,6 +1251,10 @@ pub fn load_arc() -> std::sync::Arc<Settings> {
 
 pub fn load() -> Settings {
     let mut settings = file::load();
+    settings.experimental.orchestrator_runs = false;
+    if file::has_enabled_orchestrator_runs() {
+        let _ = file::save(&settings);
+    }
     #[cfg(all(not(test), any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
     {
         if settings.linear_api_key.is_some() {
@@ -1345,7 +1362,10 @@ mod tests {
         assert!(cost.experimental.session_cost && !cost.experimental.native_codex);
         assert!(!legacy.experimental.orchestrator_runs);
         let runs: Settings = serde_json::from_value(serde_json::json!({"experimental":{"orchestratorRuns":true}})).unwrap();
-        assert!(runs.experimental.orchestrator_runs && !runs.experimental.native_codex);
+        assert!(!runs.experimental.orchestrator_runs && !runs.experimental.native_codex, "orchestratorRuns is forced off even when previously saved true");
+        let mut forced = runs.experimental.clone();
+        forced.orchestrator_runs = true;
+        assert!(!forced.supported_only().orchestrator_runs, "supported_only also forces orchestratorRuns off");
         assert!(!legacy.experimental.session_cost);
         let cost: Settings = serde_json::from_value(serde_json::json!({"experimental":{"sessionCost":true}})).unwrap();
         assert!(cost.experimental.session_cost && !cost.experimental.native_codex && !cost.experimental.orchestrator_runs);
@@ -1757,5 +1777,31 @@ mod tests {
             assert_eq!(damaged.swarm_max_members, DEFAULT_SWARM_MAX_MEMBERS);
             assert_eq!(damaged.swarm_workspace_mode, DEFAULT_SWARM_WORKSPACE_MODE);
         }
+    }
+
+    #[test]
+    fn existing_orchestrator_runs_true_is_migrated_to_false_on_load() {
+        let _home = crate::store::temp_home();
+        let path = file_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "experimental": {
+                    "orchestratorRuns": true,
+                    "nativeCodex": true
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load();
+        assert!(!loaded.experimental.orchestrator_runs, "orchestratorRuns must evaluate to false on load");
+        assert!(loaded.experimental.native_codex, "other experimental switches must be preserved");
+
+        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["experimental"]["orchestratorRuns"], serde_json::json!(false));
+        assert_eq!(on_disk["experimental"]["nativeCodex"], serde_json::json!(true));
     }
 }

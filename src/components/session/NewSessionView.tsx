@@ -1302,7 +1302,7 @@ export function NewSessionView({
         }
         reconcileOptimisticTabLog(optId, optTabId, s.id, tabId);
         optimisticHost.reconcile(optId, s);
-        if (orchestrate) showRunView(s.id, true);
+        if (orchestrate && !parsedSwarm) showRunView(s.id, true);
         if (files.length) onCreated?.(s.id, tabId, prompt, images, files);
         else onCreated?.(s.id, tabId, prompt, images);
       } catch (e) {
@@ -1365,7 +1365,7 @@ export function NewSessionView({
           : "";
         prompt = extraContext ? `${coordinatorPrompt}\n\n${extraContext}` : coordinatorPrompt;
       }
-      if (orchestrate) showRunView(s.id, true);
+      if (orchestrate && !parsedSwarm) showRunView(s.id, true);
       setText("");
       setIssue(null);
       attach.clear();

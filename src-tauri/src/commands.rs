@@ -7992,9 +7992,8 @@ pub async fn set_experimental_settings(
     if let Some(on) = session_cost {
         settings.experimental.session_cost = on;
     }
-    if let Some(on) = orchestrator_runs {
-        settings.experimental.orchestrator_runs = on;
-    }
+    let _ = orchestrator_runs;
+    settings.experimental.orchestrator_runs = false;
     if let Some(on) = local_vm_tasks {
         settings.experimental.local_vm_tasks = on;
     }

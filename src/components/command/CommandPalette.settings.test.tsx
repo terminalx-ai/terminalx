@@ -144,7 +144,7 @@ describe("settings in the command palette", () => {
       const { input } = palette();
       await narrowToSettings(input);
       fireEvent.change(input, { target: { value: "orchestrator" } });
-      await screen.findByRole("option", { name: /^Orchestration runs/ });
+      expect(screen.queryByRole("option", { name: /^Orchestration runs/ })).toBeNull();
       expect(screen.queryByRole("option", { name: /^Orchestrator/ })).toBeNull();
       act(() => switches(true));
       expect(await screen.findByRole("option", { name: /^Orchestrator/ })).toBeTruthy();

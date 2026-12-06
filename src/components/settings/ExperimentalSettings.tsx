@@ -21,7 +21,6 @@ export function ExperimentalTab() {
   const prefs = usePrefs();
   const [nativeCodex, setNativeCodex] = useState<boolean | null>(null);
   const [sessionCost, setSessionCost] = useState<boolean | null>(null);
-  const [orchestratorRuns, setOrchestratorRuns] = useState<boolean | null>(null);
   const [localVmTasks, setLocalVmTasks] = useState<boolean | null>(null);
   const [openCode, setOpenCode] = useState<boolean | null>(null);
   const [cursor, setCursor] = useState<boolean | null>(null);
@@ -61,7 +60,6 @@ export function ExperimentalTab() {
         if (!live) return;
         setNativeCodex(settings?.nativeCodex ?? false);
         setSessionCost(settings?.sessionCost ?? false);
-        setOrchestratorRuns(settings?.orchestratorRuns ?? false);
         setLocalVmTasks(settings?.localVmTasks ?? false);
         setOpenCode(settings?.opencode ?? false);
         setCursor(settings?.cursor ?? false);
@@ -81,7 +79,6 @@ export function ExperimentalTab() {
         if (!live) return;
         setNativeCodex(false);
         setSessionCost(false);
-        setOrchestratorRuns(false);
         setLocalVmTasks(false);
         setCursor(false);
         setCustomAgents(false);
@@ -105,7 +102,7 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; orchestratorRuns?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
@@ -114,7 +111,6 @@ export function ExperimentalTab() {
       if (live && typeof event.payload?.gitlab === "boolean") setGitlab(event.payload.gitlab);
       if (live && typeof event.payload?.nativeCodex === "boolean") setNativeCodex(event.payload.nativeCodex);
       if (live && typeof event.payload?.sessionCost === "boolean") setSessionCost(event.payload.sessionCost);
-      if (live && typeof event.payload?.orchestratorRuns === "boolean") setOrchestratorRuns(event.payload.orchestratorRuns);
       if (live && typeof event.payload?.localVmTasks === "boolean") setLocalVmTasks(event.payload.localVmTasks);
       if (live && typeof event.payload?.matrixWorkingIndicator === "boolean") setMatrixWorkingIndicator(event.payload.matrixWorkingIndicator);
       if (live && typeof event.payload?.agentToolsMcp === "boolean") setAgentToolsMcp(event.payload.agentToolsMcp);
@@ -140,21 +136,6 @@ export function ExperimentalTab() {
       noteExperimentalSettings(saved);
     } catch (e) {
       setNativeCodex(before);
-      setError(errorMessage(e));
-    }
-  };
-
-  const changeRuns = async (on: boolean) => {
-    const before = orchestratorRuns;
-    setOrchestratorRuns(on);
-    setError(null);
-    try {
-      const saved = await experimental.setOrchestratorRuns(on);
-      setOrchestratorRuns(saved.orchestratorRuns ?? false);
-      // The Run view and Settings → Orchestrator appear at once, not when the file watcher gets to it.
-      noteExperimentalSettings(saved);
-    } catch (e) {
-      setOrchestratorRuns(before);
       setError(errorMessage(e));
     }
   };
@@ -404,9 +385,6 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.sessionCost"
         control={<Switch aria-label="Session cost" checked={sessionCost ?? false} disabled={sessionCost === null} onCheckedChange={(on) => void changeSessionCost(on)} />}
-      />
-      <RegisteredSetting setting="experimental.orchestratorRuns"
-        control={<Switch aria-label="Orchestration runs" checked={orchestratorRuns ?? false} disabled={orchestratorRuns === null} onCheckedChange={(on) => void changeRuns(on)} />}
       />
       <RegisteredSetting setting="experimental.localVmTasks"
         control={<Switch aria-label="Local VM tasks" checked={!vmOff && (localVmTasks ?? false)} disabled={!!vmOff || localVmTasks === null} onCheckedChange={(on) => void changeLocalVmTasks(on)} />}

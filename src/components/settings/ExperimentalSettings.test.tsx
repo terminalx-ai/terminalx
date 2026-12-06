@@ -133,45 +133,13 @@ describe("Settings → Experimental (#644)", () => {
   });
 });
 
-const runs = () => screen.getByRole("switch", { name: "Orchestration runs" });
-
-describe("Settings → Experimental: orchestration runs (PRO-274)", () => {
-  it("is off until turned on, and says what it shows and what works either way", async () => {
+describe("Settings → Experimental: orchestration runs hidden", () => {
+  it("hides the Orchestration runs switch while orchestration is disabled", async () => {
+    mocks.settings.mockResolvedValue({ nativeCodex: false, orchestratorRuns: false });
     render(<ExperimentalTab />);
-    await waitFor(() => expect(runs().hasAttribute("disabled")).toBe(false));
-    expect(runs().getAttribute("aria-checked")).toBe("false");
-    const text = screen.getByTestId("experimental-settings").textContent ?? "";
-    for (const said of ["splitting one goal into pieces for worker sessions", "the Run view", "Settings → Orchestrator"]) {
-      expect(text).toContain(said);
-    }
-  });
-
-  it("saves through its own command, leaves Native Codex as it is, and shows the feature at once", async () => {
-    mocks.settings.mockResolvedValue({ nativeCodex: true, orchestratorRuns: false });
-    mocks.setOrchestratorRuns.mockResolvedValue({ nativeCodex: true, orchestratorRuns: true });
-    const { useExperimentalSettings, resetExperimentalSettingsForTests } = await import("@/lib/experimentalSettings");
-    resetExperimentalSettingsForTests();
-    const Shown = () => <output data-testid="runs-shown">{String(useExperimentalSettings()?.orchestratorRuns === true)}</output>;
-    render(<><ExperimentalTab /><Shown /></>);
-    await waitFor(() => expect(runs().hasAttribute("disabled")).toBe(false));
-    expect(screen.getByTestId("runs-shown").textContent).toBe("false");
-    fireEvent.click(runs());
-    await waitFor(() => expect(mocks.setOrchestratorRuns).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(runs().getAttribute("aria-checked")).toBe("true"));
-    expect(mocks.setNativeCodex).not.toHaveBeenCalled();
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
-    // The rest of the app reads the saved answer without waiting for the settings file to be watched.
-    await waitFor(() => expect(screen.getByTestId("runs-shown").textContent).toBe("true"));
-    resetExperimentalSettingsForTests();
-  });
-
-  it("puts the switch back and says why when saving fails", async () => {
-    mocks.setOrchestratorRuns.mockRejectedValue(new Error("settings.json is not writable"));
-    render(<ExperimentalTab />);
-    await waitFor(() => expect(runs().hasAttribute("disabled")).toBe(false));
-    fireEvent.click(runs());
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("settings.json is not writable"));
-    expect(runs().getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
+    expect(screen.queryByRole("switch", { name: "Orchestration runs" })).toBeNull();
+    expect(screen.getByTestId("experimental-settings").textContent).not.toContain("Settings → Orchestrator");
   });
 });
 

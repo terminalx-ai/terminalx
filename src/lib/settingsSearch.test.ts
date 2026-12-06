@@ -155,10 +155,10 @@ describe("settings row search", () => {
     expect(searchSettings("zzzz-no-such-setting")).toEqual([]);
   });
 
-  it("finds Orchestrator rows only while the Experimental switch is on", () => {
+  it("finds Orchestrator rows only while the Experimental switch is on, and hides the disabled Experimental toggle from search", () => {
     expect(searchSettings("budget").some((match) => match.section === "orchestrator")).toBe(false);
-    // The switch itself, in Experimental, is always found.
-    expect(searchSettings("orchestration runs")[0].id).toBe("experimental.orchestratorRuns");
+    // The Experimental orchestration toggle is hidden while disabled so search does not surface a dead row.
+    expect(searchSettings("orchestration runs").map((match) => match.id)).not.toContain("experimental.orchestratorRuns");
     orchestratorRuns(true);
     const ids = searchSettings("budget").map((match) => match.id);
     expect(ids.slice(0, 2)).toEqual(["orchestrator.budgetDollars", "orchestrator.budgetPoints"]);
@@ -169,7 +169,7 @@ describe("settings row search", () => {
     const named = () => searchSettings("orchestrator").map((match) => match.id);
     expect(named()).not.toContain("repositories.orchestrator");
     expect(searchSettings("orchestrator").some((match) => match.row.title.startsWith("Orchestrator") || match.section === "orchestrator")).toBe(false);
-    expect(named()).toContain("experimental.orchestratorRuns");
+    expect(named()).not.toContain("experimental.orchestratorRuns");
     orchestratorRuns(true);
     expect(named()).toContain("repositories.orchestrator");
     expect(searchSettings("orchestrator")[0].row.title).toBe("Orchestrator");

@@ -89,7 +89,6 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "mcp.servers",
   "experimental.nativeCodex",
   "experimental.sessionCost",
-  "experimental.orchestratorRuns",
   "experimental.opencode",
   "experimental.cursor",
   "experimental.customAgents",

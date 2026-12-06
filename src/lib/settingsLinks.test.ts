@@ -79,7 +79,8 @@ describe("enableSetting allowlist", () => {
     const before = getPrefs();
     expect(await enableSetting("general.animations")).toBe("not-linkable");
     expect(await enableSetting("agents.readOnlyCommands")).toBe("not-linkable");
-    expect(await enableSetting("experimental.orchestratorRuns")).toBe("not-linkable");
+    expect(await enableSetting("experimental.nativeCodex")).toBe("not-linkable");
+    expect(await enableSetting("experimental.orchestratorRuns")).toBe("unknown");
     expect(getPrefs()).toBe(before);
     expect(getPrefs().animations).toBe(false);
   });
