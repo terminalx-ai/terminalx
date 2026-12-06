@@ -275,6 +275,48 @@ class FakeRuntime implements WorkspaceTransport {
           return { id: frame.id, ok: false, error: { code: "update_confirm", message: "Confirm the update", data: MACHINE_UPDATE } };
         }
         return ok({ ...MACHINE_UPDATE, progress: { phase: "downloading", version: params.version, since: 3 } });
+      case "transfer.pack":
+        return ok({
+          transferId: "tx-1",
+          kind: "gitBundle",
+          projectName: "demo-app",
+          branch: "feat/transfer",
+          tip: "aaaa1111",
+          snapshot: "bbbb2222",
+          remoteUrl: "https://github.com/acme/demo-app.git",
+          hasUncommitted: true,
+          totalBytes: 12,
+          sha256: "deadbeef",
+          chunkSize: 262144,
+        });
+      case "transfer.readChunk":
+        return ok({
+          dataB64: btoa("hello world!"),
+          offset: Number(params.offset ?? 0),
+          eof: true,
+        });
+      case "transfer.beginApply":
+        return ok({ accepted: true });
+      case "transfer.writeChunk": {
+        const offset = Number(params.offset ?? 0);
+        const decoded = atob(String(params.dataB64 ?? "")).length;
+        return ok({ receivedBytes: offset + decoded });
+      }
+      case "transfer.commitApply":
+        return ok({
+          project: {
+            projectId: "proj-1",
+            name: "demo-app",
+            path: "/home/dev/projects/demo-app",
+            kind: "git",
+            defaultBranch: "main",
+            archived: false,
+          },
+          worktreePath: params.createWorktree ? "/home/dev/projects/demo-app/.worktrees/tx-1" : "/home/dev/projects/demo-app",
+          branch: "feat/transfer",
+        });
+      case "transfer.cancel":
+        return ok({ ok: true });
       default:
         return { id: frame.id, ok: false, error: { code: "method_not_found", message: this.refusalMessage ? this.refusalMessage.value : frame.method } };
     }
@@ -1241,6 +1283,136 @@ describe("a machine project's view of the connection (PRO-347)", () => {
     expect(created[1]).toMatchObject({ sessionId: "s1" });
     expect(created[1]).not.toHaveProperty("projectId");
     expect(params(runtime, "fs.watch")[0]).toMatchObject({ path: "src", projectId: "p1" });
+    client.close();
+  });
+});
+
+describe("transfer/1: bidirectional project transfer RPC methods", () => {
+  it("calls all six transfer.* RPC methods with exact camelCase payloads", async () => {
+    const runtime = new FakeRuntime();
+    const client = new WorkspaceRpcClient(runtime, ids);
+    runtime.connect(["session/1", "machine/1", "transfer/1"]);
+    expect(client.hasCapability("transfer/1")).toBe(true);
+
+    const packed = await client.transferPack({ projectId: "p1", sessionId: "s1" });
+    expect(packed).toMatchObject({
+      transferId: "tx-1",
+      kind: "gitBundle",
+      projectName: "demo-app",
+      branch: "feat/transfer",
+      hasUncommitted: true,
+      totalBytes: 12,
+      sha256: "deadbeef",
+      chunkSize: 262144,
+    });
+    expect(runtime.sent.find((f) => f.method === "transfer.pack")!.params).toEqual({ projectId: "p1", sessionId: "s1" });
+
+    const chunk = await client.transferReadChunk("tx-1", 0, 262144);
+    expect(chunk).toEqual({ dataB64: btoa("hello world!"), offset: 0, eof: true });
+    expect(runtime.sent.find((f) => f.method === "transfer.readChunk")!.params).toEqual({
+      transferId: "tx-1",
+      offset: 0,
+      length: 262144,
+    });
+
+    const begun = await client.transferBeginApply({
+      transferId: "tx-1",
+      kind: "gitBundle",
+      projectName: "demo-app",
+      destinationParent: "/home/dev/projects",
+      targetProjectId: "p-target",
+      branch: "feat/transfer",
+      tip: "aaaa1111",
+      snapshot: "bbbb2222",
+      remoteUrl: "https://github.com/acme/demo-app.git",
+      totalBytes: 12,
+      sha256: "deadbeef",
+    });
+    expect(begun).toEqual({ accepted: true });
+    expect(runtime.sent.find((f) => f.method === "transfer.beginApply")!.params).toEqual({
+      transferId: "tx-1",
+      kind: "gitBundle",
+      projectName: "demo-app",
+      destinationParent: "/home/dev/projects",
+      targetProjectId: "p-target",
+      branch: "feat/transfer",
+      tip: "aaaa1111",
+      snapshot: "bbbb2222",
+      remoteUrl: "https://github.com/acme/demo-app.git",
+      totalBytes: 12,
+      sha256: "deadbeef",
+    });
+
+    const written = await client.transferWriteChunk("tx-1", 0, chunk.dataB64);
+    expect(written).toEqual({ receivedBytes: 12 });
+    expect(runtime.sent.find((f) => f.method === "transfer.writeChunk")!.params).toEqual({
+      transferId: "tx-1",
+      offset: 0,
+      dataB64: chunk.dataB64,
+    });
+
+    const applied = await client.transferCommitApply("tx-1", true);
+    expect(applied).toMatchObject({
+      project: { projectId: "proj-1", name: "demo-app" },
+      worktreePath: "/home/dev/projects/demo-app/.worktrees/tx-1",
+      branch: "feat/transfer",
+    });
+    expect(runtime.sent.find((f) => f.method === "transfer.commitApply")!.params).toEqual({
+      transferId: "tx-1",
+      createWorktree: true,
+    });
+
+    const cancelled = await client.transferCancel("tx-1");
+    expect(cancelled).toEqual({ ok: true });
+    expect(runtime.sent.find((f) => f.method === "transfer.cancel")!.params).toEqual({ transferId: "tx-1" });
+    client.close();
+  });
+
+  it("refuses transfer.* calls when runtime did not grant transfer/1", async () => {
+    const runtime = new FakeRuntime();
+    const client = new WorkspaceRpcClient(runtime, ids);
+    runtime.connect(["session/1", "fs/1", "git/1", "workspace-transfer/3"]);
+    expect(client.hasCapability("transfer/1")).toBe(false);
+
+    await expect(client.transferPack({ projectId: "p1" })).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(client.transferReadChunk("tx-1", 0)).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(
+      client.transferBeginApply({
+        transferId: "tx-1",
+        kind: "folderArchive",
+        projectName: "demo-app",
+        totalBytes: 10,
+        sha256: "abc",
+      }),
+    ).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(client.transferWriteChunk("tx-1", 0, btoa("hi"))).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(client.transferCommitApply("tx-1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    await expect(client.transferCancel("tx-1")).rejects.toMatchObject({ code: "capability_not_granted" });
+    expect(runtime.sent.some((frame) => frame.method.startsWith("transfer."))).toBe(false);
+    client.close();
+  });
+
+  it("forwards projectId on transfer.pack via forProject unless already set", async () => {
+    const runtime = new FakeRuntime();
+    const client = new WorkspaceRpcClient(runtime, ids);
+    runtime.connect(["session/1", "machine/1", "transfer/1"]);
+    const view = client.forProject("p-scoped");
+
+    await view.transferPack();
+    await view.transferPack({ sessionId: "s1" });
+    await view.transferPack({ projectId: "p-explicit" });
+    await view.call("transfer.pack", {});
+    await view.transferReadChunk("tx-1", 0);
+
+    const packs = runtime.sent.filter((frame) => frame.method === "transfer.pack").map((frame) => frame.params);
+    expect(packs).toEqual([
+      { projectId: "p-scoped" },
+      { sessionId: "s1", projectId: "p-scoped" },
+      { projectId: "p-explicit" },
+      { projectId: "p-scoped" },
+    ]);
+    const reads = runtime.sent.filter((frame) => frame.method === "transfer.readChunk").map((frame) => frame.params);
+    expect(reads[0]).not.toHaveProperty("projectId");
     client.close();
   });
 });

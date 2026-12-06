@@ -15,6 +15,9 @@ import {
   type MergedRemovalView,
   type MergedRestored,
   type MergedSwept,
+  type TransferChunk,
+  type TransferKind,
+  type TransferPackResult,
   type WorkspaceConnectionState,
   type WorkspaceTransport,
 } from "@terminalx/portable/workspace";
@@ -1031,7 +1034,45 @@ export const api = {
     invoke<{ before: string | null; after: string | null; beforeSize?: number | null; afterSize?: number | null }>("file_contents_at", { cwd, path, base, head }),
   logCommits: (cwd: string, range?: string | null, limit?: number) =>
     invoke<CommitInfo[]>("log_commits", { cwd, range: range ?? null, limit: limit ?? 100 }),
+  transferPackLocal: (path: string) => invoke<TransferPackResult>("transfer_pack_local", { path }),
+  transferReadLocalChunk: (transferId: string, offset: number, length?: number) =>
+    invoke<TransferChunk>("transfer_read_local_chunk", length === undefined ? { transferId, offset } : { transferId, offset, length }),
+  transferBeginApplyLocal: (req: TransferBeginApplyLocalRequest) => {
+    try {
+      if (req.destinationParent) assertLocal(req.destinationParent, "transfer_begin_apply_local.destinationParent");
+      if (req.targetProjectPath) assertLocal(req.targetProjectPath, "transfer_begin_apply_local.targetProjectPath");
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return invoke<{ accepted: boolean }>("transfer_begin_apply_local", { req });
+  },
+  transferWriteLocalChunk: (transferId: string, offset: number, dataB64: string) =>
+    invoke<{ receivedBytes: number }>("transfer_write_local_chunk", { transferId, offset, dataB64 }),
+  transferCommitApplyLocal: (transferId: string, createWorktree?: boolean) =>
+    invoke<TransferLocalApplyResult>("transfer_commit_apply_local", createWorktree === undefined ? { transferId } : { transferId, createWorktree }),
+  transferCancelLocal: (transferId: string) => invoke<{ ok: boolean }>("transfer_cancel_local", { transferId }),
 };
+
+export interface TransferBeginApplyLocalRequest {
+  transferId: string;
+  kind: TransferKind;
+  projectName: string;
+  destinationParent?: string;
+  targetProjectPath?: string;
+  branch?: string | null;
+  tip?: string | null;
+  snapshot?: string | null;
+  remoteUrl?: string | null;
+  totalBytes: number;
+  sha256: string;
+}
+
+export interface TransferLocalApplyResult {
+  projectPath: string;
+  projectName: string;
+  worktreePath: string;
+  branch: string | null;
+}
 
 export interface OrganizationPlanPrice {
   currency: "USD";

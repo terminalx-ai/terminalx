@@ -111,7 +111,7 @@ export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "sessi
  * where it listens (`listen`) and who its runtime runs as (`runsAs`).
  */
 export const MACHINE_CAPABILITIES = ["machine/1", "machine/2", "machine/3", "machine/4", "machine/5", "machine/6", "machine/7", "machine/8", "machine/9"] as const;
-export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number] | (typeof MACHINE_CAPABILITIES)[number];
+export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number] | (typeof MACHINE_CAPABILITIES)[number] | "transfer/1";
 
 /**
  * Methods served only under a specific namespace version. Every other method
@@ -207,7 +207,7 @@ export function agentPtyId(tabId: string): string {
 }
 
 /** Methods a machine serves per project: they name the project (docs/MACHINES.md "Project scoping"). */
-const PROJECT_SCOPED = /^(fs|git)\./;
+const PROJECT_SCOPED = /^(?:(fs|git)\.|transfer\.pack$)/;
 
 /** How much a caller may cost: only an interactive action may wake compute. */
 export type Activation = "cache-only" | "sync" | "connect" | "wake";
@@ -846,6 +846,60 @@ export interface MachineProject {
   archived: boolean;
 }
 
+/** How a workspace was packed for bidirectional transfer (`transfer/1`). */
+export type TransferKind = "gitBundle" | "folderArchive";
+
+/** `transfer.pack` request params (`transfer/1`). */
+export interface TransferPackParams {
+  projectId?: string;
+  sessionId?: string;
+  path?: string;
+}
+
+/** Metadata returned by `transfer.pack` (`transfer/1`) and local `transfer_pack_local`. */
+export interface TransferPackResult {
+  transferId: string;
+  kind: TransferKind;
+  projectName: string;
+  branch: string | null;
+  tip: string | null;
+  snapshot: string | null;
+  remoteUrl: string | null;
+  hasUncommitted: boolean;
+  totalBytes: number;
+  sha256: string;
+  chunkSize: number;
+}
+
+/** One chunk returned by `transfer.readChunk` (`transfer/1`) and local `transfer_read_local_chunk`. */
+export interface TransferChunk {
+  dataB64: string;
+  offset: number;
+  eof: boolean;
+}
+
+/** `transfer.beginApply` request params (`transfer/1`). */
+export interface TransferBeginApplyParams {
+  transferId: string;
+  kind: TransferKind;
+  projectName: string;
+  destinationParent?: string;
+  targetProjectId?: string;
+  branch?: string | null;
+  tip?: string | null;
+  snapshot?: string | null;
+  remoteUrl?: string | null;
+  totalBytes: number;
+  sha256: string;
+}
+
+/** Result returned by `transfer.commitApply` (`transfer/1`). */
+export interface TransferApplyResult {
+  project: MachineProject;
+  worktreePath: string;
+  branch: string | null;
+}
+
 /** `session.update`: `undefined` leaves a field as it is. Archiving only hides the session. */
 export interface RuntimeSessionPatch {
   manualStatus?: import("./manualStatus").ManualStatus;
@@ -1192,6 +1246,8 @@ export class WorkspaceRpcClient {
         if (property === "watchFiles") return (path: string, onChange: (paths: string[] | null) => void) => target.watchFiles(path, onChange, { projectId });
         if (property === "createPty")
           return (params: Parameters<WorkspaceRpcClient["createPty"]>[0]) => target.createPty(params.sessionId === undefined && params.projectId === undefined ? { ...params, projectId } : params);
+        if (property === "transferPack")
+          return (params: TransferPackParams = {}) => target.transferPack(params.projectId === undefined ? { ...params, projectId } : params);
         if (property === "forProject") return (other: string) => target.forProject(other);
         const value = Reflect.get(target, property, target);
         return typeof value === "function" ? value.bind(target) : value;
@@ -1967,6 +2023,53 @@ export class WorkspaceRpcClient {
   async cancelClone(cloneId: string): Promise<MachineClone> {
     const result = await this.call<{ clone: MachineClone }>("machine.cloneCancel", { cloneId });
     return result.clone;
+  }
+
+  /** `transfer/1`: pack a project or session checkout into a git bundle or filtered folder archive. */
+  transferPack(params: TransferPackParams = {}): Promise<TransferPackResult> {
+    const payload: Record<string, unknown> = {};
+    if (params.projectId !== undefined) payload.projectId = params.projectId;
+    if (params.sessionId !== undefined) payload.sessionId = params.sessionId;
+    if (params.path !== undefined) payload.path = params.path;
+    return this.call<TransferPackResult>("transfer.pack", payload);
+  }
+
+  /** `transfer/1`: read a base64-encoded chunk from a packed transfer payload. */
+  transferReadChunk(transferId: string, offset: number, length?: number): Promise<TransferChunk> {
+    return this.call<TransferChunk>("transfer.readChunk", length === undefined ? { transferId, offset } : { transferId, offset, length });
+  }
+
+  /** `transfer/1`: initiate receiving a project transfer bundle or archive on this runtime. */
+  transferBeginApply(params: TransferBeginApplyParams): Promise<{ accepted: boolean }> {
+    const payload: Record<string, unknown> = {
+      transferId: params.transferId,
+      kind: params.kind,
+      projectName: params.projectName,
+      totalBytes: params.totalBytes,
+      sha256: params.sha256,
+    };
+    if (params.destinationParent !== undefined) payload.destinationParent = params.destinationParent;
+    if (params.targetProjectId !== undefined) payload.targetProjectId = params.targetProjectId;
+    if (params.branch !== undefined) payload.branch = params.branch;
+    if (params.tip !== undefined) payload.tip = params.tip;
+    if (params.snapshot !== undefined) payload.snapshot = params.snapshot;
+    if (params.remoteUrl !== undefined) payload.remoteUrl = params.remoteUrl;
+    return this.call<{ accepted: boolean }>("transfer.beginApply", payload);
+  }
+
+  /** `transfer/1`: upload a base64-encoded chunk at `offset` for an active incoming transfer. */
+  transferWriteChunk(transferId: string, offset: number, dataB64: string): Promise<{ receivedBytes: number }> {
+    return this.call<{ receivedBytes: number }>("transfer.writeChunk", { transferId, offset, dataB64 });
+  }
+
+  /** `transfer/1`: verify, unpack/apply, and register a transferred project on this runtime. */
+  transferCommitApply(transferId: string, createWorktree?: boolean): Promise<TransferApplyResult> {
+    return this.call<TransferApplyResult>("transfer.commitApply", createWorktree === undefined ? { transferId } : { transferId, createWorktree });
+  }
+
+  /** `transfer/1`: cancel an active pack or incoming apply slot and delete any temporary files. */
+  transferCancel(transferId: string): Promise<{ ok: boolean }> {
+    return this.call<{ ok: boolean }>("transfer.cancel", { transferId });
   }
 
   /** `machine/7`: a session's saved actions, preview URLs, setup script, ports and setup run, as the machine has them. */
