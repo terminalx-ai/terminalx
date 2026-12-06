@@ -40,9 +40,9 @@ def run_step(name: str, release: config.Release, runner: Runner, args: argparse.
     if name == 'prepare':
         return source.prepare(release, runner)
     if name == 'check':
-        return source.check(release, runner)
+        return source.waive_checks(release, runner) if args.skip_checks else source.check(release, runner)
     if name == 'build':
-        return build.build(release, runner)
+        return build.build(release, runner, allow_waived_checks=args.skip_checks)
     if name == 'notarize':
         return notarize.notarize(release, runner)
     if name == 'verify':
@@ -59,7 +59,7 @@ def run_step(name: str, release: config.Release, runner: Runner, args: argparse.
             raise ReleaseError('the secret scan found something; nothing may be published (see secret-scan.json)')
         return result
     if name == 'publish':
-        return publish.publish(release, runner)
+        return publish.publish(release, runner, allow_waived_checks=args.skip_checks)
     if name == 'verify-live':
         return publish.verify_live(release, runner)
     if name == 'merge-back':
@@ -90,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--notes', help='assemble: the one-line notes latest.json carries (default "TerminalX <version>")')
     parser.add_argument('--base', help='scan: scan commits from this revision (default: the main commit prepare recorded)')
     parser.add_argument('--commits-only', action='store_true', help='scan: scan only the commits and notes, not release assets')
+    parser.add_argument('--skip-checks', action='store_true', help='waive local release checks (explicit owner opt-in)')
     args = parser.parse_args(argv)
     runner = Runner(dry_run=args.dry_run)
     try:

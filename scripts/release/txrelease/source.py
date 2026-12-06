@@ -139,10 +139,20 @@ def check(release: Release, runner: Runner, env=os.environ) -> dict:
     return report
 
 
-def require_checks_passed(release: Release, source: str) -> None:
+def waive_checks(release: Release, runner: Runner) -> dict:
+    """Record an explicit owner waiver of local release checks for the pinned commit."""
+    source = pinned_source(release, runner)
+    report = {'passed': False, 'waived': True, 'sourceCommit': source, 'waivedAt': now(), 'steps': []}
+    write_json(release.record('release-checks.json'), report)
+    return report
+
+
+def require_checks_passed(release: Release, source: str, *, allow_waived: bool = False) -> None:
     checks = read_record(release.record('release-checks.json'), 'check')
-    require(checks.get('passed') is True, 'release-checks.json does not record a pass; run the check step')
     require(checks.get('sourceCommit') == source, 'the checks ran on a different commit; run the check step again')
+    if allow_waived and checks.get('waived') is True:
+        return
+    require(checks.get('passed') is True, 'release-checks.json does not record a pass; run the check step')
     expected = {name for name, _, _ in check_steps(release)}
     ran = {step['name'] for step in checks.get('steps', []) if step.get('exitCode') == 0}
     missing = sorted(expected - ran)

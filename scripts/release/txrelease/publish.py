@@ -29,13 +29,13 @@ from .source import pinned_context, release_branch, require_checks_passed
 from .verify import require_verified, updater_signature
 
 
-def gates(release: Release, runner: Runner) -> dict:
+def gates(release: Release, runner: Runner, *, allow_waived_checks: bool = False) -> dict:
     """Everything that must already hold before publish changes anything. Returns what it checked."""
     context = pinned_context(release, runner)
     source = context['sourceCommit']
     meta = read_record(release.record('build-metadata.json'), 'build')
     require(meta.get('exitCode') == 0 and meta.get('sourceCommit') == source, 'the build did not pass at the pinned commit')
-    require_checks_passed(release, source)
+    require_checks_passed(release, source, allow_waived=allow_waived_checks)
     require(release.assets.is_dir(), 'there are no assets; run the assemble step')
     digests = check_assets(release, release.assets)
     notarization = require_notarized(release, source, release.assets / release.dmg_name)
@@ -89,8 +89,8 @@ def upload_draft(release: Release, runner: Runner) -> None:
     runner.run(['gh', 'release', 'upload', tag, '--repo', REPO, '--clobber', *paths], cwd=root, mutates=True)
 
 
-def publish(release: Release, runner: Runner) -> dict:
-    checked = gates(release, runner)
+def publish(release: Release, runner: Runner, *, allow_waived_checks: bool = False) -> dict:
+    checked = gates(release, runner, allow_waived_checks=allow_waived_checks)
     source = checked['sourceCommit']
     root, tag = release.root, release.tag
     print(f'All gates passed for {tag} at {source[:8]}.', flush=True)
