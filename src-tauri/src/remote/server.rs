@@ -613,6 +613,7 @@ pub struct WorkspaceRpc {
     subscriptions: Mutex<HashMap<String, Subscription>>,
     transfers: Mutex<HashMap<u64, workspace_transfer::Export>>,
     transfer_preparing: Mutex<()>,
+    project_transfers: Arc<crate::transfer::rpc::TransferStore>,
     idempotency: Mutex<IdempotencyCache>,
     /// One lock per `(attachment, clientRequestId)` in flight, so a resend
     /// racing its original waits for the cached result instead of running
@@ -754,6 +755,7 @@ impl WorkspaceRpc {
             subscriptions: Mutex::new(HashMap::new()),
             transfers: Mutex::new(HashMap::new()),
             transfer_preparing: Mutex::new(()),
+            project_transfers: Arc::new(crate::transfer::rpc::TransferStore::new()),
             idempotency: Mutex::new(IdempotencyCache::default()),
             in_flight: Mutex::new(HashMap::new()),
             collab: Arc::new(Collaboration::new()),
@@ -2283,6 +2285,12 @@ impl WorkspaceRpc {
             "session.handoffContext" => self.session_handoff_context(peer, params),
             "session.subscribe" => self.session_subscribe(peer, params),
             "transfer.preview" | "transfer.open" | "transfer.read" | "transfer.close" => self.workspace_transfer(peer, method, &params),
+            "transfer.pack"
+            | "transfer.readChunk"
+            | "transfer.beginApply"
+            | "transfer.writeChunk"
+            | "transfer.commitApply"
+            | "transfer.cancel" => self.project_transfer_call(peer, method, &params),
             "session.tabs" => self.session_tabs(peer),
             "session.commands" => self.session_commands(peer, params),
             "session.files" => self.session_files(peer, params),
@@ -4403,6 +4411,223 @@ impl WorkspaceRpc {
         }
     }
 
+    /// `transfer/1`: bidirectional project and workspace transfers across local,
+    /// paired machines (SSH / Tailscale / direct), and cloud workspaces.
+    fn project_transfer_call(&self, peer: &Peer, method: &str, params: &Value) -> Result<Value, RpcError> {
+        use crate::transfer::rpc as tx_rpc;
+        match method {
+            "transfer.pack" => {
+                let (cwd, project_name_hint) = self.resolve_transfer_pack_source(peer, params)?;
+                let packed = self
+                    .project_transfers
+                    .pack(&cwd, project_name_hint.as_deref())?;
+                Ok(json!(packed))
+            }
+            "transfer.readChunk" => {
+                let (transfer_id, offset, length) = tx_rpc::parse_read_chunk_params(params)?;
+                let chunk = self.project_transfers.read_chunk(&transfer_id, offset, length)?;
+                Ok(json!(chunk))
+            }
+            "transfer.beginApply" => {
+                let req = tx_rpc::parse_begin_apply_params(params)?;
+                let home = self.machine_home()?;
+                let workspace_root = match &self.scope {
+                    Scope::Workspace { project, .. } => Some(project.root.as_path()),
+                    Scope::Machine { .. } => None,
+                };
+                let target_project_path = match req
+                    .target_project_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(target_id) => Some(match &self.scope {
+                        Scope::Machine { projects, .. } => projects.get(target_id)?.root.clone(),
+                        Scope::Workspace { project, .. } => project.root.clone(),
+                    }),
+                    None => None,
+                };
+                let destination_parent = tx_rpc::resolve_remote_destination_parent(
+                    &home,
+                    workspace_root,
+                    req.destination_parent.as_deref(),
+                )?;
+                let response = self.project_transfers.begin_apply(
+                    req,
+                    destination_parent,
+                    target_project_path,
+                )?;
+                Ok(json!(response))
+            }
+            "transfer.writeChunk" => {
+                let (transfer_id, offset, data_b64) = tx_rpc::parse_write_chunk_params(params)?;
+                let response = self
+                    .project_transfers
+                    .write_chunk(&transfer_id, offset, &data_b64)?;
+                Ok(json!(response))
+            }
+            "transfer.commitApply" => {
+                let (transfer_id, create_worktree) = tx_rpc::parse_commit_apply_params(params)?;
+                let applied = self
+                    .project_transfers
+                    .commit_apply(&transfer_id, create_worktree)?;
+                let project_row = match crate::store::projects::ensure(&applied.project_path) {
+                    Ok(project) => {
+                        self.sink.emit("projects_changed", &());
+                        machine::project_row(&project)
+                    }
+                    Err(error) => {
+                        if self.is_machine() {
+                            return Err(RpcError::new(
+                                "invalid_project",
+                                format!("Could not register transferred project: {error:#}"),
+                            ));
+                        }
+                        let git = crate::git::is_repo(Path::new(&applied.project_path));
+                        json!({
+                            "projectId": machine::project_id(&applied.project_path),
+                            "name": applied.project_name,
+                            "path": applied.project_path,
+                            "kind": if git { "git" } else { "folder" },
+                            "defaultBranch": if git { crate::git::default_branch(Path::new(&applied.project_path)) } else { None },
+                            "archived": false,
+                        })
+                    }
+                };
+                Ok(json!({
+                    "project": project_row,
+                    "worktreePath": applied.worktree_path,
+                    "branch": applied.branch,
+                }))
+            }
+            "transfer.cancel" => {
+                let transfer_id = tx_rpc::parse_cancel_params(params)?;
+                let response = self.project_transfers.cancel(&transfer_id)?;
+                Ok(json!(response))
+            }
+            _ => Err(RpcError::new(
+                "method_not_found",
+                format!("{method} is not a transfer/1 method"),
+            )),
+        }
+    }
+
+    fn resolve_transfer_pack_source(
+        &self,
+        peer: &Peer,
+        params: &Value,
+    ) -> Result<(std::path::PathBuf, Option<String>), RpcError> {
+        use crate::transfer::rpc as tx_rpc;
+        let session_id = tx_rpc::optional_str(params, "sessionId")?;
+        let project_id = tx_rpc::optional_str(params, "projectId")?;
+        let raw_path = tx_rpc::optional_str(params, "path")?;
+
+        if let Some(sid) = session_id {
+            let session = self.visible_session(peer, sid)?;
+            let (project, dir) = self.session_checkout(&session)?;
+            let hint = project
+                .root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string);
+            return Ok((dir, hint));
+        }
+
+        if let Some(pid) = project_id {
+            let project = match &self.scope {
+                Scope::Workspace { project, .. } => project.clone(),
+                Scope::Machine { projects, .. } => {
+                    if !peer.granted(machine::MACHINE) {
+                        return Err(RpcError::new(
+                            "capability_not_granted",
+                            format!(
+                                "this runtime serves several projects: the call needs {} and a projectId",
+                                machine::MACHINE
+                            ),
+                        ));
+                    }
+                    projects.get(pid)?
+                }
+            };
+            let hint = project
+                .root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string);
+            if let Some(p) = raw_path {
+                let canon = crate::paths::canonicalize(p)
+                    .map_err(|_| RpcError::not_found(format!("{p} does not exist")))?;
+                if !canon.is_dir() {
+                    return Err(RpcError::not_found(format!("{p} is not a directory")));
+                }
+                if !project.files.contains(&canon) && !canon.starts_with(&project.root) {
+                    return Err(RpcError::new(
+                        "path_forbidden",
+                        format!("{p} is outside the selected project"),
+                    ));
+                }
+                return Ok((canon, hint));
+            }
+            return Ok((project.root.clone(), hint));
+        }
+
+        if let Some(p) = raw_path {
+            let canon = crate::paths::canonicalize(p)
+                .map_err(|_| RpcError::not_found(format!("{p} does not exist")))?;
+            if !canon.is_dir() {
+                return Err(RpcError::not_found(format!("{p} is not a directory")));
+            }
+            match &self.scope {
+                Scope::Workspace { project, .. } => {
+                    if !project.files.contains(&canon) && !canon.starts_with(&project.root) {
+                        return Err(RpcError::new(
+                            "path_forbidden",
+                            format!("{p} is outside the workspace"),
+                        ));
+                    }
+                    let hint = project
+                        .root
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string);
+                    return Ok((canon, hint));
+                }
+                Scope::Machine { projects, .. } => {
+                    for registered in crate::store::projects::list()
+                        .map(|(list, _)| list)
+                        .map_err(RpcError::internal)?
+                    {
+                        let pid = machine::project_id(&registered.path);
+                        let Ok(served) = projects.get_at(&pid, &registered.path) else {
+                            continue;
+                        };
+                        if served.files.contains(&canon) || canon.starts_with(&served.root) {
+                            return Ok((canon, Some(registered.name)));
+                        }
+                    }
+                    return Err(RpcError::new(
+                        "path_forbidden",
+                        format!("{p} is not within any registered project on this machine"),
+                    ));
+                }
+            }
+        }
+
+        match &self.scope {
+            Scope::Workspace { project, .. } => {
+                let hint = project
+                    .root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string);
+                Ok((project.root.clone(), hint))
+            }
+            Scope::Machine { .. } => Err(RpcError::invalid(
+                "transfer.pack requires sessionId, projectId, or path",
+            )),
+        }
+    }
+
     /// `machine/8` (PRO-408): a machine session's usage, a tab's
     /// continuation context and a pull request's failed check logs, each for
     /// a session the caller may see. Usage read again that moved is told to
@@ -4451,7 +4676,7 @@ impl WorkspaceRpc {
     }
 
     #[cfg(test)]
-    pub(super) fn set_home_for_tests(&self, home: &Path) {
+    pub(crate) fn set_home_for_tests(&self, home: &Path) {
         *self.home_for_tests.lock().unwrap() = Some(crate::paths::canonicalize(home).unwrap());
     }
 
