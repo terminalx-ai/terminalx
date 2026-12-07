@@ -129,16 +129,48 @@ pub fn claude_mcp_config_json(exe: &Path) -> Value {
     })
 }
 
+/// Tab identity and control environment variables forwarded explicitly into ACP
+/// MCP server descriptors so ACP agents that sanitize child MCP environments
+/// still deliver the tab's scoped control token, socket, and TerminalX home.
+pub const ACP_FORWARDED_ENV_VARS: [&str; 7] = [
+    "RACCOON_SESSION_ID",
+    "RACCOON_TAB_ID",
+    crate::hooks::CONTROL_SOCKET_ENV,
+    crate::hooks::CONTROL_TOKEN_ENV,
+    crate::hooks::SOCKET_ENV,
+    crate::hooks::TOKEN_ENV,
+    "TERMINALX_HOME",
+];
+
 /// The same server for an ACP agent's `session/new` and `session/load`, in
 /// ACP's stdio shape. Like the Claude and Codex entries it names no variables:
 /// the server reads the tab's session, tab and control socket from the
 /// environment the agent was started with, as every process it runs does.
 pub fn acp_mcp_servers(exe: &Path) -> Vec<Value> {
+    acp_mcp_servers_with_env(exe, &std::collections::BTreeMap::new())
+}
+
+/// Build the ACP stdio MCP server entry for `session/new`, `session/load`, and
+/// `session/resume`, forwarding TerminalX control and identity variables found
+/// in `env` as `{"name", "value"}` entries so ACP servers that sanitize child
+/// MCP environments still deliver the tab's scoped token and control socket.
+pub fn acp_mcp_servers_with_env(
+    exe: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Vec<Value> {
+    let forwarded: Vec<Value> = ACP_FORWARDED_ENV_VARS
+        .iter()
+        .filter_map(|&key| {
+            env.get(key)
+                .filter(|v| !v.is_empty())
+                .map(|val| json!({ "name": key, "value": val }))
+        })
+        .collect();
     vec![json!({
         "name": SERVER_NAME,
         "command": exe.to_string_lossy(),
         "args": ["mcp"],
-        "env": [],
+        "env": forwarded,
     })]
 }
 
@@ -1200,6 +1232,49 @@ mod tests {
         // The command and arguments are the ones Claude Code is given.
         let claude = &claude_mcp_config_json(Path::new("/opt/terminalx/raccoon"))["mcpServers"]["terminalx"];
         assert_eq!((&servers[0]["command"], &servers[0]["args"]), (&claude["command"], &claude["args"]));
+    }
+
+    #[test]
+    fn acp_mcp_servers_with_env_forwards_only_terminalx_control_and_identity_vars() {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("RACCOON_SESSION_ID".into(), "sess-42".into());
+        env.insert("RACCOON_TAB_ID".into(), "tab-7".into());
+        env.insert(crate::hooks::CONTROL_SOCKET_ENV.into(), "/tmp/tx.sock".into());
+        env.insert(crate::hooks::CONTROL_TOKEN_ENV.into(), "tab-tok-secret".into());
+        env.insert(crate::hooks::SOCKET_ENV.into(), "/tmp/tx.sock".into());
+        env.insert(crate::hooks::TOKEN_ENV.into(), "launch-id-9".into());
+        env.insert("TERMINALX_HOME".into(), "/Users/dev/.terminalx".into());
+        // Arbitrary user secrets must NOT be forwarded into MCP server env entries.
+        env.insert("OPENAI_API_KEY".into(), "sk-secret".into());
+        env.insert("AWS_SECRET_ACCESS_KEY".into(), "aws-secret".into());
+        env.insert("GITHUB_TOKEN".into(), "ghp_secret".into());
+
+        let servers = acp_mcp_servers_with_env(Path::new("/opt/terminalx/raccoon"), &env);
+        assert_eq!(servers.len(), 1);
+        let server = &servers[0];
+        assert_eq!(server["name"], SERVER_NAME);
+        assert_eq!(server["command"], "/opt/terminalx/raccoon");
+        assert_eq!(server["args"], json!(["mcp"]));
+
+        let forwarded = server["env"].as_array().expect("env array");
+        assert_eq!(
+            forwarded,
+            &vec![
+                json!({"name": "RACCOON_SESSION_ID", "value": "sess-42"}),
+                json!({"name": "RACCOON_TAB_ID", "value": "tab-7"}),
+                json!({"name": crate::hooks::CONTROL_SOCKET_ENV, "value": "/tmp/tx.sock"}),
+                json!({"name": crate::hooks::CONTROL_TOKEN_ENV, "value": "tab-tok-secret"}),
+                json!({"name": crate::hooks::SOCKET_ENV, "value": "/tmp/tx.sock"}),
+                json!({"name": crate::hooks::TOKEN_ENV, "value": "launch-id-9"}),
+                json!({"name": "TERMINALX_HOME", "value": "/Users/dev/.terminalx"}),
+            ]
+        );
+        for leaked in ["OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"] {
+            assert!(
+                !forwarded.iter().any(|entry| entry["name"] == leaked),
+                "user secret {leaked} must not be forwarded in ACP MCP env"
+            );
+        }
     }
 
     #[test]

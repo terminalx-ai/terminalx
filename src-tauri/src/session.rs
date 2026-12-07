@@ -2354,6 +2354,34 @@ type StructuredLaunchSpec = (
     StructuredEventCallback,
 );
 
+/// Build ACP `mcpServers` entries for a `StructuredStdio` launch when TerminalX's
+/// built-in MCP server is enabled and the provider runs over ACP.
+fn resolve_structured_acp_mcp_servers(
+    provider: &crate::structured_chat::provider::ProviderKind,
+    agent_tools_mcp: bool,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Vec<serde_json::Value> {
+    use crate::structured_chat::provider::ProviderKind;
+    if !agent_tools_mcp
+        || matches!(
+            provider,
+            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Pi
+        )
+    {
+        return Vec::new();
+    }
+    match std::env::current_exe() {
+        Ok(exe) => crate::mcp_server::acp_mcp_servers_with_env(&exe, env),
+        Err(err) => {
+            log::warn!(
+                "locate binary for structured {} ACP MCP config: {err:#}",
+                provider.as_str()
+            );
+            Vec::new()
+        }
+    }
+}
+
 impl SessionManager {
     /// The Codex model list this manager starts tabs against.
     pub fn codex_models(&self) -> Arc<codex::models::Cache> {
@@ -2513,6 +2541,11 @@ impl SessionManager {
         if !env.contains_key("PATH") {
             env.insert("PATH".to_string(), crate::binpath::login_path());
         }
+        let mcp_servers = resolve_structured_acp_mcp_servers(
+            &provider,
+            store::settings::load_arc().experimental.agent_tools_mcp,
+            &env,
+        );
         let account_key = "local".to_string();
         let (auth_method, gcp_project, gcp_location) = if provider == ProviderKind::Antigravity {
             let agy_cfg =
@@ -2546,6 +2579,7 @@ impl SessionManager {
             gcp_project,
             gcp_location,
             system_prompt_append: None,
+            mcp_servers,
         };
         (provider, session_key, config, on_event)
     }
@@ -12466,6 +12500,54 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
+
+    #[test]
+    fn structured_acp_mcp_servers_populated_for_acp_providers_when_enabled() {
+        use crate::structured_chat::provider::ProviderKind;
+
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("RACCOON_SESSION_ID".into(), "sess-1".into());
+        env.insert("RACCOON_TAB_ID".into(), "tab-1".into());
+        env.insert(crate::hooks::CONTROL_SOCKET_ENV.into(), "/tmp/tx.sock".into());
+        env.insert(crate::hooks::CONTROL_TOKEN_ENV.into(), "tok-tab-1".into());
+        env.insert("UNRELATED_SECRET".into(), "must-not-leak".into());
+
+        for provider in [
+            ProviderKind::Antigravity,
+            ProviderKind::Cursor,
+            ProviderKind::Gemini,
+            ProviderKind::OpenCode,
+            ProviderKind::Acp("custom".into()),
+        ] {
+            let servers = resolve_structured_acp_mcp_servers(&provider, true, &env);
+            assert_eq!(servers.len(), 1, "{provider:?} should receive terminalx MCP server");
+            assert_eq!(servers[0]["name"], crate::mcp_server::SERVER_NAME);
+            assert_eq!(servers[0]["args"], json!(["mcp"]));
+            let forwarded = servers[0]["env"].as_array().expect("env array");
+            assert!(
+                forwarded
+                    .iter()
+                    .any(|e| e["name"] == crate::hooks::CONTROL_TOKEN_ENV && e["value"] == "tok-tab-1"),
+                "{provider:?} must forward control token"
+            );
+            assert!(
+                !forwarded.iter().any(|e| e["name"] == "UNRELATED_SECRET"),
+                "{provider:?} must not forward unrelated env vars"
+            );
+
+            assert!(
+                resolve_structured_acp_mcp_servers(&provider, false, &env).is_empty(),
+                "{provider:?} must receive no MCP servers when agent_tools_mcp is disabled"
+            );
+        }
+
+        for non_acp in [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::Pi] {
+            assert!(
+                resolve_structured_acp_mcp_servers(&non_acp, true, &env).is_empty(),
+                "non-ACP provider {non_acp:?} must not use ACP mcp_servers list"
+            );
+        }
+    }
 
 
     #[test]

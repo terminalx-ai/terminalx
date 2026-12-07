@@ -447,6 +447,10 @@ pub struct StructuredSessionConfig {
     /// Optional system prompt instructions appended via dialect metadata when supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt_append: Option<String>,
+    /// Optional MCP server definitions forwarded in ACP `session/new`, `session/load`,
+    /// and `session/resume` requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<Value>,
 }
 
 fn default_account_key() -> String {
@@ -1141,6 +1145,7 @@ mod path_resolution_tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         };
 
         for (label, cmd) in [

@@ -438,6 +438,7 @@ mod tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         }
     }
 
