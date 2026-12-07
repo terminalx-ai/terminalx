@@ -139,11 +139,15 @@ try {
     await page.mouse.down();
     await page.mouse.move(divider.x + 140, divider.y + 150, { steps: 15 });
     await page.mouse.up();
-    await page.waitForFunction(() => ["s-a:one", "s-a:two"].every((id) => window.__RESIZES__.some((entry) => entry.id === id && entry.cols > 0)));
+    const ratio = await separator.getAttribute("aria-valuenow");
+    assert(Number(ratio) > 50, `expected split ratio > 50, got ${ratio}`);
+    await page.waitForFunction(() => {
+      const one = window.__RESIZES__.findLast((entry) => entry.id === "s-a:one");
+      const two = window.__RESIZES__.findLast((entry) => entry.id === "s-a:two");
+      return Boolean(one && two && one.cols > two.cols && two.cols > 0);
+    });
     const sizes = await page.evaluate(() => ["s-a:one", "s-a:two"].map((id) => window.__RESIZES__.findLast((entry) => entry.id === id)));
     assert(sizes[0].cols > sizes[1].cols, JSON.stringify(sizes));
-    const ratio = await separator.getAttribute("aria-valuenow");
-    assert(Number(ratio) > 50);
     if (shots) await page.screenshot({ path: join(shots, `${colorScheme}-terminals.png`) });
     await page.reload();
     await page.getByTestId("conversation-list").getByRole("button", { name: /^main, / }).click();

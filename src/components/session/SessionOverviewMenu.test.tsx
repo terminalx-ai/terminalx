@@ -551,4 +551,38 @@ describe("SessionOverviewMenu data extractors", () => {
       ["pnpm test:watch", "running"],
     ]);
   });
+
+  it("truncates long modified filenames inside the 300px popover and keeps focus-visible rings on overflow actions", async () => {
+    const longPath = "src/components/deeply/nested/VeryLongModifiedComponentFileNameThatWouldOverflowPopover.tsx";
+    renderMenu({
+      modifiedFiles: [
+        { path: longPath, additions: 4, deletions: 1 },
+        { path: "RootOnlyVeryLongFileNameWithoutDirectorySegment.md", additions: 2, deletions: 0 },
+      ],
+    });
+
+    fireEvent.click(screen.getByTestId("session-overview-menu-button"));
+    const menu = await screen.findByTestId("session-overview-menu");
+
+    // Overflow (⋮) menu buttons include focus-visible rings.
+    fireEvent.click(within(menu).getByTestId("session-overview-more-button"));
+    const moreMenu = within(menu).getByTestId("session-overview-more-menu");
+    for (const button of within(moreMenu).getAllByRole("button")) {
+      expect(button.className).toContain("focus-visible:ring-2");
+    }
+
+    // Modified Files section is expanded by default; check filename truncation classes.
+    const toggle = within(menu).getByTestId("overview-section-toggle-modifiedFiles");
+    if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+    const nestedRow = within(menu).getByTestId(`overview-modified-file-${longPath}`);
+    const nestedName = within(nestedRow).getByText("VeryLongModifiedComponentFileNameThatWouldOverflowPopover.tsx");
+    expect(nestedName.className).toContain("truncate");
+    expect(nestedName.className).toContain("max-w-[65%]");
+    expect(nestedRow.getAttribute("title")).toBe(longPath);
+
+    const rootRow = within(menu).getByTestId("overview-modified-file-RootOnlyVeryLongFileNameWithoutDirectorySegment.md");
+    const rootName = within(rootRow).getByText("RootOnlyVeryLongFileNameWithoutDirectorySegment.md");
+    expect(rootName.className).toContain("truncate");
+    expect(rootName.className).toContain("min-w-0");
+  });
 });

@@ -1152,6 +1152,19 @@ export const RightPanel = memo(function RightPanel({
     openSubagents.length,
   ]);
 
+  useEffect(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      event.preventDefault();
+      el.scrollLeft += event.deltaY;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
   const handleOpenModifiedFileFromHub = useCallback(
     (path: string) => {
       const entry = modifiedFiles.find((file) => file.path === path);
@@ -1413,11 +1426,12 @@ export const RightPanel = memo(function RightPanel({
                   data-testid={`panel-terminal-tab-${pane.id}`}
                   aria-selected={active}
                   tabIndex={tabStop ? 0 : -1}
+                  title={label}
                   onClick={() => setActiveAuxTab(key)}
                   className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <SquareTerminal aria-hidden className="size-3.5 shrink-0" />
-                  <span>{label}</span>
+                  <span className="max-w-32 truncate">{label}</span>
                 </button>
                 <button
                   type="button"
@@ -1515,13 +1529,14 @@ export const RightPanel = memo(function RightPanel({
                   data-testid={`panel-subagent-tab-${worker.name}`}
                   aria-selected={active}
                   tabIndex={tabStop ? 0 : -1}
+                  title={`@${worker.name}`}
                   onClick={() => setActiveAuxTab(key)}
-                  className="inline-flex h-6 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <span
                     aria-hidden
                     className={cn(
-                      "size-1.5 rounded-full",
+                      "size-1.5 shrink-0 rounded-full",
                       worker.state === "working"
                         ? "bg-accent"
                         : worker.state === "blocked"
@@ -1531,7 +1546,7 @@ export const RightPanel = memo(function RightPanel({
                             : "bg-muted-foreground/60",
                     )}
                   />
-                  <span>@{worker.name}</span>
+                  <span className="max-w-32 truncate">@{worker.name}</span>
                 </button>
                 <button
                   type="button"

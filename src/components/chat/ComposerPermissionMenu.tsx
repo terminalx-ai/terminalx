@@ -145,7 +145,7 @@ export function ComposerPermissionMenu({
         align="end"
         side="top"
         sideOffset={8}
-        className="w-[292px] rounded-2xl border-border/80 p-1.5 shadow-2xl"
+        className="w-[292px] max-w-[calc(100vw-1rem)] rounded-2xl border-border/80 p-1.5 shadow-2xl"
       >
         <div className="px-2.5 pb-1 pt-1.5 text-xs font-medium text-muted-foreground">
           {heading}
