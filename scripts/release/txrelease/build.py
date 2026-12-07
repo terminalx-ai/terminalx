@@ -45,6 +45,13 @@ def build_env(release: Release, runner: Runner, env=os.environ) -> tuple[dict[st
         'CARGO_TARGET_DIR': str(release.target_dir),
         'TERMINALX_MAC_RELEASE': '1',
         'APPLE_SIGNING_IDENTITY': identity,
+        # The shipped app keeps full-fat release optimisation. Cargo's
+        # `[profile.release]` default is thin LTO + parallel codegen for fast
+        # local builds; these restore fat LTO + a single codegen unit so the
+        # released binary is as optimised/small as before (the Windows and
+        # Linux release workflows set the same overrides). See src-tauri/Cargo.toml.
+        'CARGO_PROFILE_RELEASE_LTO': 'fat',
+        'CARGO_PROFILE_RELEASE_CODEGEN_UNITS': '1',
         **notary.tauri_env(),
     })
     return build, identity
