@@ -9,7 +9,7 @@ import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { LocalShareButton } from "./ShareSessionDialog";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, Server, SessionContinue, SquareTerminal } from "@/icons";
+import { CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
@@ -41,7 +41,7 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { bootBrowser, pagesFor, useBrowser } from "@/lib/browser";
 import { isFileTab, isPanelEditor, isTabEditor, setLastFocused, useEditors } from "@/lib/editors";
 import { useFileTabShortcuts } from "@/components/editor/useFileTabShortcuts";
-import { RightPanel } from "@/components/layout/RightPanel";
+import { clampPanelWidth, PANEL_DEFAULT, panelBounds, RightPanel } from "@/components/layout/RightPanel";
 import { useTabLogEvents } from "@/lib/agentEvents";
 import type { TabEntry } from "@/types/session";
 import { WorkspaceNameEditor } from "./WorkspaceNameEditor";
@@ -198,6 +198,122 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
   );
 }
 
+/** Shared calm inset-sheet shell for cloud-panel-offline and cloud-start-panel with resize handle, close button, and WindowControls. */
+function CloudPanelPlaceholder({
+  testId,
+  children,
+}: {
+  testId: string;
+  children: ReactNode;
+}) {
+  const prefs = usePrefs();
+  const [isResizing, setIsResizing] = useState(false);
+  const dragging = useRef<{ x: number; w: number } | null>(null);
+  const bounds = panelBounds();
+  const width = clampPanelWidth(prefs.panelWidth);
+
+  const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    dragging.current = { x: e.clientX, w: width };
+    setIsResizing(true);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      /* synthetic pointer */
+    }
+  };
+  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragging.current;
+    if (!d) return;
+    const w = clampPanelWidth(d.w - (e.clientX - d.x));
+    document.documentElement.style.setProperty("--panel-w", `${w}px`);
+  };
+  const onUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragging.current;
+    if (!d) return;
+    dragging.current = null;
+    setIsResizing(false);
+    const w = clampPanelWidth(d.w - (e.clientX - d.x));
+    document.documentElement.style.setProperty("--panel-w", `${w}px`);
+    setPrefs({ panelWidth: w });
+  };
+  const onCancel = () => {
+    if (!dragging.current) return;
+    dragging.current = null;
+    setIsResizing(false);
+    document.documentElement.style.setProperty("--panel-w", `${width}px`);
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 40 : 16;
+    let next: number | null = null;
+    if (e.key === "ArrowLeft") next = clampPanelWidth(width + step);
+    else if (e.key === "ArrowRight") next = clampPanelWidth(width - step);
+    else if (e.key === "Home") next = bounds.min;
+    else if (e.key === "End") next = bounds.max;
+    else if (e.key === "Enter") next = clampPanelWidth(PANEL_DEFAULT);
+    if (next === null) return;
+    e.preventDefault();
+    document.documentElement.style.setProperty("--panel-w", `${next}px`);
+    setPrefs({ panelWidth: next });
+  };
+
+  return (
+    <aside
+      className="relative flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline bg-background"
+      data-testid={testId}
+    >
+      <div
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label="Resize right panel"
+        aria-valuenow={width}
+        aria-valuemin={bounds.min}
+        aria-valuemax={bounds.max}
+        data-dragging={isResizing ? "true" : "false"}
+        data-testid="right-panel-resize"
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={onCancel}
+        onKeyDown={onKeyDown}
+        onDoubleClick={() => setPrefs({ panelWidth: clampPanelWidth(PANEL_DEFAULT) })}
+        className="group/sash absolute -left-1 top-0 z-20 h-full w-2 cursor-col-resize select-none touch-none outline-none"
+      >
+        <span
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 transition-[opacity,background-color] duration-150",
+            isResizing
+              ? "bg-accent opacity-100"
+              : "bg-accent/80 opacity-0 group-hover/sash:opacity-100 group-focus-visible/sash:bg-accent group-focus-visible/sash:opacity-100",
+          )}
+        />
+      </div>
+      <div
+        data-tauri-drag-region="deep"
+        className="flex h-(--titlebar-h) shrink-0 items-center justify-end gap-0.5 border-b border-hairline bg-background px-1.5"
+      >
+        <WithTooltip label="Close panel">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            data-testid="right-panel-close"
+            aria-label="Close panel"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => setPrefs({ panelOpen: false })}
+          >
+            <PanelRightClose />
+          </Button>
+        </WithTooltip>
+        <WindowControls />
+      </div>
+      {children}
+    </aside>
+  );
+}
+
 /**
  * A cloud session's right panel: Changes, Repo, PR and Files through the
  * workspace's runtime, with a repository picker when it has several. Until
@@ -223,10 +339,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
   const dock = cloud.machine ? <MachineTerminalDock cloud={cloud} /> : undefined;
   if (!cloud.fileSource) {
     return (
-      <aside className="flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline" data-testid="cloud-panel-offline">
-        <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0">
-          <WindowControls />
-        </div>
+      <CloudPanelPlaceholder testId="cloud-panel-offline">
         <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">
           {cloud.machine
             ? cloud.connected
@@ -256,7 +369,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
           </section>
         )}
         {dock}
-      </aside>
+      </CloudPanelPlaceholder>
     );
   }
   return (
@@ -1474,15 +1587,12 @@ export const SessionView = memo(function SessionView({
 
       <PanelPresence side="right" open={!compact && !zenMode && prefs.panelOpen}>
       {!compact && !zenMode && prefs.panelOpen && cloud && (start ? (
-        <aside className="flex h-full w-(--panel-w) shrink-0 flex-col border-l border-hairline" data-testid="cloud-start-panel">
-          <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center justify-end pr-2">
-            <WindowControls />
-          </div>
+        <CloudPanelPlaceholder testId="cloud-start-panel">
           <div className="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
             <p className="text-sm">Nothing to show yet</p>
             <p className="text-xs text-muted-foreground">Changes, checks and files appear once the workspace is connected.</p>
           </div>
-        </aside>
+        </CloudPanelPlaceholder>
       ) : <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} />)}
       {!compact && !zenMode && prefs.panelOpen && !cloud &&
         (panelTab ? (

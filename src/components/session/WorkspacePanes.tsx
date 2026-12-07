@@ -52,6 +52,7 @@ import { SplitPaneTree, type SplitPaneRenderContext } from "@/components/layout/
 import {
   countPaneLeaves,
   createPaneTree,
+  findPaneLeaf,
   focusPane as focusTreePane,
   getPaneLeaves,
   splitPane,
@@ -732,6 +733,53 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   const activeAgentTab = activeAgentPeer?.kind === "agent" ? activeAgentPeer.tab : (session.tabs.find((t) => t.id === session.activeTab) ?? session.tabs[0] ?? null);
   const activeAgentOwner = activeAgentPeer ? (row.sessions.find((owner) => owner.id === activeAgentPeer.sessionId) ?? session) : session;
 
+  // Clicking a sibling tab in the slim strip above SplitPaneTree focuses/updates the active split leaf.
+  const prevSplitSelectedRef = useRef<string | null>(selectedKey);
+  useEffect(() => {
+    const prev = prevSplitSelectedRef.current;
+    prevSplitSelectedRef.current = selectedKey;
+    if (!splitTree || !selectedKey || prev === selectedKey) return;
+    const picked = row.tabs.find((tab) => tab.key === selectedKey);
+    if (!picked) return;
+    const leaves = getPaneLeaves(splitTree.root);
+    const focusedLeaf = findPaneLeaf(splitTree.root, splitTree.focusedPaneId) ?? leaves[0];
+    if (!focusedLeaf) return;
+    if (picked.kind === "agent") {
+      const targetLeaf =
+        focusedLeaf.kind === "chat"
+          ? focusedLeaf
+          : (leaves.find((leaf) => leaf.kind === "chat") ?? focusedLeaf);
+      if (targetLeaf.kind === "chat") {
+        updateWorkspaceSplitLeaf(row.workspace, targetLeaf.id, {
+          title: picked.tab.title?.trim() || undefined,
+          payload: { ...targetLeaf.payload, tabId: picked.id },
+        });
+      }
+    } else if (picked.kind === "terminal") {
+      const targetLeaf =
+        focusedLeaf.kind === "terminal"
+          ? focusedLeaf
+          : leaves.find((leaf) => leaf.kind === "terminal");
+      if (targetLeaf) {
+        updateWorkspaceSplitLeaf(row.workspace, targetLeaf.id, {
+          title: picked.pane.title?.trim() || undefined,
+          payload: { ...targetLeaf.payload, terminalId: picked.id },
+        });
+      }
+    } else if (picked.kind === "browser") {
+      const targetLeaf =
+        focusedLeaf.kind === "preview" || focusedLeaf.kind === "browser"
+          ? focusedLeaf
+          : leaves.find((leaf) => (leaf.kind === "preview" || leaf.kind === "browser") && !isSwarmLeaf(leaf));
+      if (targetLeaf) {
+        updateWorkspaceSplitLeaf(row.workspace, targetLeaf.id, {
+          title: picked.page.title?.trim() || "Preview",
+          payload: { ...targetLeaf.payload, pageId: picked.id },
+        });
+      }
+    }
+  }, [selectedKey, splitTree, row.tabs, row.workspace]);
+
   if (splitTree !== null) {
     const renderSplitLeaf = (leaf: PaneLeafNode, ctx: SplitPaneRenderContext) => {
       const swarmLeaf = isSwarmLeaf(leaf);
@@ -1048,15 +1096,30 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
         ref={root}
         data-testid="workspace-panes"
         data-split-mode="tree"
-        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background p-1.5"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
       >
-        <SplitPaneTree
-          state={splitTree}
-          onChange={(next) => setWorkspaceSplitTree(row.workspace, next)}
-          renderPane={renderSplitLeaf}
-          showFocusRing={false}
-          className="min-h-0 flex-1"
-        />
+        {row.tabs.length > 0 && (
+          <div data-testid="split-tree-tab-strip" className="shrink-0">
+            <WorkspaceTabStrip
+              session={session}
+              selected={row.tabs.find((tab) => tab.key === selectedKey) ?? null}
+              paneRow={row}
+              readOnlyReason={remote ? remote.cloud.closeBlockedReason : undefined}
+              accounts={!remote}
+              className="bg-background"
+              trailing={strip ? (remote ? remote.newTab : <TabActions session={session} selected={selected} />) : undefined}
+            />
+          </div>
+        )}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col p-1.5">
+          <SplitPaneTree
+            state={splitTree}
+            onChange={(next) => setWorkspaceSplitTree(row.workspace, next)}
+            renderPane={renderSplitLeaf}
+            showFocusRing={false}
+            className="min-h-0 flex-1"
+          />
+        </div>
       </div>
     );
   }

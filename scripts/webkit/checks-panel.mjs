@@ -147,7 +147,7 @@ try {
     const warning = await page.evaluate(() => { const probe = document.createElement("span"); probe.className = "text-warning"; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });
     const failingLayout = await panel.locator("[data-right-panel-sheet]").evaluate((root, small) => ({ small: eval(small)(root), scroll: [...root.querySelectorAll("*")].some((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === "visible" && node.clientWidth > 0) }), smallText.toString());
     failed += report(`${colorScheme}: failing checks (05.02)`, {
-      "dynamic panel tabs show Checks and Review N": tabs.includes("Checks") && tabs.includes("Review14"),
+      "dynamic panel tabs show Checks and Changes N": tabs.includes("Checks") && tabs.includes("Changes14"),
       "failing checks banner offers Fix errors": true,
       "PR header has its pill, number, branch line and reviewers": (await panel.getByTestId("pr-state").textContent()) === "Open"
         && (await panel.getByTestId("pr-branch-line").textContent()).includes("raccoon/project-scripts → main · 6 commits · +612 −88")

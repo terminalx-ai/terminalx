@@ -167,9 +167,10 @@
 [data-mode="dark"] {
   --surface-chrome: var(--surface-shell);
   --surface-subtle: color-mix(in oklab, var(--surface-card) 64%, transparent);
-  --surface-hover: color-mix(in oklab, var(--ink-strong) 5.5%, transparent);
-  --surface-row-hover: color-mix(in oklab, var(--ink-strong) 5.5%, var(--surface-shell));
-  --surface-row-picked: color-mix(in oklab, var(--info) 14%, var(--surface-shell));
+  --surface-hover: color-mix(in srgb, var(--ink-strong) 5.5%, transparent);
+  --surface-row-hover: color-mix(in srgb, var(--ink-strong) 5.5%, var(--surface-shell));
+  --surface-row-selected: var(--surface-selected);
+  --surface-row-picked: color-mix(in srgb, var(--info) 14%, var(--surface-shell));
 
   --shadow-elevated: 0 12px 32px oklch(0 0 0 / 42%), 0 1px 2px oklch(0 0 0 / 28%);
   --shadow-composer: 0 4px 20px oklch(0 0 0 / 32%), inset 0 0 0 0.5px var(--card-edge);
@@ -198,9 +199,10 @@
 [data-mode="light"] {
   --surface-chrome: var(--surface-shell);
   --surface-subtle: color-mix(in oklab, var(--surface-card) 82%, var(--surface-raised));
-  --surface-hover: color-mix(in oklab, var(--ink-strong) 4.5%, transparent);
-  --surface-row-hover: color-mix(in oklab, var(--ink-strong) 4.5%, var(--surface-shell));
-  --surface-row-picked: color-mix(in oklab, var(--info) 10%, var(--surface-shell));
+  --surface-hover: color-mix(in srgb, var(--ink-strong) 4.5%, transparent);
+  --surface-row-hover: color-mix(in srgb, var(--ink-strong) 4.5%, var(--surface-shell));
+  --surface-row-selected: var(--surface-selected);
+  --surface-row-picked: color-mix(in srgb, var(--info) 10%, var(--surface-shell));
 
   --shadow-elevated: 0 10px 28px oklch(0 0 0 / 8%), 0 1px 3px oklch(0 0 0 / 5%);
   --shadow-composer: 0 2px 12px oklch(0 0 0 / 6%), inset 0 0 0 0.5px var(--card-edge);
@@ -448,7 +450,15 @@
   }
 }
 
-/* Zero-layout-shift sidebar row actions overlay scrim (Dark & Light, all palettes). */
+/* Zero-layout-shift sidebar row actions overlay scrim (Dark & Light, all 4 palettes & glass). */
+html[data-glass] [data-mode="dark"],
+html[data-glass] body[data-mode="dark"] {
+  --surface-row-selected: color-mix(in srgb, var(--ink-strong) 9%, var(--surface-shell));
+}
+html[data-glass] [data-mode="light"],
+html[data-glass] body[data-mode="light"] {
+  --surface-row-selected: color-mix(in srgb, var(--ink-strong) 7%, var(--surface-shell));
+}
 .tx-row-actions-host {
   --row-scrim: var(--surface-shell, var(--surface-chrome));
 }
@@ -456,7 +466,7 @@
   --row-scrim: var(--surface-row-hover);
 }
 .tx-row-actions-host[data-row-selected="true"] {
-  --row-scrim: var(--surface-selected);
+  --row-scrim: var(--surface-row-selected, var(--surface-selected));
 }
 /* Glass mode veils --surface-selected; keep the row-action scrim opaque so title glyphs never bleed through icons. */
 html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
@@ -483,6 +493,17 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   border-radius: inherit;
   pointer-events: none;
   box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--ring) 55%, transparent);
+}
+
+/* Responsive settings rows inside the Settings modal: wrap wide controls cleanly on narrow modals. */
+[data-testid="settings-modal"] [data-setting-id] > div > div {
+  flex-wrap: wrap;
+}
+[data-testid="settings-modal"] [data-setting-id] > div > div > :first-child {
+  flex: 1 1 13rem;
+}
+[data-testid="settings-modal"] [data-setting-id] > div > div > :last-child {
+  max-width: 100%;
 }
 
 /* Hovering a folded lead opens its card outside the sidebar (18.07): the row's

@@ -143,7 +143,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         ref={navRef}
         onScroll={scrollRestore.onScroll}
         onKeyDown={handleSidebarListKeyDown}
-        className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-visible scrollbar-gutter-stable px-2 pb-2"
+        className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-thin scrollbar-gutter-stable px-2 pb-2"
         aria-label="Conversations"
         data-testid="conversation-list"
       >

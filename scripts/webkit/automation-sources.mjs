@@ -61,11 +61,11 @@ try {
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/automation-sources-test`);
     await page.getByRole("heading", { name: "New automation" }).waitFor();
 
-    // Wide editors show the choices side by side; narrow ones a list.
+    // Every width uses the unified Onyx Radix Select trigger combobox (0 native <select>s).
+    assert.equal(await page.locator("select").count(), 0, `${width}px zero native <select> elements`);
     const pick = async (name) => {
-      const radio = page.getByRole("radio", { name, exact: true });
-      if (await radio.isVisible()) return radio.click();
-      await page.getByRole("combobox", { name: "Automation trigger", exact: true }).selectOption({ label: name });
+      await page.getByRole("combobox", { name: "Automation trigger", exact: true }).click();
+      await page.getByRole("option", { name, exact: true }).click();
     };
     await pick("Linear issue");
     await page.getByText("ENG-1042", { exact: true }).waitFor();

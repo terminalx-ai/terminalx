@@ -30,7 +30,7 @@ it("opens a choice's link without selecting an answer and retains keyboard selec
 it("follows Settings → Autocorrect in the free-text answer, which goes to the agent like a prompt (#525)", () => {
   act(() => setPrefs({ autocorrect: false }));
   render(<QuestionCard ask={{ kind: "questions", requestId: "q", toolUseId: "call", seq: 1, questions: [{ question: "Which flag?", multiSelect: false, freeText: true, options: [{ label: "--force" }] }] }} onAnswer={vi.fn()} />);
-  const answer = screen.getByPlaceholderText("Or type your own answer");
+  const answer = screen.getByPlaceholderText("Other (write your answer)");
   expect([answer.getAttribute("spellcheck"), answer.getAttribute("autocorrect"), answer.getAttribute("autocapitalize")]).toEqual(["false", "off", "off"]);
 
   act(() => setPrefs({ autocorrect: true }));
@@ -91,20 +91,24 @@ it("chooses equal option labels, and questions with equal text, independently ac
   fireEvent.click(screen.getAllByRole("button", { name: "Yes" })[1]);
   expect(pressed("Yes")).toEqual(["true", "false"]);
 
-  // Tab 2: choose Later
-  fireEvent.click(screen.getByTestId("question-tab-1"));
+  // Step 2: choose Later via stepper
+  expect(screen.getByTestId("question-stepper").textContent).toBe("1/3");
+  fireEvent.click(screen.getByTestId("question-next"));
+  expect(screen.getByTestId("question-stepper").textContent).toBe("2/3");
   fireEvent.click(screen.getByRole("button", { name: "Later" }));
   expect(pressed("Maybe")).toEqual(["false"]);
   expect(pressed("Later")).toEqual(["true"]);
 
-  // Tab 3: choose Maybe without disturbing Tab 2
-  fireEvent.click(screen.getByTestId("question-tab-2"));
+  // Step 3: choose Maybe without disturbing Step 2
+  fireEvent.click(screen.getByTestId("question-next"));
+  expect(screen.getByTestId("question-stepper").textContent).toBe("3/3");
   fireEvent.click(screen.getByRole("button", { name: "Maybe" }));
   expect(pressed("Maybe")).toEqual(["true"]);
   expect(pressed("Later")).toEqual(["false"]);
 
-  // Returning to Tab 2 preserves its selection
-  fireEvent.click(screen.getByTestId("question-tab-1"));
+  // Returning to Step 2 preserves its selection
+  fireEvent.click(screen.getByTestId("question-prev"));
+  expect(screen.getByTestId("question-stepper").textContent).toBe("2/3");
   expect(pressed("Later")).toEqual(["true"]);
 });
 
@@ -514,8 +518,12 @@ it("navigates QuestionCard tabs with Left/Right, picks 1–9, focuses Other on 0
   fireEvent.keyDown(window, { key: "ArrowLeft" });
   expect(screen.getByText("Which runtime?")).toBeTruthy();
 
-  // Submit fails once, shows retry banner, and Retry resends the same answers
-  fireEvent.click(screen.getByRole("button", { name: /Answer/ }));
+  // Step 1 shows Continue; clicking Continue advances to step 2 (Answer), then submitting fails once and retries cleanly
+  expect(screen.getByTestId("question-primary-action").textContent).toContain("Continue");
+  fireEvent.click(screen.getByTestId("question-primary-action"));
+  expect(screen.getByTestId("question-stepper").textContent).toBe("2/2");
+  expect(screen.getByTestId("question-primary-action").textContent).toContain("Answer");
+  fireEvent.click(screen.getByTestId("question-primary-action"));
   await waitFor(() => expect(screen.getByTestId("question-send-error")).toBeTruthy());
   expect(screen.getByTestId("question-send-error").textContent).toContain("Couldn't send your answers. Try again.");
 
@@ -645,4 +653,126 @@ it("asks once for a cloud browser session, and can open the Desktop tab", () => 
   fireEvent.click(screen.getByRole("button", { name: /Allow for this browser session/ }));
   expect(answer).toHaveBeenCalledWith("allow");
   window.removeEventListener("terminalx:open-cloud-desktop", opened);
+});
+
+it("renders calm 1/4 stepper, Multi-select pill, inline numbered Other row, Continue -> Answer progression, and collapse toggle", () => {
+  const answer = vi.fn();
+  const cancel = vi.fn();
+  render(
+    <QuestionCard
+      ask={questionsAsk([
+        {
+          question: "Which tracks next?",
+          header: "Tracks",
+          multiSelect: true,
+          freeText: true,
+          options: [{ label: "Track A" }, { label: "Track B" }],
+        },
+        {
+          question: "Verification mode?",
+          header: "Verify",
+          multiSelect: false,
+          freeText: true,
+          options: [{ label: "WebKit" }, { label: "Vitest" }],
+        },
+        {
+          question: "Ship light theme too?",
+          header: "Theme",
+          multiSelect: false,
+          freeText: false,
+          options: [{ label: "Yes" }, { label: "No" }],
+        },
+        {
+          question: "Final notes?",
+          header: "Notes",
+          multiSelect: false,
+          freeText: true,
+          options: [{ label: "None" }],
+        },
+      ])}
+      onAnswer={answer}
+      onCancel={cancel}
+      takesKeys
+    />,
+  );
+
+  // Step 1/4: Multi-select pill visible, Prev disabled, Next enabled, Continue button, Other numbered 3
+  expect(screen.getByTestId("question-stepper").textContent).toBe("1/4");
+  expect((screen.getByTestId("question-prev") as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByTestId("question-next") as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByTestId("question-multi-select").textContent).toBe("Multi-select");
+  expect(screen.getByTestId("question-other-number").textContent).toBe("3");
+  expect(screen.getByTestId("question-primary-action").textContent).toContain("Continue");
+
+  // Pick Track A & Track B, plus press N+1 ("3") to focus inline Other row
+  fireEvent.keyDown(window, { key: "1" });
+  fireEvent.keyDown(window, { key: "2" });
+  expect(pressed("Track A")).toEqual(["true"]);
+  expect(pressed("Track B")).toEqual(["true"]);
+  expect(screen.getByTestId("question-step-answered")).toBeTruthy();
+
+  fireEvent.keyDown(window, { key: "3" });
+  const other1 = screen.getByLabelText("Custom answer for: Which tracks next?") as HTMLInputElement;
+  expect(document.activeElement).toBe(other1);
+  other1.blur();
+
+  // Collapse hides the body & ignores option/Enter keys; Expand restores selections
+  const collapseBtn = screen.getByTestId("question-collapse");
+  expect(collapseBtn.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(collapseBtn);
+  expect(collapseBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByTestId("question-body")).toBeNull();
+  fireEvent.keyDown(window, { key: "Enter" });
+  expect(screen.getByTestId("question-stepper").textContent).toBe("1/4");
+  fireEvent.click(collapseBtn);
+  expect(collapseBtn.getAttribute("aria-expanded")).toBe("true");
+  expect(pressed("Track A")).toEqual(["true"]);
+
+  // Enter advances 1/4 -> 2/4 without submitting
+  fireEvent.keyDown(window, { key: "Enter" });
+  expect(answer).not.toHaveBeenCalled();
+  expect(screen.getByTestId("question-stepper").textContent).toBe("2/4");
+  expect(screen.queryByTestId("question-multi-select")).toBeNull();
+  expect(screen.getByTestId("question-header-chip").textContent).toBe("Verify");
+  fireEvent.keyDown(window, { key: "1" });
+
+  // Continue button advances 2/4 -> 3/4 -> 4/4
+  fireEvent.click(screen.getByTestId("question-primary-action"));
+  expect(screen.getByTestId("question-stepper").textContent).toBe("3/4");
+  fireEvent.keyDown(window, { key: "1" });
+  fireEvent.click(screen.getByTestId("question-primary-action"));
+  expect(screen.getByTestId("question-stepper").textContent).toBe("4/4");
+  expect((screen.getByTestId("question-next") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByTestId("question-primary-action").textContent).toContain("Answer");
+
+  const notesInput = screen.getByLabelText("Custom answer for: Final notes?") as HTMLInputElement;
+  fireEvent.change(notesInput, { target: { value: "Looks great" } });
+  fireEvent.click(screen.getByTestId("question-primary-action"));
+
+  expect(answer).toHaveBeenCalledWith({
+    "Which tracks next?": "Track A, Track B",
+    "Verification mode?": "WebKit",
+    "Ship light theme too?": "Yes",
+    "Final notes?": "Looks great",
+  });
+
+  // Top-right X cancel button invokes onCancel
+  fireEvent.click(screen.getByTestId("question-cancel-agent"));
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it("does not submit or advance QuestionCard on Enter when typing in an external composer", () => {
+  const answer = vi.fn();
+  const composer = typingInComposer();
+  render(
+    <QuestionCard
+      ask={questionsAsk([{ question: "Deploy now?", multiSelect: false, freeText: false, options: [{ label: "Yes" }] }])}
+      onAnswer={answer}
+      takesKeys
+    />,
+  );
+  expect(document.activeElement).toBe(composer);
+  fireEvent.keyDown(composer, { key: "Enter" });
+  expect(answer).not.toHaveBeenCalled();
+  composer.remove();
 });

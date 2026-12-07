@@ -2144,7 +2144,7 @@ export function CommandPalette({
                     setScope("settings");
                     inputRef.current?.focus();
                   }}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   Search settings instead
                 </button>
@@ -2157,7 +2157,7 @@ export function CommandPalette({
                     setFilterState(setActivePaletteFilter(filterOwner, "all"));
                     inputRef.current?.focus();
                   }}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   Show all sessions
                 </button>
@@ -2173,7 +2173,7 @@ export function CommandPalette({
         </div>
 
         <div className={cn("flex shrink-0 items-center border-t border-hairline bg-chrome/40 px-4 text-xs text-faint",
-          orgFooter ? "min-h-10 flex-wrap gap-x-4 gap-y-1 py-2" : "h-10 gap-4 whitespace-nowrap")}>
+          orgFooter ? "min-h-10 flex-wrap gap-x-4 gap-y-1 py-2" : "min-h-10 flex-wrap gap-x-3 gap-y-1 py-1.5")}>
           {subview === "move" ? (
             // Design 07.13 and 07.14: what Enter does to the row under the cursor, and the way back.
             <>
@@ -2285,7 +2285,7 @@ function PaletteResultRow({
                 onRenameCancel();
               }
             }}
-            className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           />
           <span className="shrink-0 text-2xs text-faint">↵ save · esc cancel</span>
         </form>

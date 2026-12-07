@@ -7,6 +7,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { useFold } from "@/components/layout/useFold";
+import { actionRow } from "@/components/layout/RowActions";
 import { formatMachineAttachError, machineConnection, reconnectMachine, refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
 import { useMachineProjects, type MachineProjectNode } from "@/lib/machineCatalog";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
@@ -109,13 +110,17 @@ function MachineSection({ machine, state, client, attachError, selected }: { mac
         data-state={state.state}
         data-reachable={reachable ? "true" : "false"}
       >
-        <div className={cn("flex h-7 min-w-0 items-center rounded-md pr-14", selected ? "bg-selected" : "hover:bg-selected/40")}>
+        <div
+          data-row-selected={selected ? "true" : undefined}
+          className={cn(actionRow, "flex h-7 min-w-0 items-center rounded-lg pr-14 transition-colors duration-150", selected ? "bg-selected" : "hover:bg-surface-hover")}
+        >
           <button
             type="button"
+            data-row-trigger
             onClick={() => selectCloudWorkspace(sectionKey)}
             aria-current={selected ? "page" : undefined}
             title={hint}
-            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left outline-none"
           >
             <MachineIcon machine={machine} className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={machine.name}>

@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 
-const { cloudAutomations, readEdit, copyText, runNow, confirm, showError, opened, authority } = vi.hoisted(() => ({
+const { cloudAutomations, pauseAll, readEdit, copyText, runNow, confirm, showError, opened, authority, catalog } = vi.hoisted(() => ({
   cloudAutomations: vi.fn(),
+  pauseAll: vi.fn(),
   readEdit: vi.fn(),
   copyText: vi.fn().mockResolvedValue(undefined),
   runNow: vi.fn(),
@@ -11,9 +12,22 @@ const { cloudAutomations, readEdit, copyText, runNow, confirm, showError, opened
   showError: vi.fn(),
   opened: vi.fn(),
   authority: { stamp: "initial", allowed: true },
+  catalog: {
+    owner: null,
+    revision: null,
+    loaded: true,
+    orgs: {} as Record<string, { workspaces: { workspace: { id: string; name: string; orgId: string; state: string } }[] }>,
+    createMemory: {},
+    notices: [],
+  },
 }));
 
-vi.mock("@/lib/api", () => ({ api: { cloudAutomations, cloudAutomationRunNow: runNow, cloudAutomationEdit: readEdit } }));
+vi.mock("@/lib/api", () => ({ api: { cloudAutomations, cloudAutomationRunNow: runNow, cloudAutomationEdit: readEdit, cloudSchedulesPauseAll: pauseAll } }));
+vi.mock("@/lib/cloudCatalog", () => ({
+  useCloudCatalog: () => catalog,
+  findCloudWorkspace: (state: typeof catalog, orgId: string, workspaceId: string) =>
+    state.orgs[orgId]?.workspaces.find((entry) => entry.workspace.id === workspaceId) ?? null,
+}));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 vi.mock("@/lib/confirm", () => ({ confirmInApp: confirm }));
 vi.mock("@/lib/errorToasts", () => ({ showError }));
@@ -55,6 +69,7 @@ afterEach(() => {
   vi.clearAllMocks();
   authority.allowed = true;
   authority.stamp = "initial";
+  catalog.orgs = {};
 });
 
 /** Opens a row's "…" menu and picks one of its items. */
@@ -157,5 +172,62 @@ describe("Organization automations list", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(screen.getByText("Cloud check")).toBeTruthy();
     expect(screen.getByText("Local check")).toBeTruthy();
+  });
+
+  it("surfaces local row lastRun pills and actions, resolves cloud workspace names, and supports Pause all in org", async () => {
+    catalog.orgs["org-a"] = {
+      workspaces: [{ workspace: { id: "workspace-1", name: "Production API", orgId: "org-a", state: "ready" } }],
+    };
+    cloudAutomations.mockResolvedValue({ schedules: [cloudRow] });
+    pauseAll.mockResolvedValue({ paused: 2 });
+    const onRunNow = vi.fn();
+    const onEdit = vi.fn();
+    const onDuplicate = vi.fn();
+    const onToggleEnabled = vi.fn();
+    const onDelete = vi.fn();
+
+    render(
+      <OrganizationAutomationsList
+        {...props}
+        locals={[
+          {
+            id: "local-1",
+            name: "Local check",
+            trigger: "Every day",
+            paused: false,
+            lastRun: { label: "Completed", at: "5m ago", tone: "tx-pill-success" },
+            onRunNow,
+            onEdit,
+            onDuplicate,
+            onToggleEnabled,
+            onDelete,
+          },
+        ]}
+      />,
+    );
+
+    await screen.findByText("Production API");
+    expect(screen.getByText("Completed")).toBeTruthy();
+
+    // Clicking Cloud row opens schedules dialog with resolved workspace name
+    fireEvent.click(screen.getByRole("button", { name: "Cloud check" }));
+    expect(opened).toHaveBeenCalledWith({ orgId: "org-a", workspaceId: "workspace-1", name: "Production API" });
+
+    // Local row menu actions fire callbacks
+    await pick("Local check", "Run now");
+    expect(onRunNow).toHaveBeenCalledOnce();
+    await pick("Local check", "Duplicate");
+    expect(onDuplicate).toHaveBeenCalledOnce();
+    await pick("Local check", "Pause");
+    expect(onToggleEnabled).toHaveBeenCalledOnce();
+    await pick("Local check", "Delete");
+    expect(onDelete).toHaveBeenCalledOnce();
+
+    // Org-level Pause all confirmation
+    fireEvent.click(screen.getByRole("button", { name: /Pause all in org/ }));
+    const confirmBox = screen.getByTestId("org-pause-all-confirm");
+    fireEvent.click(within(confirmBox).getByRole("button", { name: "Pause all" }));
+    await screen.findByText("Paused 2 cloud automations in the organization.");
+    expect(pauseAll).toHaveBeenCalledWith("org-a");
   });
 });

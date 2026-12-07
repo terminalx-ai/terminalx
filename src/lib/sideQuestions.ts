@@ -390,3 +390,58 @@ export function resetSideQuestionsForTest(): void {
   idCounter = 0;
   notify();
 }
+
+let registeredResponder: SideQuestionResponder | null = null;
+
+/** Register an optional host/AI responder for side questions (cleared when passed `null`). */
+export function registerSideQuestionResponder(responder: SideQuestionResponder | null): void {
+  registeredResponder = responder;
+}
+
+/**
+ * Default responder for the Right Panel Side Question tab.
+ * Delegates to a registered host responder when configured; otherwise answers
+ * transparently from the captured bounded session context snapshot so users can
+ * inspect matching context and insert it into the composer draft.
+ */
+export const defaultSideQuestionResponder: SideQuestionResponder = async (input) => {
+  if (registeredResponder) {
+    const answer = (await registeredResponder(input)).trim();
+    if (answer) return answer;
+  }
+
+  const { question, snapshot } = input;
+
+  const terms = question
+    .toLowerCase()
+    .split(/[^a-z0-9_./-]+/i)
+    .filter((t) => t.length >= 3);
+
+  if (snapshot.turns.length === 0) {
+    return `No session turns captured yet for "${question}". Use "Insert into chat" to send this directly to the active agent.`;
+  }
+
+  const scored = snapshot.turns
+    .map((entry, idx) => {
+      const lower = entry.text.toLowerCase();
+      const hits = terms.reduce((sum, term) => sum + (lower.includes(term) ? 1 : 0), 0);
+      return { entry, hits, idx };
+    })
+    .filter((item) => item.hits > 0)
+    .sort((a, b) => b.hits - a.hits || b.idx - a.idx)
+    .slice(0, 2);
+
+  const chosen = scored.length > 0 ? scored.map((item) => item.entry) : snapshot.turns.slice(-2);
+  const header =
+    scored.length > 0
+      ? `From session snapshot (${snapshot.includedTurnCount} ${snapshot.includedTurnCount === 1 ? "turn" : "turns"}):`
+      : `Latest session context (${snapshot.includedTurnCount} ${snapshot.includedTurnCount === 1 ? "turn" : "turns"}):`;
+
+  const lines = chosen.map((entry) => {
+    const speaker = entry.role === "user" ? "You" : "Agent";
+    const snippet = entry.text.length > 260 ? `${entry.text.slice(0, 259).trimEnd()}…` : entry.text;
+    return `• ${speaker}: ${snippet}`;
+  });
+
+  return `${header}\n${lines.join("\n")}`;
+};

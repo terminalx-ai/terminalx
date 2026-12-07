@@ -174,7 +174,7 @@ export function RowTime({ at, className = "text-xs", yields = true }: { at: stri
 /** A group row's label as a plain button, for rows whose name cannot be edited. */
 export function GroupTitle({ label, onActivate }: { label: string; onActivate: () => void }) {
   return (
-    <button type="button" onClick={onActivate} className="min-w-0 flex-1 truncate rounded-sm text-left font-mono text-foreground/90 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">{label}</button>
+    <button type="button" data-row-trigger onClick={onActivate} className="min-w-0 flex-1 truncate rounded-sm text-left font-mono text-foreground/90 outline-none">{label}</button>
   );
 }
 
@@ -231,8 +231,9 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
     <button
       ref={floor.holder}
       type="button"
+      data-row-trigger
       onClick={onActivate}
-      className="flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+      className="flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left outline-none"
       title={title}
     >
       {pinned ? <Pin className="size-3 shrink-0 text-faint" /> : null}
@@ -245,14 +246,14 @@ export function ItemTitle({ title, pinned, archived, badge, minChars, onActivate
 
 const TAB_ROW = {
   agent: {
-    row: "group/tab relative flex h-7 min-w-0 cursor-default items-center gap-1.5 rounded-lg px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+    row: "group/tab relative flex h-7 min-w-0 cursor-default items-center gap-1.5 rounded-lg px-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
     idle: "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-    close: "rounded-sm p-0.5 text-faint opacity-0 hover:bg-veil-strong hover:text-foreground group-hover/tab:opacity-100 focus-visible:opacity-100",
+    close: "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-faint opacity-0 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   },
   peer: {
-    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+    row: "group/tab relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
     idle: "text-muted-foreground hover:bg-surface-hover",
-    close: "rounded-sm p-0.5 text-faint opacity-0 hover:bg-veil-strong group-hover/tab:opacity-100 focus-visible:opacity-100",
+    close: "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-faint opacity-0 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   },
 } as const;
 

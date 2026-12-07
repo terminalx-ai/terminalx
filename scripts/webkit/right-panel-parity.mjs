@@ -1,0 +1,443 @@
+#!/usr/bin/env node
+// Right Panel & Workbench Panes AntiMatter parity regression suite in real WebKit (Dark & Light):
+// - "Changes" tab label (zero duplicate "Review" tab pill beside "Review ▾" menu)
+// - 0px hover shift on FileList/ReviewFileList rows (invisible overlay at rest, click-through scrim)
+// - 0px hover shift on inactive WorkspaceTabStrip tabs
+// - Narrow 300px RightPanel toolbar & zero horizontal content overflow + pinned + button
+// - CombinedDiffView single collapsed sticky header + on-demand Jump strip
+// - Side Question tab wired to session context snapshot + asking + Insert into chat
+// - SplitPaneTree active with slim workspace tab strip keeping sibling tabs 1 click away
+// - Artifacts tab Session | Team segmented toggle when local session + org coexist
+// - First-class multi-tab right-panel Terminals (#1829) launched from + hub
+// - BrowserPanel compact toolbar + artifact:// launch from + hub
+// - SwarmBoardView at 420px (roving arrow-key tabs, zero horizontal overflow)
+//
+// Usage:
+//   pnpm build && node scripts/webkit/right-panel-parity.mjs
+
+import { launch, open, report, serve, sidebar } from "./harness.mjs";
+
+function setup({ mode, panelWidth }) {
+  // Playwright initScript runs inside sandboxed artifact:// iframes too; skip non-top frames so opaque-origin localStorage never throws.
+  if (window.top !== window) return;
+  localStorage.setItem("raccoon.mode", mode);
+  localStorage.setItem(
+    "raccoon.prefs",
+    JSON.stringify({
+      sidebarOpen: true,
+      sidebarWidth: 268,
+      sidebarLayout: "simple",
+      panelOpen: true,
+      panelWidth,
+      panelTerminalOpen: false,
+      tabStrip: true,
+      animations: false,
+    }),
+  );
+
+  const now = Date.now();
+  const at = (mins) => new Date(now - mins * 60_000).toISOString();
+  const cwd = "/repos/terminalx/.raccoon/worktrees/right-parity";
+  const branch = "raccoon/right-panel-parity";
+
+  const makeTab = (id, title) => ({
+    id,
+    title,
+    titlePinned: true,
+    harness: "claude",
+    model: "claude-opus-5-5",
+    permissionMode: "default",
+    status: "idle",
+    created: at(10),
+    modified: at(1),
+  });
+
+  const session = {
+    id: "s-rp",
+    title: "Right panel AntiMatter parity",
+    projectPath: "/repos/terminalx",
+    cwd,
+    worktreeName: "right-parity",
+    branch,
+    worktreeRemoved: false,
+    created: at(30),
+    modified: at(1),
+    lastMessageAt: at(1),
+    hasMessages: true,
+    archived: false,
+    pinned: false,
+    activeTab: "t-main",
+    tabs: [
+      makeTab("t-main", "Primary agent thread"),
+      makeTab("t-peer", "Secondary sibling tab for hover check"),
+    ],
+  };
+
+  const files = [
+    { path: "src/components/layout/RightPanel.tsx", status: "modified", additions: 42, deletions: 12, blobHash: "h1" },
+    { path: "src/components/changes/CombinedDiffView.tsx", status: "modified", additions: 28, deletions: 9, blobHash: "h2" },
+    { path: "src/components/changes/FileList.tsx", status: "added", additions: 19, deletions: 0, blobHash: "h3" },
+  ];
+
+  const events = [
+    {
+      id: "ev-1",
+      sessionId: "s-rp",
+      tabId: "t-main",
+      harness: "claude",
+      seq: 1,
+      ts: at(5),
+      payload: { type: "user_message", text: "Stabilize right panel hover geometry and wire Side Question.", queued: false },
+    },
+    {
+      id: "ev-2",
+      sessionId: "s-rp",
+      tabId: "t-main",
+      harness: "claude",
+      seq: 2,
+      ts: at(4),
+      payload: { type: "assistant_text", text: "Renamed Changes tab, collapsed CombinedDiffView header, and wired Side Question snapshot." },
+    },
+  ];
+
+  const shells = [
+    { id: "s-rp:dock-1", sessionId: "s-rp", title: "Terminal 1", cwd, exited: false, created: at(3), docked: true },
+    { id: "s-rp:dock-2", sessionId: "s-rp", title: "Terminal 2", cwd, exited: false, created: at(2), docked: true },
+  ];
+
+  const swarmSnapshot = {
+    swarmId: "swarm-rp",
+    title: "Right Panel Parity Swarm",
+    goal: "Verify RightPanel parity at 420px",
+    rootDir: cwd,
+    createdAt: at(10),
+    updatedAt: at(1),
+    workers: [
+      { id: "w-1", name: "right-engineer", role: "Right Panel", model: "gemini", desiredModel: "gemini", appliedModel: "gemini", state: "working", wakeMode: "mentions", ownedSlice: "RightPanel & Panes", workspaceMode: "share", machineTarget: { kind: "local", hostId: "local" }, lastReadSeq: 2, lastNudgedSeq: 2, lastPostSeq: 2, sessionId: "s-rp", tabId: "t-worker-1" },
+      { id: "w-2", name: "verifier", role: "QA", model: "gemini", desiredModel: "gemini", appliedModel: "gemini", state: "waiting", wakeMode: "mentions", ownedSlice: "WebKit regression checks", workspaceMode: "inherit", machineTarget: { kind: "local", hostId: "local" }, lastReadSeq: 2, lastNudgedSeq: 1, lastPostSeq: 1, sessionId: "s-rp", tabId: "t-worker-2" },
+    ],
+    messages: [
+      { seq: 1, sender: "coordinator", text: "@right-engineer verify right panel parity", createdAt: at(4), mentions: ["right-engineer"], channelMentions: [], threadId: "t1" },
+      { seq: 2, sender: "right-engineer", text: "@verifier ready for checks", createdAt: at(1), mentions: ["verifier"], channelMentions: [], threadId: "t1" },
+    ],
+    tasks: [],
+    threads: [{ id: "t1", title: "Parity", goal: "All checks green", status: "active", createdAt: at(10) }],
+    lastReadSeq: 2,
+    overview: {
+      revision: 1,
+      source: "coordinator",
+      updatedAt: at(1),
+      overview: {
+        version: 1,
+        goal: { title: "Right Panel Parity", line: "Verify 420px roving tabs and zero overflow." },
+        tasks: [{ id: "t-1", title: "Track C Right Panel", owners: ["right-engineer"], state: "active", progress: { done: 3, total: 3 } }],
+        threads: [{ id: "th-1", title: "Track C", goal: "Dark & Light", tasks: ["t-1"] }],
+      },
+    },
+    hostStats: { adapter: "claude-stdio", model: "claude-opus-5-5", modelProvider: "claude", busy: false, toolEvents: 4, toolFailures: 0, errors: [] },
+  };
+
+  const a = window.__PW_STUB__.answers;
+  Object.assign(a, {
+    list_projects: { projects: [{ path: "/repos/terminalx", name: "terminalx", kind: "git" }], lastSelected: "/repos/terminalx" },
+    list_sessions: [session],
+    list_workspaces: [
+      { path: cwd, name: "right-parity", branch, head: "abc123", isMain: false, managed: true, uncommitted: 3, additions: 89, deletions: 21, unpushed: 0, ahead: 2, behind: 0 },
+    ],
+    load_tab_events: () => events,
+    tab_pane: null,
+    pane_agents: [],
+    pty_shells: () => shells,
+    pty_spawn: null,
+    pty_detach_all: null,
+    pty_detach: null,
+    pty_ack: null,
+    pty_resize: null,
+    pty_attach_sized: ({ channel }) => {
+      const bytes = new TextEncoder().encode("shell ready\r\n$ ");
+      const frame = new Uint8Array(bytes.length + 4);
+      frame.set(bytes, 4);
+      channel.onmessage(frame.buffer);
+    },
+    browser_pages: [],
+    set_active_tab: null,
+    work_status: { isRepo: true, dirty: true, branch, defaultBranch: "main", ahead: 2, behind: 0, aheadOfBase: 2, head: "abc123", upstream: `origin/${branch}` },
+    branch_overview: { branch, base: "origin/main", onBase: false, ahead: 2, behind: 0, commits: [], baseCommits: [], contributors: [], baseContributors: [], upstream: `origin/${branch}`, unpushed: 0, unpulled: 0, incoming: [], dirty: true, changed: 3, hasRemote: true, merge: { state: "clean", conflicted: [] } },
+    review_range: () => ({ target: "origin/main", base: "b".repeat(40), head: "head" }),
+    changes_between: () => files,
+    working_changes: () => ["head", files],
+    file_contents_at: ({ path }) => ({
+      before: `// ${path}\nexport const oldVal = 1;\n`,
+      after: `// ${path}\nexport const newVal = 2;\nexport const extra = 3;\n`,
+    }),
+    list_branches: [{ name: "main", current: false, remote: false }, { name: "origin/main", current: false, remote: true }],
+    unfinished_merge: null,
+    gh_available: true,
+    gh_connection_status: { state: "connected", details: null },
+    git_has_remote: true,
+    pr_associations: [],
+    pr_list: [],
+    local_artifacts_list: () => [
+      { slug: "bench", title: "Benchmark Report", kind: "markdown", latestVersion: 1, updatedAt: at(2) },
+    ],
+    local_artifact_content: () => ({ kind: "markdown", text: "# Benchmark\n\nAll green." }),
+    // Provide a signed-in org with team.artifacts.v1 so Artifacts shows both Session and Team scopes.
+    account_status: {
+      state: "signed-in",
+      signedIn: true,
+      identity: { email: "dev@terminalx.ai", name: "Dev" },
+      context: { account: "dev@terminalx.ai", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "TerminalX", slug: "terminalx", role: "owner" }],
+      phase2Readiness: { "org-1": ["team.artifacts.v1"] },
+    },
+    team_artifacts_list: () => [],
+    swarm_list: () => [{ swarmId: swarmSnapshot.swarmId, title: swarmSnapshot.title, goal: swarmSnapshot.goal, workerCount: 2, activeWorkerCount: 1, updatedAt: swarmSnapshot.updatedAt }],
+    swarm_get: () => swarmSnapshot,
+    swarm_get_snapshot: () => swarmSnapshot,
+    swarm_get_overview: () => swarmSnapshot.overview,
+    swarm_host_stats: () => swarmSnapshot.hostStats,
+    swarm_create: () => swarmSnapshot,
+  });
+}
+
+const server = await serve();
+const browser = await launch();
+let failed = 0;
+
+try {
+  for (const mode of ["dark", "light"]) {
+    const page = await open(
+      browser,
+      server.url,
+      { cloud: false, localProjects: 1 },
+      { width: 1440, height: 900 },
+      { extra: `(${setup})(${JSON.stringify({ mode, panelWidth: 420 })});`, colorScheme: mode },
+    );
+    page.setDefaultTimeout(30_000);
+    const errors = [];
+    page.on("pageerror", (err) => {
+      // Playwright injects tauri-stub.js into opaque-origin sandboxed artifact:// iframes where localStorage throws SecurityError.
+      if (err.message === "The operation is insecure.") return;
+      errors.push(err.message);
+    });
+
+    await sidebar(page);
+    await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel AntiMatter parity/ }).first().click();
+    await page.locator("[data-right-panel]").waitFor();
+
+    // 1. Open Changes tab via + Hub (which is open by default on fresh mount per #1827), verify "Changes" label.
+    if ((await page.getByTestId("hub-open-changes").count()) === 0) {
+      await page.getByTestId("right-panel-new-tab").click();
+    }
+    const hubChangesText = (await page.getByTestId("hub-open-changes").textContent()) ?? "";
+    await page.getByTestId("hub-open-changes").click();
+    const changesTab = page.getByTestId("panel-core-tab-changes");
+    await changesTab.waitFor();
+    const changesTabText = (await changesTab.textContent()) ?? "";
+    await page.getByRole("button", { name: /RightPanel\.tsx/ }).waitFor();
+
+    // 2. Measure 0px hover shift on Changes file row + invisible scrim at rest.
+    const fileRowMetrics = await page.evaluate(() => {
+      const btn = [...document.querySelectorAll('[data-right-panel] button')].find((el) =>
+        el.textContent?.includes("RightPanel.tsx"),
+      );
+      const row = btn?.closest("div.group");
+      const stats = btn?.querySelector("span.tabular-nums");
+      const overlay = row?.querySelector("[data-file-row-actions]");
+      return {
+        rowH: row?.getBoundingClientRect().height ?? 0,
+        statsX: stats?.getBoundingClientRect().left ?? 0,
+        overlayVis: overlay ? getComputedStyle(overlay).visibility : null,
+        overlayPE: overlay ? getComputedStyle(overlay).pointerEvents : null,
+      };
+    });
+    await page.getByRole("button", { name: /RightPanel\.tsx/ }).hover();
+    await page.waitForTimeout(100);
+    const fileRowHovered = await page.evaluate(() => {
+      const btn = [...document.querySelectorAll('[data-right-panel] button')].find((el) =>
+        el.textContent?.includes("RightPanel.tsx"),
+      );
+      const row = btn?.closest("div.group");
+      const stats = btn?.querySelector("span.tabular-nums");
+      const overlay = row?.querySelector("[data-file-row-actions]");
+      return {
+        rowH: row?.getBoundingClientRect().height ?? 0,
+        statsX: stats?.getBoundingClientRect().left ?? 0,
+        overlayVis: overlay ? getComputedStyle(overlay).visibility : null,
+        overlayPE: overlay ? getComputedStyle(overlay).pointerEvents : null,
+      };
+    });
+
+    // 3. Measure 0px hover shift on inactive WorkspaceTabStrip tab.
+    const inactiveTabBefore = await page.evaluate(() => {
+      const tab = document.querySelector('[data-testid="workspace-tab-strip"] [role="tab"][aria-selected="false"]');
+      const title = tab?.querySelector("span.truncate");
+      return {
+        tabW: tab?.getBoundingClientRect().width ?? 0,
+        titleW: title?.getBoundingClientRect().width ?? 0,
+        titleX: title?.getBoundingClientRect().left ?? 0,
+      };
+    });
+    await page.locator('[data-testid="workspace-tab-strip"] [role="tab"][aria-selected="false"]').first().hover();
+    await page.waitForTimeout(100);
+    const inactiveTabAfter = await page.evaluate(() => {
+      const tab = document.querySelector('[data-testid="workspace-tab-strip"] [role="tab"][aria-selected="false"]');
+      const title = tab?.querySelector("span.truncate");
+      return {
+        tabW: tab?.getBoundingClientRect().width ?? 0,
+        titleW: title?.getBoundingClientRect().width ?? 0,
+        titleX: title?.getBoundingClientRect().left ?? 0,
+      };
+    });
+
+    // 4. CombinedDiffView single collapsed sticky header + on-demand Jump strip.
+    await page.getByRole("radio", { name: "Combined" }).click();
+    await page.getByTestId("combined-sticky-header").waitFor();
+    const jumpHiddenAtRest = (await page.getByTestId("combined-diff-file-list").count()) === 0;
+    await page.getByTestId("combined-jump-toggle").click();
+    const jumpVisibleOnDemand = (await page.getByTestId("combined-diff-file-list").count()) === 1;
+    await page.getByRole("radio", { name: "Single" }).click();
+
+    // 5. Narrow 300px RightPanel: zero content overflow & pinned + button.
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--panel-w", "300px");
+    });
+    await page.waitForTimeout(100);
+    const narrow300 = await page.evaluate(() => {
+      const panel = document.querySelector("[data-right-panel]");
+      const sheet = document.querySelector("[data-right-panel-sheet]");
+      const plus = document.querySelector('[data-testid="right-panel-new-tab"]');
+      const pBox = panel?.getBoundingClientRect();
+      const plusBox = plus?.getBoundingClientRect();
+      return {
+        panelOverflow: panel ? panel.scrollWidth > panel.clientWidth + 1 : true,
+        sheetOverflow: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
+        plusInside: !!pBox && !!plusBox && plusBox.right <= pBox.right + 1 && plusBox.width > 0,
+      };
+    });
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--panel-w", "420px");
+    });
+
+    // 6. Side Question tab: snapshot toggle + ask + assistant reply + Insert into chat.
+    await page.getByTestId("right-panel-new-tab").click();
+    await page.getByTestId("hub-open-side-question").click();
+    await page.getByTestId("side-question-snapshot-toggle").waitFor();
+    await page.getByTestId("side-question-snapshot-toggle").click();
+    const snapText = (await page.getByTestId("side-question-snapshot-preview").textContent()) ?? "";
+    await page.getByTestId("side-question-input").fill("What changed in the right panel?");
+    await page.getByTestId("side-question-submit").click();
+    await page.getByTestId("side-question-msg-assistant").waitFor();
+    const hasInsertBtn = (await page.getByRole("button", { name: "Insert into chat" }).count()) === 1;
+
+    // 7. SplitPaneTree active shows slim workspace tab strip with sibling tabs reachable.
+    await page.getByTestId("split-pane-trigger").click();
+    await page.getByTestId("split-preset-2way").click();
+    await page.getByTestId("split-tree-tab-strip").waitFor();
+    const splitTabsCount = await page.locator('[data-testid="split-tree-tab-strip"] [role="tab"]').count();
+    await page.getByTestId("split-pane-trigger").click();
+    await page.getByText("Exit split layout").click();
+
+    // 8. Artifacts tab Session | Team toggle when local session + org coexist.
+    await page.getByTestId("right-panel-new-tab").click();
+    await page.getByTestId("hub-overflow-menu").click();
+    await page.getByTestId("hub-menu-artifacts").click();
+    await page.getByTestId("artifacts-scope-header").waitFor();
+    const hasSessionTeam =
+      (await page.getByRole("radio", { name: "Session" }).count()) === 1 &&
+      (await page.getByRole("radio", { name: "Team" }).count()) === 1;
+
+    // 9. Multi-tab right-panel Terminal tabs launched from + hub (#1829).
+    await page.getByTestId("right-panel-new-tab").click();
+    await page.getByTestId("hub-open-terminal").click();
+    await page.locator('[data-testid^="panel-terminal-tab-"]').first().waitFor();
+    await page.getByTestId("right-panel-new-tab").click();
+    await page.getByTestId("hub-open-terminal").click();
+    const terminalTabCount = await page.locator('[data-testid^="panel-terminal-tab-"]:not([data-testid^="panel-terminal-tab-close-"])').count();
+    const terminalViewCount = await page.locator('[data-testid^="panel-terminal-view-"]').count();
+
+    // 10. Browser artifact:// launch from + hub.
+    await page.getByTestId("right-panel-new-tab").click();
+    await page.getByTestId("hub-search-input").fill("artifact://s-rp/demo.html");
+    await page.getByTestId("hub-search-input").press("Enter");
+    await page.getByTestId("panel-browser").waitFor();
+    const browserTabCount = await page.locator('[data-testid="panel-browser"] [role="tab"]').count();
+
+    // 11. SwarmBoardView at 420px: activate live swarm via /swarm, then open Swarm tab via + hub (quiet swarm per #1828), verify roving keyboard tabs + zero horizontal overflow.
+    const composer = page.locator("[data-composer-box]").first();
+    const composerInput = composer.locator("textarea").first();
+    if (await composerInput.isVisible()) {
+      await composerInput.click();
+      await composerInput.fill("/swarm Verify RightPanel parity");
+      await page.keyboard.press("Escape");
+      await composer.getByRole("button", { name: "Send", exact: true }).click();
+    }
+    if ((await page.getByTestId("swarm-board-view").count()) === 0) {
+      await page.getByTestId("right-panel-new-tab").click();
+      await page.getByTestId("hub-open-swarm").click();
+    }
+    await page.getByTestId("swarm-board-view").waitFor();
+    const swarmOverviewTab = page.getByTestId("swarm-tab-overview");
+    await swarmOverviewTab.focus();
+    await page.keyboard.press("ArrowRight");
+    const swarmNextSelected = await page.getByTestId("swarm-tab-board").getAttribute("aria-selected");
+    const swarmOverflow = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="swarm-board-view"]');
+      return el ? el.scrollWidth > el.clientWidth + 1 : true;
+    });
+
+    failed += report(`right-panel-parity (${mode})`, {
+      'Changes tab renamed cleanly (no duplicate "Review" tab pill)':
+        hubChangesText.includes("Changes") && changesTabText.includes("Changes") && !changesTabText.includes("Review"),
+      "0px hover shift on Changes file row + click-through invisible scrim":
+        Math.abs(fileRowHovered.rowH - fileRowMetrics.rowH) <= 0.5 &&
+        Math.abs(fileRowHovered.statsX - fileRowMetrics.statsX) <= 0.5 &&
+        fileRowMetrics.overlayVis === "hidden" &&
+        fileRowHovered.overlayVis === "visible" &&
+        fileRowHovered.overlayPE === "none",
+      "0px hover shift on inactive WorkspaceTabStrip tab":
+        Math.abs(inactiveTabAfter.tabW - inactiveTabBefore.tabW) <= 0.5 &&
+        Math.abs(inactiveTabAfter.titleW - inactiveTabBefore.titleW) <= 0.5 &&
+        Math.abs(inactiveTabAfter.titleX - inactiveTabBefore.titleX) <= 0.5,
+      "CombinedDiffView single sticky header + on-demand Jump strip":
+        jumpHiddenAtRest && jumpVisibleOnDemand,
+      "Narrow 300px RightPanel has zero overflow & pinned + button":
+        !narrow300.panelOverflow && !narrow300.sheetOverflow && narrow300.plusInside,
+      "Side Question tab captures snapshot, answers, and offers Insert into chat":
+        snapText.includes("Stabilize right panel hover geometry") && hasInsertBtn,
+      "SplitPaneTree keeps sibling tabs visible in slim workspace tab strip":
+        splitTabsCount >= 2,
+      "Artifacts tab shows Session | Team toggle when local + org coexist":
+        hasSessionTeam,
+      "Terminal opens first-class multi-tab right-panel terminals (#1829)":
+        terminalTabCount >= 2 && terminalViewCount >= 2,
+      "Hub routes artifact:// URL directly into BrowserPanel":
+        browserTabCount >= 1,
+      "SwarmBoardView at 420px supports roving arrow tabs with 0 overflow":
+        swarmNextSelected === "true" && !swarmOverflow,
+      "no page errors": errors.length === 0,
+    }, {
+      hubChangesText,
+      changesTabText,
+      fileRowMetrics,
+      fileRowHovered,
+      inactiveTabBefore,
+      inactiveTabAfter,
+      narrow300,
+      splitTabsCount,
+      terminalTabCount,
+      terminalViewCount,
+      browserTabCount,
+      swarmNextSelected,
+      swarmOverflow,
+      errors,
+    });
+
+    await page.close();
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
+
+process.exit(failed ? 1 : 0);

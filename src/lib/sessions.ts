@@ -80,6 +80,8 @@ export interface SessionStoreState {
   newSessionChat: boolean;
   /** A keyboard request to show Start from in the new-session form. */
   startFromRequest: number;
+  /** One-shot prompt draft handed to NewSessionView (e.g. from Automations); consumed once and cleared on navigation away. */
+  newSessionPrompt: { text: string; nonce: number } | null;
   /** Personal local section chosen from its header; cleared on leaving the composer. */
   newSessionSectionId: string | null;
   /**
@@ -159,6 +161,7 @@ let state: State = {
   newSessionPreset: null,
   newSessionChat: false,
   startFromRequest: 0,
+  newSessionPrompt: null,
   newSessionSectionId: null,
   cloudSessionPreset: null,
   machineSessionPreset: null,
@@ -208,6 +211,9 @@ function set(patch: Partial<State>) {
   if (next.view !== "new" || next.selectedSessionId) {
     next.newSessionReturn = null;
     next.startFromRequest = 0;
+    next.newSessionPrompt = null;
+  } else if ("navigationVersion" in patch && !("newSessionPrompt" in patch)) {
+    next.newSessionPrompt = null;
   }
   // A cloud draft goes the same way, and gives way to any local one.
   if ((patch.view && patch.view !== "new") || patch.selectedSessionId || (("newSessionPreset" in patch || "machineSessionPreset" in patch) && !("cloudSessionPreset" in patch))) next.cloudSessionPreset = null;
@@ -786,6 +792,63 @@ export function openNewSession(startFrom = false, options?: { modal?: boolean })
 /** Opt-in overlay dialog entry point kept intact for secondary callers that request modal mode explicitly. */
 export function openNewSessionDialog(startFrom = false) {
   openNewSession(startFrom, { modal: true });
+}
+
+let newSessionPromptNonce = 0;
+
+export interface OpenNewSessionPromptOptions {
+  /** Optional local project path to pre-select; defaults to current/last project, or projectless chat when no local projects exist. */
+  projectPath?: string;
+  /** Force opening in the projectless chat composer instead of a project workspace. */
+  chat?: boolean;
+  /** Open as an overlay dialog over the current view instead of full-screen New Session. */
+  modal?: boolean;
+}
+
+/**
+ * Navigate to the New Session composer with `prompt` pre-seeded and focused.
+ * Falls back to a projectless chat composer when the workspace has no local
+ * projects so AppShell opens NewSessionView instead of StartScreen.
+ */
+export function openNewSessionWithPrompt(prompt: string, options?: OpenNewSessionPromptOptions) {
+  const back = options?.modal ? returnHere() : null;
+  const newSessionPrompt = { text: prompt, nonce: ++newSessionPromptNonce };
+  if (options?.projectPath) {
+    focusProject(options.projectPath, {
+      newSessionReturn: back,
+      selectedSessionId: null,
+      view: "new",
+      newSessionSectionId: null,
+      newSessionPreset: { projectPath: options.projectPath, cwd: null },
+      newSessionChat: false,
+      newSessionPrompt,
+      startFromRequest: 0,
+      lastProject: options.projectPath,
+      navigationVersion: state.navigationVersion + 1,
+      selectedAutomationId: null,
+    });
+    return;
+  }
+  const useChat = options?.chat === true || state.projects.length === 0;
+  set({
+    selectedSessionId: null,
+    view: "new",
+    newSessionReturn: back,
+    newSessionPreset: null,
+    newSessionSectionId: null,
+    newSessionChat: useChat,
+    newSessionPrompt,
+    startFromRequest: 0,
+    selectedAutomationId: null,
+    navigationVersion: state.navigationVersion + 1,
+  });
+}
+
+/** Mark the pending one-shot new-session prompt draft as consumed once NewSessionView applies it. */
+export function takeNewSessionPrompt(nonce?: number) {
+  if (!state.newSessionPrompt) return;
+  if (nonce !== undefined && state.newSessionPrompt.nonce !== nonce) return;
+  set({ newSessionPrompt: null });
 }
 
 /** Close the new-session dialog: back to the session or view it was opened over. */

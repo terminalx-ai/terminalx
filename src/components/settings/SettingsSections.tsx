@@ -34,6 +34,7 @@ import { PortForwardingSettings } from "./PortForwardingSettings";
 import { ComputerUseRows } from "./ComputerUseSettings";
 import changelog from "../../../CHANGELOG.md?raw";
 import { setStatusSettings, useStatus } from "@/lib/status";
+import { setSidebarVisibilityOverrides, useResolvedSidebarVisibility } from "@/components/layout/ProjectRail";
 import { useAccount } from "@/lib/account";
 import { AgentIdleSettings } from "./AgentIdleSettings";
 import { CommandApprovalSettings } from "./CommandApprovalSettings";
@@ -464,6 +465,7 @@ export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = 
   const { theme, mode, resolvedMode, accent, contrast } = useTheme();
   const prefs = usePrefs();
   const status = useStatus();
+  const sidebarVisibility = useResolvedSidebarVisibility();
   const light = hasLightMode(theme);
   const toggleKeys = useKeymap()["app.toggleMode"][0];
   const uiFont = useUiFont();
@@ -758,6 +760,39 @@ export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = 
                 <p className="mt-0.5 text-xs text-muted-foreground">Show agent usage and resource meters along the bottom edge.</p>
               </div>
               <Switch aria-label="Appearance status bar" checked={status.settings.visible} onCheckedChange={(visible) => void setStatusSettings({ visible })} />
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">Account bar in sidebar</div>
+                <p className="mt-0.5 text-xs text-muted-foreground">Show account avatar, plan badge, and sign-in controls in the sidebar footer.</p>
+              </div>
+              <Switch
+                aria-label="Sidebar account bar"
+                checked={sidebarVisibility.showAccountFooter}
+                onCheckedChange={(showAccountFooter) => setSidebarVisibilityOverrides({ showAccountFooter })}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">All sidebar status marks</div>
+                <p className="mt-0.5 text-xs text-muted-foreground">Show status icons on every sidebar row instead of subtle live indicators only.</p>
+              </div>
+              <Switch
+                aria-label="Sidebar status marks"
+                checked={sidebarVisibility.showStatusMarks}
+                onCheckedChange={(showStatusMarks) => setSidebarVisibilityOverrides({ showStatusMarks })}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">Sidebar row extras</div>
+                <p className="mt-0.5 text-xs text-muted-foreground">Show line diff counters, PR badges, and open-port indicators on sidebar rows.</p>
+              </div>
+              <Switch
+                aria-label="Sidebar row extras"
+                checked={sidebarVisibility.showRowExtras}
+                onCheckedChange={(showRowExtras) => setSidebarVisibilityOverrides({ showRowExtras })}
+              />
             </div>
           </div>
 
