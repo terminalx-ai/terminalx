@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -160,6 +160,48 @@ fn shown(state: &Mutex<Option<Unproven>>, offering: &Mutex<()>, bots: bool, offe
     Some(unproven.window.clone())
 }
 
+/// Holds window-authenticated runtime calls (`sessions`, `terminals`,
+/// `sharing`, `mobile`, lifecycle mutations) while `activate_window` has
+/// already published the attachment (so incoming `window.dispatch` RPCs can
+/// validate its lease) but `runtime.window.register` has not yet finished.
+/// Without this barrier, startup calls from the webview can reach the runtime
+/// before it recognises this window's PID, causing spurious `person_required`
+/// refusals while Bots is on.
+#[derive(Default)]
+struct RegistrationGate {
+    in_flight: Mutex<usize>,
+    done: Condvar,
+}
+
+impl RegistrationGate {
+    fn enter(&self) -> RegistrationGuard<'_> {
+        let mut count = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        RegistrationGuard { gate: self }
+    }
+
+    fn wait(&self) {
+        let mut count = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        while *count > 0 {
+            count = self.done.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+struct RegistrationGuard<'a> {
+    gate: &'a RegistrationGate,
+}
+
+impl Drop for RegistrationGuard<'_> {
+    fn drop(&mut self) {
+        let mut count = self.gate.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.gate.done.notify_all();
+        }
+    }
+}
+
 pub struct Desktop {
     client: Arc<Client>,
     events: Bridge,
@@ -172,6 +214,8 @@ pub struct Desktop {
     unproven: Mutex<Option<Unproven>>,
     /// Held while the restart is offered for an unproven window ([`shown`]).
     offering: Mutex<()>,
+    /// Gates window-authenticated runtime calls until `register_window` settles.
+    registration: RegistrationGate,
 }
 
 impl Desktop {
@@ -188,7 +232,17 @@ impl Desktop {
         let generation = next();
         let lost = watch.clone().map(|watch| -> super::bridge::Lost { Box::new(move |reason| watch(Lost::Events { generation, reason })) });
         let events = Bridge::connect(&client, sink.clone(), lost)?;
-        Ok(Self { client, events, sink, watch, generation, windows: Arc::default(), unproven: Mutex::default(), offering: Mutex::default() })
+        Ok(Self {
+            client,
+            events,
+            sink,
+            watch,
+            generation,
+            windows: Arc::default(),
+            unproven: Mutex::default(),
+            offering: Mutex::default(),
+            registration: RegistrationGate::default(),
+        })
     }
 
     /// Attach again through `client`, which discovery found: the same owner,
@@ -213,6 +267,7 @@ impl Desktop {
     /// owner accepted registration but its response was lost.
     pub fn activate_window(self: &Arc<Self>, endpoint: crate::hooks::ControlEndpoint,
         publish: impl FnOnce(&Arc<Self>) -> Result<()>) -> Result<()> {
+        let _registering = self.registration.enter();
         let result = publish(self).and_then(|()| self.register_window(endpoint));
         if result.is_err() { self.close(); }
         result
@@ -282,6 +337,7 @@ impl Desktop {
         if !unproven.window.pinned || unproven.other_key {
             return Ok(false);
         }
+        let _registering = self.registration.enter();
         self.register_window(unproven.endpoint)?;
         Ok(self.unproven().is_none())
     }
@@ -331,16 +387,21 @@ impl Desktop {
     }
 
     pub fn sessions(&self) -> Result<Sessions> {
+        self.registration.wait();
         self.attachment()?;
         Ok(Sessions::new(self.client.clone()))
     }
 
     pub fn terminals(&self) -> Result<super::terminals::Terminals> {
+        self.registration.wait();
         self.attachment()?;
         Ok(super::terminals::Terminals::new(self.client.clone()))
     }
 
-    pub fn stop_all(&self) -> Result<()> { self.client.stop_all() }
+    pub fn stop_all(&self) -> Result<()> {
+        self.registration.wait();
+        self.client.stop_all()
+    }
 
     /// Whether the owner has agreed to stop: it refuses any new work (#730).
     /// `false` when it does not say, as when it does not answer.
@@ -388,6 +449,7 @@ impl Desktop {
     /// hearing of it, and hands over when it finds one, whoever is there to
     /// be told: as an update that is about to relaunch the app wants.
     pub fn hand_over_patiently(&self, binary: &std::path::Path, stop: &[crate::session::retire::Work], within: Duration, patience: Duration) -> Result<()> {
+        self.registration.wait();
         // A runtime that picks its own moment is told how long it has to
         // find one; one from before it could answers within its own limits.
         let _: serde_json::Value = self.client.call_within("runtime.handover",
@@ -399,6 +461,7 @@ impl Desktop {
     /// as the owner decides under the lock that admits work (#730). A refusal
     /// says `runtime_busy`. `false` from an owner too old to decide.
     pub fn stop_all_if_idle(&self) -> Result<bool> {
+        self.registration.wait();
         match self.client.call::<serde_json::Value>("runtime.stopAllIfIdle", serde_json::json!({"epoch": self.client.epoch()})) {
             Ok(_) => Ok(true),
             Err(error) if unsupported(&error) => Ok(false),
@@ -411,6 +474,7 @@ impl Desktop {
     #[cfg(feature = "desktop")]
     pub(crate) fn sharing(&self, context: &crate::account::AccountContext, method: &str, mut params: serde_json::Value) -> Result<serde_json::Value> {
         use serde_json::json;
+        self.registration.wait();
         let attachment = self.attachment()?;
         let actor = json!({ "epoch": attachment.epoch, "lease": attachment.lease,
             "generation": context.generation, "userId": context.user_id,
@@ -429,6 +493,7 @@ impl Desktop {
 
     #[cfg(feature = "desktop")]
     pub(crate) fn mobile(&self, actor: &super::mobile::Actor, method: &str, mut params: serde_json::Value) -> Result<serde_json::Value> {
+        self.registration.wait();
         let attachment = self.attachment()?;
         if actor.epoch != attachment.epoch || actor.lease != attachment.lease {
             anyhow::bail!("The paired-device attachment changed. Reconnect the device.");
@@ -779,5 +844,44 @@ mod tests {
         // An owner still starting, or too old to say, is not judged by it.
         assert_eq!(loop_stalled(&json!({"localRuntime": {"loopAgeMs": null}})), None);
         assert_eq!(loop_stalled(&json!({"localRuntime": {}})), None);
+    }
+
+    #[test]
+    fn registration_gate_blocks_callers_until_window_registration_finishes() {
+        use std::sync::atomic::AtomicBool;
+
+        let gate = Arc::new(RegistrationGate::default());
+        // Before any registration begins, wait returns immediately.
+        gate.wait();
+
+        let guard = gate.enter();
+        let passed = Arc::new(AtomicBool::new(false));
+        let waiter_gate = Arc::clone(&gate);
+        let waiter_passed = Arc::clone(&passed);
+        let waiter = std::thread::spawn(move || {
+            waiter_gate.wait();
+            waiter_passed.store(true, Ordering::SeqCst);
+        });
+
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!passed.load(Ordering::SeqCst), "caller must wait while window registration is in flight");
+
+        drop(guard);
+        waiter.join().unwrap();
+        assert!(passed.load(Ordering::SeqCst), "caller must proceed once window registration completes");
+    }
+
+    #[test]
+    fn registration_gate_unblocks_callers_even_if_registration_panics() {
+        let gate = Arc::new(RegistrationGate::default());
+        let panicking_gate = Arc::clone(&gate);
+        let _ = std::thread::spawn(move || {
+            let _guard = panicking_gate.enter();
+            panic!("simulated registration failure");
+        })
+        .join();
+
+        // Drop guard cleared in_flight on unwind, so wait must not deadlock.
+        gate.wait();
     }
 }
