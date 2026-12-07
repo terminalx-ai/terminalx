@@ -440,9 +440,22 @@ describe("Settings dismissal", () => {
     render(<SettingsPage initialTab="appearance" onBack={onBack} />);
 
     expect(screen.queryByRole("button", { name: "Back to app" })).toBeNull();
+    const modal = screen.getByTestId("settings-modal");
+    expect(modal.className).toContain("border-border-control");
+    expect(modal.className).toContain("shadow-elevated");
+    const accountButton = screen.getByRole("button", { name: "Account" });
+    expect(accountButton.textContent).not.toContain("?");
+    expect(accountButton.querySelector("svg")).toBeTruthy();
     const closeBtn = screen.getByRole("button", { name: "Close Settings" });
     fireEvent.click(closeBtn);
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders a sticky sub-tab header aligned with the close button on multi-section tabs", () => {
+    render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
+    const tablist = screen.getByRole("tablist", { name: "General sections" });
+    expect(tablist.parentElement?.className).toContain("sticky");
+    expect(tablist.parentElement?.className).toContain("top-0");
   });
 
   it("dismisses with Escape and unregisters when Settings unmounts", () => {

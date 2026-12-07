@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, Check, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -79,13 +79,8 @@ export function ComposerOptionsMenu({
   extraControl?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  // An entry that opens a non-modal popover of its own (the AI Editor) hands focus to it. Radix would hand focus back
-  // to the + button as this menu closes, a moment after that popover opened, and the popover closes on focus moving
-  // outside it. Every other entry, and Escape or a click outside, returns focus to + as before.
-  const handsOffFocus = useRef(false);
 
-  const runAndClose = (fn?: () => void, opensPopover = false) => () => {
-    handsOffFocus.current = opensPopover;
+  const runAndClose = (fn?: () => void) => () => {
     setOpen(false);
     fn?.();
   };
@@ -127,11 +122,10 @@ export function ComposerOptionsMenu({
       </WithTooltip>
       <Popover.Portal>
         <Popover.Content
-          onOpenAutoFocus={() => { handsOffFocus.current = false; }}
-          onCloseAutoFocus={(event) => {
-            if (handsOffFocus.current) event.preventDefault();
-            handsOffFocus.current = false;
-          }}
+          // Never bounce focus back to the `+` trigger on close: returning focus both
+          // dismisses non-modal panels opened from this menu (such as AI Editor) and
+          // re-opens the trigger's Radix tooltip right over the composer placeholder.
+          onCloseAutoFocus={(event) => event.preventDefault()}
           side="top"
           align="start"
           sideOffset={8}
@@ -184,7 +178,7 @@ export function ComposerOptionsMenu({
                 <button
                   type="button"
                   disabled={disabled || aiEditorDisabled}
-                  onClick={runAndClose(onOpenAiEditor, true)}
+                  onClick={runAndClose(onOpenAiEditor)}
                   data-testid="composer-overflow-ai-editor"
                   className={rowClass}
                 >
