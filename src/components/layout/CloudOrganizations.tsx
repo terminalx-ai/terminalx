@@ -243,7 +243,7 @@ function OrganizationSection({
 
   const actions = (
     <>
-      {cloudEnabled && <OrganizationPresenceCount orgId={org.id} />}
+      {cloudEnabled && <OrganizationPresenceCount orgId={org.id} quiet />}
       <RowActions persistent open={anyMenuOpen} trailingInset="chevron">
         {/* Adding a repository only pins it to this sidebar, so a member may; a new project is created with its first session, so it says who can. */}
         {live && mayCreate !== null && (

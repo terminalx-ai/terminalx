@@ -56,9 +56,9 @@
   --type-5xl-tracking: -0.035em;
 }
 
-/* Appearance › Font size (13px / 14px / 15px) scales the shared typography tokens across the app. */
+/* Appearance › Font size (12px / 14px / 16px) scales the shared typography tokens across the app. */
 :root[data-font-scale="sm"] {
-  --type-scale: 0.9285714;
+  --type-scale: 0.8571429;
 }
 
 :root[data-font-scale="md"] {
@@ -66,5 +66,5 @@
 }
 
 :root[data-font-scale="lg"] {
-  --type-scale: 1.0714286;
+  --type-scale: 1.1428571;
 }

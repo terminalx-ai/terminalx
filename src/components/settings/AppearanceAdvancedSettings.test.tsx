@@ -29,12 +29,12 @@ describe("Appearance font size and Advanced Settings controls", () => {
     fireEvent.change(fontSizeSelect, { target: { value: "lg" } });
     expect(getPrefs().fontScale).toBe("lg");
     expect(document.documentElement.dataset.fontScale).toBe("lg");
-    expect(document.documentElement.style.getPropertyValue("--fs-base")).toBe("15px");
+    expect(document.documentElement.style.getPropertyValue("--fs-base")).toBe("16px");
 
     fireEvent.change(fontSizeSelect, { target: { value: "sm" } });
     expect(getPrefs().fontScale).toBe("sm");
     expect(document.documentElement.dataset.fontScale).toBe("sm");
-    expect(document.documentElement.style.getPropertyValue("--fs-base")).toBe("13px");
+    expect(document.documentElement.style.getPropertyValue("--fs-base")).toBe("12px");
 
     fireEvent.change(fontSizeSelect, { target: { value: "md" } });
     expect(getPrefs().fontScale).toBe("md");

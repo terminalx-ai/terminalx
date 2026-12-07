@@ -801,7 +801,7 @@ export function setPrefsWithResult(patch: Partial<Prefs>): Promise<void> {
 function applyFontScale() {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  const scale = { sm: "13px", md: "14px", lg: "15px" }[state.fontScale];
+  const scale = { sm: "12px", md: "14px", lg: "16px" }[state.fontScale];
   root.dataset.fontScale = state.fontScale;
   root.style.setProperty("--fs-base", scale);
 }

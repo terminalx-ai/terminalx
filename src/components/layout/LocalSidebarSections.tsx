@@ -68,7 +68,7 @@ export function GroupHeader({ icon, name, count, open, onToggle, handle, actions
     <div ref={headerRef} className={cn(actionRow, "relative mt-2 flex h-8 min-w-0 items-center gap-0.5 rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-hover", className)} {...surface}>
       <button type="button" data-row-trigger aria-expanded={open} aria-label={`${name} ${count}`} onClick={onToggle} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left text-muted-foreground outline-none">
         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
-        <span className="min-w-0 truncate text-sm font-medium text-foreground/85 group-hover/row:text-foreground">{name}</span>
+        <span className="min-w-0 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{name}</span>
         <span className="shrink-0 font-mono text-xs tabular-nums text-faint">{count}</span>
       </button>
       {handle}

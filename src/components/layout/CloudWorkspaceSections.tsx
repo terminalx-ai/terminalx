@@ -84,7 +84,11 @@ export function CloudWorkspaceSections({ orgId, projects, sections, filtered, on
           </DropdownMenuSubContent></DropdownMenuSub>
         </WorkspaceEntry>)}
       </SortableContext>
-      {!visible.length && <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border px-2 py-2 text-2xs text-faint">Drag a workspace here</p>}
+      {!visible.length && (isBuiltInSection(section.id) ? (
+        <p data-testid="cloud-section-empty" className="py-1 pl-6 pr-2 text-xs text-faint">{section.id === SHARED_WORKSPACES ? "No shared workspaces" : "No workspaces yet"}</p>
+      ) : (
+        <p data-testid="cloud-section-empty" className="mx-2 my-1 rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-xs text-faint">Drag a workspace here</p>
+      ))}
     </WorkspaceSection>;
   };
   return <DndContext key={scope} sensors={sensors} collisionDetection={sectionCollision} accessibility={{ announcements: { onDragStart: ({ active }) => `Picked up ${active.data.current?.name ?? "workspace"}. Use arrow keys to choose a section.`, onDragOver: ({ over }) => over ? `Over ${over.data.current?.name ?? "section"}` : "Outside a section", onDragEnd: ({ over }) => over ? "Workspace layout updated" : "Move canceled", onDragCancel: () => "Move canceled" } }} onDragEnd={({ active, over }) => {
@@ -110,11 +114,11 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
   const drop = useDroppable({ id: `zone:${section.id}`, data: { section: section.id, name: section.name } });
   const toggle = () => updateCloudSection(orgId, section.id, { collapsed: open });
   return <section role="group" ref={drop.setNodeRef} aria-label={`${section.name} section`} data-testid="cloud-section" data-section={section.id} className={cn("mb-1 min-w-0 rounded-md", drop.isOver && "bg-info/10 ring-1 ring-inset ring-info/45")}>
-    <div className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-1 rounded-lg pl-2 pr-1 transition-colors duration-150 hover:bg-surface-hover")} data-testid="cloud-section-row" {...menu.surface} onKeyDown={(event) => { menu.surface.onKeyDown?.(event); if (!builtIn && !renaming && event.key === "F2") { event.preventDefault(); setRenaming(true); } }}>
+    <div className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-1 rounded-lg pl-2.5 pr-1 transition-colors duration-150 hover:bg-surface-hover")} data-testid="cloud-section-row" {...menu.surface} onKeyDown={(event) => { menu.surface.onKeyDown?.(event); if (!builtIn && !renaming && event.key === "F2") { event.preventDefault(); setRenaming(true); } }}>
       {renaming ? <SectionNameInput creating={creating} name={creating ? "" : section.name} onDone={(name) => { if (creating && (name === null || !name.trim())) deleteCloudSection(orgId, section.id); else if (name !== null) renameCloudSection(orgId, section.id, name); setCreating(false); setRenaming(false); }} /> : <button type="button" data-row-trigger aria-expanded={open} aria-label={`${section.name} section`} onClick={toggle} onDoubleClick={() => { if (!builtIn) setRenaming(true); }} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left outline-none">
-        <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint", !open && "-rotate-90")} />
+        <ChevronDown aria-hidden className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
         {section.icon ? <span aria-hidden className="shrink-0 text-xs">{section.icon}</span> : !builtIn && <Folder aria-hidden className="size-3 shrink-0 text-faint" />}
-        <span data-testid="cloud-section-name" className={cn("min-w-0 flex-1 truncate text-muted-foreground", builtIn ? "text-2xs uppercase tracking-wide" : "text-xs font-medium")}>{section.name}</span>
+        <span data-testid="cloud-section-name" className="min-w-0 flex-1 truncate text-xs font-medium text-faint transition-colors group-hover/row:text-muted-foreground">{section.name}</span>
         <span data-row-meta className={cn("inline-flex w-6 shrink-0 items-center justify-center text-xs tabular-nums text-faint", yieldsToRowActions)} aria-label={count === null ? "Workspace ownership unavailable" : `${count} workspaces`}>{count ?? "—"}</span>
       </button>}
       {!renaming && <RowActions persistent open={menu.open}><DropdownMenu {...menu.root}>
@@ -145,8 +149,8 @@ function WorkspaceSection({ orgId, section, count, filtered, children }: { orgId
 
 function WorkspaceEntry({ node, section, onLifecycle, children }: { node: CloudWorkspaceNode; section: string; onLifecycle: Lifecycle; children: ReactNode }) {
   const drag = useSortable({ id: node.key, data: { section, workspaceId: node.item.workspace.id, name: node.item.workspace.name } });
-  return <div ref={drag.setNodeRef} className={cn("flex min-w-0 items-start", drag.isDragging && "opacity-40")}>
-    <button ref={drag.setActivatorNodeRef} type="button" aria-label={`Move workspace ${node.item.workspace.name}`} className="mt-2 shrink-0 rounded-sm text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" style={{ touchAction: "none" }} {...drag.attributes} {...drag.listeners}><GripVertical className="size-3" /></button>
+  return <div ref={drag.setNodeRef} className={cn("group/entry relative flex min-w-0 items-start", drag.isDragging && "opacity-40")}>
+    <button ref={drag.setActivatorNodeRef} type="button" aria-label={`Move workspace ${node.item.workspace.name}`} className="absolute left-0 top-2 z-10 shrink-0 rounded-sm text-faint opacity-0 outline-none transition-opacity group-hover/entry:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40" style={{ touchAction: "none" }} {...drag.attributes} {...drag.listeners}><GripVertical className="size-3" /></button>
     <ul className="min-w-0 flex-1"><WorkspaceRows node={node} named open onLifecycle={onLifecycle} extraActions={children} /></ul>
   </div>;
 }

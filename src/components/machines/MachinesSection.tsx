@@ -120,10 +120,10 @@ function MachineSection({ machine, state, client, attachError, selected }: { mac
             onClick={() => selectCloudWorkspace(sectionKey)}
             aria-current={selected ? "page" : undefined}
             title={hint}
-            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left outline-none"
+            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-2.5 pr-2 text-left outline-none"
           >
             <MachineIcon machine={machine} className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={machine.name}>
+            <span className={cn("min-w-0 flex-1 truncate text-xs font-medium transition-colors", selected ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")} title={machine.name}>
               {machine.name}
             </span>
             <span
