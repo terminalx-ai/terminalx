@@ -1,5 +1,19 @@
 # TerminalX changelog
 
+## 0.2.56
+
+- Generic ACP Swarm MCP and worktree git support: attached TerminalX's built-in
+  MCP server (`manage_swarm`, `post_message`, `read_board`, `swarm_wait`, and
+  workspace tools) across all structured ACP agents via session config, and
+  automatically exposed the repository's shared `.git` directory in ACP
+  `additionalDirectories` when working inside a git worktree (#1831).
+- ToS-safe Antigravity quota usage reader and UI: reads Antigravity quota
+  strictly through the official `agy` CLI (`agy usage --json` with automatic
+  fallback to `agy --print /usage --output-format json`), caches per account
+  with isolated OAuth staging, and surfaces Antigravity quota windows, live
+  reset countdowns, and manual refresh in the status bar, usage popover, and
+  Settings → Agents → Antigravity (#1832).
+
 ## 0.2.55
 
 - Fixed Codex `turn/start` failing with `unknown variant 'danger-full-access'`
