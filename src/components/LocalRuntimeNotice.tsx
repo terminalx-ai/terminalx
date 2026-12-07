@@ -12,7 +12,7 @@ const NOTICE_CARD =
   "pointer-events-auto flex w-full flex-col gap-2 rounded-xl bg-popover p-3.5 text-xs text-card-foreground tx-elevated animate-fade-in";
 
 const DISMISS_BUTTON =
-  "shrink-0 rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground";
+  "shrink-0 rounded-sm p-0.5 text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40";
 
 /** What makes the window's key readable again: on a Mac its login Keychain; elsewhere the system's secret store. */
 const UNLOCK = isMac ? "unlock your login Keychain" : `make sure ${secretStoreShort} is unlocked`;

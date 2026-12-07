@@ -39,6 +39,7 @@ vi.mock("@/lib/api", () => ({
   pty: {
     spawn: ptySpawn,
     kill: ptyKill,
+    rename: vi.fn(async () => {}),
     detachAll: vi.fn(async () => {}),
     shells: vi.fn(async () => []),
     agents: vi.fn(async () => []),
@@ -132,7 +133,7 @@ vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: u
 const { resetSwarmSessionCache, setActiveSwarmId } = await import("@/lib/swarmCommand");
 const { rememberPanelTab, resetPanelTabs, showPanelTab } = await import("@/lib/panelTab");
 const { dropEditors, getEditors, isPanelEditor, isTabEditor } = await import("@/lib/editors");
-const { dropSessionTerminals, getTerminalState } = await import("@/lib/terminal");
+const { dropSessionTerminals, getTerminalState, renameTerminal } = await import("@/lib/terminal");
 const { RightPanel, resetRightPanelDockInit } = await import("./RightPanel");
 afterEach(() => {
   cleanup();
@@ -833,4 +834,60 @@ it("preserves open right-panel terminal and file tabs across RightPanel unmount/
   expect(screen.getByTestId(`panel-terminal-tab-${term2!.id}`).getAttribute("aria-selected")).toBe("true");
   expect(await screen.findByTestId(`mock-terminal-view-${term2!.id}`)).toBeTruthy();
   expect(ptySpawn).toHaveBeenCalledTimes(2);
+});
+
+it("truncates long terminal and subagent tab labels with tooltips and scrolls overflowing tab strips via vertical wheel", async () => {
+  setActiveSwarmId("swarm-1");
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-overflow" />);
+
+  // Spawn a terminal and simulate a long OSC title update.
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(1));
+  const pane = getTerminalState().panes.find((entry) => entry.sessionId === "sess-overflow")!;
+  const longOscTitle = "user@production-build-host:~/workspace/packages/extremely-long-terminal-osc-title";
+  renameTerminal(pane.id, longOscTitle);
+
+  const termTab = screen.getByTestId(`panel-terminal-tab-${pane.id}`);
+  await waitFor(() => expect(termTab.getAttribute("title")).toBe(longOscTitle));
+  const termLabel = termTab.querySelector("span");
+  expect(termLabel?.textContent).toBe(longOscTitle);
+  expect(termLabel?.className).toContain("max-w-32");
+  expect(termLabel?.className).toContain("truncate");
+
+  // Open a subagent tab and verify its label also truncates with a full-name title tooltip.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-swarm"));
+  fireEvent.click(screen.getByRole("button", { name: "Jump worker" }));
+  const subagentTab = screen.getByTestId("panel-subagent-tab-worker-1");
+  expect(subagentTab.getAttribute("title")).toBe("@worker-1");
+  const subagentLabel = [...subagentTab.querySelectorAll("span")].find((el) => el.textContent === "@worker-1");
+  expect(subagentLabel?.className).toContain("max-w-32");
+  expect(subagentLabel?.className).toContain("truncate");
+
+  // Vertical mouse wheel over an overflowing tablist scrolls horizontally and prevents default vertical scroll.
+  const tablist = screen.getByRole("tablist", { name: "Panel views" });
+  let scrollWidth = 600;
+  let clientWidth = 240;
+  Object.defineProperty(tablist, "scrollWidth", { configurable: true, get: () => scrollWidth });
+  Object.defineProperty(tablist, "clientWidth", { configurable: true, get: () => clientWidth });
+  tablist.scrollLeft = 0;
+
+  const verticalWheel = new WheelEvent("wheel", { deltaY: 90, deltaX: 0, bubbles: true, cancelable: true });
+  tablist.dispatchEvent(verticalWheel);
+  expect(verticalWheel.defaultPrevented).toBe(true);
+  expect(tablist.scrollLeft).toBe(90);
+
+  // Horizontal-dominant wheel passes through without hijacking.
+  const horizontalWheel = new WheelEvent("wheel", { deltaY: 10, deltaX: 60, bubbles: true, cancelable: true });
+  tablist.dispatchEvent(horizontalWheel);
+  expect(horizontalWheel.defaultPrevented).toBe(false);
+  expect(tablist.scrollLeft).toBe(90);
+
+  // Non-overflowing tablist leaves vertical wheel untouched.
+  scrollWidth = 200;
+  clientWidth = 240;
+  const nonOverflowWheel = new WheelEvent("wheel", { deltaY: 75, deltaX: 0, bubbles: true, cancelable: true });
+  tablist.dispatchEvent(nonOverflowWheel);
+  expect(nonOverflowWheel.defaultPrevented).toBe(false);
+  expect(tablist.scrollLeft).toBe(90);
 });

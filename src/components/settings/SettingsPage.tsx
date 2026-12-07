@@ -700,29 +700,31 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                         </span>
                       )}
                     </button>
-                    {projectsOpen && (
-                      <div
-                        id="settings-projects-list"
-                        className="ml-2.5 mt-1 flex flex-col gap-0.5 border-l border-hairline/70 pl-2"
-                      >
-                        {repositories.map((repository) => {
-                          const selectedRepo = !searching && !dedicated && section === "repositories" && project?.path === repository.path;
-                          return (
-                            <button
-                              key={repository.path}
-                              type="button"
-                              title={repository.path}
-                              aria-current={selectedRepo ? "page" : undefined}
-                              aria-pressed={selectedRepo}
-                              onClick={() => choose("repositories", { path: repository.path, page: "general" })}
-                              className={projectNavClass(selectedRepo)}
-                            >
-                              <span className="truncate">{repository.name}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <div
+                      id="settings-projects-list"
+                      hidden={!projectsOpen}
+                      className={cn(
+                        "ml-2.5 mt-1 flex flex-col gap-0.5 border-l border-hairline/70 pl-2",
+                        !projectsOpen && "hidden",
+                      )}
+                    >
+                      {projectsOpen && repositories.map((repository) => {
+                        const selectedRepo = !searching && !dedicated && section === "repositories" && project?.path === repository.path;
+                        return (
+                          <button
+                            key={repository.path}
+                            type="button"
+                            title={repository.path}
+                            aria-current={selectedRepo ? "page" : undefined}
+                            aria-pressed={selectedRepo}
+                            onClick={() => choose("repositories", { path: repository.path, page: "general" })}
+                            className={projectNavClass(selectedRepo)}
+                          >
+                            <span className="truncate">{repository.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </>
                 ) : (
                   <>

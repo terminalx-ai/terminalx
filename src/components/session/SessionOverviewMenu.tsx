@@ -1197,7 +1197,7 @@ export function SessionOverviewMenu({
                     type="button"
                     data-testid="overview-more-expand-all"
                     onClick={() => setAllSections(true)}
-                    className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 transition-colors hover:bg-veil-raised hover:text-foreground"
+                    className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     Expand all sections
                   </button>
@@ -1205,7 +1205,7 @@ export function SessionOverviewMenu({
                     type="button"
                     data-testid="overview-more-collapse-all"
                     onClick={() => setAllSections(false)}
-                    className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 transition-colors hover:bg-veil-raised hover:text-foreground"
+                    className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     Collapse all sections
                   </button>
@@ -1215,7 +1215,7 @@ export function SessionOverviewMenu({
                 type="button"
                 data-testid="overview-more-refresh"
                 onClick={handleRefresh}
-                className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 transition-colors hover:bg-veil-raised hover:text-foreground"
+                className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 <RefreshCw aria-hidden className="size-3 text-muted-foreground" />
                 Refresh overview
@@ -1227,7 +1227,7 @@ export function SessionOverviewMenu({
                   setPrefs({ panelOpen: !prefs.panelOpen });
                   closeMenu();
                 }}
-                className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 transition-colors hover:bg-veil-raised hover:text-foreground"
+                className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-foreground/90 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 {prefs.panelOpen ? "Hide right panel" : "Show right panel"}
               </button>
@@ -1543,7 +1543,7 @@ export function SessionOverviewMenu({
                     className={ITEM_ROW_CLASS}
                   >
                     <FileTypeIcon name={name} isDir={false} size={14} className="shrink-0" />
-                    <span className="shrink-0 font-medium text-foreground">{name}</span>
+                    <span className={cn("truncate font-medium text-foreground", dir ? "max-w-[65%]" : "min-w-0")}>{name}</span>
                     {dir && <span className="min-w-0 flex-1 truncate text-2xs text-faint">{dir}</span>}
                   </button>
                 );

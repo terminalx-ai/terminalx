@@ -107,6 +107,11 @@ try {
 
     // Open Application -> Updates & About subtab (Phase 4 ReleaseRolloutCard)
     await settings.getByRole("tab", { name: "Updates & About", exact: true }).click();
+    const advancedDetails = settings.locator('details[data-testid="about-advanced-settings"]');
+    await advancedDetails.waitFor();
+    if (!(await advancedDetails.evaluate((el) => el.open))) {
+      await advancedDetails.locator("> summary").click();
+    }
     const rolloutCard = settings.getByTestId("release-rollout-card");
     await rolloutCard.waitFor();
     const currentVersionText = await settings.getByTestId("release-current-version").textContent();

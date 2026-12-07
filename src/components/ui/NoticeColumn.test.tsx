@@ -149,6 +149,34 @@ it("expands upward into a scrollable list on hover and collapses back on mouse l
   expect(screen.getByText("Toast 6").style.position).toBe("relative");
 });
 
+it("collapses and resumes timers cleanly after expanding via the +N more overflow badge", () => {
+  render(
+    <NoticeColumn>
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i} role="status">Overflow toast {i + 1}</div>
+      ))}
+    </NoticeColumn>,
+  );
+
+  const hoverRegion = document.querySelector<HTMLElement>("[data-notice-hover-region]")!;
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  const badge = document.querySelector<HTMLElement>("[data-notice-overflow-badge]")!;
+  expect(badge.textContent).toBe("+2 more");
+  expect(stack.dataset.noticeStackState).toBe("collapsed");
+
+  // Hovering the +N more badge expands the deck and unmounts the badge itself.
+  fireEvent.mouseEnter(badge);
+  expect(stack.dataset.noticeStackState).toBe("expanded");
+  expect(document.querySelector("[data-notice-overflow-badge]")).toBeNull();
+  expect(isToastsHovered()).toBe(true);
+
+  // Leaving the shared hover region always collapses the deck and clears hovered timer pause.
+  fireEvent.mouseLeave(hoverRegion);
+  expect(stack.dataset.noticeStackState).toBe("collapsed");
+  expect(document.querySelector<HTMLElement>("[data-notice-overflow-badge]")?.textContent).toBe("+2 more");
+  expect(isToastsHovered()).toBe(false);
+});
+
 it("expands on keyboard focus-within and collapses when focus leaves the stack", () => {
   render(
     <NoticeColumn>

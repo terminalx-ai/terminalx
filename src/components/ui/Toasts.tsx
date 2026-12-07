@@ -52,7 +52,7 @@ export function Toasts() {
                 e.stopPropagation();
                 dismissNotice(n.id);
               }}
-              className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground"
+              className="rounded-sm p-0.5 text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
             >
               <X className="size-3.5" />
             </button>
@@ -181,7 +181,7 @@ function ErrorToastCard({ toast }: { toast: ErrorToast }) {
         type="button"
         aria-label="Close"
         onClick={() => dismissError(toast.id)}
-        className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground"
+        className="rounded-sm p-0.5 text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <X className="size-3.5" />
       </button>
@@ -218,7 +218,7 @@ function AttachmentNoticeCard({ notice }: { notice: AttachmentNotice }) {
         type="button"
         aria-label="Dismiss"
         onClick={() => dismissAttachmentNotice(notice.id)}
-        className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground"
+        className="rounded-sm p-0.5 text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <X className="size-[13px]" />
       </button>

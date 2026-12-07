@@ -247,32 +247,36 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
         {waiting}
       </div>
       <div data-notice-column="bottom" className={cn(COLUMN, place.bottom, place.width)}>
-        {hiddenCount > 0 && (
-          <div
-            aria-hidden="true"
-            data-notice-overflow-badge=""
-            onMouseEnter={handleMouseEnter}
-            className="pointer-events-auto self-end rounded-full bg-popover px-2 py-0.5 text-2xs font-medium text-muted-foreground shadow-surface hairline"
-          >
-            +{hiddenCount} more
-          </div>
-        )}
         <div
-          ref={ref}
-          data-notice-stack=""
-          data-notice-count={String(count)}
-          data-notice-stack-state={count === 0 ? "empty" : count === 1 ? "single" : expanded ? "expanded" : "collapsed"}
+          data-notice-hover-region=""
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
-          className={cn(
-            "relative flex min-h-0 flex-col gap-2",
-            count > 0 ? "pointer-events-auto" : "pointer-events-none",
-            expanded ? "max-h-[60dvh] overflow-y-auto overscroll-contain scrollbar-thin" : "overflow-visible",
-          )}
+          className="flex min-h-0 flex-col gap-2"
         >
-          {children}
+          {hiddenCount > 0 && (
+            <div
+              aria-hidden="true"
+              data-notice-overflow-badge=""
+              className="pointer-events-auto self-end rounded-full bg-popover px-2 py-0.5 text-2xs font-medium text-muted-foreground shadow-surface hairline"
+            >
+              +{hiddenCount} more
+            </div>
+          )}
+          <div
+            ref={ref}
+            data-notice-stack=""
+            data-notice-count={String(count)}
+            data-notice-stack-state={count === 0 ? "empty" : count === 1 ? "single" : expanded ? "expanded" : "collapsed"}
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+            className={cn(
+              "relative flex min-h-0 flex-col gap-2",
+              count > 0 ? "pointer-events-auto" : "pointer-events-none",
+              expanded ? "max-h-[60dvh] overflow-y-auto overscroll-contain scrollbar-thin" : "overflow-visible",
+            )}
+          >
+            {children}
+          </div>
         </div>
       </div>
     </>

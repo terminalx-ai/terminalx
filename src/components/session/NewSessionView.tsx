@@ -1501,7 +1501,7 @@ export function NewSessionView({
           {/* Two-layer quiet composer card: outer subtle tray (20px) wrapping the inner rounded textarea box (16px). */}
           <div
             className={cn(
-              "relative overflow-hidden rounded-[20px] border-[0.5px] border-hairline bg-frame p-1 shadow-surface dark:bg-[#131317]",
+              "relative overflow-hidden rounded-[20px] border-[0.5px] border-hairline bg-frame p-1 shadow-surface",
               modal && "border-border shadow-2xl",
               attach.dragging && "ring-2 ring-accent/60",
             )}

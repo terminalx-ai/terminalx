@@ -527,7 +527,7 @@ function ProgressDonut({ done, total }: { done: number; total: number }) {
         cy={8}
         r={radius}
         fill="none"
-        className="stroke-well"
+        className="stroke-muted-foreground/30"
         strokeWidth={2}
       />
       {dash > 0 && (
