@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ConfigurationLayerValue, ConfigurationValue } from "@/types/configuration";
 import type { SettingsFileLayer, SettingsFileProblem } from "@/types/settingsSources";
 import {
-  badgeForValue, cantSaveCopy, cantSaveEffect, cantSaveTitle, fileChips, layerRows, problemText, resetFor, setUserKeys, SOURCE_BADGES, userFileKeys,
+  badgeForValue, badgeLabelForValue, cantSaveCopy, cantSaveEffect, cantSaveTitle, fileChips, formatSettingValue, layerRows, problemText, resetFor, setUserKeys, SOURCE_BADGES, userFileKeys,
 } from "./settingSources";
 
 const layer = (name: ConfigurationLayerValue["layer"], value: unknown): ConfigurationLayerValue => ({ layer: name, value, redacted: false });
@@ -21,7 +21,25 @@ describe("badge per resolver layer", () => {
   });
 
   it("uses the labels of the design screens", () => {
-    expect(Object.values(SOURCE_BADGES).map((badge) => badge.label)).toEqual(["Managed · locked", "Project value", "Your value · overrides project", "Your value"]);
+    expect(Object.values(SOURCE_BADGES).map((badge) => badge.label)).toEqual(["Managed · locked", "Project value", "Selected value · overrides project", "Selected value"]);
+  });
+
+  it("formats selected value labels for layered and user-file badges", () => {
+    expect(badgeLabelForValue(resolved(layer("user", "me/"), layer("defaults", "")), "yours")).toBe("me/");
+    expect(badgeLabelForValue(resolved(layer("user", ""), layer("defaults", "raccoon/")), "yours")).toBe("None");
+    expect(badgeLabelForValue(resolved(layer("repositoryLocal", "tx/"), layer("repositoryShared", "team/")), "overridesProject")).toBe("tx/ · overrides project");
+    expect(badgeLabelForValue(resolved(layer("repositoryShared", "team/")), "project")).toBe("Project value");
+    expect(badgeLabelForValue(resolved(layer("managed", "corp/")), "managed")).toBe("Managed · locked");
+
+    expect(formatSettingValue("sm", "preferences.fontScale")).toBe("Small");
+    expect(formatSettingValue("md", "preferences.fontScale")).toBe("Default");
+    expect(formatSettingValue("lg", "preferences.fontScale")).toBe("Large");
+    expect(formatSettingValue("chat", "preferences.transcriptLayout")).toBe("Chat");
+    expect(formatSettingValue("dracula", "preferences.codeTheme")).toBe("Dracula");
+    expect(formatSettingValue(110, "preferences.appZoom")).toBe("110%");
+    expect(formatSettingValue(14, "preferences.terminalFontSize")).toBe("14 px");
+    expect(formatSettingValue(true, "preferences.linkActions")).toBe("On");
+    expect(formatSettingValue(false, "preferences.linkActions")).toBe("Off");
   });
 
   it("still names the winner when an older runtime sends no layers", () => {

@@ -44,15 +44,59 @@ async function boot() {
 }
 const openMenu = (element: HTMLElement) => fireEvent.pointerDown(element, { button: 0, ctrlKey: false, pointerType: "mouse" });
 
-it("shows Your value beside a row's title only while the user file sets its key", async () => {
-  file.setKeys = ["preferences.linkActions"];
+it("shows the selected value beside a row's title only while the user file sets its key", async () => {
+  file.setKeys = ["preferences.linkActions", "preferences.fontScale"];
+  file.preferences = { linkActions: true, fontScale: "lg" };
   await boot();
   const { RegisteredSetting } = await import("./settingsRegistry");
-  render(<><RegisteredSetting setting="general.linkActions" control={<span />} /><RegisteredSetting setting="general.websiteLinks" control={<span />} /></>);
+  const { Segmented, Switch } = await import("@/components/ui/controls");
+  const { rerender } = render(
+    <>
+      <RegisteredSetting setting="general.linkActions" control={<Switch checked={true} onCheckedChange={() => {}} />} />
+      <RegisteredSetting setting="general.websiteLinks" control={<span />} />
+      <RegisteredSetting
+        setting="general.textSize"
+        control={
+          <Segmented
+            aria-label="Text size"
+            value="lg"
+            onChange={() => {}}
+            options={[
+              { value: "sm", label: "Small" },
+              { value: "md", label: "Default" },
+              { value: "lg", label: "Large" },
+            ]}
+          />
+        }
+      />
+    </>,
+  );
   const set = screen.getByText("Link actions").closest("[data-setting-id]") as HTMLElement;
   const unset = screen.getByText("Website links").closest("[data-setting-id]") as HTMLElement;
-  expect(within(set).getByText("Your value")).toBeTruthy();
-  expect(within(unset).queryByText("Your value")).toBeNull();
+  const textSize = screen.getByText("Text size").closest("[data-setting-id]") as HTMLElement;
+  expect(set.querySelector('[data-source-badge="yours"]')?.textContent).toBe("On");
+  expect(unset.querySelector('[data-source-badge="yours"]')).toBeNull();
+  expect(textSize.querySelector('[data-source-badge="yours"]')?.textContent).toBe("Large");
+  expect(screen.queryByText("Your value")).toBeNull();
+
+  rerender(
+    <RegisteredSetting
+      setting="general.textSize"
+      control={
+        <Segmented
+          aria-label="Text size"
+          value="sm"
+          onChange={() => {}}
+          options={[
+            { value: "sm", label: "Small" },
+            { value: "md", label: "Default" },
+            { value: "lg", label: "Large" },
+          ]}
+        />
+      }
+    />,
+  );
+  expect(screen.getByText("Text size").closest("[data-setting-id]")?.querySelector('[data-source-badge="yours"]')?.textContent).toBe("Small");
 });
 
 it("Reset to default removes the row's key with reset_user_setting, and is disabled when the key is not set", async () => {
@@ -79,7 +123,7 @@ it("Reset to default removes the row's key with reset_user_setting, and is disab
   expect(project.textContent).toContain("This setting is per person only");
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Reset to default" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("reset_user_setting", { key: "preferences.linkActions" }));
-  await waitFor(() => expect(screen.queryByText("Your value")).toBeNull());
+  await waitFor(() => expect(document.querySelector('[data-source-badge="yours"]')).toBeNull());
 });
 
 it("Open personal settings.json opens the user file, names its broken line, and opens it in a chosen editor", async () => {
@@ -194,7 +238,7 @@ it("the badges legend lists only the badges it is given", async () => {
   const { BadgeLegend } = await import("./SettingSources");
   render(<BadgeLegend kinds={["yours"]} />);
   const legend = screen.getByRole("region", { name: "Badges" });
-  expect(within(legend).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Your valueyour own settings"]);
+  expect(within(legend).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Selected valueyour own settings"]);
 });
 
 it("on a project's pages opens the project's shared file and lists its two files, with 1–4 opening in an app (PRO-387)", async () => {

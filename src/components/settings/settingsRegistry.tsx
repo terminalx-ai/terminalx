@@ -105,9 +105,8 @@ export interface SettingRegistration extends SettingDefinition {
  * adapters supply live controls and (only when needed) a status-dependent description.
  * Content rows retain the native structure of editors, lists and organization sections. */
 function defineSetting<const T extends SettingDefinition>(definition: T): T & SettingRegistration {
-  // A row kept in the user file shows "Your value" and its row menu beside its title (PRO-140).
+  // A row kept in the user file shows its selected value badge and row menu beside its title (PRO-140).
   const keys = userFileKeys(definition.storage.location);
-  const accessory = keys.length ? <UserFileRowAccessory keys={keys} /> : undefined;
   return { ...definition, render: ({ children, instance, ...props }) => {
     const anchor = { "data-setting-id": definition.id, "data-setting-instance": instance, tabIndex: -1 };
     if (definition.layout === "content") {
@@ -115,6 +114,7 @@ function defineSetting<const T extends SettingDefinition>(definition: T): T & Se
     }
     // SettingRow's own structure and classes (controls.tsx), with the row's “…” actions beside the title (design 09.04, 09.23).
     const { label = definition.title, description = definition.hideDescription ? undefined : definition.description, control = null, stacked, disabled, id, titleAccessory } = props;
+    const accessory = keys.length ? <UserFileRowAccessory keys={keys} control={control} /> : undefined;
     const labelId = id ?? `setting-label-${definition.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
     const labelledControl = isValidElement<Record<string, unknown>>(control)
       && !control.props["aria-label"]
@@ -1640,7 +1640,7 @@ const MOVED_ROWS: Readonly<Record<string, SettingId>> = {
 };
 export function settingById(id: string): SettingRegistration | undefined { return byId.get(id) ?? (Object.hasOwn(MOVED_ROWS, id) ? byId.get(MOVED_ROWS[id]) : undefined); }
 export function settingsInSection(section: SettingsSection): readonly SettingRegistration[] { return SETTINGS_ROWS.filter((row) => row.section === section); }
-/** Whether a section has rows that show "Your value" (rows kept in the user file, drawn as rows). */
+/** Whether a section has rows that show a selected value badge (rows kept in the user file, drawn as rows). */
 export function sectionShowsUserValues(section: SettingsSection): boolean {
   return settingsInSection(section).some((row) => row.layout !== "content" && userFileKeys(row.storage.location).length > 0);
 }

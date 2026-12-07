@@ -2,7 +2,7 @@
 // Pure functions over the native contract (src/types/settingsSources.ts and
 // src/types/configuration.ts); the components only lay these out.
 import type { ConfigurationLayer, ConfigurationLayerValue, ConfigurationValue } from "@/types/configuration";
-import { thisComputer } from "@/lib/platform";
+import { isMac, thisComputer } from "@/lib/platform";
 import type { SettingsFileEffect, SettingsFileLayer, SettingsFileProblem } from "@/types/settingsSources";
 
 /** The badges this build can produce. There is no organization layer and no staged rollout, so neither has a badge. */
@@ -11,8 +11,8 @@ export type SourceBadgeKind = "managed" | "project" | "overridesProject" | "your
 export const SOURCE_BADGES: Record<SourceBadgeKind, { label: string; tone: "managed" | "project" | "overrides" | "neutral" }> = {
   managed: { label: "Managed · locked", tone: "managed" },
   project: { label: "Project value", tone: "project" },
-  overridesProject: { label: "Your value · overrides project", tone: "overrides" },
-  yours: { label: "Your value", tone: "neutral" },
+  overridesProject: { label: "Selected value · overrides project", tone: "overrides" },
+  yours: { label: "Selected value", tone: "neutral" },
 };
 
 /** Resolver order, highest first. */
@@ -82,6 +82,106 @@ export function formatLayerValue(entry: Pick<ConfigurationLayerValue, "value" | 
   if (entry.value === "") return "empty";
   if (typeof entry.value === "string") return entry.value;
   return JSON.stringify(entry.value) ?? "";
+}
+
+const MAX_BADGE_VALUE_LEN = 24;
+
+function truncateBadgeText(text: string): string {
+  return text.length > MAX_BADGE_VALUE_LEN ? `${text.slice(0, MAX_BADGE_VALUE_LEN - 1)}…` : text;
+}
+
+/** Human-readable labels for known user-file setting keys when rendering a badge or default value. */
+const PREFERENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
+  "preferences.fontScale": { sm: "Small", md: "Default", lg: "Large" },
+  "preferences.transcriptLayout": { wide: "Wide", chat: "Chat" },
+  "preferences.linkBrowser": { ask: "Ask every time", system: "System Browser", terminalx: "TerminalX Browser" },
+  "preferences.followUps": { hold: "Queue", now: "Steer" },
+  "preferences.branchSessions": { tabs: "Tabs", sidebar: "Sidebar" },
+  "preferences.mode": { system: "System", light: "Light", dark: "Dark" },
+  "preferences.contrast": { default: "Default", low: "Low", strong: "Strong" },
+  "preferences.markdownStyle": { default: "Default", tufte: "Tufte" },
+  "preferences.updateChannel": { stable: "Stable", beta: "Beta" },
+  "preferences.openPrIn": { github: "GitHub", linear: "Linear", graphite: "Graphite" },
+  "preferences.codeFont": { "geist-mono": "Geist Mono", "ia-writer-mono": "iA Writer Mono", custom: "Custom" },
+  "preferences.codeTheme": {
+    den: "Den",
+    "catppuccin-mocha": "Catppuccin Mocha",
+    dracula: "Dracula",
+    nord: "Nord",
+    "tokyo-night": "Tokyo Night",
+    "gruvbox-dark": "Gruvbox Dark",
+    "solarized-dark": "Solarized Dark",
+    "catppuccin-latte": "Catppuccin Latte",
+    "github-light": "GitHub Light",
+  },
+  "preferences.colourVision": {
+    none: "Default",
+    deuteranopia: "Deuteranopia",
+    protanopia: "Protanopia",
+    tritanopia: "Tritanopia",
+  },
+  "preferences.completionSound": {
+    none: "No sound",
+    "soft-chime": "Soft chime",
+    "two-tone": "Two-tone",
+    "glass-tap": "Glass tap",
+    "typewriter-bell": "Typewriter bell",
+    "shutter-click": "Shutter click",
+    "raccoon-chirp": "Raccoon chirp",
+    "bubble-pop": "Bubble pop",
+    "wood-block": "Wood block",
+  },
+};
+
+/**
+ * Format a user-file setting value into its short display label (e.g. "Small"/"Default"/"Large",
+ * "On"/"Off", "110%", "14 px"). Returns undefined for values without a short display form.
+ */
+export function formatSettingValue(value: unknown, key?: string): string | undefined {
+  if (key === "preferences.sendKey" && typeof value === "string") {
+    if (value === "enter") return "Enter";
+    if (value === "mod+enter") return isMac ? "⌘ Enter" : "Ctrl+Enter";
+  }
+  if (key === "preferences.lowContrast" && typeof value === "boolean") {
+    return value ? "Low" : "Default";
+  }
+  if (key && typeof value === "string") {
+    const mapped = PREFERENCE_VALUE_LABELS[key]?.[value];
+    if (mapped) return mapped;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (key === "preferences.appZoom") return `${value}%`;
+    if (key === "preferences.terminalFontSize") return `${value} px`;
+    if (key === "terminal.scrollbackMb") return `${value} MB`;
+    return String(value);
+  }
+  if (typeof value === "boolean") return value ? "On" : "Off";
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed && trimmed.length <= MAX_BADGE_VALUE_LEN) {
+      return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+    }
+  }
+  return undefined;
+}
+
+/** The concrete value label shown in a layered source badge ("me/", "None", "tx/ · overrides project"). */
+export function badgeLabelForValue(value: ConfigurationValue, kind: SourceBadgeKind): string {
+  if (kind !== "yours" && kind !== "overridesProject") return SOURCE_BADGES[kind].label;
+  let shown: string;
+  if (value.redacted) {
+    shown = "Hidden";
+  } else if (value.value === "") {
+    shown = "None";
+  } else if (typeof value.value === "boolean") {
+    shown = value.value ? "On" : "Off";
+  } else if (typeof value.value === "string") {
+    shown = truncateBadgeText(value.value);
+  } else {
+    shown = truncateBadgeText(formatLayerValue(value));
+  }
+  if (!shown) return SOURCE_BADGES[kind].label;
+  return kind === "overridesProject" ? `${shown} · overrides project` : shown;
 }
 
 /**
