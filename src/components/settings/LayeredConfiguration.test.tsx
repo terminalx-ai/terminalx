@@ -159,10 +159,10 @@ const openMenu = (element: HTMLElement) => fireEvent.pointerDown(element, { butt
 
 it.each([
   ["managed", [at("managed", "corp/"), at("user", "me/")], "Managed · locked"],
-  ["local over shared", [at("repositoryLocal", "tx/"), at("repositoryShared", "team/")], "Your value · overrides project"],
-  ["local alone", [at("repositoryLocal", "tx/"), at("defaults", "")], "Your value"],
+  ["local over shared", [at("repositoryLocal", "tx/"), at("repositoryShared", "team/")], "tx/ · overrides project"],
+  ["local alone", [at("repositoryLocal", "tx/"), at("defaults", "")], "tx/"],
   ["shared", [at("repositoryShared", "team/"), at("defaults", "")], "Project value"],
-  ["user", [at("user", "me/"), at("defaults", "")], "Your value"],
+  ["user", [at("user", "me/"), at("defaults", "")], "me/"],
 ] as const)("shows the resolver's badge for a %s value", async (_, layers, label) => {
   resolve.mockResolvedValue(withLayers(...layers));
   render(<LayeredConfiguration />);

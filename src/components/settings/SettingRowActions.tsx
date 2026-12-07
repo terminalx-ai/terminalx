@@ -7,17 +7,14 @@ import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
 import { preferenceDefault } from "@/lib/prefs";
 import { resetUserSetting, useSettingsFile } from "@/lib/settingsFile";
-import { setUserKeys } from "@/lib/settingSources";
+import { formatSettingValue, setUserKeys } from "@/lib/settingSources";
 import { buildSettingLink } from "@/lib/settingsLinks";
 import { showSettingLinkCopied, showSettingLinkCopyFailed } from "@/lib/settingsToasts";
 import type { SettingId } from "./settingsRegistry";
 
 /** A user-file value as the menu names it: On/Off, a word, a number. Nothing for values without a short form. */
-export function settingValueLabel(value: unknown): string | undefined {
-  if (typeof value === "boolean") return value ? "On" : "Off";
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value === "string" && value && value.length <= 24) return value.charAt(0).toUpperCase() + value.slice(1);
-  return undefined;
+export function settingValueLabel(value: unknown, key?: string): string | undefined {
+  return formatSettingValue(value, key);
 }
 
 /** The built-in value of a user-file key, when it is known here (preferences.*). */
@@ -56,7 +53,7 @@ export function SettingRowActions({ id, title, label = title, userKeys, reset: o
   };
   const userFile = userKeys?.length && file ? file : null;
   const set = userFile ? setUserKeys(userKeys!, userFile.setKeys ?? []) : [];
-  const fallback = ownReset ? ownReset.value : userKeys?.length === 1 ? settingValueLabel(userKeyDefault(userKeys[0])) : undefined;
+  const fallback = ownReset ? ownReset.value : userKeys?.length === 1 ? settingValueLabel(userKeyDefault(userKeys[0]), userKeys[0]) : undefined;
   const reset = () => {
     setBusy(true);
     void set.reduce((chain, key) => chain.then(() => resetUserSetting(key)), Promise.resolve())

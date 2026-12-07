@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Check, RotateCcw } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
-import { badgeForValue, layerRows, resetFor } from "@/lib/settingSources";
+import { badgeForValue, badgeLabelForValue, layerRows, resetFor } from "@/lib/settingSources";
 import type { ConfigurationLayer, ConfigurationValue } from "@/types/configuration";
 import type { SettingsFileLayer } from "@/types/settingsSources";
 import { openSettingsPath, shortFileName, SourceBadge } from "./SettingSources";
@@ -21,13 +21,14 @@ export function ValueSource({ value, label, repository, files, onReset }: {
   const [busy, setBusy] = useState(false);
   const kind = badgeForValue(value);
   if (!kind) return null;
+  const badgeLabel = badgeLabelForValue(value, kind);
   const rows = layerRows(value, repository);
   const reset = resetFor(value);
   const fileOf = (layer: ConfigurationLayer) => files.find((file) => file.layer === layer && file.path && file.displayPath);
   const source = fileOf(value.source);
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <SourceBadge kind={kind} aria-haspopup="menu" aria-label={`${label}: where this value comes from`} />
+      <SourceBadge kind={kind} label={badgeLabel} aria-haspopup="menu" aria-label={`${label}: where this value comes from`} />
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" className="w-[26rem] max-w-[calc(100vw-2rem)] p-1.5">
       <div className="px-2 pt-1.5 pb-2">

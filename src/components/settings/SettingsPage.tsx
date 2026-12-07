@@ -1370,7 +1370,7 @@ function SearchPageAlerts({ root, pages }: { root: RefObject<HTMLElement | null>
   );
 }
 
-/** The badges a page can show: "Your value" on rows kept in the user file. */
+/** The badges a page can show: selected value badge on rows kept in the user file. */
 function SectionBadgeLegend({ section }: { section: SettingsSection }) {
   const { file } = useSettingsFile();
   if (section === "general") return null;

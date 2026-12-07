@@ -99,11 +99,11 @@ try {
     await nav.getByRole("button", { name: "General", exact: true }).click();
     const checks = {};
 
-    // 09.04: "Your value" beside a title, and its row menu.
+    // 09.04: selected value badge beside a title, and its row menu.
     const row = settings.locator('[data-setting-id="general.linkActions"]');
     await row.scrollIntoViewIfNeeded();
-    checks["Your value beside a row the file sets"] = await row.getByText("Your value", { exact: true }).isVisible();
-    checks["no badge on a row the file does not set"] = await settings.locator('[data-setting-id="general.sounds"]').getByText("Your value", { exact: true }).count() === 0;
+    checks["Selected value beside a row the file sets"] = await row.locator('[data-source-badge="yours"]').filter({ hasText: "On" }).isVisible();
+    checks["no badge on a row the file does not set"] = await settings.locator('[data-setting-id="general.sounds"]').locator('[data-source-badge="yours"]').count() === 0;
     // PRO-374: one “…” per row, holding Reset to default (with the default), Copy setting link, Save for this project… and Saved in.
     checks["one row menu per row"] = await row.getByRole("button", { name: /actions/i }).count() === 1;
     await row.hover();
@@ -116,7 +116,7 @@ try {
     checks["row menu says where it is saved"] = await rowMenu.getByText("~/.raccoon/settings.json", { exact: true }).isVisible();
     await shoot(browser, page, "09.04-row-menu", mode);
     await rowMenu.getByRole("menuitem", { name: "Reset to default" }).click();
-    await row.getByText("Your value", { exact: true }).waitFor({ state: "detached" });
+    await row.locator('[data-source-badge="yours"]').waitFor({ state: "detached" });
     checks["Reset to default removes the badge"] = true;
 
     // 09.32: the layered value's badge and its popover.
@@ -126,7 +126,7 @@ try {
     await repositorySelect.selectOption("/repos/p0");
     await page.waitForFunction(() => document.querySelector('[aria-label="Layered configuration"] input[aria-label="Custom prefix"]')?.value === "tx/");
     const badge = editor.getByRole("button", { name: "Branch prefix: where this value comes from" });
-    await badge.filter({ hasText: "Your value · overrides project" }).waitFor().catch(async (error) => {
+    await badge.filter({ hasText: "tx/ · overrides project" }).waitFor().catch(async (error) => {
       console.log("state when the badge did not appear:", JSON.stringify(await editor.evaluate((node) => ({ select: node.querySelector("select")?.value, options: [...(node.querySelector("select")?.options ?? [])].map((o) => o.value), text: node.textContent.slice(0, 600) }))));
       throw error;
     });
@@ -162,11 +162,11 @@ try {
     checks["General legend lists the four badges"] = JSON.stringify(await generalLegend.locator("li [data-source-badge]").evaluateAll((nodes) => nodes.map((node) => node.dataset.sourceBadge))) === JSON.stringify(["managed", "project", "overridesProject", "yours"]);
     checks["no horizontal overflow"] = await editor.evaluate((element) => element.scrollWidth <= element.clientWidth + 1);
 
-    // 09.40: the legend on a page whose rows can only be Your value.
+    // 09.40: the legend on a page whose rows can only be user-selected values.
     await nav.getByRole("button", { name: "Experimental", exact: true }).click();
     const legend = settings.getByRole("region", { name: "Badges" });
     await legend.scrollIntoViewIfNeeded();
-    checks["Experimental legend lists only Your value"] = JSON.stringify(await legend.locator("li").allTextContents()) === JSON.stringify(["Your valueyour own settings"]);
+    checks["Experimental legend lists only Selected value"] = JSON.stringify(await legend.locator("li").allTextContents()) === JSON.stringify(["Selected valueyour own settings"]);
     await shoot(browser, page, "09.40-badge-legend", mode);
 
     // 09.43: a save refused by an invalid file.

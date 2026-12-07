@@ -1,7 +1,7 @@
 // PRO-140: where a value comes from, on the Settings pages: source badges, the
 // row menu of a setting kept in the user file, Open settings.json, the Can't
 // save toast and the badges legend. The words come from src/lib/settingSources.
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { thisComputer, fileManager } from "@/lib/platform";
 import { bindingText, isMac } from "@/lib/shortcuts";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -17,7 +17,7 @@ import { copyText } from "@/lib/clipboard";
 import { showError } from "@/lib/errorToasts";
 import { createSettingsFile, dismissSaveFailure, useSettingsFile, type SettingsFileStatus } from "@/lib/settingsFile";
 import {
-  cantSaveCopy, cantSaveEffect, cantSaveStays, cantSaveTitle, effectSentence, setUserKeys, SOURCE_BADGES, type SourceBadgeKind,
+  cantSaveCopy, cantSaveEffect, cantSaveStays, cantSaveTitle, effectSentence, formatSettingValue, setUserKeys, SOURCE_BADGES, type SourceBadgeKind,
 } from "@/lib/settingSources";
 import type { SettingsFileLayer, SettingsFileProblem } from "@/types/settingsSources";
 import { settingValueLabel, userKeyDefault } from "./SettingRowActions";
@@ -32,12 +32,13 @@ const BADGE_ICONS = { managed: Lock, project: FolderGit2, overridesProject: User
 const badgeClass = "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-xs font-normal [&_svg]:size-3 [&_svg]:shrink-0";
 
 /** A source badge; with `onClick` it is the button that opens "Where this value comes from". */
-export function SourceBadge({ kind, ...button }: { kind: SourceBadgeKind } & ComponentProps<"button">) {
-  const { label, tone } = SOURCE_BADGES[kind];
+export function SourceBadge({ kind, label, ...button }: { kind: SourceBadgeKind; label?: string } & ComponentProps<"button">) {
+  const badge = SOURCE_BADGES[kind];
+  const shownLabel = label ?? badge.label;
   const Icon = BADGE_ICONS[kind];
-  const content = <><Icon aria-hidden />{label}</>;
-  if (!button.onClick && !button["aria-haspopup"]) return <span data-source-badge={kind} className={cn(badgeClass, TONES[tone])}>{content}</span>;
-  return <button type="button" data-source-badge={kind} {...button} className={cn(badgeClass, TONES[tone], "outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring/40", button.className)}>{content}</button>;
+  const content = <><Icon aria-hidden />{shownLabel}</>;
+  if (!button.onClick && !button["aria-haspopup"]) return <span data-source-badge={kind} className={cn(badgeClass, TONES[badge.tone])}>{content}</span>;
+  return <button type="button" data-source-badge={kind} {...button} className={cn(badgeClass, TONES[badge.tone], "outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring/40", button.className)}>{content}</button>;
 }
 
 /** The name of a settings file in a sentence or a button: the repository-relative path for repository files. */
@@ -78,15 +79,159 @@ async function ensureUserFile(file: SettingsFileStatus): Promise<void> {
   if (!file.exists) await createSettingsFile();
 }
 
+function nodeText(node: ReactNode): string {
+  if (typeof node === "string") return node.trim();
+  if (typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).filter(Boolean).join(" ").trim();
+  if (isValidElement<{ children?: ReactNode }>(node)) return nodeText(node.props.children);
+  return "";
+}
+
+function firstTextLeaf(node: ReactNode): string | undefined {
+  if (typeof node === "string") {
+    const trimmed = node.trim();
+    return trimmed || undefined;
+  }
+  if (typeof node === "number") return String(node);
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = firstTextLeaf(child);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (isValidElement<{ children?: ReactNode }>(node)) return firstTextLeaf(node.props.children);
+  return undefined;
+}
+
+function findSelectedOptionLabel(node: ReactNode, selectedValue: string): string | undefined {
+  for (const child of Children.toArray(node)) {
+    if (!isValidElement<Record<string, unknown>>(child)) continue;
+    if (child.type === "option" && String(child.props.value ?? "") === selectedValue) {
+      const text = nodeText(child.props.children as ReactNode);
+      if (text) return text;
+    }
+    const nested = findSelectedOptionLabel(child.props.children as ReactNode, selectedValue);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+function findSelectedRadioLabel(node: ReactNode): string | undefined {
+  for (const child of Children.toArray(node)) {
+    if (!isValidElement<Record<string, unknown>>(child)) continue;
+    if (
+      child.props.role === "radio"
+      && (child.props["aria-checked"] === true || child.props["aria-checked"] === "true" || child.props.checked === true)
+    ) {
+      const ariaLabel = typeof child.props["aria-label"] === "string" ? child.props["aria-label"].trim() : "";
+      if (ariaLabel) return ariaLabel;
+      const leaf = firstTextLeaf(child.props.children as ReactNode);
+      if (leaf) return leaf;
+    }
+    const nested = findSelectedRadioLabel(child.props.children as ReactNode);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+function extractPrimaryControlLabel(node: ReactNode, depth = 0): string | undefined {
+  if (!node || depth > 8) return undefined;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = extractPrimaryControlLabel(child, depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!isValidElement<Record<string, unknown>>(node)) return undefined;
+  const props = node.props;
+
+  // Segmented control: { value, options: [{ value, label, "aria-label"? }] }
+  if (Array.isArray(props.options) && props.value !== undefined) {
+    const match = (props.options as Array<Record<string, unknown>>).find((opt) => opt && opt.value === props.value);
+    if (match) {
+      const text = nodeText(match.label as ReactNode) || (typeof match["aria-label"] === "string" ? match["aria-label"].trim() : "");
+      if (text) return text;
+    }
+  }
+
+  // Native <select value={...}>
+  if (node.type === "select" && props.value !== undefined) {
+    const text = findSelectedOptionLabel(props.children as ReactNode, String(props.value));
+    if (text) return text;
+  }
+
+  // Custom radiogroup with role="radio" items (e.g. Theme, Accent, Markdown style)
+  if (props.role === "radiogroup") {
+    const text = findSelectedRadioLabel(props.children as ReactNode);
+    if (text) return text;
+  }
+
+  // Switch / boolean toggle (ignore radio inputs)
+  if (typeof props.checked === "boolean" && props.type !== "radio" && props.role !== "radio") {
+    return props.checked ? "On" : "Off";
+  }
+
+  return extractPrimaryControlLabel(props.children as ReactNode, depth + 1);
+}
+
+function extractInputFallbackValue(node: ReactNode, depth = 0): unknown {
+  if (!node || depth > 8) return undefined;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = extractInputFallbackValue(child, depth + 1);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (!isValidElement<Record<string, unknown>>(node)) return undefined;
+  if (node.type === "input" && node.props.value !== undefined && node.props.type !== "radio" && node.props.type !== "checkbox") {
+    return node.props.value;
+  }
+  return extractInputFallbackValue(node.props.children as ReactNode, depth + 1);
+}
+
+function resolveUserFileBadgeLabel(
+  control: ReactNode,
+  setKeys: readonly string[],
+  preferences?: Record<string, unknown>,
+): string | undefined {
+  const fromControl = extractPrimaryControlLabel(control);
+  if (fromControl) return fromControl;
+
+  if (preferences) {
+    for (const key of setKeys) {
+      if (!key.startsWith("preferences.")) continue;
+      const prop = key.slice("preferences.".length);
+      if (prop in preferences) {
+        const formatted = formatSettingValue(preferences[prop], key);
+        if (formatted) return formatted;
+      }
+    }
+  }
+
+  const rawInput = extractInputFallbackValue(control);
+  if (rawInput !== undefined) {
+    const coerced = typeof rawInput === "string" && /^\d+(\.\d+)?$/.test(rawInput.trim()) ? Number(rawInput.trim()) : rawInput;
+    const formatted = formatSettingValue(coerced, setKeys[0]);
+    if (formatted) return formatted;
+  }
+
+  return undefined;
+}
+
 /**
- * "Your value" beside the title of a registry row kept in the user file, while
- * the file sets one of the row's keys. The row's one “…” menu (Reset to
- * default, Copy setting link, Saved in …) is SettingRowActions (PRO-374).
+ * The selected value badge beside the title of a registry row kept in the user
+ * file, while the file sets one of the row's keys. The row's one “…” menu
+ * (Reset to default, Copy setting link, Saved in …) is SettingRowActions (PRO-374).
  */
-export function UserFileRowAccessory({ keys }: { keys: readonly string[] }) {
+export function UserFileRowAccessory({ keys, control }: { keys: readonly string[]; control?: ReactNode }) {
   const { file } = useSettingsFile();
-  if (!file || !setUserKeys(keys, file.setKeys ?? []).length) return null;
-  return <SourceBadge kind="yours" />;
+  const set = file ? setUserKeys(keys, file.setKeys ?? []) : [];
+  if (!file || !set.length) return null;
+  const label = resolveUserFileBadgeLabel(control, set, file.preferences);
+  return <SourceBadge kind="yours" label={label} />;
 }
 
 /** Where each app in Open in comes from: its colour on a small tile, as the design draws them (11.10). */
@@ -213,7 +358,7 @@ export function CantSaveToast({ settingTitle }: {
   const title = cantSaveTitle(displayPath, problem);
   // The setting whose change was refused, and the value it keeps: the file's last good value, else its default.
   const stayed = (saveFailure.keys ?? []).map((key) => ({ key, title: settingTitle?.(`preferences.${key}`) })).find((entry) => entry.title);
-  const stayedValue = stayed && settingValueLabel(file.preferences?.[stayed.key] ?? userKeyDefault(`preferences.${stayed.key}`));
+  const stayedValue = stayed && settingValueLabel(file.preferences?.[stayed.key] ?? userKeyDefault(`preferences.${stayed.key}`), `preferences.${stayed.key}`);
   const onCopy = () => {
     window.clearTimeout(reset.current);
     copyText(cantSaveCopy(displayPath, problem)).then(() => setCopy("copied"), () => setCopy("failed"));

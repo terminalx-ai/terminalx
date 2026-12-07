@@ -154,7 +154,7 @@ try {
     // 09.32: the popover's footer on one line, and the legend on the same page.
     await editor.getByLabel("Repository", { exact: true }).selectOption("/repos/p0");
     const badge = editor.getByRole("button", { name: "Branch prefix: where this value comes from" });
-    await badge.filter({ hasText: "Your value · overrides project" }).waitFor();
+    await badge.filter({ hasText: "tx/ · overrides project" }).waitFor();
     await badge.click();
     const popover = page.getByRole("menu");
     const reset = popover.getByRole("menuitem", { name: "Reset to project value" });
