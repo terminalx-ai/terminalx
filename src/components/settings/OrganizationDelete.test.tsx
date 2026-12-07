@@ -97,6 +97,14 @@ describe("OrganizationDelete", () => {
     expect(remove).toHaveBeenCalledTimes(1);
   });
 
+  it("hides cleanup settings button on non-cleanup auth errors like invalid_access_token", async () => {
+    const remove = vi.fn().mockRejectedValue({ code: "invalid_access_token" });
+    render(<OrganizationDelete organization={organization} contextRevision="r1" remove={remove} onDeleted={vi.fn()} />);
+    open(); typeName(); fireEvent.click(confirm());
+    expect((await screen.findByRole("alert")).textContent).toContain("Refresh your account");
+    expect(screen.queryByRole("button", { name: "Open Test organization cleanup settings" })).toBeNull();
+  });
+
   it("invalidates an unsent confirmation when the account context changes", () => {
     const remove = vi.fn(); const onDeleted = vi.fn();
     const view = (revision: string) => <OrganizationDelete organization={organization} contextRevision={revision} remove={remove} onDeleted={onDeleted} />;

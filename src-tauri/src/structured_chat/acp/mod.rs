@@ -1711,4 +1711,68 @@ mod tests {
             json!([{ "type": "text", "text": "Attached images:\n- /tmp/attachments/s1/img1.png" }])
         );
     }
+
+    #[test]
+    fn acp_plan_updates_and_antigravity_tool_summary_normalize_cleanly() {
+        let mut proto = AcpProtocol::new(&sample_cfg(ProviderKind::Antigravity));
+        let plan_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "plan",
+                        "entries": [
+                            { "content": "Audit sidebar headers", "status": "completed" },
+                            { "content": "Build running steps box", "status": "in_progress" },
+                            { "content": "Verify live build", "status": "pending" }
+                        ]
+                    }
+                }
+            }),
+            1,
+        );
+        assert_eq!(plan_out.events.len(), 2);
+        match &plan_out.events[0] {
+            StructuredEvent::ToolUse { name, input, .. } => {
+                assert_eq!(name, "update_steps");
+                assert_eq!(
+                    input["steps"],
+                    json!([
+                        { "title": "Audit sidebar headers", "status": "completed" },
+                        { "title": "Build running steps box", "status": "in_progress" },
+                        { "title": "Verify live build", "status": "pending" }
+                    ])
+                );
+            }
+            other => panic!("expected update_steps ToolUse, got {other:?}"),
+        }
+
+        let cmd_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-cmd-1",
+                        "kind": "execute",
+                        "rawInput": {
+                            "CommandLine": "git status -sb",
+                            "toolSummary": "Check git status"
+                        }
+                    }
+                }
+            }),
+            2,
+        );
+        match cmd_out.events.first() {
+            Some(StructuredEvent::ToolUse { name, input, .. }) => {
+                assert_eq!(name, "execute");
+                assert_eq!(input["command"], "git status -sb");
+                assert_eq!(input["description"], "Check git status");
+            }
+            other => panic!("expected normalized execute ToolUse, got {other:?}"),
+        }
+    }
 }

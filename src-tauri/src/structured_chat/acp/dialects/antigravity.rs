@@ -463,6 +463,14 @@ impl AcpDialect for AntigravityDialect {
                 if let Some(dir) = cwd {
                     normalized.insert("cwd".into(), json!(dir));
                 }
+                if let Some(summary) = raw_in
+                    .get("toolSummary")
+                    .or_else(|| raw_in.get("description"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    normalized.insert("description".into(), json!(summary));
+                }
                 if let Some(daemon) = raw_in.get("IsDaemon").and_then(Value::as_bool) {
                     normalized.insert("isDaemon".into(), json!(daemon));
                 }

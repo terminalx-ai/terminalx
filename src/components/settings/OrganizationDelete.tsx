@@ -23,6 +23,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showCleanup, setShowCleanup] = useState(false);
   const [copied, setCopied] = useState(false);
   const flight = useRef(false);
   const epoch = useRef(0);
@@ -34,6 +35,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
     setConfirmation(null);
     setTyped("");
     setError(null);
+    setShowCleanup(false);
     setCopied(false);
     setBusy(false);
     flight.current = false;
@@ -52,12 +54,15 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
     flight.current = true;
     setBusy(true);
     setError(null);
+    setShowCleanup(false);
     try {
       await remove(confirmation);
       if (epoch.current === attempt) { setConfirmation(null); setTyped(""); onDeleted(); }
     } catch (failure) {
       if (epoch.current === attempt) {
+        const code = failure && typeof failure === "object" && "code" in failure ? String(failure.code) : "";
         setError(organizationDeletionError(failure));
+        setShowCleanup(code === "organization_delete_blocked" || code === "organization_delete_busy");
       }
     } finally {
       if (epoch.current === attempt) {
@@ -72,7 +77,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
   const copyName = (name: string) => {
     const attempt = epoch.current;
     copyText(name).then(() => { if (epoch.current === attempt) setCopied(true); },
-      () => { if (epoch.current === attempt) setError("Could not copy the name. Select it and copy it, or type it."); });
+      () => { if (epoch.current === attempt) { setError("Could not copy the name. Select it and copy it, or type it."); setShowCleanup(false); } });
   };
 
   return (
@@ -102,13 +107,13 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
             </div>
           </form>
         ) : <Button className="mt-3" variant="destructive" size="sm" disabled={!contextRevision || !organization.name}
-          onClick={() => { setError(null); setTyped(""); setCopied(false); setConfirmation({ organizationId: organization.id, contextRevision, confirmationName: organization.name }); }}>
+          onClick={() => { setError(null); setShowCleanup(false); setTyped(""); setCopied(false); setConfirmation({ organizationId: organization.id, contextRevision, confirmationName: organization.name }); }}>
           {text.start}
         </Button>
       )}
       {error && <>
         <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>
-        <Button type="button" className="mt-2" size="sm" variant="outline" disabled={busy}
+        {showCleanup && <Button type="button" className="mt-2" size="sm" variant="outline" disabled={busy}
           onClick={() => {
             const attempt = epoch.current;
             void api.organizationConsoleOpen(organization.id).catch(() => {
@@ -116,7 +121,7 @@ export function OrganizationDelete({ organization, contextRevision, unavailableR
             });
           }}>
           Open {organization.name} cleanup settings
-        </Button>
+        </Button>}
       </>}
     </section>
   );

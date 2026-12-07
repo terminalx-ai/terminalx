@@ -26,6 +26,13 @@ import { cleanShellCommandLabel, extractShellDescription, gitStep, humanizeStrea
 import { humanizeToolSearchQuery } from "./tools/OneLineToolCards";
 import { isProgressUpdateTool } from "./tools/TerminalxMcpCards";
 import { swarmMcpToolName } from "./tools/SwarmToolCards";
+import {
+  extractTurnFocus,
+  extractTurnSteps,
+  isFocusToolName,
+  isStepListToolName,
+  RunningStepsBox,
+} from "./RunningStepsBox";
 import { AnsweredAskRow } from "./AskCards";
 import { ShellBlock } from "./ShellBlock";
 import { usePrefs } from "@/lib/prefs";
@@ -259,6 +266,8 @@ function TurnBody({
     return () => effectiveOnReset(endSeq);
   }, [effectiveOnReset, turn.completed, turn.live]);
   const firstTextKey = useMemo(() => work.find((w) => w.kind === "text")?.key ?? null, [work]);
+  const turnSteps = useMemo(() => extractTurnSteps(work), [work]);
+  const turnFocus = useMemo(() => extractTurnFocus(work), [work]);
   // Collapse superseded TodoWrite calls in the same turn so the checklist updates in place (PRO-227).
   const todoState = useMemo(() => {
     const todoKeys: string[] = [];
@@ -276,6 +285,12 @@ function TurnBody({
     return { count: progressKeys.length, latestKey: progressKeys.at(-1) ?? null };
   }, [work]);
   const isVisibleWorkItem = (w: WorkItem): boolean => {
+    if (w.kind === "tool" && turnSteps?.allKeys.has(w.key)) {
+      return false;
+    }
+    if (w.kind === "tool" && turnFocus?.allKeys.has(w.key)) {
+      return false;
+    }
     if (w.kind === "tool" && w.call.name === "TodoWrite" && todoState.latestKey && w.key !== todoState.latestKey) {
       return false;
     }
@@ -287,6 +302,9 @@ function TurnBody({
   const hasVisibleRunningTool = useMemo(
     () =>
       work.some((w) => {
+        if (w.kind === "tool" && (turnSteps?.allKeys.has(w.key) || turnFocus?.allKeys.has(w.key))) {
+          return false;
+        }
         if (w.kind === "tool" && w.call.name === "TodoWrite" && todoState.latestKey && w.key !== todoState.latestKey) {
           return false;
         }
@@ -298,7 +316,7 @@ function TurnBody({
           (w.kind === "tool_group" && w.calls.some((c) => !c.result && !c.abandoned))
         );
       }),
-    [work, todoState.latestKey, progressState.latestKey],
+    [work, turnSteps, turnFocus, todoState.latestKey, progressState.latestKey],
   );
   const hasActiveToolSpinner = hasVisibleRunningTool || !!effectiveStreamingTool;
   const renderWorkItem = (w: WorkItem, compact = false) => {
@@ -414,10 +432,15 @@ function TurnBody({
     () => (turn.live && isActivelyProgressing ? liveActiveStepLabel(work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd) : null),
     [turn.live, isActivelyProgressing, work, effectiveStreamingTool, todoState.latestKey, progressState.latestKey, cwd],
   );
-  const isLiveRunningStep = Boolean(activeStepLabel);
+  const currentChecklistFocus = useMemo(() => {
+    const active = turnSteps?.items.find((step) => step.status === "in_progress");
+    return active ? (active.activeTitle ?? active.title) : null;
+  }, [turnSteps]);
+  const liveHeaderLabel = turnFocus?.focus || activeStepLabel || currentChecklistFocus || "Working";
+  const isLiveRunningStep = Boolean(activeStepLabel || turnFocus?.focus);
   const isLiveActivelyWorking =
     isActivelyProgressing && (working || hasRunningTool || !!effectiveStreamingTool || streamThinking.length > 0);
-  const isLiveThinkingOnly = !hasToolOrSubagentWork && !effectiveStreamingTool && streamThinking.length > 0;
+  const isLiveThinkingOnly = !hasToolOrSubagentWork && !effectiveStreamingTool && !turnFocus?.focus && streamThinking.length > 0;
   const isLiveStepsDone =
     turn.live &&
     hasFoldableWork &&
@@ -430,6 +453,9 @@ function TurnBody({
   );
   const showWorkingLine =
     working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveToolSpinner;
+  const runningStepsNode = turnSteps ? (
+    <RunningStepsBox steps={turnSteps.items} active={turn.live && isLiveActivelyWorking} />
+  ) : null;
 
   // Collapse the live timeline automatically when steps finish and the reply starts streaming, or when the turn completes.
   const wasLiveRef = useRef(turn.live);
@@ -461,11 +487,15 @@ function TurnBody({
           {isLiveActivelyWorking && <span role="status" className="sr-only" data-testid="working-live-status">Working</span>}
           {leadingOutside.map(row)}
           {openSwarmLinkNode}
+          {runningStepsNode}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="mb-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className={cn(
+              "mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-normal text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              expanded ? "bg-surface-subtle hover:bg-surface-hover" : "hover:bg-surface-hover hover:text-foreground",
+            )}
             data-testid="turn-fold"
           >
             {isLiveStepsDone ? (
@@ -483,8 +513,8 @@ function TurnBody({
                 </>
               ) : (
                 <>
-                  <span className="min-w-0 truncate text-shimmer">
-                    {activeStepLabel ?? "Working"}
+                  <span className={cn("min-w-0 truncate", !expanded && "text-shimmer")}>
+                    {liveHeaderLabel}
                   </span>
                   <CompactElapsed since={workingSince} active={isActivelyProgressing} />
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
@@ -499,7 +529,7 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="mb-2 ml-1.5 space-y-1 pl-2" data-testid="turn-fold-body">
+              <div className="mt-1 mb-2.5 space-y-1.5 pl-3" data-testid="turn-fold-body">
                 {renderTimelineSteps(liveInnerSteps, streamingToolNode)}
                 {streamingThinkingNodes}
               </div>
@@ -515,11 +545,15 @@ function TurnBody({
       ) : foldable ? (
         <div className="mb-3.5">
           {openSwarmLinkNode}
+          {runningStepsNode}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className="mb-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className={cn(
+              "mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-normal text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              expanded ? "bg-surface-subtle hover:bg-surface-hover" : "hover:bg-surface-hover hover:text-foreground",
+            )}
             data-testid="turn-fold"
           >
             <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
@@ -527,7 +561,7 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="mb-3 ml-1.5 space-y-1 pl-2" data-testid="turn-fold-body">
+              <div className="mt-1 mb-3 space-y-1.5 pl-3" data-testid="turn-fold-body">
                 {foldedSteps.length > 0 ? (
                   renderTimelineSteps(foldedSteps)
                 ) : (
@@ -543,6 +577,7 @@ function TurnBody({
       ) : (
         <>
           {openSwarmLinkNode}
+          {runningStepsNode}
           <div className="mb-3.5 space-y-1">
             {orderContiguousActivityRuns(work).map(row)}
           </div>
@@ -567,7 +602,7 @@ function TurnBody({
       })}
 
       {showWorkingLine ? (
-        <div role="status" className="mb-3.5 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground" data-testid="working-line">
+        <div role="status" className="mb-3.5 inline-flex items-center gap-1.5 text-sm font-normal text-muted-foreground" data-testid="working-line">
           <span className="text-shimmer">Working</span>
         </div>
       ) : working && !liveFoldable && hasActiveToolSpinner ? (
@@ -1835,6 +1870,7 @@ function liveActiveStepLabel(
   for (let i = work.length - 1; i >= 0; i--) {
     const w = work[i];
     if (w.kind === "tool") {
+      if (isStepListToolName(w.call.name) || isFocusToolName(w.call.name)) continue;
       if (w.call.name === "TodoWrite" && latestTodoKey && w.key !== latestTodoKey) continue;
       if (isProgressUpdateTool(w.call.name) && latestProgressKey && w.key !== latestProgressKey) continue;
       if (!w.call.result && !w.call.abandoned) return runningToolStepLabel(w.call, cwd);
@@ -1878,14 +1914,14 @@ function ActivityGroupRow({
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         data-testid="activity-group-toggle"
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         {running && !open && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />}
         <span className="min-w-0 truncate">{label}</span>
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
       {open && (
-        <div className="ml-2 mt-0.5 space-y-0.5 border-l border-border-subtle/50 pl-2.5" data-testid="activity-group-body">
+        <div className="ml-2 mt-1 space-y-1 border-l border-border-subtle/50 pl-2.5" data-testid="activity-group-body">
           {children}
         </div>
       )}
@@ -1918,7 +1954,7 @@ function StreamingThinkingRow({
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <span className="min-w-0 truncate">
           Thinking<ThinkingElapsed since={effectiveSince} active={active} />
@@ -1947,7 +1983,7 @@ function ReasoningRow({ name, text, durationMs, linkContext, compact = false }: 
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
           aria-label={open ? "Collapse reasoning" : "Expand reasoning"}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-left text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <span className="shrink-0">{label}</span>
           <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />

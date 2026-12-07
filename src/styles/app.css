@@ -538,6 +538,38 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   }
 }
 
+@keyframes running-dots-pulse {
+  0%, 100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+.running-dot-1 {
+  animation: running-dots-pulse 1.1s ease-in-out infinite 0s;
+}
+.running-dot-2 {
+  animation: running-dots-pulse 1.1s ease-in-out infinite 0.18s;
+}
+.running-dot-3 {
+  animation: running-dots-pulse 1.1s ease-in-out infinite 0.36s;
+}
+.running-dot-4 {
+  animation: running-dots-pulse 1.1s ease-in-out infinite 0.54s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .running-dot-1,
+  .running-dot-2,
+  .running-dot-3,
+  .running-dot-4 {
+    animation: none;
+    opacity: 0.75;
+  }
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;

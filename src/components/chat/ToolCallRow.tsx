@@ -64,11 +64,11 @@ export function iconFor(toolType: string) {
  * What a step acted on, beside its label: plain muted code, no chip, so the verb leads and the target reads as its
  * object. Shared with a group's file names.
  */
-export const STEP_TARGET = "min-w-0 truncate font-mono text-xs text-muted-foreground";
+export const STEP_TARGET = "min-w-0 truncate font-mono text-sm text-muted-foreground";
 /** Calm human-readable step target (plain sans-serif, used for humanized command summaries). */
-const STEP_SUMMARY = "min-w-0 truncate text-xs text-muted-foreground transition-colors group-hover/tool:text-foreground";
+const STEP_SUMMARY = "min-w-0 truncate text-sm text-muted-foreground transition-colors group-hover/tool:text-foreground";
 /** The facts after a target ("301 lines", "6 matches in 3 files"): quieter still. */
-const STEP_FACT = "shrink-0 text-xs text-faint";
+const STEP_FACT = "shrink-0 text-sm text-faint";
 /** A row's open/closed mark: right after what the row says, never pinned to the column's far edge. */
 function RowChevron({ open }: { open: boolean }) {
   return <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />;
@@ -544,7 +544,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors",
+          "flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-sm transition-colors",
           expandable && "cursor-pointer hover:bg-surface-hover",
         )}
         data-testid="tool-row"
