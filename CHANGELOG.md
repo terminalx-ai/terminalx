@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.55
+
+- Fixed Codex `turn/start` failing with `unknown variant 'danger-full-access'`
+  by sending camelCase `SandboxPolicy.type` variants (`dangerFullAccess`,
+  `readOnly`, `workspaceWrite`) on `turn/start` while keeping kebab-case
+  `SandboxMode` strings on `thread/start` and `thread/resume` (#1830).
+
 ## 0.2.54
 
 - Right-panel UX overhaul: opening the right panel now lands directly on the
