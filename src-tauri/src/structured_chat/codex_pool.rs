@@ -548,11 +548,11 @@ impl CodexProtocol {
         }
         let id = self.alloc_id();
         self.pending_thread_req_id = Some(id);
-        let (approval_policy, sandbox) = self.access_policy();
+        let (approval_policy, sandbox_mode, _) = self.access_policy();
         let mut params = json!({
             "cwd": self.cwd,
             "approvalPolicy": approval_policy,
-            "sandbox": sandbox,
+            "sandbox": sandbox_mode,
         });
         if let Some(model) = self.model.as_deref().filter(|m| !m.is_empty()) {
             params["model"] = json!(model);
@@ -576,12 +576,12 @@ impl CodexProtocol {
         let thread_id = self.thread_id.as_deref()?.to_string();
         let id = self.alloc_id();
         self.pending_turn_req_ids.insert(id);
-        let (approval_policy, sandbox) = self.access_policy();
+        let (approval_policy, _, sandbox_policy_type) = self.access_policy();
         let mut params = json!({
             "threadId": thread_id,
             "input": [{ "type": "text", "text": prompt }],
             "approvalPolicy": approval_policy,
-            "sandboxPolicy": { "type": sandbox },
+            "sandboxPolicy": { "type": sandbox_policy_type },
         });
         if let Some(model) = self.model.as_deref().filter(|m| !m.is_empty()) {
             params["model"] = json!(model);
@@ -624,14 +624,18 @@ impl CodexProtocol {
         ))
     }
 
-    fn access_policy(&self) -> (&'static str, &'static str) {
+    /// Returns `(approvalPolicy, thread SandboxMode, turn SandboxPolicy.type)`.
+    /// Codex `thread/start` & `thread/resume` expect kebab-case `SandboxMode`
+    /// strings, while `turn/start` `sandboxPolicy.type` expects camelCase
+    /// `SandboxPolicy` variants (`dangerFullAccess`, `readOnly`, `workspaceWrite`).
+    fn access_policy(&self) -> (&'static str, &'static str, &'static str) {
         let mode = self.permission_mode.as_deref().unwrap_or("default").trim();
         if is_bypass_permission_mode(mode) {
-            ("never", "danger-full-access")
+            ("never", "danger-full-access", "dangerFullAccess")
         } else if is_plan_permission_mode(mode) {
-            ("never", "read-only")
+            ("never", "read-only", "readOnly")
         } else {
-            ("on-request", "workspace-write")
+            ("on-request", "workspace-write", "workspaceWrite")
         }
     }
 
@@ -2013,13 +2017,13 @@ mod tests {
         assert!(r_manual.outbound_frames.is_empty());
         assert_eq!(r_manual.events.len(), 1);
 
-        // Live toggle ON -> next turn/start uses never + danger-full-access, and
+        // Live toggle ON -> next turn/start uses never + camelCase dangerFullAccess, and
         // in-flight approval requests auto-approve immediately while questions still ask!
         proto.set_permission_mode("bypassPermissions");
         assert_eq!(proto.permission_mode(), Some("bypassPermissions"));
         let turn_bypass = proto.build_turn_start("Run tests").unwrap();
         assert_eq!(turn_bypass["params"]["approvalPolicy"], "never");
-        assert_eq!(turn_bypass["params"]["sandboxPolicy"]["type"], "danger-full-access");
+        assert_eq!(turn_bypass["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
 
         let r_bypass = proto.parse_frame(&approval_req, 102);
         assert!(r_bypass.events.is_empty(), "bypass mode must auto-approve with zero prompts");
@@ -2034,10 +2038,19 @@ mod tests {
                 if request.kind == RuntimeRequestKind::Question
         ));
 
-        // Live toggle OFF -> next turn/start returns to on-request and prompts again.
+        // Plan mode uses readOnly on turn/start and read-only on thread/start.
+        proto.set_permission_mode("plan");
+        let open_plan = proto.build_open_thread(None);
+        assert_eq!(open_plan["params"]["sandbox"], "read-only");
+        let turn_plan = proto.build_turn_start("Draft a plan").unwrap();
+        assert_eq!(turn_plan["params"]["approvalPolicy"], "never");
+        assert_eq!(turn_plan["params"]["sandboxPolicy"]["type"], "readOnly");
+
+        // Live toggle OFF -> next turn/start returns to on-request + workspaceWrite and prompts again.
         proto.set_permission_mode("manual");
         let turn_manual = proto.build_turn_start("Check status").unwrap();
         assert_eq!(turn_manual["params"]["approvalPolicy"], "on-request");
+        assert_eq!(turn_manual["params"]["sandboxPolicy"]["type"], "workspaceWrite");
         let r_off = proto.parse_frame(&approval_req, 104);
         assert!(r_off.outbound_frames.is_empty());
         assert_eq!(r_off.events.len(), 1);
