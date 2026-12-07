@@ -49,7 +49,7 @@ export function TreeNode({ label, expanded, children }: { label: string; expande
 
 const TREE_ROW = {
   group: {
-    base: "relative flex min-h-8 items-center gap-1.5 rounded-lg pr-1 text-xs text-muted-foreground",
+    base: "relative flex min-h-8 items-center gap-1.5 rounded-lg pr-1 text-sm text-muted-foreground",
     selected: "bg-selected/60",
     idle: "hover:bg-surface-hover",
   },

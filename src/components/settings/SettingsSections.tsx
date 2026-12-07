@@ -584,9 +584,9 @@ export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = 
                   onChange={(event) => setPrefs({ fontScale: event.target.value as "sm" | "md" | "lg" })}
                   className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs tabular-nums text-foreground outline-none"
                 >
-                  <option value="sm">13px</option>
+                  <option value="sm">12px</option>
                   <option value="md">14px</option>
-                  <option value="lg">15px</option>
+                  <option value="lg">16px</option>
                 </select>
                 <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
               </span>

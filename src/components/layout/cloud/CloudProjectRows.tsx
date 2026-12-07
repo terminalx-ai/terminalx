@@ -217,7 +217,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
     <div role="group" aria-label={project.fullName} className="mb-2" data-testid="cloud-project-group" data-project={project.key}>
       <div
         data-row-selected={drafting ? "true" : undefined}
-        className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-2 rounded-lg pl-2.5 pr-1 transition-colors duration-150", drafting ? "bg-selected" : "hover:bg-surface-hover")}
+        className={cn(actionRow, "relative flex h-8 min-w-0 items-center gap-2 rounded-lg pl-2.5 pr-1 transition-colors duration-150", drafting ? "bg-selected" : "hover:bg-surface-hover")}
         title={[project.blank ? `${project.fullName} · no repository` : project.identity, extra?.card].filter(Boolean).join("\n")}
         {...menu.surface}
       >
@@ -230,8 +230,8 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
           {/* The project's picture stays (PRO-373); its fold is the chevron at the row's end. A project with no repository says so in its tooltip. */}
-          <span aria-hidden className="flex shrink-0">{project.blank ? <Folder className="size-3.5 text-muted-foreground" /> : <FolderGit2 className="size-3.5 text-muted-foreground" />}</span>
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{project.fullName}</span>
+          <span aria-hidden className="flex shrink-0">{project.blank ? <Folder className="size-4 text-faint" /> : <FolderGit2 className="size-4 text-faint" />}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{project.fullName}</span>
           {only?.item.workspace.number && (
             <Chip data-testid="cloud-workspace-identity">
               #{only.item.workspace.number}
@@ -242,14 +242,14 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
           {!project.selected && <Chip>not accessible</Chip>}
           {onlyState && NAMED_TONES.has(onlyState.tone) && (
-            <span className={cn("flex shrink-0 items-center gap-1 text-2xs text-faint", onlyState.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
+            <span className={cn("flex shrink-0 items-center gap-1 text-xs text-faint", onlyState.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
               <span aria-hidden className={cn("size-1.5 rounded-full", DOT[onlyState.tone])} />
               {onlyState.label}
             </span>
           )}
         </button>
         {only && <ShareBadge you={only.item.workspace.you} sharedWith={only.item.workspace.sharedWith} className={yieldsToRowActions} />}
-        {only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact />}
+        {only && <PresenceFaces orgId={project.orgId} workspaceId={only.item.workspace.id} othersOnly compact quiet />}
         <RowActions persistent open={menu.open} trailingInset="chevron">
           {/* A member is not shown a + that could only be refused; the menu's "New session" says why. */}
           {mayStart === true && (
@@ -345,7 +345,7 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
       >
         <div className="min-h-0 overflow-hidden">
           <ul className="flex flex-col [--indent:10px]">
-            {project.workspaces.length === 0 && <li className="py-1 pl-[26px] pr-2 text-xs text-faint">{project.blank ? "No sessions yet. + starts one." : "No workspace yet."}</li>}
+            {project.workspaces.length === 0 && <li className="py-1 pl-[26px] pr-2 text-sm text-faint">{project.blank ? "No sessions yet. + starts one." : "No workspace yet."}</li>}
             {project.workspaces.map((node) => (
               <WorkspaceRows key={node.key} node={node} named={grouped} open={open} onLifecycle={onLifecycle} flat />
             ))}
@@ -491,7 +491,7 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
     <li data-testid="cloud-workspace-group" data-workspace={workspace.id}>
       <div
         data-row-selected={selected ? "true" : undefined}
-        className={cn(actionRow, "relative flex h-[30px] min-w-0 items-center gap-2 rounded-lg pl-[26px] pr-1 text-foreground/85 transition-colors duration-150", selected ? "bg-selected text-foreground" : "hover:bg-surface-hover")}
+        className={cn(actionRow, "relative flex h-8 min-w-0 items-center gap-2 rounded-lg pl-3.5 pr-1 text-muted-foreground transition-colors duration-150", selected ? "bg-selected text-foreground" : "hover:bg-surface-hover")}
         title={[workspaceCard(node.item, activity), extra?.card].filter(Boolean).join("\n")}
         {...menu.surface}
       >
@@ -503,15 +503,15 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
           <GitBranch className="size-3.5 shrink-0 text-faint" />
-          <span className="min-w-0 flex-1 truncate text-xs">{workspaceLabel(workspace)}</span>
-          {workspaceOwner(workspace) && <span className="max-w-28 truncate text-2xs text-faint">{workspaceOwner(workspace)}</span>}
+          <span className={cn("min-w-0 flex-1 truncate text-sm font-normal transition-colors", selected ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{workspaceLabel(workspace)}</span>
+          {workspaceOwner(workspace) && <span className="max-w-20 shrink-0 truncate text-xs text-faint">{workspaceOwner(workspace)}</span>}
           {extra && <Chip data-testid="cloud-extra-repositories">{extra.label}</Chip>}
-          <span className={cn("flex shrink-0 items-center gap-1 text-2xs text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
+          <span className={cn("flex shrink-0 items-center gap-1 text-xs text-faint", activity.tone === "attention" && "text-destructive", yieldsToRowActions)} data-testid="cloud-workspace-row-state">
             <span aria-hidden className={cn("size-1.5 rounded-full", DOT[activity.tone])} />
             {NAMED_TONES.has(activity.tone) ? activity.label : every.length > 0 && <span className="tabular-nums">{every.length}</span>}
           </span>
         </button>
-        <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact />
+        <PresenceFaces orgId={workspace.orgId} workspaceId={workspace.id} othersOnly compact quiet />
         <ShareBadge you={workspace.you} sharedWith={workspace.sharedWith} className={yieldsToRowActions} />
         <RowActions persistent open={menu.open}>
           <DropdownMenu {...menu.root}>
@@ -621,7 +621,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
     <li>
       <div
         data-row-selected={selected ? "true" : undefined}
-        className={cn(actionRow, "relative flex h-[30px] items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-1 transition-colors duration-150", selected ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover")}
+        className={cn(actionRow, "relative flex h-8 items-center gap-2 rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-1 transition-colors duration-150", selected ? "bg-selected text-foreground" : "text-foreground/90 hover:bg-surface-hover")}
         title={[row.branch ? `${row.branch} · ${row.title}` : row.title, workspaceCard(node.item, activity)].join("\n")}
         data-testid="cloud-session-row"
         data-session={row.key}
@@ -642,7 +642,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
               }
               event.stopPropagation();
             }}
-            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-xs outline-none focus:ring-2 focus:ring-ring/40"
+            className="h-6 min-w-0 flex-1 rounded-sm bg-well px-1.5 text-sm outline-none focus:ring-2 focus:ring-ring/40"
           />
         ) : (
           <button
@@ -656,7 +656,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
             {/* As local rows (02.04): the status mark leads; the PR number or the time follows the title. */}
             <StatusMarkIcon status={rowStatus} decorative /><span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(row.manualStatus)}</span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
-            <span className={cn("min-w-0 flex-1 truncate text-xs", row.archived && "text-faint", mentioned && "font-semibold text-foreground")}>{row.title}</span>
+            <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", mentioned && "font-semibold text-foreground")}>{row.title}</span>
             {mentioned && (
               // 13.16: a teammate mentioned you here and it is not read yet.
               <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-full bg-mention/15 text-mention">
@@ -748,7 +748,7 @@ export function ArchivedWorkspaces({ orgId, nodes, onLifecycle }: { orgId: strin
         className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-muted-foreground outline-none hover:bg-selected/50 focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <Archive className="size-4 shrink-0 text-faint" />
-        <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
+        <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
         <ChevronDown className={cn("size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
       </button>
       {open && (

@@ -307,7 +307,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                 : cn(
                     "h-[32px] border-transparent",
                     pressed
-                      ? "bg-selected font-medium text-foreground"
+                      ? "bg-selected text-foreground"
                       : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
                   ),
             )}

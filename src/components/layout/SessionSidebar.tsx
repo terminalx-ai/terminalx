@@ -860,8 +860,7 @@ export function FilteredEmpty({ text }: { text: string }) {
 }
 
 /**
- * A list heading as 02.01 draws it: uppercase, letter-spaced and faint, with an optional note after it (" · by
- * status") and its actions at the end.
+ * A list heading: sentence case and faint, with an optional note after it (" · by status") and its actions at the end.
  */
 export function ListHeading({ label, note, actions, className }: { label: string; note?: string; actions?: ReactNode; className?: string }) {
   return (
@@ -876,12 +875,12 @@ export function ListHeading({ label, note, actions, className }: { label: string
 }
 
 /**
- * A titled part of the list that folds. Drawn as an organization's row when it has a `mark` (Local, a cloud
- * organization: 02.04), else as an uppercase heading. `note` follows the label ("this Mac", "cloud · 2 running");
- * `actions` sit at the header's end, shown on hover or focus like a row's; `notes` are lines under the header
- * that stay while it is folded (an organization's loading or offline line); `title` is the header's tooltip;
- * `forceOpen` keeps it open whatever its fold. Without `heading` (and a mark) there is no header: the
- * list's own heading above names it.
+ * A titled part of the list that folds. Drawn as an organization or host container header when it has a `mark` (Local,
+ * a cloud organization: 02.04), else as a faint sentence-case section heading. `note` follows the label ("this Mac",
+ * "cloud · 2 running"); `actions` sit at the header's end, shown on hover or focus like a row's; `notes` are lines under
+ * the header that stay while it is folded (an organization's loading or offline line); `title` is the header's tooltip;
+ * `forceOpen` keeps it open whatever its fold. Without `heading` (and a mark) there is no header: the list's own
+ * heading above names it.
  */
 export function ListSection({
   id,
@@ -920,7 +919,7 @@ export function ListSection({
     <section aria-labelledby={heading ? `list-${id}` : undefined} aria-label={heading ? undefined : label} className="mb-3.5 last:mb-0" {...rest}>
       {heading && (
         <div
-          className={cn(actionRow, "relative flex h-8 min-w-0 items-center gap-1 rounded-lg pr-1 transition-colors duration-150", mark ? "mt-2.5 hover:bg-surface-hover" : "mt-3")}
+          className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-1 rounded-lg pr-1 transition-colors duration-150", mark ? "mt-2.5 hover:bg-surface-hover" : "mt-3")}
           onContextMenu={onMenu && ((event) => { event.preventDefault(); onMenu(); })}
           onKeyDown={onMenu && ((event) => {
             if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -939,13 +938,13 @@ export function ListSection({
               aria-describedby={description ? descriptionId : undefined}
               title={title}
               className={cn(
-                "flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pl-2.5 text-left outline-none",
-                !mark && "text-xs font-medium uppercase tracking-[.06em] text-faint hover:text-muted-foreground",
+                "flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-2.5 text-left outline-none",
+                !mark && "text-xs font-medium text-faint hover:text-muted-foreground",
               )}
             >
               {mark}
-              <span data-list-name className={cn("min-w-0 truncate", mark && "max-w-[60%] text-sm font-medium text-foreground/90")}>{label}</span>
-              {note && <span className="min-w-0 truncate text-xs text-faint">{note}</span>}
+              <span data-list-name className={cn("min-w-0 truncate", mark && "text-xs font-medium text-muted-foreground transition-colors group-hover/row:text-foreground")}>{label}</span>
+              {note && <span className="min-w-0 max-w-[48%] shrink-0 truncate text-xs font-normal text-faint">{note}</span>}
             </button>
           </WithTooltip>
           {description && <span id={descriptionId} className="sr-only">{description}</span>}
@@ -1227,7 +1226,7 @@ function ProjectGroup({
             aria-label={openOverviewOnClick && group.project ? `${group.name} overview` : group.name}
             className="flex h-full min-w-0 flex-1 items-center rounded-sm text-left outline-none"
           >
-            <span className={cn("min-w-0 flex-1 truncate text-sm font-medium transition-colors", openOverviewOnClick && overviewOpen ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{group.name}</span>
+            <span className={cn("min-w-0 flex-1 truncate text-sm font-normal transition-colors", openOverviewOnClick && overviewOpen ? "text-foreground" : "text-muted-foreground group-hover/row:text-foreground")}>{group.name}</span>
           </button>
           <RowActions trailingInset={open ? "none" : "chevron"} open={menu.open}>
             <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -1358,7 +1357,7 @@ function ProjectGroup({
               type="button"
               data-testid="project-show-more"
               onClick={expandAllRows}
-              className="flex h-8 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 text-left text-xs text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+              className="flex h-8 w-full min-w-0 items-center rounded-lg pl-[calc(1rem+var(--indent,0px))] pr-2 text-left text-sm text-faint outline-none transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               Show {hiddenRowCount} More
             </button>
@@ -1372,13 +1371,13 @@ function ProjectGroup({
               onClick={() => setShowArchived(true)}
               title="Show archived"
               data-testid="only-archived"
-              className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+              className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               <Archive className="size-3.5 shrink-0" />
               <span className="min-w-0 truncate">{hiddenArchived === 1 ? "1 archived chat" : `${hiddenArchived} archived chats`}</span>
             </button>
           </li>
-        ) : <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint">{hasSections ? "No chats in the main list" : "No chats yet"}</li>)}
+        ) : <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint">{hasSections ? "No chats in the main list" : "No chats yet"}</li>)}
         {removed.length > 0 && (
           <RemovedWorkspaces
             id={canon(group.path)}
@@ -1430,7 +1429,7 @@ export function RemovedWorkspaces({ id, count, opened, children }: { id: string;
         onClick={toggle}
         aria-expanded={expanded}
         title="Their workspaces were removed. The conversations are kept, and a message resumes one in its project's folder."
-        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <span className="min-w-0 truncate">Removed workspaces ({count})</span>
         <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")} />
@@ -1455,7 +1454,7 @@ export function ArchivedSessions({ id, count, opened, children }: { id: string; 
         onClick={toggle}
         aria-expanded={expanded}
         title="Archived: out of the list and kept whole. Unarchive puts one back, and so does a message to it."
-        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <Archive className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">Archived ({count})</span>
@@ -2197,7 +2196,7 @@ export function ConversationRow({
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : <LiveRowStatusDot status={rowStatus} />}
               <span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(session.manualStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
-              <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", selected && !worker && "font-medium", earlierTry && "text-muted-foreground")}>{title}</span>
+              <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground")}>{title}</span>
               {worker && <TryMark found={found} />}
               {family && !runLead && <StarterMark />}
               {statusPill && (

@@ -59,7 +59,7 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
   return (
     <div role="group" aria-label={name} data-testid="machine-project" data-project={node.key}>
       <div
-        className={cn(actionRow, "relative flex h-7 min-w-0 items-center gap-1.5 rounded-lg pl-2 pr-1 transition-colors duration-150 hover:bg-surface-hover")}
+        className={cn(actionRow, "relative flex h-8 min-w-0 items-center gap-1.5 rounded-lg pl-2.5 pr-1 transition-colors duration-150 hover:bg-surface-hover")}
         title={node.project.path}
         {...menu.surface}
       >
@@ -72,9 +72,9 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none"
         >
           <span aria-hidden className="flex shrink-0">
-            <Glyph className="size-3.5 text-muted-foreground" />
+            <Glyph className="size-4 text-faint" />
           </span>
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground group-hover/row:text-foreground">{name}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{name}</span>
         </button>
         <RowActions persistent open={menu.open} trailingInset="chevron">
           <AsyncDropdownMenu {...menu.root}>
@@ -231,7 +231,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
               {statusText(status)}. Status: {manualStatusLabel(row.manualStatus)}
             </span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" aria-label="Pinned" />}
-            <span className={cn("min-w-0 flex-1 truncate text-xs", row.archived && "text-faint")}>{row.title}</span>
+            <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint")}>{row.title}</span>
             {row.archived && <span className="shrink-0 text-2xs text-faint">archived</span>}
             {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
             {meta.kind === "pr" ? (
