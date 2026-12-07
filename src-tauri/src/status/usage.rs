@@ -96,6 +96,8 @@ pub struct UsageSnapshot {
     pub runtime: Option<String>,
     pub claude: ClaudeRefresh,
     pub codex_refresh: CodexRefresh,
+    #[serde(default)]
+    pub antigravity_refresh: CodexRefresh,
     pub claude_account: Option<String>,
     pub windows: Vec<UsageWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -319,6 +321,7 @@ struct Inner {
     codex_usage: Option<CodexUsage>,
     codex_reset_credit_id: Option<String>,
     codex_reset_in_flight: bool,
+    antigravity: PollState,
     /// Every added account's own usage (#980).
     accounts: accounts::Accounts,
 }
@@ -875,6 +878,97 @@ fn apply_codex(inner: &mut Inner, result: &Value, updated_at: i64) -> String {
     received
 }
 
+/// Same debounce and failure-backoff gates as Codex so the `agy` CLI is never
+/// spammed on focus/visibility refreshes or repeated button clicks.
+fn begin_antigravity_refresh(inner: &mut Inner, now: i64, manual: bool, cadence: Option<i64>) -> bool {
+    let floor = background_floor(cadence);
+    let poll = &mut inner.antigravity;
+    let recent = |at: Option<i64>, within: i64| at.is_some_and(|at| now.saturating_sub(at) < within);
+    let skip = if poll.in_flight {
+        Some((SkipReason::InFlight, None))
+    } else if let Some(at) = poll.retry_at.filter(|at| now < *at) {
+        Some((SkipReason::RetryPending, Some(at)))
+    } else if recent(poll.last_success, floor) && !(manual && !recent(poll.last_manual, MANUAL_REFRESH_MS)) {
+        let floor_at = poll.last_success.map(|at| at.saturating_add(floor));
+        let button_at = poll.last_manual.filter(|_| manual).map(|at| at.saturating_add(MANUAL_REFRESH_MS));
+        Some((SkipReason::Recent, floor_at.into_iter().chain(button_at).min()))
+    } else {
+        None
+    };
+    if let Some((reason, next_at)) = skip {
+        note_skip(poll, "Antigravity", manual, now, reason, next_at);
+        return false;
+    }
+    poll.in_flight = true;
+    poll.manual_in_flight = manual;
+    poll.skipped = None;
+    if manual {
+        poll.last_manual = Some(now);
+    }
+    true
+}
+
+/// Antigravity answers with all of its current quota buckets, so every
+/// `"antigravity"` window is replaced while Claude and Codex windows stay untouched.
+fn apply_antigravity(inner: &mut Inner, snapshot: &antigravity::AntigravityUsageSnapshot, updated_at: i64) -> String {
+    let windows = antigravity::to_usage_windows(snapshot, updated_at);
+    let received = windows.iter().map(format_received).collect::<Vec<_>>().join("; ");
+    inner.windows.retain(|(agent, _), _| agent != "antigravity");
+    for window in windows {
+        inner.windows.insert((window.agent.clone(), window.key.clone()), window);
+    }
+    received
+}
+
+fn record_antigravity_failure(inner: &mut Inner, error: &anyhow::Error, now: i64, manual: bool) {
+    inner.antigravity.failures = inner.antigravity.failures.saturating_add(1);
+    let shift = inner.antigravity.failures.saturating_sub(1).min(5);
+    let backoff = (30_000_i64.saturating_mul(1_i64 << shift)).min(MAX_BACKOFF_MS);
+    inner.antigravity.retry_at = Some(now.saturating_add(backoff));
+    inner.antigravity.error = Some(format!("{error:#}"));
+    log::warn!(
+        "Antigravity usage refresh ({}) failed: {error:#}; retry in {} s",
+        trigger(manual),
+        backoff / 1000
+    );
+}
+
+fn finish_antigravity_refresh(
+    inner: &mut Inner,
+    answer: Result<antigravity::AntigravityUsageSnapshot>,
+    now: i64,
+) -> Result<()> {
+    inner.antigravity.in_flight = false;
+    inner.antigravity.skipped = None;
+    let manual = inner.antigravity.manual_in_flight;
+    match answer {
+        Ok(snapshot) if snapshot.available => {
+            let received = apply_antigravity(inner, &snapshot, now);
+            log::info!(
+                "Antigravity usage refresh ({}): received [{received}]; replaced all",
+                trigger(manual)
+            );
+            inner.antigravity.last_success = Some(now);
+            inner.antigravity.retry_at = None;
+            inner.antigravity.error = None;
+            inner.antigravity.failures = 0;
+            Ok(())
+        }
+        Ok(snapshot) => {
+            let message = snapshot
+                .error
+                .unwrap_or_else(|| "Antigravity usage is currently unavailable.".into());
+            let error = anyhow::anyhow!(message);
+            record_antigravity_failure(inner, &error, now, manual);
+            Err(error)
+        }
+        Err(error) => {
+            record_antigravity_failure(inner, &error, now, manual);
+            Err(error)
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ClaudeIdentityStamp {
     modified: std::time::SystemTime,
@@ -1201,6 +1295,12 @@ impl UsageStore {
                 last_success_at: inner.codex.last_success,
                 skipped: inner.codex.skipped.clone(),
             },
+            antigravity_refresh: CodexRefresh {
+                retry_at: inner.antigravity.retry_at.filter(|at| *at > now),
+                error: inner.antigravity.error.clone(),
+                last_success_at: inner.antigravity.last_success,
+                skipped: inner.antigravity.skipped.clone(),
+            },
         }
     }
 
@@ -1249,6 +1349,27 @@ impl UsageStore {
         };
         self.refresh_accounts("codex", manual, cadence);
         local
+    }
+
+    /// Refresh Antigravity quota through the official `agy` CLI. Skips probing
+    /// when `agy` is not installed or when the local profile uses API-key auth.
+    /// Uses the same throttle, manual-refresh debounce, and exponential backoff
+    /// as Codex while preserving last known windows on transient failure.
+    pub fn refresh_antigravity(&self, manual: bool, cadence: Option<i64>) -> Result<()> {
+        if !antigravity::should_probe_local_usage() {
+            let mut inner = self.inner.lock().unwrap();
+            inner.windows.retain(|(agent, _), _| agent != "antigravity");
+            inner.antigravity = PollState::default();
+            return Ok(());
+        }
+        let now = now_ms();
+        let local_cadence = self.local_cadence("antigravity", cadence);
+        if begin_antigravity_refresh(&mut self.inner.lock().unwrap(), now, manual, local_cadence) {
+            let snapshot = antigravity::fetch_antigravity_usage("local", true);
+            finish_antigravity_refresh(&mut self.inner.lock().unwrap(), Ok(snapshot), now)
+        } else {
+            Ok(())
+        }
     }
 
     /// Redeem the next available Codex reset credit through the same local
@@ -2303,6 +2424,170 @@ mod tests {
         assert_eq!(UsageSnapshot::from_runtime(current).unwrap().claude.last_updated_at, Some(4_000));
     }
 
+    fn antigravity_sample(gemini_rem: f64, five_hour_rem: f64) -> antigravity::AntigravityUsageSnapshot {
+        let raw = format!(
+            r#"{{
+                "status": "SUCCESS",
+                "command": {{
+                    "name": "usage",
+                    "data": {{
+                        "groups": [
+                            {{
+                                "name": "Gemini Models",
+                                "buckets": [
+                                    {{
+                                        "id": "gemini-weekly",
+                                        "name": "Weekly Limit Remaining",
+                                        "window": "weekly",
+                                        "remaining_fraction": {gemini_rem},
+                                        "reset_time": "2026-12-12T21:51:22Z"
+                                    }},
+                                    {{
+                                        "id": "gemini-5h",
+                                        "name": "Five Hour Limit Remaining",
+                                        "window": "5h",
+                                        "remaining_fraction": {five_hour_rem},
+                                        "reset_time": "2026-12-07T08:26:19Z"
+                                    }}
+                                ]
+                            }},
+                            {{
+                                "name": "Claude and GPT models",
+                                "buckets": [
+                                    {{
+                                        "id": "3p-5h",
+                                        "name": "Five Hour Limit Remaining",
+                                        "window": "5h",
+                                        "remaining_fraction": 1.0,
+                                        "reset_time": "1970-01-01T00:00:00Z"
+                                    }}
+                                ]
+                            }}
+                        ]
+                    }}
+                }}
+            }}"#
+        );
+        antigravity::AntigravityUsageSnapshot {
+            available: true,
+            raw_output: None,
+            allowances: antigravity::parse_antigravity_usage_output(&raw),
+            error: None,
+        }
+    }
+
+    fn antigravity_snapshot_deserializes_when_refresh_field_is_omitted() {
+        let legacy = json!({
+            "revision": 7,
+            "claudeAccount": null,
+            "windows": [],
+            "claude": {},
+            "codexRefresh": {}
+        });
+        let snapshot = UsageSnapshot::from_runtime(legacy).unwrap();
+        assert_eq!(snapshot.antigravity_refresh, CodexRefresh::default());
+
+        let serialized = serde_json::to_value(&snapshot).unwrap();
+        assert!(serialized.get("antigravityRefresh").is_some());
+    }
+
+    fn antigravity_windows_merge_back_off_and_preserve_claude_and_codex() {
+        let store = UsageStore::default();
+        let cadence = Some(MINUTE);
+        let now = 1_796_631_000_000_i64;
+        let running = HashSet::from(["codex".to_string(), "antigravity".to_string()]);
+
+        // Populate Claude & Codex first.
+        store.ingest_claude_at(&session_sample(22, (now / 1000) + 3600), now);
+        {
+            let mut inner = store.inner.lock().unwrap();
+            assert!(begin_codex_refresh(&mut inner, now, false, cadence));
+            finish_codex_refresh(&mut inner, Ok(codex_sample(41)), now).unwrap();
+
+            // Refresh Antigravity cleanly.
+            assert!(begin_antigravity_refresh(&mut inner, now, false, cadence));
+            finish_antigravity_refresh(&mut inner, Ok(antigravity_sample(0.83, 0.97)), now).unwrap();
+            // Recent background tick is debounced.
+            assert!(!begin_antigravity_refresh(&mut inner, now + 30_000, false, cadence));
+        }
+
+        let snap = store.snapshot_at(&running, now + 1_000);
+        assert!(snap.windows.iter().any(|w| w.agent == "claude" && w.key == "five_hour"));
+        assert!(snap.windows.iter().any(|w| w.agent == "codex" && w.key == "five_hour"));
+        let agy_weekly = snap
+            .windows
+            .iter()
+            .find(|w| w.agent == "antigravity" && w.key == "gemini-weekly")
+            .unwrap();
+        assert_eq!(agy_weekly.label, "Gemini · Weekly");
+        assert_eq!(agy_weekly.used_percent, 17.0);
+        assert_eq!(agy_weekly.window_minutes, Some(10_080));
+        assert_eq!(agy_weekly.source, "agy_cli");
+        assert!(!agy_weekly.stale);
+
+        let agy_untouched = snap
+            .windows
+            .iter()
+            .find(|w| w.agent == "antigravity" && w.key == "3p-5h")
+            .unwrap();
+        assert_eq!(agy_untouched.used_percent, 0.0);
+        assert_eq!(agy_untouched.resets_at, None);
+        assert!(!agy_untouched.stale, "untouched bucket with no reset deadline must not be stale");
+        assert_eq!(snap.antigravity_refresh.last_success_at, Some(now));
+        assert_eq!(snap.antigravity_refresh.error, None);
+
+        // Transient failure backs off and preserves last known Antigravity + Claude + Codex windows.
+        {
+            let mut inner = store.inner.lock().unwrap();
+            assert!(begin_antigravity_refresh(&mut inner, now + MINUTE, false, cadence));
+            let failed_snap = antigravity::AntigravityUsageSnapshot {
+                available: false,
+                error: Some("agy timed out".into()),
+                ..Default::default()
+            };
+            assert!(finish_antigravity_refresh(&mut inner, Ok(failed_snap), now + MINUTE).is_err());
+            assert!(!begin_antigravity_refresh(&mut inner, now + MINUTE + 29_999, true, cadence));
+            assert_eq!(
+                inner.antigravity.skipped.as_ref().map(|s| s.reason),
+                Some(SkipReason::RetryPending)
+            );
+        }
+        let after_err = store.snapshot_at(&running, now + MINUTE + 1_000);
+        assert!(after_err.windows.iter().any(|w| w.agent == "claude"));
+        assert!(after_err.windows.iter().any(|w| w.agent == "codex"));
+        assert_eq!(
+            after_err
+                .windows
+                .iter()
+                .find(|w| w.agent == "antigravity" && w.key == "gemini-weekly")
+                .unwrap()
+                .used_percent,
+            17.0
+        );
+        assert_eq!(after_err.antigravity_refresh.error.as_deref(), Some("agy timed out"));
+        assert_eq!(after_err.antigravity_refresh.retry_at, Some(now + MINUTE + 30_000));
+
+        // Recovery after backoff replaces Antigravity windows and clears error/retry.
+        {
+            let mut inner = store.inner.lock().unwrap();
+            assert!(begin_antigravity_refresh(&mut inner, now + MINUTE + 30_000, false, cadence));
+            finish_antigravity_refresh(&mut inner, Ok(antigravity_sample(0.60, 0.75)), now + MINUTE + 30_000).unwrap();
+        }
+        let recovered = store.snapshot_at(&running, now + MINUTE + 31_000);
+        assert_eq!(
+            recovered
+                .windows
+                .iter()
+                .find(|w| w.agent == "antigravity" && w.key == "gemini-weekly")
+                .unwrap()
+                .used_percent,
+            40.0
+        );
+        assert_eq!(recovered.antigravity_refresh.error, None);
+        assert_eq!(recovered.antigravity_refresh.retry_at, None);
+        assert_eq!(recovered.antigravity_refresh.last_success_at, Some(now + MINUTE + 30_000));
+    }
+
     #[test]
     fn status_usage_batch_1() {
         changed_percent_is_immediate_but_identical_receipts_are_deduplicated();
@@ -2357,5 +2642,7 @@ mod tests {
         a_debounced_codex_press_says_when_it_can_fetch_again();
         the_refresh_log_names_each_window_its_fate_and_the_result();
         a_snapshot_from_a_runtime_before_729_keeps_its_last_answer_as_the_update();
+        antigravity_snapshot_deserializes_when_refresh_field_is_omitted();
+        antigravity_windows_merge_back_off_and_preserve_claude_and_codex();
     }
 }
