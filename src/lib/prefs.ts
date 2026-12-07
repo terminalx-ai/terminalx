@@ -47,6 +47,8 @@ export type PersonalPromptKey = "general" | "review" | "createPr" | "resolveConf
 export type SidebarGroupBy = "project" | "repo" | "environment" | "status" | "none";
 export type SidebarLastActivity = "any" | "7d" | "14d" | "21d";
 export type SidebarEnvironmentFilter = "all" | "local" | "remote";
+export type ConversationWidth = "compact" | "default" | "wide" | "full";
+export type ContextQuotaIndicator = "off" | "menu" | "inline";
 
 /** Effective sidebar grouping derived from `sidebarLayout` and `sidebarGroupBy`. */
 export function effectiveSidebarGroupBy(prefs: Pick<Prefs, "sidebarLayout" | "sidebarGroupBy">): SidebarGroupBy {
@@ -138,6 +140,12 @@ export interface Prefs {
   /** Default tab opened on ⌘T and primary + click (PRO-192). Empty opens the menu. */
   defaultNewTab: DefaultNewTab;
   transcriptLayout: "wide" | "chat";
+  /** Maximum column width of the chat transcript and composer. */
+  conversationWidth: ConversationWidth;
+  /** Where the composer's context and quota indicator is shown. */
+  contextQuotaIndicator: ContextQuotaIndicator;
+  /** Optimize animations, focus outlines, hover controls, and live announcements for screen readers. */
+  screenReaderMode: boolean;
   foldToolCalls: boolean;
   /** Under each finished turn, a chip per file it changed with the lines added and removed. */
   turnChanges: boolean;
@@ -354,6 +362,9 @@ const DEFAULTS: Prefs = {
   newTabPresets: [],
   defaultNewTab: "",
   transcriptLayout: "chat",
+  conversationWidth: "default",
+  contextQuotaIndicator: "menu",
+  screenReaderMode: false,
   // On: a settled turn's steps fold behind one summary row; opened, they read in the order the agent did them.
   foldToolCalls: true,
   turnChanges: false,
@@ -587,6 +598,13 @@ function load(legacyOnly = false): Prefs {
     if (!prefs.issueFilters || typeof prefs.issueFilters !== "object" || Array.isArray(prefs.issueFilters)) prefs.issueFilters = {};
     if (typeof prefs.fixErrorsInstructions !== "string") prefs.fixErrorsInstructions = "";
     if (typeof prefs.resetFiles !== "boolean") prefs.resetFiles = false;
+    if (prefs.conversationWidth !== "compact" && prefs.conversationWidth !== "default" && prefs.conversationWidth !== "wide" && prefs.conversationWidth !== "full") {
+      prefs.conversationWidth = "default";
+    }
+    if (prefs.contextQuotaIndicator !== "off" && prefs.contextQuotaIndicator !== "menu" && prefs.contextQuotaIndicator !== "inline") {
+      prefs.contextQuotaIndicator = "menu";
+    }
+    if (typeof prefs.screenReaderMode !== "boolean") prefs.screenReaderMode = false;
     prefs.fixErrorsInstructions = prefs.fixErrorsInstructions.slice(0, 8000);
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];
@@ -704,6 +722,7 @@ export function applyFilePreferences(values: Record<string, unknown>, persist = 
   if (typeof values.appZoom === "number") syncAppZoom(zoomPercentToFactor(values.appZoom));
   if (persist) persistLocal();
   applyFontScale();
+  applyDisplayPrefs();
   applyTypography();
   for (const listener of listeners) listener();
 }
@@ -755,6 +774,7 @@ function writePrefs(patch: Partial<Prefs>): Promise<void> | null {
     }
   }
   if (patch.fontScale !== undefined) applyFontScale();
+  if (patch.conversationWidth !== undefined || patch.screenReaderMode !== undefined) applyDisplayPrefs();
   if (
     patch.codeFont !== undefined ||
     patch.codeFontCustom !== undefined ||
@@ -780,8 +800,34 @@ export function setPrefsWithResult(patch: Partial<Prefs>): Promise<void> {
 
 function applyFontScale() {
   if (typeof document === "undefined") return;
-  const scale = { sm: "13px", md: "13.5px", lg: "14.5px" }[state.fontScale];
-  document.documentElement.style.setProperty("--fs-base", scale);
+  const root = document.documentElement;
+  const scale = { sm: "13px", md: "14px", lg: "15px" }[state.fontScale];
+  root.dataset.fontScale = state.fontScale;
+  root.style.setProperty("--fs-base", scale);
+}
+
+const CONVERSATION_WIDTH_PX: Record<ConversationWidth, string> = {
+  compact: "680px",
+  default: "780px",
+  wide: "960px",
+  full: "100%",
+};
+
+const CONVERSATION_PROSE_MEASURE: Record<ConversationWidth, string> = {
+  compact: "62ch",
+  default: "72ch",
+  wide: "90ch",
+  full: "none",
+};
+
+function applyDisplayPrefs() {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.dataset.conversationWidth = state.conversationWidth;
+  root.style.setProperty("--conversation-max-width", CONVERSATION_WIDTH_PX[state.conversationWidth]);
+  root.style.setProperty("--prose-measure", CONVERSATION_PROSE_MEASURE[state.conversationWidth]);
+  if (state.screenReaderMode) root.dataset.screenReaderMode = "true";
+  else delete root.dataset.screenReaderMode;
 }
 
 function applyTypography() {
@@ -796,6 +842,7 @@ function applyTypography() {
 }
 
 applyFontScale();
+applyDisplayPrefs();
 applyTypography();
 
 // Another window of the app changed the preferences: take them here too, so a
@@ -808,6 +855,7 @@ if (typeof window !== "undefined") {
     const fileValues = fileWriter ? Object.fromEntries(fileKeys.filter((key) => !WINDOW_KEYS.includes(key as typeof WINDOW_KEYS[number])).map((key) => [key, state[key]])) : {};
     state = { ...load(), ...fileValues };
     applyFontScale();
+    applyDisplayPrefs();
     applyTypography();
     for (const l of listeners) l();
   });

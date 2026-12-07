@@ -495,11 +495,12 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--ring) 55%, transparent);
 }
 
-/* Responsive settings rows inside the Settings modal: wrap wide controls cleanly on narrow modals. */
-[data-testid="settings-modal"] [data-setting-id] > div > div {
+/* Responsive settings rows inside the Settings modal: wrap wide controls cleanly on narrow modals.
+   Keep stacked (flex-col) rows excluded so `flex-basis: 13rem` never turns into a 208px vertical gap under the label. */
+[data-testid="settings-modal"] [data-setting-id] > div > div:not(.flex-col) {
   flex-wrap: wrap;
 }
-[data-testid="settings-modal"] [data-setting-id] > div > div > :first-child {
+[data-testid="settings-modal"] [data-setting-id] > div > div:not(.flex-col) > :first-child {
   flex: 1 1 13rem;
 }
 [data-testid="settings-modal"] [data-setting-id] > div > div > :last-child {
@@ -712,7 +713,7 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
 .prose-chat h2,
 .prose-chat h3,
 .prose-chat h4 {
-  max-width: 72ch;
+  max-width: var(--prose-measure, 72ch);
 }
 .prose-chat strong,
 .prose-chat b,

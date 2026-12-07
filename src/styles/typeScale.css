@@ -5,52 +5,66 @@
 
 :root {
   --font-weight-book: 450;
+  --type-scale: 1;
 
-  --type-body: 0.84375rem;    /* 13.5px workbench UI body */
-  --type-prose: 0.875rem;     /* 14px conversation prose */
-  --type-heading: 1.5rem;     /* 24px calm screen heading */
+  --type-body: calc(0.84375rem * var(--type-scale));    /* 13.5px workbench UI body */
+  --type-prose: calc(0.875rem * var(--type-scale));     /* 14px conversation prose */
+  --type-heading: calc(1.5rem * var(--type-scale));     /* 24px calm screen heading */
 
-  --type-3xs: 0.6875rem;      /* 11px */
+  --type-3xs: calc(0.6875rem * var(--type-scale));      /* 11px */
   --type-3xs-leading: 1.35;
   --type-3xs-tracking: 0.015em;
 
-  --type-2xs: 0.71875rem;     /* 11.5px */
+  --type-2xs: calc(0.71875rem * var(--type-scale));     /* 11.5px */
   --type-2xs-leading: 1.38;
   --type-2xs-tracking: 0.01em;
 
-  --type-xs: 0.75rem;         /* 12px */
+  --type-xs: calc(0.75rem * var(--type-scale));         /* 12px */
   --type-xs-leading: 1.42;
   --type-xs-tracking: 0.005em;
 
-  --type-sm: 0.875rem;        /* 14px */
+  --type-sm: calc(0.875rem * var(--type-scale));        /* 14px */
   --type-sm-leading: 1.45;
   --type-sm-tracking: 0em;
 
-  --type-base: 1rem;          /* 16px */
+  --type-base: calc(1rem * var(--type-scale));          /* 16px */
   --type-base-leading: 1.5;
   --type-base-tracking: -0.005em;
 
-  --type-lg: 1.125rem;        /* 18px */
+  --type-lg: calc(1.125rem * var(--type-scale));        /* 18px */
   --type-lg-leading: 1.45;
   --type-lg-tracking: -0.01em;
 
-  --type-xl: 1.375rem;        /* 22px */
+  --type-xl: calc(1.375rem * var(--type-scale));        /* 22px */
   --type-xl-leading: 1.3;
   --type-xl-tracking: -0.015em;
 
-  --type-2xl: 1.5rem;         /* 24px */
+  --type-2xl: calc(1.5rem * var(--type-scale));         /* 24px */
   --type-2xl-leading: 1.25;
   --type-2xl-tracking: -0.02em;
 
-  --type-3xl: 1.875rem;       /* 30px */
+  --type-3xl: calc(1.875rem * var(--type-scale));       /* 30px */
   --type-3xl-leading: 1.2;
   --type-3xl-tracking: -0.025em;
 
-  --type-4xl: 2.25rem;        /* 36px */
+  --type-4xl: calc(2.25rem * var(--type-scale));        /* 36px */
   --type-4xl-leading: 1.15;
   --type-4xl-tracking: -0.03em;
 
-  --type-5xl: 3rem;           /* 48px */
+  --type-5xl: calc(3rem * var(--type-scale));           /* 48px */
   --type-5xl-leading: 1.1;
   --type-5xl-tracking: -0.035em;
+}
+
+/* Appearance › Font size (13px / 14px / 15px) scales the shared typography tokens across the app. */
+:root[data-font-scale="sm"] {
+  --type-scale: 0.9285714;
+}
+
+:root[data-font-scale="md"] {
+  --type-scale: 1;
+}
+
+:root[data-font-scale="lg"] {
+  --type-scale: 1.0714286;
 }

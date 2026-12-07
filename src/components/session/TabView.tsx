@@ -1402,7 +1402,7 @@ export function TabView({
     },
   } : null;
   const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
-    <div className="mx-auto w-full max-w-3xl shrink-0 bg-chat px-6 pb-2">
+    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
         busy={recovering || answering || !backend.caps.write} blockedReason={backend.approveBlockedReason ?? null}
         onAnswer={backend.answerTerminalPrompt ? (choice) => void answerTerminalPrompt(terminalPrompt.id, choice) : undefined}
@@ -1555,7 +1555,7 @@ export function TabView({
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.
-          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-4 pt-2 text-xs text-muted-foreground" role="status" data-testid="conversation-read-only">
+          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-4 pt-2 text-xs text-muted-foreground" role="status" data-testid="conversation-read-only">
             <span className="min-w-0 flex-1">
               {viewing
                 ? `An earlier conversation in this tab, with ${agentName(viewing.harness)}. It is kept as it was.`
@@ -1582,7 +1582,7 @@ export function TabView({
           tabId={tab.id}
           canSteer={canSteer}
           onSteer={steer}
-          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-3xl px-6"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={live}
+          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={live}
             onEditingChange={setEditingHeldIndex}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
           composerProps={{
@@ -1973,7 +1973,7 @@ function TabDraftComposer({ tabId, canSteer, onSteer, heldTray, composerProps }:
   return (
     <>
       {showSteer && draft.trim() && steerable && (
-        <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-6 text-xs text-muted-foreground">
+        <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center gap-2 px-6 text-xs text-muted-foreground">
           <span>Send queues it for when the agent pauses.</span>
           <Button size="xs" variant="outline" onClick={() => void onSteer()}>
             Steer now

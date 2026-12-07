@@ -22,7 +22,7 @@ import { codeThemeTokens } from "@/lib/codeThemes";
 import { resolveCodeFont } from "@/lib/fonts";
 import { OpenSettingsFileButton } from "./SettingSources";
 import { CLOUD_CONTROL_HAS_SETTING, CLOUD_CONTROL_POLICY, CLOUD_CONTROL_SETTING, cloudControlEnabled, loadCloudControlSetting, requestCloudControlSetting, subscribeCloudControlSetting } from "@/lib/cloudControl";
-import { setPrefs, usePrefs } from "@/lib/prefs";
+import { setPrefs, usePrefs, type ContextQuotaIndicator, type ConversationWidth } from "@/lib/prefs";
 import { repoFile } from "@/lib/repo";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
 import { api, errorMessage, gh, USAGE_REFRESH_MINUTES, type AccountGithubIdentity, type BrowserRuntimeStatus, type CliToolStatus, type SkillInstallStatus } from "@/lib/api";
@@ -702,46 +702,113 @@ export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = 
           <ChevronRight aria-hidden className="size-3.5 transition-transform group-open:rotate-90" />
         </summary>
 
-        <div className="mt-4 flex flex-col border-t border-hairline pt-2">
-          <RegisteredSetting setting="appearance.theme"
-            id="theme-label"
-            stacked
-            control={
-              <div role="radiogroup" aria-labelledby="theme-label" className="-m-1.5 flex flex-wrap gap-x-0.5 gap-y-2">
-                {THEMES.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={theme === t.id}
-                    data-theme-card={t.id}
-                    onClick={() => setTheme(t.id as ThemeId)}
-                    className={cn(
-                      "group grid gap-1.5 rounded-xl border p-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                      theme === t.id ? "border-ring" : "border-transparent hover:border-border",
-                    )}
-                  >
-                    <ThemePreview theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
-                    <span className="px-0.5 text-xs font-medium leading-4">{t.name}</span>
-                    <span className="-mt-1 px-0.5 text-xs leading-4 text-faint">{t.caption}</span>
-                  </button>
-                ))}
+        <div className="mt-4 flex flex-col gap-6 border-t border-hairline pt-4">
+          {/* Chat layout */}
+          <section aria-label="Chat layout" data-testid="appearance-chat-layout-section">
+            <h3 className="mb-2 text-xs font-medium text-foreground">Chat layout</h3>
+            <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+              <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium text-foreground">Chat layout</div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">Wide puts your prompt as a full-width card. Chat right-aligns it like a message.</p>
+                </div>
+                <Segmented<"wide" | "chat">
+                  aria-label="Chat layout"
+                  value={prefs.transcriptLayout}
+                  onChange={(transcriptLayout) => setPrefs({ transcriptLayout })}
+                  options={[
+                    { value: "wide", label: "Wide" },
+                    { value: "chat", label: "Chat" },
+                  ]}
+                />
               </div>
-            }
-          />
-          <RegisteredSetting setting="appearance.mode"
-            description={light ? <>
-              System follows {profile.osName}.
-              {toggleKeys && <span className="mt-0.5 block text-faint">{bindingText(toggleKeys)} switches light and dark</span>}
-            </> : "This theme has no light palette, so the mode control is disabled."}
-            disabled={!light}
-            stacked
-            control={<ModeCards value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
-          />
-          <AppearanceAccentRow />
-          <AppearanceAccessibilityRows />
-          <AppearanceTypographyRows />
-          <AppearanceCodeMarkdownRows />
+
+              <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium text-foreground">Conversation width</div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">Adjust the maximum reading width of transcripts and the composer.</p>
+                </div>
+                <Segmented<ConversationWidth>
+                  aria-label="Conversation width"
+                  value={prefs.conversationWidth}
+                  onChange={(conversationWidth) => setPrefs({ conversationWidth })}
+                  options={[
+                    { value: "compact", label: "Compact" },
+                    { value: "default", label: "Default" },
+                    { value: "wide", label: "Wide" },
+                    { value: "full", label: "Full" },
+                  ]}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Context and quota indicator */}
+          <section aria-label="Context and quota indicator" data-testid="appearance-context-quota-section">
+            <h3 className="mb-2 text-xs font-medium text-foreground">Context and quota indicator</h3>
+            <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+              <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium text-foreground">Context and quota indicator</div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">Show context window and quota usage directly in the composer toolbar, inside the + menu, or hide it.</p>
+                </div>
+                <Segmented<ContextQuotaIndicator>
+                  aria-label="Context and quota indicator"
+                  value={prefs.contextQuotaIndicator}
+                  onChange={(contextQuotaIndicator) => setPrefs({ contextQuotaIndicator })}
+                  options={[
+                    { value: "off", label: "Off" },
+                    { value: "menu", label: "Menu" },
+                    { value: "inline", label: "Inline" },
+                  ]}
+                />
+              </div>
+            </div>
+          </section>
+
+          <div className="flex flex-col">
+            <RegisteredSetting setting="appearance.theme"
+              id="theme-label"
+              stacked
+              control={
+                <div role="radiogroup" aria-labelledby="theme-label" className="-m-1.5 flex flex-wrap gap-x-0.5 gap-y-2">
+                  {THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={theme === t.id}
+                      data-theme-card={t.id}
+                      onClick={() => setTheme(t.id as ThemeId)}
+                      className={cn(
+                        "group grid gap-1.5 rounded-xl border p-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                        theme === t.id ? "border-ring" : "border-transparent hover:border-border",
+                      )}
+                    >
+                      <ThemePreview theme={t.id} mode={hasLightMode(t.id) ? resolvedMode : "dark"} />
+                      <span className="px-0.5 text-xs font-medium leading-4">{t.name}</span>
+                      <span className="-mt-1 px-0.5 text-xs leading-4 text-faint">{t.caption}</span>
+                    </button>
+                  ))}
+                </div>
+              }
+            />
+            <RegisteredSetting setting="appearance.mode"
+              description={light ? <>
+                System follows {profile.osName}.
+                {toggleKeys && <span className="mt-0.5 block text-faint">{bindingText(toggleKeys)} switches light and dark</span>}
+              </> : "This theme has no light palette, so the mode control is disabled."}
+              disabled={!light}
+              stacked
+              control={<ModeCards value={light ? mode : "dark"} disabled={!light} onChange={setMode} />}
+            />
+            <AppearanceAccentRow />
+            <section aria-label="Accessibility" data-testid="appearance-accessibility-section" className="mt-4">
+              <h3 className="mb-1 text-xs font-medium text-foreground">Accessibility</h3>
+              <AppearanceAccessibilityRows />
+            </section>
+            <AppearanceTypographyRows />
+            <AppearanceCodeMarkdownRows />
           <RegisteredSetting setting="appearance.colourLineCounts"
             control={<Switch aria-label="Colored sidebar diffs" checked={prefs.colourLineCounts} onCheckedChange={(colourLineCounts) => setPrefs({ colourLineCounts })} />}
           />
@@ -803,6 +870,7 @@ export function AppearanceTab({ onOpenSearch }: { onOpenSearch?: () => void } = 
                 <Search className="size-3.5" aria-hidden /> Search settings ({bindingText("mod+f")})
               </Button>
             )}
+          </div>
           </div>
         </div>
       </details>
