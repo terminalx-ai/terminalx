@@ -68,6 +68,11 @@ pub struct FileFacts {
     /// Not a regular file (a folder, a socket) or unreadable: never attached.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unreadable: bool,
+    /// When `unreadable` is true, distinguishes a real directory (`Some(true)`,
+    /// which local tabs may mention via `@path`) from a missing or unreadable
+    /// non-directory file (`Some(false)`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_dir: Option<bool>,
 }
 
 /// The last segment of a name or path, by either separator.
@@ -319,20 +324,32 @@ pub fn inspect_confined(paths: &[String]) -> Vec<FileFacts> {
 
 fn inspect_with_roots(paths: &[String], allowed_roots: Option<&[PathBuf]>) -> Vec<FileFacts> {
     paths.iter().map(|path| {
-        let p = Path::new(path);
-        let name = base_name(path).to_string();
+        let staged = crate::files::resolve_staged_drop_path(Path::new(path));
+        let effective_path = staged
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.clone());
+        let p = Path::new(&effective_path);
+        let name = base_name(&effective_path).to_string();
         let opened = match allowed_roots {
             Some(roots) => crate::files::open_confined_read_in(p, roots, true, false).ok().map(|(_, f)| f),
             None => std::fs::File::open(p).ok(),
         };
         let meta = opened.and_then(|f| f.metadata().ok()).filter(|meta| meta.is_file());
         let readable = meta.is_some();
+        let media_type = if readable { media_type_of(p) } else { None };
+        let is_dir = if readable {
+            None
+        } else {
+            Some(std::fs::metadata(p).is_ok_and(|m| m.is_dir()))
+        };
         FileFacts {
-            path: path.clone(),
+            path: effective_path,
             name,
             size: meta.as_ref().map_or(0, |meta| meta.len()),
-            media_type: if readable { media_type_of(p) } else { None },
+            media_type,
             unreadable: !readable,
+            is_dir,
         }
     }).collect()
 }
@@ -574,10 +591,36 @@ mod tests {
         assert_eq!((facts[0].name.as_str(), facts[0].size, facts[0].unreadable), ("spec.pdf", 8, false));
         assert_eq!(facts[0].media_type, media_type_of(&pdf));
         assert!(facts[1].unreadable, "a folder is never attached");
+        assert_eq!(facts[1].is_dir, Some(true), "a folder reports is_dir = Some(true)");
         assert!(facts[2].unreadable);
+        assert_eq!(facts[2].is_dir, Some(false), "a missing file reports is_dir = Some(false)");
         assert_eq!(facts[2].path, paths[2]);
         let json = serde_json::to_value(&facts[0]).unwrap();
-        assert!(json.get("unreadable").is_none() && json["size"] == 8);
+        assert!(json.get("unreadable").is_none() && json.get("isDir").is_none() && json["size"] == 8);
+    }
+
+    #[test]
+    fn ephemeral_macos_screenshot_drop_is_staged_before_temp_file_disappears() {
+        let _home = store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let drop_dir = tmp.path().join("TemporaryItems").join("NSIRD_screencaptureui_ZlPDCk");
+        std::fs::create_dir_all(&drop_dir).unwrap();
+        let shot = drop_dir.join("Screenshot 2026-12-07 at 2.46.11 PM.png");
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes";
+        std::fs::write(&shot, png_bytes).unwrap();
+
+        // Simulate WindowEvent::DragDrop::Drop staging before macOS deletes the temp file.
+        crate::files::allow_explicit_paths(std::slice::from_ref(&shot));
+        std::fs::remove_file(&shot).unwrap();
+        assert!(!shot.exists(), "original ephemeral screenshot path is gone");
+
+        let facts = inspect_confined(&[shot.to_string_lossy().into_owned()]);
+        assert_eq!(facts.len(), 1);
+        assert!(!facts[0].unreadable, "staged screenshot drop must remain readable after OS removes temp file");
+        assert_eq!(facts[0].media_type.as_deref(), Some("image/png"));
+        assert_eq!(facts[0].size, png_bytes.len() as u64);
+        assert_ne!(facts[0].path, shot.to_string_lossy());
+        assert_eq!(std::fs::read(&facts[0].path).unwrap(), png_bytes);
     }
 
     #[test]

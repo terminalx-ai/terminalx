@@ -127,11 +127,46 @@ fn map_claude_permission_mode(mode: &str) -> &str {
 
 /// Build an outbound NDJSON user prompt frame for Claude `stream-json`.
 pub fn build_user_message_frame(prompt: &str) -> Value {
+    build_user_message_frame_with_images(prompt, &[])
+}
+
+/// Build an outbound NDJSON user prompt frame with optional base64 image blocks
+/// for Claude `stream-json`.
+pub fn build_user_message_frame_with_images(
+    prompt: &str,
+    images: &[crate::structured_chat::provider::PromptImage],
+) -> Value {
+    if images.is_empty() {
+        return json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": prompt,
+            }
+        });
+    }
+    let mut blocks: Vec<Value> = Vec::with_capacity(images.len() + 1);
+    for img in images {
+        blocks.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": img.media_type,
+                "data": img.data,
+            }
+        }));
+    }
+    if !prompt.trim().is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": prompt,
+        }));
+    }
     json!({
         "type": "user",
         "message": {
             "role": "user",
-            "content": prompt,
+            "content": blocks,
         }
     })
 }
@@ -873,11 +908,19 @@ impl StructuredProvider for ClaudeStdioDriver {
     }
 
     fn send_prompt(&self, prompt: &str) -> anyhow::Result<()> {
+        self.send_prompt_with_images(prompt, &[])
+    }
+
+    fn send_prompt_with_images(
+        &self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
         self.parser
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .reset_for_new_turn();
-        let frame = build_user_message_frame(prompt);
+        let frame = build_user_message_frame_with_images(prompt, images);
         self.child.stdin.write_json(&frame)?;
         Ok(())
     }

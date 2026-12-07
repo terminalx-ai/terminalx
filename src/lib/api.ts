@@ -3032,6 +3032,8 @@ export interface FileFacts {
   mediaType?: string;
   /** Not a regular file (a folder, a socket) or unreadable: never attached. */
   unreadable?: boolean;
+  /** True when `path` is a directory, false when it is a missing/unreadable non-directory file. */
+  isDir?: boolean;
 }
 
 /**

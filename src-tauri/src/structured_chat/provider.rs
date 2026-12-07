@@ -668,6 +668,18 @@ impl From<StructuredDecision> for RuntimeRequestResolution {
     }
 }
 
+/// Image attachment passed along with a structured prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptImage {
+    pub media_type: String,
+    /// Base64-encoded image bytes.
+    pub data: String,
+    /// Local archived path under `$TERMINALX_HOME/attachments/...` for providers
+    /// that read local image files or fall back to file paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
 /// Core trait implemented by every structured stdio provider driver.
 pub trait StructuredProvider: Send + Sync {
     /// Which provider this driver serves.
@@ -678,6 +690,12 @@ pub trait StructuredProvider: Send + Sync {
 
     /// Send a user prompt on an active structured session.
     fn send_prompt(&self, prompt: &str) -> anyhow::Result<()>;
+
+    /// Send a user prompt along with image attachments on an active structured session.
+    fn send_prompt_with_images(&self, prompt: &str, images: &[PromptImage]) -> anyhow::Result<()> {
+        let _ = images;
+        self.send_prompt(prompt)
+    }
 
     /// Deliver an approval or question resolution over the live structured wire.
     fn respond_request(

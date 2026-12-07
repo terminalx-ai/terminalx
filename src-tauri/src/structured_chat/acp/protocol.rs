@@ -21,8 +21,8 @@ use crate::structured_chat::acp::dialect::{
 };
 use crate::structured_chat::acp::dialects::dialect_for;
 use crate::structured_chat::provider::{
-    looks_like_auth_error, DiscoveredModel, ProviderKind, StructuredEvent, StructuredSessionConfig,
-    StructuredTurnStatus, StructuredUsage, ToolCallStatus,
+    looks_like_auth_error, DiscoveredModel, PromptImage, ProviderKind, StructuredEvent,
+    StructuredSessionConfig, StructuredTurnStatus, StructuredUsage, ToolCallStatus,
 };
 use crate::structured_chat::runtime_request::RuntimeRequestResolution;
 
@@ -40,6 +40,12 @@ enum OpenAttempt {
     New,
 }
 
+#[derive(Debug, Clone)]
+struct QueuedPrompt {
+    text: String,
+    images: Vec<PromptImage>,
+}
+
 /// Pure JSON-RPC 2.0 ACP v1/v2 protocol machine.
 pub struct AcpProtocol {
     session_key: String,
@@ -52,8 +58,8 @@ pub struct AcpProtocol {
     pending_open_id: Option<(u64, OpenAttempt)>,
     pending_config_ids: VecDeque<u64>,
     pending_prompt_id: Option<u64>,
-    in_flight_prompts: VecDeque<(u64, String)>,
-    queued_prompts: VecDeque<String>,
+    in_flight_prompts: VecDeque<(u64, QueuedPrompt)>,
+    queued_prompts: VecDeque<QueuedPrompt>,
     pending_requests: HashMap<String, (Value, DialectRequest)>,
     cancel_retry_attempted: bool,
     suppress_cancelled_turn_end: bool,
@@ -62,6 +68,7 @@ pub struct AcpProtocol {
     supports_load_session: bool,
     supports_resume_session: bool,
     supports_additional_directories: bool,
+    supports_image_prompt: bool,
     advertised_modes: Vec<String>,
     active_native_mode: Option<String>,
     discovered_models: Vec<DiscoveredModel>,
@@ -93,6 +100,7 @@ impl AcpProtocol {
             supports_load_session: false,
             supports_resume_session: false,
             supports_additional_directories: false,
+            supports_image_prompt: false,
             advertised_modes: Vec::new(),
             active_native_mode: None,
             discovered_models: Vec::new(),
@@ -275,31 +283,51 @@ impl AcpProtocol {
     /// (e.g. `agy acp >= 1.5.0`), sends the concurrent `session/prompt` immediately
     /// unless a permission or question request is awaiting an answer.
     pub fn build_prompt(&mut self, prompt: &str) -> Option<Value> {
-        self.build_prompt_inner(prompt, true)
+        self.build_prompt_with_images(prompt, &[])
     }
 
-    fn build_prompt_inner(&mut self, prompt: &str, reset_cancel_retry: bool) -> Option<Value> {
+    /// Build a `session/prompt` request with optional image attachments.
+    pub fn build_prompt_with_images(
+        &mut self,
+        prompt: &str,
+        images: &[PromptImage],
+    ) -> Option<Value> {
+        self.build_prompt_inner(
+            QueuedPrompt {
+                text: prompt.to_string(),
+                images: images.to_vec(),
+            },
+            true,
+        )
+    }
+
+    fn build_prompt_inner(
+        &mut self,
+        prompt: QueuedPrompt,
+        reset_cancel_retry: bool,
+    ) -> Option<Value> {
         let Some(sid) = self.session_id.clone() else {
-            self.queued_prompts.push_back(prompt.to_string());
+            self.queued_prompts.push_back(prompt);
             return None;
         };
         if !self.pending_config_ids.is_empty() {
-            self.queued_prompts.push_back(prompt.to_string());
+            self.queued_prompts.push_back(prompt);
             return None;
         }
         // ACP rejects concurrent `session/prompt` while waiting for a permission
         // or question answer; queue until the pending request resolves or cancels.
         if !self.pending_requests.is_empty() {
-            self.queued_prompts.push_back(prompt.to_string());
+            self.queued_prompts.push_back(prompt);
             return None;
         }
         if self.pending_prompt_id.is_some() && !self.dialect.launch_spec().prompt_steers {
-            self.queued_prompts.push_back(prompt.to_string());
+            self.queued_prompts.push_back(prompt);
             return None;
         }
         let id = self.alloc_id();
         self.pending_prompt_id = Some(id);
-        self.in_flight_prompts.push_back((id, prompt.to_string()));
+        let blocks = build_acp_prompt_blocks(&prompt.text, &prompt.images, self.supports_image_prompt);
+        self.in_flight_prompts.push_back((id, prompt));
         if reset_cancel_retry {
             self.cancel_retry_attempted = false;
         }
@@ -311,7 +339,7 @@ impl AcpProtocol {
             "method": "session/prompt",
             "params": {
                 "sessionId": sid,
-                "prompt": [{ "type": "text", "text": prompt }],
+                "prompt": blocks,
             }
         }))
     }
@@ -361,14 +389,14 @@ impl AcpProtocol {
             && self.pending_requests.is_empty()
         {
             if let Some(prompt) = self.queued_prompts.pop_front() {
-                if let Some(frame) = self.build_prompt_inner(&prompt, false) {
+                if let Some(frame) = self.build_prompt_inner(prompt, false) {
                     out.outbound_frames.push(frame);
                 }
             }
         }
     }
 
-    fn take_in_flight_prompt(&mut self, id: u64) -> Option<String> {
+    fn take_in_flight_prompt(&mut self, id: u64) -> Option<QueuedPrompt> {
         let pos = self.in_flight_prompts.iter().position(|(pid, _)| *pid == id)?;
         let (_, prompt) = self.in_flight_prompts.remove(pos)?;
         self.pending_prompt_id = self.in_flight_prompts.back().map(|(pid, _)| *pid);
@@ -504,6 +532,14 @@ impl AcpProtocol {
                             || add_dirs_camel.as_bool().unwrap_or(false)
                             || add_dirs_snake.is_object()
                             || add_dirs_snake.as_bool().unwrap_or(false);
+                        self.supports_image_prompt = result["agentCapabilities"]
+                            ["promptCapabilities"]["image"]
+                            .as_bool()
+                            .or_else(|| {
+                                result["agentCapabilities"]["prompt_capabilities"]["image"]
+                                    .as_bool()
+                            })
+                            .unwrap_or(false);
 
                         if let Some(compat_warning) = self
                             .dialect
@@ -1046,4 +1082,51 @@ pub(crate) fn resolve_worktree_common_git_dir(cwd: &Path) -> Option<PathBuf> {
 
     let canonical = std::fs::canonicalize(&candidate).ok()?;
     canonical.is_dir().then_some(canonical)
+}
+
+/// Build ACP `session/prompt` content blocks from prompt text and optional images.
+///
+/// - When the ACP server advertises `promptCapabilities.image`, emits native
+///   `{ "type": "image", "mimeType", "data" }` blocks and omits empty text blocks
+///   so image-only prompts succeed without triggering `Empty prompt` errors.
+/// - When the server does not advertise image support, appends the archived local
+///   file paths as text so the agent can inspect them directly.
+fn build_acp_prompt_blocks(
+    prompt: &str,
+    images: &[PromptImage],
+    supports_image_prompt: bool,
+) -> Vec<Value> {
+    if images.is_empty() {
+        return vec![json!({ "type": "text", "text": prompt })];
+    }
+    if supports_image_prompt {
+        let mut blocks = Vec::with_capacity(images.len() + 1);
+        if !prompt.trim().is_empty() {
+            blocks.push(json!({ "type": "text", "text": prompt }));
+        }
+        for img in images {
+            blocks.push(json!({
+                "type": "image",
+                "mimeType": img.media_type,
+                "data": img.data,
+            }));
+        }
+        return blocks;
+    }
+    let mut lines: Vec<String> = Vec::with_capacity(images.len() + 1);
+    lines.push("Attached images:".to_string());
+    for img in images {
+        if let Some(path) = img.path.as_deref().filter(|p| !p.is_empty()) {
+            lines.push(format!("- {path}"));
+        } else {
+            lines.push(format!("- [attached image ({})]", img.media_type));
+        }
+    }
+    let block = lines.join("\n");
+    let combined = if prompt.trim().is_empty() {
+        block
+    } else {
+        format!("{prompt}\n\n{block}")
+    };
+    vec![json!({ "type": "text", "text": combined })]
 }

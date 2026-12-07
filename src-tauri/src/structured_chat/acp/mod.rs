@@ -263,11 +263,19 @@ impl StructuredProvider for AcpStdioDriver {
     }
 
     fn send_prompt(&self, prompt: &str) -> anyhow::Result<()> {
+        self.send_prompt_with_images(prompt, &[])
+    }
+
+    fn send_prompt_with_images(
+        &self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
         let maybe_frame = self
             .protocol
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .build_prompt(prompt);
+            .build_prompt_with_images(prompt, images);
         if let Some(frame) = maybe_frame {
             self.child.stdin.write_json(&frame)?;
         }
@@ -1584,6 +1592,123 @@ mod tests {
                 .get("additionalDirectories")
                 .is_none(),
             "regular repo with .git directory should not emit additionalDirectories"
+        );
+    }
+
+    #[test]
+    fn acp_forwards_image_blocks_supports_image_only_prompts_and_falls_back_when_unsupported() {
+        use crate::structured_chat::provider::PromptImage;
+
+        let img1 = PromptImage {
+            media_type: "image/png".into(),
+            data: "iVBORw0KGgo=".into(),
+            path: Some("/tmp/attachments/s1/img1.png".into()),
+        };
+        let img2 = PromptImage {
+            media_type: "image/jpeg".into(),
+            data: "/9j/4AAQ".into(),
+            path: Some("/tmp/attachments/s1/img2.jpg".into()),
+        };
+
+        // 1. Agent advertises `promptCapabilities.image = true` (e.g. Antigravity `agy acp`).
+        let mut proto = AcpProtocol::new(&sample_cfg(ProviderKind::Antigravity));
+        let _ = proto.build_initialize();
+        // Queue an image-only prompt BEFORE initialize/session/new completes.
+        assert!(proto.build_prompt_with_images("", &[img1.clone(), img2.clone()]).is_none());
+
+        let init_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "promptCapabilities": { "image": true, "embeddedContext": true }
+                    },
+                    "authMethods": []
+                }
+            }),
+            1,
+        );
+        let open_id = init_out.outbound_frames[0]["id"].as_u64().unwrap();
+        let open_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": open_id,
+                "result": { "sessionId": "sid-img" }
+            }),
+            2,
+        );
+        // Set config options complete, flushing the queued image-only prompt.
+        let mut flushed = None;
+        for frame in &open_out.outbound_frames {
+            if frame["method"] == "session/set_config_option" || frame["method"] == "session/set_mode" {
+                let cid = frame["id"].as_u64().unwrap();
+                let res = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 3);
+                for f in res.outbound_frames {
+                    if f["method"] == "session/prompt" {
+                        flushed = Some(f);
+                    }
+                }
+            } else if frame["method"] == "session/prompt" {
+                flushed = Some(frame.clone());
+            }
+        }
+        let image_only = flushed.expect("queued image-only prompt should flush after session open");
+        assert_eq!(
+            image_only["params"]["prompt"],
+            json!([
+                { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" },
+                { "type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQ" }
+            ]),
+            "image-only ACP prompt must omit empty text block and carry native image blocks"
+        );
+
+        // Complete that turn, then send text + image.
+        let pid = image_only["id"].as_u64().unwrap();
+        let _ = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": pid, "result": { "stopReason": "end_turn" } }), 4);
+        let with_text = proto
+            .build_prompt_with_images("Here are images", std::slice::from_ref(&img1))
+            .expect("should emit prompt immediately when idle");
+        assert_eq!(
+            with_text["params"]["prompt"],
+            json!([
+                { "type": "text", "text": "Here are images" },
+                { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }
+            ])
+        );
+
+        // 2. Agent does NOT advertise `promptCapabilities.image` -> fall back to archived paths in text.
+        let mut no_img_proto = AcpProtocol::new(&sample_cfg(ProviderKind::OpenCode));
+        let _ = no_img_proto.build_initialize();
+        let init2 = no_img_proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "promptCapabilities": { "image": false } },
+                    "authMethods": []
+                }
+            }),
+            5,
+        );
+        let open2 = init2.outbound_frames[0]["id"].as_u64().unwrap();
+        let open2_out = no_img_proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": open2, "result": { "sessionId": "sid-no-img" } }),
+            6,
+        );
+        for frame in &open2_out.outbound_frames {
+            if let Some(cid) = frame["id"].as_u64() {
+                let _ = no_img_proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 7);
+            }
+        }
+        let fallback = no_img_proto
+            .build_prompt_with_images("", &[img1])
+            .expect("non-image ACP fallback should emit non-empty text prompt");
+        assert_eq!(
+            fallback["params"]["prompt"],
+            json!([{ "type": "text", "text": "Attached images:\n- /tmp/attachments/s1/img1.png" }])
         );
     }
 }

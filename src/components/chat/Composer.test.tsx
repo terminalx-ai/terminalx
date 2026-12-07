@@ -332,6 +332,51 @@ describe("composer attachments", () => {
     expect(invoke.mock.calls.filter(([command]) => command === "inspect_attachments")).toHaveLength(1);
   });
 
+  it("does not dump an unreadable dropped image file into an empty composer as @path, and quotes dropped folders with spaces", async () => {
+    invoke.mockImplementation(async (command: string, args: { paths?: string[] } = {}) => {
+      if (command === "inspect_attachments") {
+        return args.paths!.map((path) => {
+          const name = path.split("/").pop()!;
+          if (name.endsWith(".png")) return { path, name, size: 0, unreadable: true, isDir: false };
+          return { path, name, size: 0, unreadable: true, isDir: true };
+        });
+      }
+      return [];
+    });
+    let drop: (event: { payload: { type: string; paths: string[] } }) => Promise<void> = async () => undefined;
+    let listening = 0;
+    dragDropListener.mockImplementation(async (listener: typeof drop) => {
+      drop = listener;
+      listening += 1;
+      return vi.fn();
+    });
+    function EmptyComposer() {
+      const [draft, setDraft] = useState("");
+      return <Composer tab={tab} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    render(<EmptyComposer />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    await waitFor(() => expect(listening).toBeGreaterThan(0));
+
+    // Dropping an unreadable macOS temp screenshot must NEVER insert `@NSIRD_...` into the empty composer.
+    await act(async () => drop({
+      payload: {
+        type: "drop",
+        paths: ["/var/folders/nb/T/TemporaryItems/NSIRD_screencaptureui_ZlPDCk/Screenshot 2026-12-07 at 2.46.11 PM.png"],
+      },
+    }));
+    expect(box.value).toBe("");
+
+    // Dropping a real folder whose path contains spaces must be cleanly quoted as one `@"..."` mention.
+    await act(async () => drop({
+      payload: {
+        type: "drop",
+        paths: ["/Users/me/My Screenshots"],
+      },
+    }));
+    expect(box.value).toBe('@"/Users/me/My Screenshots" ');
+  });
+
   it("PRO-407: a machine tab takes any file, sends it with the message, and leaves a dropped folder out with a word", async () => {
     nativeFiles((path) => (path.endsWith(".png") ? { mediaType: "image/png", data: "YWJj", name: "shot.png" } : null));
     let drop: (event: { payload: { type: string; paths: string[] } }) => Promise<void> = async () => undefined;
