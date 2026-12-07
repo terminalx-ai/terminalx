@@ -27,6 +27,7 @@ import {
   antigravity,
   errorMessage,
   structuredChat,
+  type AntigravityAllowance,
   type AntigravityAuthConfig,
   type AntigravityAuthMethod,
   type AntigravitySignInStatus,
@@ -35,6 +36,7 @@ import {
 } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { refreshModels } from "@/lib/models";
+import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
 import type { HarnessInfo } from "@/types/session";
 import { AgentExecutableRow, shortPath } from "./AgentExecutable";
 import { RegisteredSetting } from "./settingsRegistry";
@@ -42,6 +44,37 @@ import { RegisteredSetting } from "./settingsRegistry";
 const DOCS_URL = "https://antigravity.google/docs/getting-started?tab=cli";
 const PLANS_URL = "https://antigravity.google/docs/plans";
 const AI_STUDIO_KEY_URL = "https://aistudio.google.com/apikey";
+
+function parseAllowanceResetMs(allowance: AntigravityAllowance): number | null {
+  if (allowance.resetsAtMs != null && Number.isFinite(allowance.resetsAtMs)) {
+    return allowance.resetsAtMs;
+  }
+  const raw = allowance.resetAt?.trim();
+  if (!raw) return null;
+  if (/\d{4}-\d{2}-\d{2}|GMT|UTC/i.test(raw)) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function formatAllowanceReset(allowance: AntigravityAllowance, now: number): string | null {
+  const resetsAtMs = parseAllowanceResetMs(allowance);
+  if (resetsAtMs != null) {
+    if (resetsAtMs <= now) return "Window expired — awaiting update";
+    return `Resets in ${formatResetCountdown(resetsAtMs, now, "")}`;
+  }
+  const raw = allowance.resetAt?.trim();
+  return raw ? raw : null;
+}
+
+function allowanceUrgencyBar(usedPercent: number): string {
+  return usedPercent >= 80 ? "bg-destructive" : usedPercent >= 60 ? "bg-warning" : "bg-muted-foreground/55";
+}
+
+function allowanceUrgencyText(usedPercent: number): string {
+  return usedPercent >= 80 ? "text-destructive" : usedPercent >= 60 ? "text-warning" : "text-muted-foreground";
+}
 
 const AUTH_METHODS: Array<{ id: AntigravityAuthMethod; label: string; description: string }> = [
   {
@@ -282,6 +315,7 @@ export function AntigravityAgent({
   const usesApiKey = activeMethod === "gemini-api-key" || activeMethod === "agent-platform";
   const needsGcp = activeMethod === "oauth-business" || activeMethod === "agent-platform";
   const flowActive = flow && ["starting", "waiting", "verifying"].includes(flow.phase);
+  const now = useCountdownNow((usage?.allowances ?? []).map(parseAllowanceResetMs));
 
   return (
     <div>
@@ -589,23 +623,56 @@ export function AntigravityAgent({
       )}
 
       {usage && (
-        <div className="mt-3 rounded-lg border border-hairline p-3 text-xs">
-          <p className="font-medium">Antigravity usage</p>
+        <div className="mt-3 rounded-lg border border-hairline bg-surface-subtle p-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-medium text-foreground">Antigravity usage</p>
+            {installed && (
+              <Button
+                size="xs"
+                variant="ghost"
+                className="text-xs"
+                disabled={busy === "usage"}
+                onClick={() => void refreshUsage()}
+              >
+                {busy === "usage" ? <Loader2 className="animate-spin" /> : <RefreshCw />} Refresh usage
+              </Button>
+            )}
+          </div>
           {usage.error ? (
-            <p className="mt-1 text-2xs text-destructive">{usage.error}</p>
+            <p className="mt-1.5 text-2xs text-destructive">{usage.error}</p>
           ) : usage.allowances.length > 0 ? (
-            <div className="mt-1.5 space-y-1">
-              {usage.allowances.map((a) => (
-                <div key={a.label} className="flex items-center justify-between text-2xs">
-                  <span>{a.label}</span>
-                  <span className="font-mono text-muted-foreground">
-                    {Math.round(a.usedPercent)}% used{a.resetAt ? ` · ${a.resetAt}` : ""}
-                  </span>
-                </div>
-              ))}
+            <div className="mt-2.5 space-y-2.5">
+              {usage.allowances.map((a) => {
+                const percent = Math.max(0, Math.min(100, Math.round(a.usedPercent)));
+                const resetText = formatAllowanceReset(a, now);
+                return (
+                  <div key={a.id || a.label} className="space-y-1">
+                    <div className="flex items-baseline justify-between gap-2 text-2xs">
+                      <span className="min-w-0 truncate font-medium text-foreground">{a.label}</span>
+                      <span className="shrink-0 tabular-nums text-muted-foreground">
+                        <span className={cn("font-medium", allowanceUrgencyText(percent))}>{percent}% used</span>
+                        {resetText ? <span> · {resetText}</span> : null}
+                      </span>
+                    </div>
+                    <div
+                      role="meter"
+                      aria-label={`${a.label} usage`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={percent}
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-hairline-strong"
+                    >
+                      <div
+                        className={cn("h-full rounded-full", allowanceUrgencyBar(percent))}
+                        style={{ width: `${percent}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           ) : (
-            <pre className="mt-1 whitespace-pre-wrap font-mono text-2xs text-muted-foreground">
+            <pre className="mt-1.5 whitespace-pre-wrap font-mono text-2xs text-muted-foreground">
               {usage.rawOutput || "No usage data reported."}
             </pre>
           )}
