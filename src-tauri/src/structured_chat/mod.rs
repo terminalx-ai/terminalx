@@ -36,8 +36,8 @@ use crate::structured_chat::codex_pool::{
 };
 use crate::structured_chat::pi_rpc::PiRpcDriver;
 use crate::structured_chat::provider::{
-    ProviderCapabilities, ProviderKind, StructuredDecision, StructuredEvent, StructuredProvider,
-    StructuredSessionConfig, StructuredTurnStatus,
+    PromptImage, ProviderCapabilities, ProviderKind, StructuredDecision, StructuredEvent,
+    StructuredProvider, StructuredSessionConfig, StructuredTurnStatus,
 };
 use crate::structured_chat::relay_spool::{
     CommandOutputHub, CommandOutputSnapshot, ProviderRelaySpool, ReplayResult, SpooledEvent,
@@ -543,6 +543,18 @@ impl StructuredChatEngine {
     /// Send a prompt on an active structured session (auto-restarting the
     /// structured driver on its saved `provider_session_id` if it exited).
     pub fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: &str) -> anyhow::Result<()> {
+        self.send_prompt_with_images(session_id, tab_id, prompt, &[])
+    }
+
+    /// Send a prompt with optional image attachments on an active structured
+    /// session (auto-restarting the structured driver if it exited).
+    pub fn send_prompt_with_images(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        prompt: &str,
+        images: &[PromptImage],
+    ) -> anyhow::Result<()> {
         let key = tab_key(session_id, tab_id);
         let entry = self
             .sessions
@@ -564,7 +576,7 @@ impl StructuredChatEngine {
                 Arc::clone(guard.as_ref().unwrap())
             }
         };
-        driver.send_prompt(prompt)
+        driver.send_prompt_with_images(prompt, images)
     }
 
     /// Answer a pending approval or question request.

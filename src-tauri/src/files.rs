@@ -692,23 +692,120 @@ fn explicit_allowed_files() -> &'static Mutex<Vec<PathBuf>> {
     FILES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+fn staged_dropped_files() -> &'static Mutex<HashMap<PathBuf, PathBuf>> {
+    static STAGED: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    STAGED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_ephemeral_drop_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    text.contains("/TemporaryItems/")
+        || text.contains("/NSIRD_")
+        || text.contains("/CoreDrag")
+        || text.contains("com.apple.screencapture")
+}
+
+/// Synchronously snapshot an ephemeral macOS drag-promise file (e.g. a dragged
+/// floating screenshot under `TemporaryItems/NSIRD_screencaptureui_*`) into
+/// `$TERMINALX_HOME/attachments/_dropped/<id>/<name>` before AppKit finishes
+/// `performDragOperation:` and removes the temporary file.
+fn stage_ephemeral_drop_file(canonical: &Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(canonical).ok()?;
+    if !meta.is_file() || meta.len() > crate::attachments::MAX_ATTACHMENT_BYTES {
+        return None;
+    }
+    let dropped_root = crate::store::root().ok()?.join("attachments").join("_dropped");
+    let _ = std::fs::create_dir_all(&dropped_root);
+    sweep_old_staged_drops(&dropped_root);
+    let slot = dropped_root.join(uuid::Uuid::now_v7().to_string());
+    std::fs::create_dir_all(&slot).ok()?;
+    let raw_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dropped-file");
+    let clean_name: String = raw_name
+        .chars()
+        .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
+        .collect();
+    let name = if clean_name.trim().is_empty() || clean_name == "." || clean_name == ".." {
+        "dropped-file".to_string()
+    } else {
+        clean_name
+    };
+    let dest = slot.join(name);
+    std::fs::copy(canonical, &dest).ok()?;
+    dest.canonical().ok()
+}
+
+fn sweep_old_staged_drops(dropped_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(dropped_root) else {
+        return;
+    };
+    let max_age = Duration::from_secs(24 * 60 * 60);
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        if modified.elapsed().is_ok_and(|age| age > max_age) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Resolve an ephemeral OS-dropped path (such as a macOS `screencaptureui`
+/// temporary file) to its durable staged copy if one was captured on drop.
+pub fn resolve_staged_drop_path(path: &Path) -> Option<PathBuf> {
+    let map = staged_dropped_files().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(staged) = map.get(path) {
+        if staged.is_file() {
+            return Some(staged.clone());
+        }
+    }
+    if let Ok(canonical) = path.canonical() {
+        if let Some(staged) = map.get(&canonical) {
+            if staged.is_file() {
+                return Some(staged.clone());
+            }
+        }
+    }
+    None
+}
+
+fn push_explicit_allowed(allowed: &mut Vec<PathBuf>, canonical: PathBuf) {
+    if let Some(pos) = allowed.iter().position(|existing| existing == &canonical) {
+        allowed.remove(pos);
+    }
+    allowed.push(canonical);
+    if allowed.len() > MAX_EXPLICIT_ALLOWED_FILES {
+        let overflow = allowed.len() - MAX_EXPLICIT_ALLOWED_FILES;
+        allowed.drain(..overflow);
+    }
+}
+
 /// Record native OS-dropped regular files so attachment preview and storage
 /// commands can read only what the user explicitly dropped onto the window.
+/// Ephemeral macOS drag-promise files (e.g. `NSIRD_screencaptureui_*`) are
+/// staged synchronously before the OS removes them after drop.
 pub fn allow_explicit_paths(paths: &[PathBuf]) {
     let mut allowed = explicit_allowed_files().lock().unwrap_or_else(|e| e.into_inner());
+    let mut staged = staged_dropped_files().lock().unwrap_or_else(|e| e.into_inner());
     for raw in paths {
         let Ok(canonical) = raw.canonical() else { continue };
         if !canonical.is_file() {
             continue;
         }
-        if let Some(pos) = allowed.iter().position(|existing| existing == &canonical) {
-            allowed.remove(pos);
+        if is_ephemeral_drop_path(raw) || is_ephemeral_drop_path(&canonical) {
+            if let Some(staged_path) = stage_ephemeral_drop_file(&canonical) {
+                staged.insert(raw.clone(), staged_path.clone());
+                staged.insert(canonical.clone(), staged_path.clone());
+                if staged.len() > MAX_EXPLICIT_ALLOWED_FILES * 2 {
+                    staged.clear();
+                    staged.insert(raw.clone(), staged_path.clone());
+                    staged.insert(canonical.clone(), staged_path.clone());
+                }
+                push_explicit_allowed(&mut allowed, staged_path);
+            }
         }
-        allowed.push(canonical);
-        if allowed.len() > MAX_EXPLICIT_ALLOWED_FILES {
-            let overflow = allowed.len() - MAX_EXPLICIT_ALLOWED_FILES;
-            allowed.drain(..overflow);
-        }
+        push_explicit_allowed(&mut allowed, canonical);
     }
 }
 
@@ -937,9 +1034,15 @@ pub fn open_confined_read_in(
     allow_explicit: bool,
     allow_settings: bool,
 ) -> Result<(PathBuf, std::fs::File)> {
-    let canonical = path
+    let staged = if allow_explicit {
+        resolve_staged_drop_path(path)
+    } else {
+        None
+    };
+    let effective = staged.as_deref().unwrap_or(path);
+    let canonical = effective
         .canonical()
-        .map_err(|error| anyhow::anyhow!("File {} is unavailable: {error}", path.display()))?;
+        .map_err(|error| anyhow::anyhow!("File {} is unavailable: {error}", effective.display()))?;
     let root = if let Some(root) = find_containing_root(&canonical, allowed_roots) {
         root.clone()
     } else if (allow_explicit && is_explicitly_allowed_file(&canonical))

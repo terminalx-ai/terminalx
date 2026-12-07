@@ -459,7 +459,7 @@ pub struct CodexProtocol {
     shared_rpc_ids: Option<Arc<AtomicU64>>,
     pending_thread_req_id: Option<u64>,
     pending_turn_req_ids: std::collections::HashSet<u64>,
-    pending_prompt: Option<String>,
+    pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
     emitted_text: HashMap<String, String>,
     pending_requests: HashMap<String, (Value, String, Value)>,
     initialized: bool,
@@ -543,6 +543,13 @@ impl CodexProtocol {
     /// Build a `thread/start` or `thread/resume` (with `excludeTurns: true`)
     /// JSON-RPC request.
     pub fn build_open_thread(&mut self, pending_prompt: Option<String>) -> Value {
+        self.build_open_thread_with_images(pending_prompt.map(|p| (p, Vec::new())))
+    }
+
+    pub fn build_open_thread_with_images(
+        &mut self,
+        pending_prompt: Option<(String, Vec<crate::structured_chat::provider::PromptImage>)>,
+    ) -> Value {
         if let Some(p) = pending_prompt {
             self.pending_prompt = Some(p);
         }
@@ -573,13 +580,36 @@ impl CodexProtocol {
 
     /// Build a `turn/start` JSON-RPC request for an already-open thread.
     pub fn build_turn_start(&mut self, prompt: &str) -> Option<Value> {
+        self.build_turn_start_with_images(prompt, &[])
+    }
+
+    /// Build a `turn/start` JSON-RPC request with optional image inputs.
+    pub fn build_turn_start_with_images(
+        &mut self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> Option<Value> {
         let thread_id = self.thread_id.as_deref()?.to_string();
         let id = self.alloc_id();
         self.pending_turn_req_ids.insert(id);
         let (approval_policy, _, sandbox_policy_type) = self.access_policy();
+        let mut input: Vec<Value> = Vec::with_capacity(images.len() + 1);
+        if !prompt.trim().is_empty() || images.is_empty() {
+            input.push(json!({ "type": "text", "text": prompt }));
+        }
+        for img in images {
+            if let Some(path) = img.path.as_deref().filter(|p| !p.is_empty()) {
+                input.push(json!({ "type": "localImage", "path": path }));
+            } else {
+                input.push(json!({
+                    "type": "image",
+                    "url": format!("data:{};base64,{}", img.media_type, img.data),
+                }));
+            }
+        }
         let mut params = json!({
             "threadId": thread_id,
-            "input": [{ "type": "text", "text": prompt }],
+            "input": input,
             "approvalPolicy": approval_policy,
             "sandboxPolicy": { "type": sandbox_policy_type },
         });
@@ -709,8 +739,8 @@ impl CodexProtocol {
                             provider_session_id: Some(tid.to_string()),
                             model,
                         });
-                        if let Some(prompt) = self.pending_prompt.take() {
-                            if let Some(frame) = self.build_turn_start(&prompt) {
+                        if let Some((prompt, images)) = self.pending_prompt.take() {
+                            if let Some(frame) = self.build_turn_start_with_images(&prompt, &images) {
                                 out.outbound_frames.push(frame);
                             }
                         }
@@ -1397,18 +1427,26 @@ impl StructuredProvider for PooledCodexDriver {
     }
 
     fn send_prompt(&self, prompt: &str) -> anyhow::Result<()> {
+        self.send_prompt_with_images(prompt, &[])
+    }
+
+    fn send_prompt_with_images(
+        &self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
         let frame = {
             let mut p = self.protocol.lock().unwrap_or_else(|e| e.into_inner());
             if p.pending_thread_req_id.is_some() {
-                p.pending_prompt = Some(prompt.to_string());
+                p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
                 return Ok(());
             } else if p.thread_id.is_some() && p.initialized {
-                p.build_turn_start(prompt)
+                p.build_turn_start_with_images(prompt, images)
                     .ok_or_else(|| anyhow::anyhow!("Codex thread id unavailable"))?
             } else if p.initialized {
-                p.build_open_thread(Some(prompt.to_string()))
+                p.build_open_thread_with_images(Some((prompt.to_string(), images.to_vec())))
             } else {
-                p.pending_prompt = Some(prompt.to_string());
+                p.pending_prompt = Some((prompt.to_string(), images.to_vec()));
                 return Ok(());
             }
         };

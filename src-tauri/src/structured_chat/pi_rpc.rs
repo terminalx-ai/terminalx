@@ -78,17 +78,41 @@ impl PiProtocol {
     }
 
     pub fn build_prompt(&mut self, prompt: &str) -> Value {
-        if self.turn_active {
-            json!({
-                "type": "steer",
+        self.build_prompt_with_images(prompt, &[])
+    }
+
+    pub fn build_prompt_with_images(
+        &mut self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> Value {
+        let kind = if self.turn_active { "steer" } else { "prompt" };
+        if images.is_empty() {
+            return json!({
+                "type": kind,
                 "message": prompt,
-            })
-        } else {
-            json!({
-                "type": "prompt",
-                "message": prompt,
-            })
+            });
         }
+        let message = if prompt.trim().is_empty() {
+            "See attached image(s)."
+        } else {
+            prompt
+        };
+        let wire_images: Vec<Value> = images
+            .iter()
+            .map(|img| {
+                json!({
+                    "type": "image",
+                    "mimeType": img.media_type,
+                    "data": img.data,
+                })
+            })
+            .collect();
+        json!({
+            "type": kind,
+            "message": message,
+            "images": wire_images,
+        })
     }
 
     pub fn build_abort(&self) -> Value {
@@ -359,11 +383,19 @@ impl StructuredProvider for PiRpcDriver {
     }
 
     fn send_prompt(&self, prompt: &str) -> anyhow::Result<()> {
+        self.send_prompt_with_images(prompt, &[])
+    }
+
+    fn send_prompt_with_images(
+        &self,
+        prompt: &str,
+        images: &[crate::structured_chat::provider::PromptImage],
+    ) -> anyhow::Result<()> {
         let frame = self
             .protocol
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .build_prompt(prompt);
+            .build_prompt_with_images(prompt, images);
         self.child.stdin.write_json(&frame)?;
         Ok(())
     }

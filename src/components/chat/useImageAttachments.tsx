@@ -302,7 +302,9 @@ export function useAttachments({
     if (!paths.length) return;
     const { draft: now, onDraftChange: change } = latest.current;
     const sep = now && !/\s$/.test(now) ? " " : "";
-    change(now + sep + paths.map((p) => `@${p}`).join(" ") + " ");
+    const formatted = formatPathMentions(paths);
+    if (!formatted) return;
+    change(now + sep + formatted + " ");
   }, []);
 
   const insertAtCaret = useCallback((text: string) => {
@@ -455,11 +457,27 @@ export function useAttachments({
           showError(paths.length === 1 ? `Couldn't attach ${baseName(paths[0])}` : `Couldn't attach ${paths.length} files`, error);
           return;
         }
-        // A folder (or anything else that is not a regular file) is not attached: the agent is pointed at it, as before.
-        // An agent on another computer cannot be pointed at a path of this one, so there it is left out and said.
+        // Real folders are not attached: on local tabs the agent is pointed at them via `@path`,
+        // while missing or unreadable files (e.g. a vanished macOS temp screenshot) are reported
+        // as an attachment error instead of being dumped into the composer as a broken `@path`.
         const unreadable = facts.filter((f) => f.unreadable);
-        if (mentionFiles) mention(unreadable.map((f) => f.path));
-        else setNotice(unreadable.length ? notAttachedFolders(unreadable.map((f) => f.name || baseName(f.path))) : null);
+        const folders = unreadable.filter((f) =>
+          f.isDir === true || (f.isDir === undefined && !/\.[a-z0-9]{1,8}$/i.test(f.name || baseName(f.path))),
+        );
+        const failedFiles = unreadable.filter((f) => !folders.includes(f));
+        if (mentionFiles) {
+          mention(folders.map((f) => f.path));
+        } else {
+          setNotice(folders.length ? notAttachedFolders(folders.map((f) => f.name || baseName(f.path))) : null);
+        }
+        if (failedFiles.length) {
+          showError(
+            failedFiles.length === 1
+              ? `Couldn't attach ${failedFiles[0].name || baseName(failedFiles[0].path)}`
+              : `Couldn't attach ${failedFiles.length} files`,
+            new Error("The file could not be read or was removed before it could be attached."),
+          );
+        }
         await offer(facts.filter((f) => !f.unreadable).map(pathCandidate), verb);
       }
       textareaRef.current?.focus();

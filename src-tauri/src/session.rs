@@ -2850,6 +2850,7 @@ impl SessionManager {
         tab: &TabEntry,
         prompt: PromptText,
         refs: Vec<ImageRef>,
+        wire_images: Vec<(String, String)>,
         receipt: Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>,
     ) -> Result<SendOutcome> {
         use crate::structured_chat::TabStructuredState;
@@ -2878,6 +2879,16 @@ impl SessionManager {
                 provider_session_id: info.provider_session_id,
             });
         }
+
+        let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = wire_images
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (media_type, data))| crate::structured_chat::provider::PromptImage {
+                media_type,
+                data,
+                path: refs.get(idx).map(|r| r.url.clone()),
+            })
+            .collect();
 
         let had_no_ui_pending = rt.pending.is_empty();
         let user_ev = self.publish_prompt(
@@ -2914,10 +2925,12 @@ impl SessionManager {
                 .set_permission_mode(&session_id, &tab_id, &mode);
         }
 
-        if let Err(err) = self
-            .structured_chat
-            .send_prompt(&session_id, &tab_id, &prompt.agent)
-        {
+        if let Err(err) = self.structured_chat.send_prompt_with_images(
+            &session_id,
+            &tab_id,
+            &prompt.agent,
+            &prompt_images,
+        ) {
             if let Some(tx) = receipt {
                 let _ = tx.send(Err(err.to_string()));
             }
@@ -5793,7 +5806,16 @@ impl SessionManager {
         }
 
         if tab.transport == index::AgentTransport::StructuredStdio {
-            return self.send_structured_stdio(rt, &rt_arc, &entry, &tab, prompt, refs, receipt);
+            return self.send_structured_stdio(
+                rt,
+                &rt_arc,
+                &entry,
+                &tab,
+                prompt,
+                refs,
+                wire_images,
+                receipt,
+            );
         }
 
         if receipt.is_some() && (pty_first(&tab.harness).is_none() || rt.turn_open || !rt.pending.is_empty()) {
