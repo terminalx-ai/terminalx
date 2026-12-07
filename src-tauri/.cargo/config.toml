@@ -1,0 +1,10 @@
+# Cargo configuration for the desktop/serve Rust build.
+#
+# Faster linking on Windows. The default MSVC `link.exe` is the slowest part of
+# the final `raccoon` crate; `rust-lld` (shipped with the Rust toolchain, no
+# external install) links the same binary far faster and with much less memory.
+#
+# This is scoped to the `x86_64-pc-windows-msvc` target triple, so macOS and
+# Linux builds never see it — they keep their own default linkers unchanged.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

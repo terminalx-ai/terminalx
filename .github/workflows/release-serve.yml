@@ -138,6 +138,13 @@ jobs:
             asset: terminalx-serve-macos-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    # Shipped terminalx-serve keeps the full-fat release optimisation. The Cargo
+    # `[profile.release]` default is thin LTO + parallel codegen for fast local
+    # builds; these overrides restore fat LTO + a single codegen unit so the
+    # released binary is as optimised/small as before. See src-tauri/Cargo.toml.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "fat"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

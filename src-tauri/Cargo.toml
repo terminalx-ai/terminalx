@@ -220,8 +220,19 @@ opt-level = 2
 opt-level = 0
 
 [profile.release]
-codegen-units = 1
-lto = true
+# Local/default release builds favour build speed: thin LTO plus parallel
+# codegen units cut the final `raccoon` crate's compile time and peak memory
+# dramatically (full fat LTO + codegen-units = 1 is what makes a cold build sit
+# for many minutes at the last crate using ~19 GB). The binary is still fully
+# optimised (opt-level 3) and stripped — thin LTO keeps most of fat LTO's wins.
+#
+# The SHIPPED binaries restore full fat LTO + codegen-units = 1 so release
+# artifacts are byte-for-byte as optimised as before, on every OS. This is done
+# via CARGO_PROFILE_RELEASE_* env vars in the release workflows — see
+# .github/workflows/release-desktop.yml and release-serve.yml. These settings
+# apply to all platforms equally; only the shipping path overrides them.
+codegen-units = 16
+lto = "thin"
 opt-level = 3
 panic = "abort"
 strip = true
