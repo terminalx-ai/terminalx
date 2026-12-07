@@ -9,6 +9,8 @@
 //! `PostSettleReactive` (when `reactive_wakeups` is enabled).
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -59,6 +61,7 @@ pub struct AcpProtocol {
     init_result: Value,
     supports_load_session: bool,
     supports_resume_session: bool,
+    supports_additional_directories: bool,
     advertised_modes: Vec<String>,
     active_native_mode: Option<String>,
     discovered_models: Vec<DiscoveredModel>,
@@ -89,6 +92,7 @@ impl AcpProtocol {
             init_result: Value::Null,
             supports_load_session: false,
             supports_resume_session: false,
+            supports_additional_directories: false,
             advertised_modes: Vec::new(),
             active_native_mode: None,
             discovered_models: Vec::new(),
@@ -202,18 +206,23 @@ impl AcpProtocol {
             (OpenAttempt::Resume, Some(s)) => json!({
                 "sessionId": s,
                 "cwd": cwd,
-                "mcpServers": [],
+                "mcpServers": self.config.mcp_servers,
             }),
             (OpenAttempt::Load, Some(s)) => json!({
                 "sessionId": s,
                 "cwd": cwd,
-                "mcpServers": [],
+                "mcpServers": self.config.mcp_servers,
             }),
             _ => json!({
                 "cwd": cwd,
-                "mcpServers": [],
+                "mcpServers": self.config.mcp_servers,
             }),
         };
+        if self.supports_additional_directories {
+            if let Some(common_git_dir) = resolve_worktree_common_git_dir(&self.config.cwd) {
+                params["additionalDirectories"] = json!([common_git_dir.to_string_lossy()]);
+            }
+        }
         if let Some(m) = meta {
             params["_meta"] = m;
         }
@@ -487,6 +496,14 @@ impl AcpProtocol {
                             || result["agentCapabilities"]["sessionCapabilities"]["resume"]
                                 .as_bool()
                                 .unwrap_or(false);
+                        let add_dirs_camel = &result["agentCapabilities"]["sessionCapabilities"]
+                            ["additionalDirectories"];
+                        let add_dirs_snake = &result["agentCapabilities"]["session_capabilities"]
+                            ["additionalDirectories"];
+                        self.supports_additional_directories = add_dirs_camel.is_object()
+                            || add_dirs_camel.as_bool().unwrap_or(false)
+                            || add_dirs_snake.is_object()
+                            || add_dirs_snake.as_bool().unwrap_or(false);
 
                         if let Some(compat_warning) = self
                             .dialect
@@ -982,4 +999,51 @@ fn looks_like_waiting_for_permission_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("waiting for a permission")
         || (lower.contains("permission or question") && lower.contains("session/cancel"))
+}
+
+/// If `cwd/.git` is a regular file containing `gitdir: <path>` pointing to a
+/// linked worktree (`<repo>/.git/worktrees/<name>`), resolve and return the
+/// canonical common `.git` directory (`<repo>/.git`) so ACP servers with
+/// directory sandboxes can access git metadata outside the worktree root.
+pub(crate) fn resolve_worktree_common_git_dir(cwd: &Path) -> Option<PathBuf> {
+    let dot_git = cwd.join(".git");
+    if !std::fs::metadata(&dot_git).ok()?.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let link = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let raw_gitdir = Path::new(link);
+    let gitdir = if raw_gitdir.is_absolute() {
+        raw_gitdir.to_path_buf()
+    } else {
+        cwd.join(raw_gitdir)
+    };
+
+    let candidate = std::fs::read_to_string(gitdir.join("commondir"))
+        .ok()
+        .and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| {
+                let p = Path::new(trimmed);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    gitdir.join(p)
+                }
+            })
+        })
+        .or_else(|| {
+            gitdir
+                .parent()
+                .filter(|parent| parent.file_name() == Some(OsStr::new("worktrees")))
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+        })?;
+
+    let canonical = std::fs::canonicalize(&candidate).ok()?;
+    canonical.is_dir().then_some(canonical)
 }

@@ -107,6 +107,7 @@ pub fn discover_acp_models(
         gcp_project: None,
         gcp_location: None,
         system_prompt_append: None,
+        mcp_servers: Vec::new(),
     };
 
     let models = run_acp_discovery_probe(&cfg, DISCOVERY_TIMEOUT)?;

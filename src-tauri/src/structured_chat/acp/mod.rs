@@ -372,6 +372,7 @@ mod tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -1343,5 +1344,246 @@ mod tests {
             .events
             .iter()
             .any(|e| matches!(e, StructuredEvent::TurnFailed { .. })));
+    }
+
+    #[test]
+    fn acp_open_session_emits_configured_mcp_servers_for_new_load_and_resume() {
+        // 1. Empty config emits `"mcpServers": []`.
+        let empty_cfg = sample_cfg(ProviderKind::Antigravity);
+        let mut proto_empty = AcpProtocol::new(&empty_cfg);
+        let open_empty = proto_empty.build_open_session();
+        assert_eq!(open_empty["method"], "session/new");
+        assert_eq!(open_empty["params"]["mcpServers"], json!([]));
+
+        // 2. Populated mcp_servers are forwarded on session/new, session/resume, and session/load.
+        let mut env = BTreeMap::new();
+        env.insert("RACCOON_SESSION_ID".into(), "s1".into());
+        env.insert("RACCOON_TAB_ID".into(), "t1".into());
+        env.insert(crate::hooks::CONTROL_SOCKET_ENV.into(), "/tmp/tx.sock".into());
+        env.insert(crate::hooks::CONTROL_TOKEN_ENV.into(), "tok-1".into());
+        let expected_servers =
+            crate::mcp_server::acp_mcp_servers_with_env(std::path::Path::new("/opt/raccoon"), &env);
+
+        // session/new
+        let mut new_cfg = sample_cfg(ProviderKind::Antigravity);
+        new_cfg.mcp_servers = expected_servers.clone();
+        let mut proto_new = AcpProtocol::new(&new_cfg);
+        let open_new = proto_new.build_open_session();
+        assert_eq!(open_new["method"], "session/new");
+        assert_eq!(open_new["params"]["mcpServers"], json!(expected_servers));
+
+        // session/resume -> fallback to session/load -> fallback to session/new
+        let mut resume_cfg = sample_cfg(ProviderKind::Antigravity);
+        resume_cfg.provider_session_id = Some("agy-prev".into());
+        resume_cfg.mcp_servers = expected_servers.clone();
+        let mut proto_resume = AcpProtocol::new(&resume_cfg);
+        let _ = proto_resume.build_initialize();
+        let init_out = proto_resume.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 2,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": { "resume": {} }
+                    },
+                    "authMethods": []
+                }
+            }),
+            10,
+        );
+        let resume_frame = &init_out.outbound_frames[0];
+        assert_eq!(resume_frame["method"], "session/resume");
+        assert_eq!(resume_frame["params"]["sessionId"], "agy-prev");
+        assert_eq!(resume_frame["params"]["mcpServers"], json!(expected_servers));
+
+        // Resume failure falls back to session/load with the same mcpServers.
+        let load_out = proto_resume.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": resume_frame["id"],
+                "error": { "code": -32000, "message": "not resumable" }
+            }),
+            11,
+        );
+        let load_frame = &load_out.outbound_frames[0];
+        assert_eq!(load_frame["method"], "session/load");
+        assert_eq!(load_frame["params"]["sessionId"], "agy-prev");
+        assert_eq!(load_frame["params"]["mcpServers"], json!(expected_servers));
+
+        // Load failure falls back to session/new with the same mcpServers.
+        let fallback_new_out = proto_resume.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": load_frame["id"],
+                "error": { "code": -32000, "message": "not found" }
+            }),
+            12,
+        );
+        let fallback_new_frame = &fallback_new_out.outbound_frames[0];
+        assert_eq!(fallback_new_frame["method"], "session/new");
+        assert_eq!(
+            fallback_new_frame["params"]["mcpServers"],
+            json!(expected_servers)
+        );
+    }
+
+    #[test]
+    fn acp_open_session_includes_worktree_common_git_dir_only_when_advertised() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main_git = tmp.path().join("repo").join(".git");
+        let wt_gitdir = main_git.join("worktrees").join("hello");
+        let wt_root = tmp.path().join("worktrees").join("hello");
+        std::fs::create_dir_all(&wt_gitdir).unwrap();
+        std::fs::create_dir_all(&wt_root).unwrap();
+        std::fs::write(
+            wt_root.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.display()),
+        )
+        .unwrap();
+        let expected_common_git = std::fs::canonicalize(&main_git)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // 1. Advertised via camelCase `sessionCapabilities.additionalDirectories: {}`.
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.cwd = wt_root.clone();
+        cfg.provider_session_id = Some("agy-wt".into());
+        let mut proto = AcpProtocol::new(&cfg);
+        let _ = proto.build_initialize();
+        let init_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 2,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "sessionCapabilities": {
+                            "resume": {},
+                            "additionalDirectories": {}
+                        }
+                    },
+                    "authMethods": []
+                }
+            }),
+            10,
+        );
+        let resume_frame = &init_out.outbound_frames[0];
+        assert_eq!(resume_frame["method"], "session/resume");
+        assert_eq!(
+            resume_frame["params"]["additionalDirectories"],
+            json!([expected_common_git])
+        );
+
+        let load_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": resume_frame["id"],
+                "error": { "code": -32000, "message": "resume unsupported" }
+            }),
+            11,
+        );
+        let load_frame = &load_out.outbound_frames[0];
+        assert_eq!(load_frame["method"], "session/load");
+        assert_eq!(
+            load_frame["params"]["additionalDirectories"],
+            json!([expected_common_git])
+        );
+
+        let new_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": load_frame["id"],
+                "error": { "code": -32000, "message": "load unsupported" }
+            }),
+            12,
+        );
+        let new_frame = &new_out.outbound_frames[0];
+        assert_eq!(new_frame["method"], "session/new");
+        assert_eq!(
+            new_frame["params"]["additionalDirectories"],
+            json!([expected_common_git])
+        );
+
+        // 2. Advertised via snake_case `session_capabilities.additionalDirectories: true`.
+        let mut snake_cfg = sample_cfg(ProviderKind::Antigravity);
+        snake_cfg.cwd = wt_root.clone();
+        let mut proto_snake = AcpProtocol::new(&snake_cfg);
+        let _ = proto_snake.build_initialize();
+        let snake_out = proto_snake.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 2,
+                    "agentCapabilities": {
+                        "session_capabilities": {
+                            "additionalDirectories": true
+                        }
+                    },
+                    "authMethods": []
+                }
+            }),
+            13,
+        );
+        assert_eq!(
+            snake_out.outbound_frames[0]["params"]["additionalDirectories"],
+            json!([expected_common_git])
+        );
+
+        // 3. NOT advertised -> `additionalDirectories` must be omitted.
+        let mut unadv_cfg = sample_cfg(ProviderKind::Antigravity);
+        unadv_cfg.cwd = wt_root.clone();
+        let mut proto_unadv = AcpProtocol::new(&unadv_cfg);
+        let _ = proto_unadv.build_initialize();
+        let unadv_out = proto_unadv.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 2,
+                    "agentCapabilities": {
+                        "sessionCapabilities": { "resume": {} }
+                    },
+                    "authMethods": []
+                }
+            }),
+            14,
+        );
+        assert!(
+            unadv_out.outbound_frames[0]["params"]
+                .get("additionalDirectories")
+                .is_none(),
+            "additionalDirectories must be omitted when agent does not advertise it"
+        );
+
+        // 4. Regular repo (`.git` is a directory, not a worktree file) -> omitted even when advertised.
+        let mut main_cfg = sample_cfg(ProviderKind::Antigravity);
+        main_cfg.cwd = tmp.path().join("repo");
+        let mut proto_main = AcpProtocol::new(&main_cfg);
+        let _ = proto_main.build_initialize();
+        let main_out = proto_main.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 2,
+                    "agentCapabilities": {
+                        "sessionCapabilities": { "additionalDirectories": {} }
+                    },
+                    "authMethods": []
+                }
+            }),
+            15,
+        );
+        assert!(
+            main_out.outbound_frames[0]["params"]
+                .get("additionalDirectories")
+                .is_none(),
+            "regular repo with .git directory should not emit additionalDirectories"
+        );
     }
 }

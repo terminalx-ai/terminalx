@@ -1147,6 +1147,7 @@ done
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         };
 
         let info = engine.start_session(cfg, None).unwrap();
@@ -1255,6 +1256,7 @@ sleep 60
                 gcp_project: None,
                 gcp_location: None,
                 system_prompt_append: None,
+                mcp_servers: Vec::new(),
             }
         };
 
@@ -1376,6 +1378,7 @@ done
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         };
 
         engine.start_session(cfg, None).unwrap();

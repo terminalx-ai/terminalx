@@ -1638,6 +1638,7 @@ mod tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         };
         let mut proto = CodexProtocol::new(&cfg);
         let init = proto.build_initialize();
@@ -1744,6 +1745,7 @@ mod tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -1912,6 +1914,7 @@ mod tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         };
         let mut p1 = CodexProtocol::with_id_counter(&make_cfg("t1"), Some(Arc::clone(&shared_ids)));
         let mut p2 = CodexProtocol::with_id_counter(&make_cfg("t2"), Some(Arc::clone(&shared_ids)));
@@ -1962,6 +1965,7 @@ mod tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         };
 
         for mode in [

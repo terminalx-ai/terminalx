@@ -978,6 +978,7 @@ mod tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         };
         let cmd = build_claude_command(&cfg);
         let args: Vec<String> = cmd
@@ -1240,6 +1241,7 @@ mod tests {
             gcp_project: None,
             gcp_location: None,
             system_prompt_append: None,
+            mcp_servers: Vec::new(),
         };
 
         for mode in [
