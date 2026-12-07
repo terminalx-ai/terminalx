@@ -257,7 +257,7 @@ impl ToolType {
             "Glob" | "Grep" | "LS" | "search" | "file_search" | "grep" | "glob" => Self::Search,
             "WebFetch" | "WebSearch" | "web_search" | "web.search" => Self::Web,
             "Agent" | "Task" | "spawn_agent" | "subagent" => Self::SubagentSpawn,
-            "ExitPlanMode" | "TodoWrite" | "update_plan" | "plan" => Self::Plan,
+            "ExitPlanMode" | "TodoWrite" | "update_plan" | "update_steps" | "update_focus" | "plan" => Self::Plan,
             "AskUserQuestion" => Self::Question,
             n if n.starts_with("mcp__") => Self::Mcp,
             _ => Self::Other,

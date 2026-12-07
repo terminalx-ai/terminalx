@@ -76,7 +76,24 @@ fn send(context: &AccountContext, target: &str, name: &str) -> Result<(), Delete
 impl AccountManager {
     pub(crate) fn delete_organization(&self, app: &AppHandle, target: &str, revision: &str, name: &str) -> Result<RolesRefresh, DeleteError> {
         self.attach_app(app);
-        self.delete_organization_and_refresh(target, revision, name, send, fetch_session_body)
+        match self.delete_organization_and_refresh(target, revision, name, send, fetch_session_body) {
+            Err(err) if err.code == "invalid_access_token" && !crate::data_privacy::enabled() => {
+                let Some(stale) = self.cached_context().filter(|current| Self::context_revision(current) == revision) else {
+                    return Err(err);
+                };
+                if let Some((generation, changed)) = self.rotate_if_needed(Some((stale.generation, &stale.access_token))) {
+                    self.settle(generation, changed, Some(REFRESH_NOT_SAVED));
+                }
+                let refreshed = self.cached_context().filter(|current| {
+                    Self::context_revision(current) == revision && current.access_token != stale.access_token
+                });
+                if refreshed.is_none() {
+                    return Err(err);
+                }
+                self.delete_organization_and_refresh(target, revision, name, send, fetch_session_body)
+            }
+            other => other,
+        }
     }
 
     // Shared by the public command and deterministic tests. Only network I/O is

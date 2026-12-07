@@ -864,6 +864,41 @@ impl AcpProtocol {
                             });
                         }
                     }
+                    "plan" => {
+                        let entries = update["entries"]
+                            .as_array()
+                            .or_else(|| update["steps"].as_array());
+                        if let Some(entries) = entries {
+                            let steps: Vec<Value> = entries
+                                .iter()
+                                .filter_map(|entry| {
+                                    let title = entry["content"]
+                                        .as_str()
+                                        .or_else(|| entry["title"].as_str())
+                                        .or_else(|| entry["step"].as_str())
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())?;
+                                    let status = entry["status"].as_str().unwrap_or("pending");
+                                    Some(json!({ "title": title, "status": status }))
+                                })
+                                .collect();
+                            if !steps.is_empty() {
+                                let call_id = format!("acp-plan-{}", self.alloc_id());
+                                out.events.push(StructuredEvent::ToolUse {
+                                    call_id: call_id.clone(),
+                                    name: "update_steps".to_string(),
+                                    input: json!({ "steps": steps }),
+                                    status: ToolCallStatus::Completed,
+                                });
+                                out.events.push(StructuredEvent::ToolResult {
+                                    call_id,
+                                    output: String::new(),
+                                    is_error: false,
+                                    exit_code: None,
+                                });
+                            }
+                        }
+                    }
                     "available_commands_update" => {
                         let commands: Vec<String> = update["availableCommands"]
                             .as_array()
