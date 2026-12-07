@@ -881,6 +881,7 @@ export function Composer({
   const currentSwarmProblem = swarmError ? swarmCommandProblem(draft, !!sendable.length) : null;
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
   const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
+  const contextQuotaIndicator = useSyncExternalStore(subscribePrefs, () => getPrefs().contextQuotaIndicator, () => getPrefs().contextQuotaIndicator);
   const useRichEditor = richEditorOverride ?? richComposerPref;
   const commandNames = useMemo(() => new Set(commands.map((c) => c.name)), [commands]);
   const skillNames = useMemo(
@@ -1471,7 +1472,7 @@ export function Composer({
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
-    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[780px] flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
+    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
       {disabledReason && <div className="mb-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">{disabledReason}</div>}
       {mentionRefused && people && <MentionRefusal refused={mentionRefused} onShare={people.share} onDismiss={() => setMentionRefused(null)} />}
       <DictationStatus dictation={dictation} />
@@ -1806,17 +1807,19 @@ export function Composer({
             voiceBarOpen={voiceMode.open}
             mcpStatus={mcpStatus}
             contextControl={
-              <ContextPopover
-                tab={tab}
-                used={contextUsed}
-                max={contextMax}
-                reportedModel={reportedModel}
-                local={modelsAreLocal && !remote}
-                turns={turns}
-                compacting={compacting}
-                compactDisabled={disabled || !!heldReason || busy || sending}
-                onCompact={() => onSend("/compact", [])}
-              />
+              contextQuotaIndicator !== "off" ? (
+                <ContextPopover
+                  tab={tab}
+                  used={contextUsed}
+                  max={contextMax}
+                  reportedModel={reportedModel}
+                  local={modelsAreLocal && !remote}
+                  turns={turns}
+                  compacting={compacting}
+                  compactDisabled={disabled || !!heldReason || busy || sending}
+                  onCompact={() => onSend("/compact", [])}
+                />
+              ) : undefined
             }
             turnTrackControl={
               showTurnTrackPill ? (
@@ -2034,6 +2037,20 @@ export function Composer({
           )}
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {contextQuotaIndicator === "inline" && !isNarrow && (
+              <ContextPopover
+                tab={tab}
+                used={contextUsed}
+                max={contextMax}
+                reportedModel={reportedModel}
+                local={modelsAreLocal && !remote}
+                turns={turns}
+                compacting={compacting}
+                compactDisabled={disabled || !!heldReason || busy || sending}
+                onCompact={() => onSend("/compact", [])}
+                showQuota
+              />
+            )}
             <ComposerPermissionMenu
               picked={pickedMode ?? null}
               reported={tab.permissionMode}

@@ -1,5 +1,7 @@
 import { ChevronsUpDown } from "@/icons";
+import { SETTING_ROW_CLASS, Switch } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
+import { setPrefs, usePrefs } from "@/lib/prefs";
 import { COLOUR_VISION_MODES, CONTRAST_LEVELS, setColourVision, setContrast, useTheme, type ColourVisionMode, type ContrastLevel } from "@/lib/theme";
 import { RegisteredSetting } from "./settingsRegistry";
 
@@ -9,6 +11,7 @@ import { RegisteredSetting } from "./settingsRegistry";
  */
 export function AppearanceAccessibilityRows() {
   const { resolvedMode, contrast, colourVision } = useTheme();
+  const prefs = usePrefs();
   const inLightMode = resolvedMode === "light";
 
   return (
@@ -56,6 +59,23 @@ export function AppearanceAccessibilityRows() {
           </span>
         }
       />
+      <div className={cn(SETTING_ROW_CLASS, "gap-2 py-4")} data-testid="screen-reader-mode-row">
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">Screen reader mode</div>
+            <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              Announces live agent turn updates, removes distracting animations, strengthens focus outlines, and keeps hover-only controls visible.
+            </div>
+          </div>
+          <div className="shrink-0">
+            <Switch
+              aria-label="Screen reader mode"
+              checked={prefs.screenReaderMode}
+              onCheckedChange={(screenReaderMode) => setPrefs({ screenReaderMode })}
+            />
+          </div>
+        </div>
+      </div>
     </>
   );
 }

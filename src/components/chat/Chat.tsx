@@ -679,6 +679,7 @@ export const Chat = memo(function Chat({
   useShortcut("chat.previousPrompt", () => jumpAdjacentPrompt(-1), { enabled: takesKeys });
   useShortcut("chat.nextPrompt", () => jumpAdjacentPrompt(1), { enabled: takesKeys });
   const promptMap = useSyncExternalStore(subscribePrefs, () => getPrefs().promptMap, () => getPrefs().promptMap);
+  const screenReaderMode = useSyncExternalStore(subscribePrefs, () => getPrefs().screenReaderMode, () => getPrefs().screenReaderMode);
   const promptCount = useMemo(() => turns.reduce((count, turn) => count + (turn.prompt?.text.trim() ? 1 : 0), 0), [turns]);
   const showPromptMap = promptMap && promptCount >= 2;
 
@@ -695,6 +696,20 @@ export const Chat = memo(function Chat({
 
   const hasActiveStream = stream.some((s) => !s.done || (s.kind === "text" && s.text.length > 0));
   const working = progressing && !!transcript.workingSince && (transcript.modelRequestOpen || !hasActiveStream);
+  const [srAnnouncement, setSrAnnouncement] = useState("");
+  const prevWorkingRef = useRef(working);
+  useEffect(() => {
+    if (!screenReaderMode) {
+      prevWorkingRef.current = working;
+      return;
+    }
+    if (working && !prevWorkingRef.current) {
+      setSrAnnouncement("Agent is responding");
+    } else if (!working && prevWorkingRef.current) {
+      setSrAnnouncement("Agent finished responding");
+    }
+    prevWorkingRef.current = working;
+  }, [screenReaderMode, working]);
   let streamingTool: StreamBlock | undefined;
   if (progressing) {
     for (let i = stream.length - 1; i >= 0; i--) {
@@ -771,7 +786,18 @@ export const Chat = memo(function Chat({
       {transcript.goal && <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />}
       <div className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight } : undefined} className={cn("min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", showPromptMap && "@max-[860px]/chat-scroll:pr-5")}>
-        <div ref={content} className="mx-auto w-full max-w-[780px] px-6 pb-5 pt-6">
+        {screenReaderMode && (
+          <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="screen-reader-announcer">
+            {srAnnouncement}
+          </div>
+        )}
+        <div
+          ref={content}
+          role={screenReaderMode ? "log" : undefined}
+          aria-live={screenReaderMode ? "polite" : undefined}
+          aria-relevant={screenReaderMode ? "additions text" : undefined}
+          className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 pb-5 pt-6"
+        >
           <DisclosureMemory value={disclosures}>
           <DisclosureBulk value={bulkDisclosures}>
           <SearchDisclosures value={find.disclosures}>

@@ -339,3 +339,31 @@
     background-color: Highlight !important;
   }
 }
+
+/* ---------- Screen reader mode (Appearance › Advanced Settings › Accessibility) ---------- */
+
+[data-screen-reader-mode="true"] *,
+[data-screen-reader-mode="true"] *::before,
+[data-screen-reader-mode="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+[data-screen-reader-mode="true"] .text-shimmer {
+  animation: none !important;
+  background: none !important;
+  -webkit-background-clip: border-box !important;
+  background-clip: border-box !important;
+  color: var(--ink-muted) !important;
+}
+
+[data-screen-reader-mode="true"] *:focus-visible {
+  outline: 2px solid var(--ring) !important;
+  outline-offset: 2px !important;
+}
+
+[data-screen-reader-mode="true"] [data-setting-id] .opacity-0 {
+  opacity: 1 !important;
+}

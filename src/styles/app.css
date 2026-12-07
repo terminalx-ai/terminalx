@@ -712,7 +712,7 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
 .prose-chat h2,
 .prose-chat h3,
 .prose-chat h4 {
-  max-width: 72ch;
+  max-width: var(--prose-measure, 72ch);
 }
 .prose-chat strong,
 .prose-chat b,

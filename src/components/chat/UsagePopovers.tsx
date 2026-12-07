@@ -146,7 +146,7 @@ function ModelName({ harness, id }: { harness: string; id: string }) {
   return <span className="inline-flex min-w-0 items-baseline gap-1.5"><span>{name}</span>{name !== id && <span className="truncate font-mono text-faint">{id}</span>}</span>;
 }
 
-export function ContextPopover({ tab, used, max: reportedMax, reportedModel, local, turns, compacting, compactDisabled, onCompact }: {
+export function ContextPopover({ tab, used, max: reportedMax, reportedModel, local, turns, compacting, compactDisabled, onCompact, showQuota = false }: {
   tab: TabEntry;
   used?: number;
   max?: number;
@@ -156,8 +156,11 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
   compacting: boolean;
   compactDisabled: boolean;
   onCompact: () => Promise<void> | void;
+  /** Also show the tightest quota window percentage on the trigger pill (when displayed inline). */
+  showQuota?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const { usage } = useStatus();
   const [sending, setSending] = useState(false);
   const pending = useRef(false);
   const [error, setError] = useState(false);
@@ -166,6 +169,13 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
   const percent = used != null && max != null && max > 0 ? Math.min(100, Math.max(0, Math.round(used / max * 100))) : null;
   const estimated = percent != null && reportedMax == null;
   const percentText = percent == null ? null : `${estimated ? "≈" : ""}${percent}%`;
+  const tightestQuota = useMemo(() => {
+    if (!showQuota || !local) return null;
+    const windows = usage.windows.filter((window) => window.agent === tab.harness);
+    if (!windows.length) return null;
+    return windows.reduce((best, window) => (window.usedPercent > best.usedPercent ? window : best));
+  }, [showQuota, local, usage.windows, tab.harness]);
+  const quotaPercent = tightestQuota ? Math.min(100, Math.max(0, Math.round(tightestQuota.usedPercent))) : null;
   const ring = (percent ?? 0) > 85 ? "var(--destructive)" : (percent ?? 0) > 65 ? "var(--warning)" : "var(--ink-muted)";
   const model = reportedModel || tab.requestedModel || tab.model;
   const effort = tab.requestedEffort ?? tab.effort;
@@ -189,13 +199,23 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
   </>;
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger asChild>
-      <button type="button" aria-label={percent == null ? "Context details" : `Context ${estimated ? "about " : ""}${percent}% used`} title={percent == null ? "No context data yet · Context and session details" : "Context and session details"}
+      <button type="button" aria-label={
+        percent == null
+          ? (quotaPercent != null ? `Context details, quota ${quotaPercent}% used` : "Context details")
+          : `Context ${estimated ? "about " : ""}${percent}% used${quotaPercent != null ? `, quota ${quotaPercent}% used` : ""}`
+      } title={percent == null ? "No context data yet · Context and session details" : "Context and session details"}
+        data-testid={showQuota ? "inline-context-quota-indicator" : undefined}
         className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs tabular-nums text-muted-foreground hover:bg-veil-raised focus-visible:outline focus-visible:outline-ring data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
         <svg viewBox="0 0 16 16" className="size-4 -rotate-90" aria-hidden="true">
           <circle cx="8" cy="8" r="6" fill="none" stroke="var(--hairline-strong)" strokeWidth="2" />
           <circle cx="8" cy="8" r="6" fill="none" stroke={ring} strokeWidth="2" strokeDasharray={`${((percent ?? 0) / 100) * 37.7} 37.7`} strokeLinecap="round" />
         </svg>
         {percentText && <span aria-hidden="true">{percentText}</span>}
+        {quotaPercent != null && (
+          <span aria-hidden="true" className={cn("pl-0.5 text-2xs", quotaPercent >= HIGH_USAGE ? "text-warning" : "text-faint")}>
+            · {quotaPercent}%
+          </span>
+        )}
       </button>
     </Popover.Trigger>
     <Popover.Portal><Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[390px]")} aria-label="Context and session details">
