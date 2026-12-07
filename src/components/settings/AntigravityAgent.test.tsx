@@ -152,4 +152,58 @@ describe("AntigravityAgent settings panel", () => {
       apiKey: "AIzaSyD1234567890abcd",
     });
   });
+
+  it("renders Antigravity usage bars, formatted reset times, untouched buckets, and Refresh usage action", async () => {
+    const now = Date.now();
+    const resetsInMs = now + (2 * 60 + 15) * 60_000;
+    const isoReset = new Date(now + (3 * 24 + 4) * 60 * 60_000).toISOString();
+    const usagePayload = {
+      available: true,
+      allowances: [
+        { id: "gemini-5h", label: "Gemini · 5h", usedPercent: 42, resetsAtMs: resetsInMs },
+        { id: "gemini-weekly", label: "Gemini · Weekly", usedPercent: 85, resetAt: isoReset },
+        { id: "claude-gpt-5h", label: "Claude & GPT · 5h", usedPercent: 0, resetAt: null, resetsAtMs: null },
+      ],
+    };
+    invokeMock.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_auth_config":
+          return { accountKey: "local", authMethod: "oauth-personal", hasApiKey: false };
+        case "antigravity_sign_in_status":
+          return { flowId: null, accountKey: "local", phase: "idle" };
+        case "antigravity_usage":
+          return usagePayload;
+        default:
+          return null;
+      }
+    });
+
+    render(
+      <AntigravityAgent
+        harness={HARNESS}
+        readiness={{ state: "ready", checkedAt: "2026-12-04T12:00:00Z", version: "1.5.22" }}
+        checking={false}
+        recheck={() => {}}
+      />,
+    );
+
+    await screen.findByText(/Installed · 1\.5\.22/);
+    fireEvent.click(screen.getByRole("button", { name: "Usage" }));
+
+    await screen.findByText("Antigravity usage");
+    expect(screen.getByRole("meter", { name: "Gemini · 5h usage" }).getAttribute("aria-valuenow")).toBe("42");
+    expect(screen.getByRole("meter", { name: "Gemini · Weekly usage" }).getAttribute("aria-valuenow")).toBe("85");
+    expect(screen.getByRole("meter", { name: "Claude & GPT · 5h usage" }).getAttribute("aria-valuenow")).toBe("0");
+    expect(screen.getByText(/Resets in 2h 1[45]m/)).toBeTruthy();
+    expect(screen.getByText(/Resets in 3d [34]h/)).toBeTruthy();
+    const untouchedRow = screen.getByText("Claude & GPT · 5h").parentElement as HTMLElement;
+    expect(untouchedRow.textContent).toBe("Claude & GPT · 5h0% used");
+
+    fireEvent.click(screen.getByRole("button", { name: /Refresh usage/i }));
+    await waitFor(() => {
+      const usageCalls = invokeMock.mock.calls.filter(([cmd]) => cmd === "antigravity_usage");
+      expect(usageCalls).toHaveLength(2);
+      expect(usageCalls[1][1]).toEqual({ accountKey: "local", forceRefresh: true });
+    });
+  });
 });

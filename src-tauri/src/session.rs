@@ -5008,6 +5008,9 @@ impl SessionManager {
         // A slow Codex app-server must not delay publishing Claude's rollover.
         self.emit_usage();
         let _ = self.status.usage.refresh_codex(manual, cadence);
+        // A slow Antigravity CLI probe must not delay publishing Codex usage.
+        self.emit_usage();
+        let _ = self.status.usage.refresh_antigravity(manual, cadence);
         let snapshot = self.usage_snapshot();
         self.sink.emit(crate::status::usage::EVENT, &snapshot);
         snapshot

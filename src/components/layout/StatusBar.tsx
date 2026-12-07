@@ -394,7 +394,7 @@ function shownPercent(window: UsageWindow, preference: StatusBarSettings["percen
 
 type UsageAgent = UsageWindow["agent"];
 
-const AGENTS: UsageAgent[] = ["claude", "codex"];
+const AGENTS: UsageAgent[] = ["claude", "codex", "antigravity"];
 
 /** The rolling account windows every provider reports; anything else is scoped to a model or a plan feature. */
 function isAccountWindow(window: UsageWindow): boolean {
@@ -447,6 +447,7 @@ function windowTrailer(window: UsageWindow, now: number): string | null {
 type CanonicalWindowKind = "5h" | "7d" | "fable";
 
 function windowKind(window: UsageWindow): CanonicalWindowKind | null {
+  if (window.agent === "antigravity") return null;
   if (window.key === "fable_weekly") return "fable";
   if (window.key === "five_hour" || window.windowMinutes != null && Math.abs(window.windowMinutes - 300) <= 1) return "5h";
   if (window.key === "seven_day" || window.key === "weekly" || window.windowMinutes != null && Math.abs(window.windowMinutes - 10_080) <= 1) return "7d";
@@ -467,16 +468,21 @@ function windowOrder(window: UsageWindow): number {
   if (window.key === "five_hour") return 0;
   if (window.key === "seven_day" || window.key === "weekly") return 1;
   if (window.key === "fable_weekly") return 2;
-  return 3;
+  if (window.key === "gemini-5h") return 3;
+  if (window.key === "gemini-weekly") return 4;
+  if (window.key === "claude-gpt-5h") return 5;
+  if (window.key === "claude-gpt-weekly") return 6;
+  return 7;
 }
 
 function orderedWindows(windows: UsageWindow[]): UsageWindow[] {
   return windows.slice().sort((a, b) => windowOrder(a) - windowOrder(b) || (a.windowMinutes ?? 0) - (b.windowMinutes ?? 0) || a.key.localeCompare(b.key));
 }
 
-/** An account window always counts: at 0% with no reset it is one not yet started (#729). */
+/** An account window always counts: at 0% with no reset it is one not yet started (#729).
+ * Antigravity plan quota buckets are likewise always shown even when untouched (0%, no reset yet). */
 function hasUsageData(window: UsageWindow): boolean {
-  return window.usedPercent > 0 || window.resetsAt != null || isAccountWindow(window);
+  return window.usedPercent > 0 || window.resetsAt != null || isAccountWindow(window) || window.agent === "antigravity";
 }
 
 /**
@@ -528,7 +534,9 @@ type ProviderRefresh = {
 };
 
 function providerRefresh(usage: UsageSnapshot, agent: UsageAgent): ProviderRefresh | undefined {
-  return agent === "claude" ? usage.claude : usage.codexRefresh;
+  if (agent === "claude") return usage.claude;
+  if (agent === "antigravity") return usage.antigravityRefresh;
+  return usage.codexRefresh;
 }
 
 function refreshPaused(refresh: ProviderRefresh | undefined, now: number): refresh is ProviderRefresh & { retryAt: number } {
@@ -621,10 +629,12 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
     ...windows.map((window) => window.updatedAt + USAGE_STALE_MS),
     usage.claude?.retryAt ?? null,
     usage.codexRefresh?.retryAt ?? null,
+    usage.antigravityRefresh?.retryAt ?? null,
     usage.claude?.skipped?.nextAt ?? null,
     usage.codexRefresh?.skipped?.nextAt ?? null,
+    usage.antigravityRefresh?.skipped?.nextAt ?? null,
   ]);
-  if (!settings.usage || (!providerProbePending && !available.has("claude") && !available.has("codex"))) return null;
+  if (!settings.usage || (!providerProbePending && !AGENTS.some((agent) => available.has(agent)))) return null;
 
   const groups = AGENTS.flatMap((agent) => {
     const agentWindows = windows.filter((window) => window.agent === agent);
@@ -636,7 +646,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
     )).join("; ")
     : "Usage unavailable";
   const detailGroup = groups.find(({ agent }) => agent === detailAgent) ?? null;
-  // Claude's notice also explains an empty popover; Codex's only matters beside its windows.
+  // Claude's notice also explains an empty popover; Codex's and Antigravity's only matter beside their windows.
   const notices: Array<RefreshNotice & { key: string }> = usageError
     ? [{ key: "app", title: "Couldn't refresh usage", detail: errorReason(usageError), raw: usageError, tone: "warning" }]
     : AGENTS.filter((agent) => agent === "claude" || groups.some((group) => group.agent === agent))
@@ -827,13 +837,14 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                         <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", detailAgent === agent && "text-muted-foreground")} />
                       </div>
                       {!compactMode ? (
-                        <div className="grid w-full grid-cols-[2.75rem_minmax(0,1fr)_2.5rem] items-center gap-x-3 gap-y-2 pl-[22px] pr-[22px]">
+                        <div className="grid w-full grid-cols-[minmax(2.75rem,auto)_minmax(4.5rem,1fr)_2.5rem] items-center gap-x-3 gap-y-2 pl-[22px] pr-[22px]">
                           {orderedWindows(agentWindows).map((window) => {
                             const isTightest = window.key === tightest.key;
                             const percent = Math.round(shownPercent(window, settings.percent));
+                            const label = windowLabel(window);
                             return (
                               <Fragment key={window.key}>
-                                <span className="truncate text-2xs text-muted-foreground">{windowLabel(window)}</span>
+                                <span title={label} className="max-w-[9rem] truncate text-2xs text-muted-foreground">{label}</span>
                                 <span className="h-1 overflow-hidden rounded-full bg-hairline-strong">
                                   <span
                                     className={cn("block h-full rounded-full", isTightest ? usageMeterClass(window, now) : "bg-muted-foreground/40")}
@@ -855,7 +866,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
             </ul>
           ) : (
             <div className="rounded-lg bg-well/50 px-3 py-6 text-center text-xs text-faint ring-1 ring-inset ring-hairline">
-              Usage appears after a Claude turn or a Codex refresh.
+              Usage appears after a Claude turn, or a Codex or Antigravity refresh.
             </div>
           )}
           <div className="mt-3 flex items-center gap-2 border-t border-hairline px-1 pt-2.5">

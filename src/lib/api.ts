@@ -2717,7 +2717,7 @@ export interface StatusBarSettings {
 export const USAGE_REFRESH_MINUTES = [0, 1, 2, 5, 15] as const;
 
 export interface UsageWindow {
-  agent: "claude" | "codex";
+  agent: "claude" | "codex" | "antigravity";
   key: string;
   label: string;
   usedPercent: number;
@@ -2765,6 +2765,7 @@ export interface UsageSnapshot {
     liveRefused?: LiveUsageRefused | null;
   };
   codexRefresh?: { retryAt: number | null; error: string | null; lastSuccessAt: number | null; skipped?: UsageRefreshSkip | null };
+  antigravityRefresh?: { retryAt: number | null; error: string | null; lastSuccessAt: number | null; skipped?: UsageRefreshSkip | null };
   /**
    * Each agent account's usage windows (#980), under its label, for the usage popover and Stats. Absent from a
    * runtime older than accounts, and with This Mac's login alone.
@@ -4385,7 +4386,11 @@ export interface AntigravitySignInStatus {
 export interface AntigravityAllowance {
   label: string;
   usedPercent: number;
-  resetAt?: string;
+  resetAt?: string | null;
+  id?: string;
+  group?: string;
+  window?: string;
+  resetsAtMs?: number | null;
 }
 
 export interface AntigravityUsageSnapshot {

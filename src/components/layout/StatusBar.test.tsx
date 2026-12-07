@@ -4,9 +4,15 @@ import { statusBar } from "@/lib/api";
 import type { ResourceSnapshot, UsageSnapshot } from "@/lib/api";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const { openStats, resetCodexUsage, statusState } = vi.hoisted(() => ({
+const { openStats, resetCodexUsage, sessionState, statusState } = vi.hoisted(() => ({
   openStats: vi.fn(),
   resetCodexUsage: vi.fn(async () => {}),
+  sessionState: {
+    harnesses: [
+      { id: "claude", available: true },
+      { id: "codex", available: true },
+    ] as Array<{ id: string; available: boolean }>,
+  },
   statusState: {
     settings: { visible: true, usage: true, resources: false, percent: "used" as "used" | "remaining", usageMode: "detailed" as "detailed" | "compact", usageRefreshMinutes: 1 },
     usage: { windows: [] } as UsageSnapshot,
@@ -32,12 +38,7 @@ vi.mock("@/lib/status", () => ({
 vi.mock("@/lib/sessions", () => ({
   selectSession: vi.fn(),
   setActiveTab: vi.fn(),
-  useSessionStore: () => ({
-    harnesses: [
-      { id: "claude", available: true },
-      { id: "codex", available: true },
-    ],
-  }),
+  useSessionStore: () => sessionState,
 }));
 vi.mock("@/lib/statusPolling", () => ({ useResourceSampling: vi.fn() }));
 const keepAwakeState = vi.hoisted(() => ({ holding: false, reasons: [] as string[] }));
@@ -77,6 +78,10 @@ beforeEach(() => {
   keepAwakeState.holding = false;
   keepAwakeState.reasons = [];
   runtimeSwitch.current = null;
+  sessionState.harnesses = [
+    { id: "claude", available: true },
+    { id: "codex", available: true },
+  ];
   statusState.settings.visible = true;
   statusState.settings.percent = "used";
   statusState.settings.resources = false;
@@ -643,6 +648,138 @@ describe("status bar usage", () => {
       fireEvent.click(screen.getByRole("button", { name: /Claude 5h/ }));
       const notices = [...screen.getByRole("status").querySelectorAll("[data-usage-notice]")].map((notice) => notice.textContent);
       expect(notices).toEqual(["Claude usage is already refreshing", "Codex refresh paused · retry in 1mTimed out"]);
+    });
+  });
+
+  describe("Antigravity usage", () => {
+    const antigravityWindows = (now: number): UsageSnapshot["windows"] => [
+      { agent: "antigravity", key: "gemini-5h", label: "Gemini · 5h", usedPercent: 34, resetsAt: now + (3 * 60 + 20) * 60_000, windowMinutes: 300, updatedAt: now, stale: false, source: "agy_cli" },
+      { agent: "antigravity", key: "gemini-weekly", label: "Gemini · Weekly", usedPercent: 65, resetsAt: now + (4 * 24 + 8) * 60 * 60_000, windowMinutes: 10_080, updatedAt: now, stale: false, source: "agy_cli" },
+      { agent: "antigravity", key: "claude-gpt-5h", label: "Claude & GPT · 5h", usedPercent: 0, resetsAt: null, windowMinutes: 300, updatedAt: now, stale: false, source: "agy_cli" },
+      { agent: "antigravity", key: "claude-gpt-weekly", label: "Claude & GPT · Weekly", usedPercent: 12, resetsAt: now + (5 * 24 + 1) * 60 * 60_000, windowMinutes: 10_080, updatedAt: now, stale: false, source: "agy_cli" },
+    ];
+
+    it("renders Antigravity windows alongside Claude and Codex in the bar, popover, and detail panel", () => {
+      const now = Date.now();
+      sessionState.harnesses = [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+        { id: "antigravity", available: true },
+      ];
+      statusState.usage.windows.push(...antigravityWindows(now));
+
+      const { container } = render(<StatusBar />);
+      const agyBar = container.querySelector('[data-usage-agent="antigravity"]') as HTMLElement;
+      expect(agyBar).not.toBeNull();
+      expect(agyBar.querySelector('[data-agent-id="antigravity"]')).not.toBeNull();
+      expect(agyBar.querySelector('[data-usage-meter="gemini-weekly"] i')?.className).toContain("bg-warning");
+      expect(agyBar.textContent).toBe("34% usedGemini · 5h·65% usedGemini · Weekly·0% usedClaude & GPT · 5h·12% usedClaude & GPT · Weekly");
+
+      fireEvent.click(screen.getByRole("button", { name: /Antigravity Gemini · 5h 34% used, resets 3h 20m/ }));
+      const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+      const agyRow = within(popover).getByRole("button", { name: "Antigravity, Resets in 3h 20m" });
+      expect(within(agyRow).getByText("Gemini · 5h")).toBeTruthy();
+      expect(within(agyRow).getByText("Gemini · Weekly")).toBeTruthy();
+      expect(within(agyRow).getByText("Claude & GPT · 5h")).toBeTruthy();
+      expect(within(agyRow).getByText("Claude & GPT · Weekly")).toBeTruthy();
+
+      fireEvent.click(agyRow);
+      const detail = document.querySelector('[data-usage-detail="antigravity"]') as HTMLElement;
+      expect(detail).not.toBeNull();
+      expect(within(detail).getByText("Antigravity")).toBeTruthy();
+      expect(within(detail).getByText("Gemini · 5h").parentElement?.textContent).toContain("34% used");
+      expect(within(detail).getByText("Gemini · 5h").parentElement?.textContent).toContain("Resets in 3h 20m");
+      const untouched = within(detail).getByText("Claude & GPT · 5h").parentElement as HTMLElement;
+      expect(untouched.textContent).toContain("0% used");
+      expect(untouched.textContent).not.toContain("Resets");
+      expect(untouched.textContent).not.toContain("expired");
+      expect(untouched.textContent).not.toContain("1970");
+    });
+
+    it("shows the usage cluster when Antigravity is the only installed agent, including untouched buckets", () => {
+      const now = Date.now();
+      sessionState.harnesses = [
+        { id: "claude", available: false },
+        { id: "codex", available: false },
+        { id: "antigravity", available: true },
+      ];
+      statusState.usage = {
+        windows: [
+          { agent: "antigravity", key: "gemini-5h", label: "Gemini · 5h", usedPercent: 0, resetsAt: null, windowMinutes: 300, updatedAt: now, stale: false, source: "agy_cli" },
+          { agent: "antigravity", key: "claude-gpt-5h", label: "Claude & GPT · 5h", usedPercent: 0, resetsAt: null, windowMinutes: 300, updatedAt: now, stale: false, source: "agy_cli" },
+        ],
+      };
+
+      const { container } = render(<StatusBar />);
+      const agyBar = container.querySelector('[data-usage-agent="antigravity"]') as HTMLElement;
+      expect(agyBar).not.toBeNull();
+      expect(agyBar.textContent).toBe("0% usedGemini · 5h·0% usedClaude & GPT · 5h");
+      expect(agyBar.textContent).not.toContain("expired");
+      expect(agyBar.textContent).not.toContain("stale");
+
+      const trigger = screen.getByRole("button", { name: "Antigravity Gemini · 5h 0% used; Antigravity Claude & GPT · 5h 0% used" });
+      fireEvent.click(trigger);
+      const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+      const agyRow = within(popover).getByRole("button", { name: "Antigravity" });
+      expect(agyRow.textContent).not.toContain("Resets");
+      expect(agyRow.textContent).not.toContain("expired");
+      expect(agyRow.textContent).not.toContain("1970");
+
+      fireEvent.click(agyRow);
+      const detail = document.querySelector('[data-usage-detail="antigravity"]') as HTMLElement;
+      expect(detail.textContent).toContain("0% used");
+      expect(detail.textContent).not.toContain("Resets");
+      expect(detail.textContent).not.toContain("expired");
+      expect(detail.textContent).not.toContain("1970");
+    });
+
+    it("surfaces Antigravity error, retry-paused, and skipped refresh notices beside its windows", async () => {
+      const now = Date.now();
+      sessionState.harnesses = [
+        { id: "claude", available: false },
+        { id: "codex", available: false },
+        { id: "antigravity", available: true },
+      ];
+      statusState.usage = {
+        windows: antigravityWindows(now).map((window) => ({ ...window, updatedAt: now - 12 * 60_000 })),
+        antigravityRefresh: {
+          retryAt: now + 4 * 60_000,
+          error: "read Antigravity usage: timed out",
+          lastSuccessAt: now - 12 * 60_000,
+        },
+      };
+
+      const view = render(<StatusBar />);
+      fireEvent.click(screen.getByRole("button", { name: /Antigravity Gemini · 5h/ }));
+      const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+      expect(screen.getByRole("status").textContent).toBe("Antigravity refresh paused · retry in 4mTimed out");
+
+      fireEvent.click(within(popover).getByRole("button", { name: /^Antigravity, / }));
+      const freshness = () => document.querySelector('[data-usage-detail="antigravity"] [data-usage-freshness]') as HTMLElement;
+      expect(freshness().textContent).toBe("Last refreshed 12m agoRefresh paused; retry in 4m. Showing last known usage.");
+
+      // Error without active retry pause.
+      statusState.usage.antigravityRefresh = {
+        retryAt: null,
+        error: "read Antigravity usage: timed out",
+        lastSuccessAt: now - 12 * 60_000,
+      };
+      view.rerender(<StatusBar />);
+      expect(screen.getByRole("status").textContent).toBe("Couldn't refresh Antigravity usageTimed out");
+      expect(freshness().textContent).toBe("Last refreshed 12m agoLast refresh failed. Showing last known usage.");
+
+      // Debounced / skipped refresh notice ticks down and clears when nextAt passes.
+      statusState.usage.antigravityRefresh = {
+        retryAt: null,
+        error: null,
+        lastSuccessAt: now - 2 * 60_000,
+        skipped: { at: now, reason: "recent", nextAt: now + 3 * 60_000 },
+      };
+      view.rerender(<StatusBar />);
+      const infoNotice = screen.getByRole("status").querySelector('[data-usage-notice="info"]') as HTMLElement;
+      expect(infoNotice.textContent).toBe("Antigravity was refreshed 2m agoNext refresh available in 3m");
+      await act(async () => vi.advanceTimersByTimeAsync(3 * 60_000 + 1));
+      expect(screen.queryByRole("status")).toBeNull();
     });
   });
 });
