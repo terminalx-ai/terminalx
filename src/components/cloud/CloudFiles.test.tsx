@@ -4,6 +4,7 @@ import { revealInFileManager } from "@/lib/platform";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceRpcClient, type WorkspaceConnectionState, type WorkspaceTransport } from "@terminalx/portable/workspace";
+import { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FileTreeView } from "@/components/files/FileTreeView";
 import { closeAllEditors, getEditors } from "@/lib/editors";
@@ -353,5 +354,50 @@ describe("CloudFilesView on a paired remote machine", () => {
     );
     await screen.findByText("beta.ts");
     expect(screen.queryByText("alpha.ts")).toBeNull();
+  });
+
+  it("routes CloudFilesView RPC traffic through unifiedClient.request when unifiedClient is provided", async () => {
+    const { rpc, calls } = makeRpcClient(() => {
+      throw new Error("raw legacy rpc should not be called directly when unifiedClient handles requests");
+    });
+    const unifiedCalls: string[] = [];
+    const unifiedClient = new UnifiedWorkspaceRpcClient({
+      target: { kind: "cloud", organizationId: "org-1", workspaceId: "ws-unified-files" },
+      async request<TResult = unknown>(method: string) {
+        unifiedCalls.push(method);
+        if (method === "fs.list") {
+          return {
+            path: "",
+            truncated: false,
+            entries: [{ name: "unified.ts", path: "unified.ts", kind: "file", size: 12, modifiedMs: 1 }],
+          } as TResult;
+        }
+        if (method === "fs.watch") return { subscriptionId: "sub-u" } as TResult;
+        if (method === "git.workingChanges" || method === "git.status") {
+          return { repository: true, files: [] } as TResult;
+        }
+        return {} as TResult;
+      },
+      subscribe: () => () => {},
+    });
+
+    render(
+      <TooltipProvider>
+        <CloudFilesView
+          workspaceKey="cloud:org-1:ws-unified-files"
+          name="ws-unified-files"
+          client={rpc}
+          unifiedClient={unifiedClient}
+          state={CONNECTED}
+          active
+        />
+      </TooltipProvider>,
+    );
+
+    await screen.findByText("unified.ts");
+    expect(screen.getByTestId("cloud-files").getAttribute("data-unified-bridge")).toBe("active");
+    expect(unifiedCalls).toContain("fs.list");
+    expect(calls).toHaveLength(0);
+    await unifiedClient.close();
   });
 });

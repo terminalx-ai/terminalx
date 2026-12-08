@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { dragDropListener } = vi.hoisted(() => ({ dragDropListener: vi.fn() }));
@@ -9,7 +9,7 @@ vi.mock("@/lib/api", () => ({ pty: {} }));
 vi.mock("@/lib/cloudPeople", () => ({ usePeople: () => () => "Someone" }));
 
 import { CloudTerminalPane, dropRefusal } from "./CloudTerminalPane";
-import type { CloudTerminal } from "@/lib/cloudTerminals";
+import { resetCloudTerminals, syncCloudTerminals, type CloudTerminal } from "@/lib/cloudTerminals";
 import { disposeInstance, type TerminalInstance } from "@/lib/terminal";
 
 const terminal = (fields: Partial<CloudTerminal> = {}): CloudTerminal => ({
@@ -88,5 +88,71 @@ describe("a file dropped on a cloud terminal", () => {
     expect(paste).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
     expect(screen.getByRole("status").textContent).toMatch(reason);
+  });
+
+  it("routes terminal takeControl RPCs through unifiedClient.request and renders errors with semantic text-destructive", async () => {
+    resetCloudTerminals();
+    const legacyCall = vi.fn(async () => {
+      throw new Error("legacy call should not run when unifiedClient is active");
+    });
+    const syncClient = {
+      listPtys: vi.fn(async () => ({
+        terminals: [
+          {
+            ptyId: "pty1",
+            number: 1,
+            epoch: "e1",
+            pid: 1,
+            cwd: "",
+            cols: 80,
+            rows: 24,
+            createdAt: 1,
+            offset: 0,
+            exited: false,
+            exitCode: null,
+            control: "other",
+          },
+        ],
+      })),
+      attachPty: vi.fn(async () => ({ snapshot: new Uint8Array(), offset: 0, cols: 80, rows: 24, epoch: "e1", exited: false, exitCode: null, control: "other", detach: vi.fn() })),
+      onNotification: () => () => undefined,
+      onState: () => () => undefined,
+      call: legacyCall,
+      controlPty(this: { call: (method: string, params?: Record<string, unknown>) => Promise<unknown> }, ptyId: string, cols?: number, rows?: number) {
+        return this.call("pty.control", { ptyId, cols, rows });
+      },
+    };
+    const fitBase = (): TerminalInstance => {
+      const term = { options: {}, focus: vi.fn(), dispose: vi.fn(), paste, onData: vi.fn(), onBinary: vi.fn(), onResize: vi.fn(), cols: 80, rows: 24 };
+      return { el: document.createElement("div"), term, fit: { proposeDimensions: () => ({ cols: 100, rows: 30 }) } } as never;
+    };
+    const synced = await syncCloudTerminals("w1", syncClient as never, fitBase);
+    const watching = synced[0]!;
+
+    const unifiedRequest = vi.fn().mockRejectedValueOnce(new Error("control_denied"));
+    const unifiedClient = { request: unifiedRequest } as unknown as import("@/lib/unifiedWorkspace").WorkspaceRpcClient;
+
+    render(
+      <CloudTerminalPane
+        workspace="w1"
+        terminal={watching}
+        client={syncClient as never}
+        unifiedClient={unifiedClient}
+        connected
+        manage
+        base={fitBase}
+      />,
+    );
+
+    expect(screen.getByTestId("cloud-terminal").getAttribute("data-unified-bridge")).toBe("active");
+    fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+
+    await waitFor(() => expect(unifiedRequest).toHaveBeenCalledWith("pty.control", { ptyId: "pty1", cols: 100, rows: 30 }));
+    expect(legacyCall).not.toHaveBeenCalled();
+
+    const err = await screen.findByText("control_denied");
+    expect(err.className).toContain("text-destructive");
+    expect(err.className).not.toContain("text-red-500");
+    resetCloudTerminals();
   });
 });

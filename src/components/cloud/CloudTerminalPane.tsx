@@ -1,5 +1,6 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { WorkspaceRpcClient, WorkspaceYou } from "@terminalx/portable/workspace";
+import { adaptUnifiedClientForLegacyConsumers, type WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { REMOTE_DROP_REFUSAL, type TerminalDropRefusal } from "@/components/terminal/TerminalDrop";
 import { TerminalView, createTerminal } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ export function CloudTerminalPane({
   workspace,
   terminal,
   client,
+  unifiedClient = null,
   connected,
   manage,
   mayControl = manage,
@@ -28,6 +30,8 @@ export function CloudTerminalPane({
   workspace: string;
   terminal: CloudTerminal;
   client: WorkspaceRpcClient;
+  /** Unified `WorkspaceRpcClient` bridged via `useCloudUnifiedWorkspace` (PRO-614). */
+  unifiedClient?: UnifiedWorkspaceRpcClient | null;
   connected: boolean;
   manage: boolean;
   /** May take control (manage authority, or a manager or approving driver of a shared workspace). */
@@ -36,6 +40,10 @@ export function CloudTerminalPane({
   you?: WorkspaceYou | null;
   base: () => ReturnType<typeof createTerminal>;
 }) {
+  const rpcClient = useMemo(
+    () => adaptUnifiedClientForLegacyConsumers(unifiedClient, client),
+    [unifiedClient, client],
+  );
   // Names only matter on a shared workspace; a plain one fetches no roster.
   const nameOf = usePeople(!!you);
   const [busy, setBusy] = useState(false);
@@ -49,7 +57,7 @@ export function CloudTerminalPane({
     try {
       const instance = getInstance(terminal.id, create);
       const size = instance.fit.proposeDimensions();
-      await takeControl(workspace, client, terminal.id, size && size.cols > 0 && size.rows > 0 ? { cols: size.cols, rows: size.rows } : null);
+      await takeControl(workspace, rpcClient, terminal.id, size && size.cols > 0 && size.rows > 0 ? { cols: size.cols, rows: size.rows } : null);
     } catch (e) {
       setError(errorCode(e));
     } finally {
@@ -66,7 +74,7 @@ export function CloudTerminalPane({
   else if (terminal.inputError) notice = `Input was not delivered: ${inputErrorText(terminal.inputError, false, machine?.name)}`;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-terminal">
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-terminal" data-unified-bridge={unifiedClient ? "active" : undefined}>
       {!terminal.gone && !terminal.exited && !controlling && (
         <div className="flex items-center gap-2 border-b border-hairline px-3 py-1 text-xs text-muted-foreground" data-testid="cloud-terminal-viewer">
           <span>{viewerText(terminal, manage, mayControl, you, nameOf)}</span>
@@ -82,7 +90,7 @@ export function CloudTerminalPane({
           {notice}
         </p>
       )}
-      {error && <p className="px-3 py-1 text-xs text-red-500">{error}</p>}
+      {error && <p className="px-3 py-1 text-xs text-destructive">{error}</p>}
       <div className="min-h-0 flex-1">
         <TerminalView id={terminal.id} visible create={create} fit={controlling && !terminal.gone} dropRefusal={dropRefusal(terminal, mayControl)} />
       </div>

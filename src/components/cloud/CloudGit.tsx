@@ -18,7 +18,11 @@ import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { cloudGitSource, desktopGitIdentity } from "@/lib/gitSource";
 import { repositoryLabel } from "@/lib/cloudLifecycle";
-import type { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
+import type { ReplicaDiffSummary } from "@/lib/replicaCache";
+import {
+  adaptUnifiedClientForLegacyConsumers,
+  type WorkspaceRpcClient as UnifiedWorkspaceRpcClient,
+} from "@/lib/unifiedWorkspace";
 import { useMachinePlace } from "./workspacePlace";
 
 type Panel = "repo" | "pr";
@@ -34,6 +38,9 @@ export function CloudGitView({
   workspaceKey,
   client,
   unifiedClient = null,
+  cachedDiffSummaries,
+  cachedDiffSummary = null,
+  onDiffSummaryHydrated,
   state,
   active,
 }: {
@@ -41,6 +48,12 @@ export function CloudGitView({
   client: WorkspaceRpcClient;
   /** Unified `WorkspaceRpcClient` bridged via `createCloudViewBridge` (PRO-614). */
   unifiedClient?: UnifiedWorkspaceRpcClient | null;
+  /** Cached per-repo diff summaries hydrated from `ReplicaCache` (PRO-614). */
+  cachedDiffSummaries?: Record<string, ReplicaDiffSummary>;
+  /** Single cached diff summary fallback when caller resolves a single entry. */
+  cachedDiffSummary?: ReplicaDiffSummary | null;
+  /** Persists fresh diff summary metadata into `ReplicaCache` once live Git status arrives. */
+  onDiffSummaryHydrated?: (repoKey: string, summary: ReplicaDiffSummary) => void | Promise<void>;
   state: WorkspaceConnectionState;
   active: boolean;
 }) {
@@ -50,6 +63,10 @@ export function CloudGitView({
   if (connected) authority.current = state.authority;
   const manage = authority.current === "manage";
   const generation = connected ? `${state.runtimeGeneration}:${state.runtimeEpoch ?? ""}` : null;
+  const rpcClient = useMemo(
+    () => adaptUnifiedClientForLegacyConsumers(unifiedClient, client),
+    [unifiedClient, client],
+  );
 
   const [repositories, setRepositories] = useState<RemoteRepository[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -60,10 +77,13 @@ export function CloudGitView({
   const [branch, setBranch] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
 
+  const onDiffSummaryHydratedRef = useRef(onDiffSummaryHydrated);
+  onDiffSummaryHydratedRef.current = onDiffSummaryHydrated;
+
   useEffect(() => {
     if (!active || !generation) return;
     let cancelled = false;
-    listRepositories(client)
+    listRepositories(rpcClient)
       .then((found) => {
         if (cancelled) return;
         setRepositories(found);
@@ -75,14 +95,14 @@ export function CloudGitView({
     return () => {
       cancelled = true;
     };
-  }, [client, active, generation, tick]);
+  }, [rpcClient, active, generation, tick]);
 
   useEffect(() => {
     if (!active) return;
     void desktopGitIdentity().then(setAuthor);
   }, [active]);
 
-  const remote = useMemo(() => (selected ? new RemoteGit(client, selected) : null), [client, selected]);
+  const remote = useMemo(() => (selected ? new RemoteGit(rpcClient, selected) : null), [rpcClient, selected]);
   const source = useMemo(
     () => (remote ? cloudGitSource({ workspaceKey, remote, canWrite: manage, author: desktopGitIdentity }) : null),
     [workspaceKey, remote, manage],
@@ -94,12 +114,61 @@ export function CloudGitView({
     let cancelled = false;
     source
       .workStatus()
-      .then((status) => !cancelled && setBranch(status.branch))
+      .then((status) => {
+        if (cancelled) return;
+        setBranch(status.branch);
+        const persist = onDiffSummaryHydratedRef.current;
+        if (!selected || !persist) return;
+        void source
+          .workingChanges()
+          .then(({ files }) => {
+            if (cancelled) return;
+            const additions = files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
+            const deletions = files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
+            void persist(selected, {
+              branch: status.branch ?? undefined,
+              filesChanged: files.length,
+              additions,
+              deletions,
+              files: files.slice(0, 50).map((file) => ({
+                path: file.path,
+                status: file.status,
+                additions: file.additions,
+                deletions: file.deletions,
+              })),
+              updatedAt: Date.now(),
+            });
+          })
+          .catch(() => {
+            if (cancelled) return;
+            void persist(selected, {
+              branch: status.branch ?? undefined,
+              filesChanged: 0,
+              additions: 0,
+              deletions: 0,
+              updatedAt: Date.now(),
+            });
+          });
+      })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [source, active, generation, panel, tick]);
+  }, [source, selected, active, generation, panel, tick]);
+
+  const hydratedCachedDiff = useMemo<{ repo: string | null; summary: ReplicaDiffSummary } | null>(() => {
+    if (selected && cachedDiffSummaries?.[selected]) {
+      return { repo: selected, summary: cachedDiffSummaries[selected]! };
+    }
+    if (cachedDiffSummary) {
+      return { repo: selected, summary: cachedDiffSummary };
+    }
+    if (cachedDiffSummaries) {
+      const first = Object.entries(cachedDiffSummaries)[0];
+      if (first) return { repo: first[0], summary: first[1] };
+    }
+    return null;
+  }, [selected, cachedDiffSummaries, cachedDiffSummary]);
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
@@ -140,6 +209,30 @@ export function CloudGitView({
           )}
         </div>
         {!connected && <p className="px-3 py-1 text-xs text-muted-foreground">Git appears once {machine ? machine.name : "the workspace"} is connected.</p>}
+        {(!connected || !repositories) && hydratedCachedDiff && (
+          <div
+            className="mx-3 my-2 flex flex-wrap items-center gap-2 rounded-lg border border-hairline bg-raised/45 px-2.5 py-1.5 text-xs text-muted-foreground"
+            data-testid="cloud-git-cached-diff"
+          >
+            <span className="rounded-full border border-hairline bg-well px-1.5 py-0.5 text-3xs font-medium text-muted-foreground">
+              Cached
+            </span>
+            {(hydratedCachedDiff.repo || hydratedCachedDiff.summary.branch) && (
+              <span className="font-mono text-foreground">
+                {[hydratedCachedDiff.repo, hydratedCachedDiff.summary.branch].filter(Boolean).join(" · ")}
+              </span>
+            )}
+            <span>
+              {hydratedCachedDiff.summary.filesChanged} changed file{hydratedCachedDiff.summary.filesChanged === 1 ? "" : "s"}
+            </span>
+            {(hydratedCachedDiff.summary.additions > 0 || hydratedCachedDiff.summary.deletions > 0) && (
+              <span className="font-mono">
+                <span className="text-add">+{hydratedCachedDiff.summary.additions}</span>{" "}
+                <span className="text-destructive">-{hydratedCachedDiff.summary.deletions}</span>
+              </span>
+            )}
+          </div>
+        )}
         {error && <p role="alert" className="px-3 py-1 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></p>}
         {connected && repositories?.length === 0 && <p className="px-3 py-3 text-xs text-muted-foreground">{machine ? machine.name : "This workspace"} has no Git repository.</p>}
         {connected && repositories && repositories.length > 1 && !selected && (
@@ -165,7 +258,7 @@ export function CloudGitView({
         )}
       </div>
       <aside className="w-64 shrink-0 overflow-y-auto border-l border-hairline bg-raised/35 scrollbar-thin">
-        <UnpublishedWork client={client} active={active && connected} generation={generation} tick={tick} />
+        <UnpublishedWork client={rpcClient} active={active && connected} generation={generation} tick={tick} />
       </aside>
     </div>
   );

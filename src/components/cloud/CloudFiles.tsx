@@ -9,7 +9,10 @@ import { isPanelEditor, openFile, useEditors } from "@/lib/editors";
 import type { TextHit, TextSearch } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { cloudFileSource, fileErrorText, registerFileSource, StaleRequestError, type FileSource } from "@/lib/workspaceFiles";
-import type { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
+import {
+  adaptUnifiedClientForLegacyConsumers,
+  type WorkspaceRpcClient as UnifiedWorkspaceRpcClient,
+} from "@/lib/unifiedWorkspace";
 import { useMachinePlace } from "./workspacePlace";
 
 /** The display root of a cloud workspace's files; never a path on this computer. */
@@ -48,9 +51,13 @@ export function CloudFilesView({
   if (connected) authority.current = state.authority;
   const readOnly = authority.current !== "manage";
   const generation = connected ? `${state.runtimeGeneration}:${state.runtimeEpoch ?? ""}:${state.link ?? ""}` : null;
+  const rpcClient = useMemo(
+    () => adaptUnifiedClientForLegacyConsumers(unifiedClient, client),
+    [unifiedClient, client],
+  );
   const source = useMemo(
-    () => cloudFileSource(workspaceKey, client, readOnly, "", undefined, isMachine),
-    [workspaceKey, client, readOnly, isMachine],
+    () => cloudFileSource(workspaceKey, rpcClient, readOnly, "", undefined, isMachine),
+    [workspaceKey, rpcClient, readOnly, isMachine],
   );
   useLayoutEffect(() => {
     const unregister = registerFileSource(source);

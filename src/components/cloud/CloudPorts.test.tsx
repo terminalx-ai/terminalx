@@ -577,3 +577,33 @@ describe("signed-in preview links per port (PRO-135)", () => {
     expect(within(row(5432)).queryByRole("button", { name: "Create preview link" })).toBeNull();
   });
 });
+
+describe("unified WorkspaceRpcClient routing in CloudPortsView (PRO-614)", () => {
+  it("routes ports.list through unifiedClient.request instead of the legacy transport", async () => {
+    const { runtime, client } = setup();
+    const unifiedRequest = vi.fn(async (method: string) => {
+      if (method === "ports.list") {
+        return { detected: true, ports: [{ port: 4173, process: "vite" }], streams: [] };
+      }
+      return {};
+    });
+    const unifiedClient = { request: unifiedRequest } as unknown as import("@/lib/unifiedWorkspace").WorkspaceRpcClient;
+
+    draw(
+      <CloudPortsView
+        workspaceKey="cloud:org-1:ws-unified-ports"
+        client={client}
+        unifiedClient={unifiedClient}
+        state={live}
+        connectionId="cloud-1"
+        mayOpen
+        active
+      />,
+    );
+
+    expect(screen.getByTestId("cloud-ports").getAttribute("data-unified-bridge")).toBe("active");
+    await waitFor(() => expect(unifiedRequest).toHaveBeenCalledWith("ports.list", {}));
+    expect(runtime.sent).toHaveLength(0);
+    await waitFor(() => expect(row(4173)).toBeTruthy());
+  });
+});

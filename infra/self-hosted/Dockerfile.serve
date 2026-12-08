@@ -57,7 +57,7 @@ ARG TARGETARCH
 
 LABEL org.opencontainers.image.title="terminalx-serve" \
       org.opencontainers.image.description="Hardened headless TerminalX runtime for self-hosted and cloud workspaces" \
-      org.opencontainers.image.source="https://github.com/terminalx/terminalx" \
+      org.opencontainers.image.source="https://github.com/terminalx-ai/terminalx" \
       org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update \

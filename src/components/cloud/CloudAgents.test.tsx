@@ -638,3 +638,47 @@ describe("a tab list that fails to read (3.7)", () => {
     await waitFor(() => expect(screen.queryByText(/Couldn’t read this workspace’s agent tabs/)).toBeNull());
   });
 });
+
+describe("unified WorkspaceRpcClient routing (PRO-614)", () => {
+  it("routes agent tab sync RPCs through unifiedClient.request instead of legacy client.call", async () => {
+    const legacyCall = vi.fn(async () => {
+      throw new Error("legacy call should not be invoked when unifiedClient is active");
+    });
+    const fakeLegacy = {
+      call: legacyCall,
+      listAgentTabs(this: { call: (method: string, params?: Record<string, unknown>) => Promise<{ tabs: AgentTabInfo[] }> }) {
+        return this.call("session.tabs").then((res) => res.tabs ?? []);
+      },
+      onNotification: () => () => undefined,
+      onState: () => () => undefined,
+      hasCapability: () => true,
+      supports: () => true,
+    } as unknown as WorkspaceRpcClient;
+
+    const unifiedRequest = vi.fn(async (method: string) => {
+      if (method === "session.tabs") {
+        return { tabs: [tabInfo({ sessionId: "s-uni", tabId: "t-uni", title: "Unified session" })] };
+      }
+      return {};
+    });
+    const unifiedClient = { request: unifiedRequest } as unknown as import("@/lib/unifiedWorkspace").WorkspaceRpcClient;
+
+    render(
+      <TooltipProvider>
+        <CloudAgentSessions
+          scope={scope}
+          client={fakeLegacy}
+          unifiedClient={unifiedClient}
+          state={connected()}
+          workspaceState="ready"
+          onOpenSession={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByTestId("cloud-agents").getAttribute("data-unified-bridge")).toBe("active");
+    await waitFor(() => expect(unifiedRequest).toHaveBeenCalledWith("session.tabs", {}));
+    expect(legacyCall).not.toHaveBeenCalled();
+    expect(await screen.findByText("Unified session")).toBeTruthy();
+  });
+});

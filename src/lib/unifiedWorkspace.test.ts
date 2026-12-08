@@ -8,6 +8,7 @@ import { createReplicaCache } from "@/lib/replicaCache";
 import {
   WORKSPACE_RPC_PROTOCOL,
   WorkspaceRpcClient,
+  adaptUnifiedClientForLegacyConsumers,
   createCloudViewBridge,
   createLocalWorkspaceTransport,
   createRemoteWorkspaceTransport,
@@ -354,5 +355,69 @@ describe("unifiedWorkspace transports, cloud bridge, and React hooks", () => {
 
     unmount();
     await client.close();
+  });
+
+  it("adaptUnifiedClientForLegacyConsumers routes .call() through unifiedClient.request() while preserving legacy hooks and error causes", async () => {
+    const unifiedRequests: { method: string; params?: unknown }[] = [];
+    const customErr = Object.assign(new Error("read only workspace"), { code: "read_only" });
+    const unifiedTransport: WorkspaceRpcTransport = {
+      target: { kind: "cloud", organizationId: "org-1", workspaceId: "ws-adapt" },
+      async request<TResult = unknown, TParams = Record<string, unknown>>(method: string, params?: TParams) {
+        unifiedRequests.push({ method, params });
+        if (method === "fs.write") throw customErr;
+        return { ok: true, method } as TResult;
+      },
+      subscribe: () => () => {},
+    };
+    const unifiedClient = new WorkspaceRpcClient(unifiedTransport);
+
+    const legacyCall = vi.fn(async (_method: string, _params?: Record<string, unknown>) => {
+      throw new Error("fallbackLegacy.call should not be invoked when unifiedClient is attached");
+    });
+    const onNotification = vi.fn((_cb: unknown) => () => {});
+    const onState = vi.fn((_cb: unknown) => () => {});
+    const hasCapability = vi.fn((cap: string) => cap === "fs/1");
+    const fallbackLegacy = {
+      call: legacyCall as <T = Record<string, unknown>>(method: string, params?: Record<string, unknown>) => Promise<T>,
+      onNotification,
+      onState,
+      hasCapability,
+      supports: vi.fn(() => true),
+      async listPorts() {
+        return this.call<{ ok: boolean; method: string }>("ports.list", { scope: "all" });
+      },
+    };
+
+    // Null/undefined unifiedClient returns fallbackLegacy directly.
+    expect(adaptUnifiedClientForLegacyConsumers(null, fallbackLegacy)).toBe(fallbackLegacy);
+
+    const adapted = adaptUnifiedClientForLegacyConsumers(unifiedClient, fallbackLegacy);
+    // Double-wrapping with the same unifiedClient is a no-op.
+    expect(adaptUnifiedClientForLegacyConsumers(unifiedClient, adapted)).toBe(adapted);
+
+    // Direct .call() routes through unifiedClient.request(), never fallbackLegacy.call().
+    const res = await adapted.call<{ ok: boolean; method: string }>("fs.list", { path: "src" });
+    expect(res).toEqual({ ok: true, method: "fs.list" });
+    expect(legacyCall).not.toHaveBeenCalled();
+    expect(unifiedRequests).toContainEqual({ method: "fs.list", params: { path: "src" } });
+
+    // Helper methods calling this.call() also route through unifiedClient.request().
+    const ports = await adapted.listPorts();
+    expect(ports).toEqual({ ok: true, method: "ports.list" });
+    expect(unifiedRequests).toContainEqual({ method: "ports.list", params: { scope: "all" } });
+
+    // Non-call hooks & capability checks forward cleanly to fallbackLegacy.
+    adapted.onNotification(vi.fn());
+    adapted.onState(vi.fn());
+    expect(adapted.hasCapability("fs/1")).toBe(true);
+    expect(adapted.supports()).toBe(true);
+    expect(onNotification).toHaveBeenCalledTimes(1);
+    expect(onState).toHaveBeenCalledTimes(1);
+    expect(hasCapability).toHaveBeenCalledWith("fs/1");
+
+    // Transport cause errors unwrap back to the domain error with `.code`.
+    await expect(adapted.call("fs.write", { path: "README.md" })).rejects.toBe(customErr);
+
+    await unifiedClient.close();
   });
 });

@@ -40,7 +40,7 @@ import { effectiveYou, notShared, sharingKnown, useCollab } from "@/lib/cloudCol
 import { useMachinePlace } from "./workspacePlace";
 import { CloudImageError } from "@/lib/cloudComposer";
 import type { ReplicaSessionRecord } from "@/lib/replicaCache";
-import type { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
+import { adaptUnifiedClientForLegacyConsumers, type WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { NotSharedNotice } from "./CloudCollab";
 
 /**
@@ -110,7 +110,7 @@ export function agentSessionRows(tabs: CloudAgentTab[]): AgentSessionRow[] {
 export function CloudAgentSessions({
   scope,
   client,
-  unifiedClient: _unifiedClient = null,
+  unifiedClient = null,
   replicaSessions,
   replicaStale = false,
   onSessionsHydrated,
@@ -141,6 +141,10 @@ export function CloudAgentSessions({
   onOpenSession: (sessionId: string, tabId: string | null) => void;
 }) {
   const reducedMotion = useReducedMotion();
+  const rpcClient = useMemo(
+    () => adaptUnifiedClientForLegacyConsumers(unifiedClient, client),
+    [unifiedClient, client],
+  );
   const snapshot = useCloudAgents(scope);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -166,15 +170,15 @@ export function CloudAgentSessions({
   useEffect(() => {
     if (!generation) return;
     let cancelled = false;
-    const stop = watchLiveTabs(scope, client);
-    void syncLiveTabs(scope, client).then(() => !cancelled && setTabsError(null), (e: unknown) => !cancelled && setTabsError(errorText(e)));
+    const stop = watchLiveTabs(scope, rpcClient);
+    void syncLiveTabs(scope, rpcClient).then(() => !cancelled && setTabsError(null), (e: unknown) => !cancelled && setTabsError(errorText(e)));
     // Commands that waited for the runtime: learn their outcome now.
     startOutboxPolling(scope);
     return () => {
       cancelled = true;
       stop();
     };
-  }, [generation, client, scope.organizationId, scope.workspaceId, tabsAttempt]);
+  }, [generation, rpcClient, scope.organizationId, scope.workspaceId, tabsAttempt]);
 
   // The sidebar's + on a machine opens the form on the project it chose.
   const [formProject, setFormProject] = useState<string | null>(null);
@@ -210,7 +214,7 @@ export function CloudAgentSessions({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agents" data-unified-bridge={_unifiedClient ? "active" : undefined}>
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-agents" data-unified-bridge={unifiedClient ? "active" : undefined}>
       <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-background px-3 py-1.5">
         <span className="text-xs font-medium text-muted-foreground">
           {machine ? `Agent sessions on ${machine.name}` : "Agent sessions in this workspace"}
@@ -237,7 +241,7 @@ export function CloudAgentSessions({
       </div>
       {creating && manage && (
         <NewAgentForm
-          client={workspaceState === "suspended" || workspaceState === "archived" ? null : client}
+          client={workspaceState === "suspended" || workspaceState === "archived" ? null : rpcClient}
           projects={projects?.projects ?? null}
           machine={projects?.machine ?? null}
           project={formProject}
@@ -246,7 +250,7 @@ export function CloudAgentSessions({
           onCreate={async (params) => {
             setError(null);
             try {
-              const tabId = await createCloudAgentTab(scope, client, params);
+              const tabId = await createCloudAgentTab(scope, rpcClient, params);
               setCreating(false);
               const sessionId = getCloudAgents(scope).tabs.find((tab) => tab.tabId === tabId)?.info.sessionId;
               if (!sessionId) return;

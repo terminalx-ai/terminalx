@@ -35,6 +35,7 @@ import { MachineIcon } from "@/components/machines/connectionStatus";
 import type { PairedMachine } from "@/types/machines";
 import { WorkspacePlaceProvider, type MachinePlace } from "./workspacePlace";
 import { useCloudUnifiedWorkspace } from "./useCloudUnifiedWorkspace";
+import { adaptUnifiedClientForLegacyConsumers } from "@/lib/unifiedWorkspace";
 
 /**
  * The view of one cloud workspace (its terminals, agent tab, files and Git)
@@ -109,6 +110,10 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   const { connection } = opened;
   const client = connection.client;
   const unified = useCloudUnifiedWorkspace(connection);
+  const rpcClient = useMemo(
+    () => adaptUnifiedClientForLegacyConsumers(unified.client, client),
+    [unified.client, client],
+  );
   const key = workspaceTargetKey(connection.target);
   const agentScope = connection.target.kind === "cloud" ? connection.target : { organizationId: "", workspaceId: key };
   const { terminals, selected } = useCloudTerminals(key);
@@ -160,8 +165,8 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   // Presence, notes and leases, once per connection (only with collab/1).
   useEffect(() => {
     if (!generation) return;
-    return startCollab(key, client);
-  }, [generation, key, client]);
+    return startCollab(key, rpcClient);
+  }, [generation, key, rpcClient]);
 
   // Names for the people the runtime reports, from the share list.
   useEffect(() => {
@@ -189,7 +194,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     let cancelled = false;
     void (async () => {
       try {
-        const live = await syncCloudTerminals(key, client, base);
+        const live = await syncCloudTerminals(key, rpcClient, base);
         if (!cancelled) setError(null);
         // A workspace with no shell gets one on the first connect only; after
         // that tabs are the user's, and a restarted runtime's ended tabs are
@@ -199,7 +204,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         if (hasMachineProject) {
           autoCreated.current = true;
           if (first && live.length === 0 && manage) {
-            await createCloudTerminal(key, client, { cols: 100, rows: 30 }, base);
+            await createCloudTerminal(key, rpcClient, { cols: 100, rows: 30 }, base);
           }
         }
       } catch (e) {
@@ -209,12 +214,12 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     return () => {
       cancelled = true;
     };
-  }, [generation, key, client, base, manage, hidden, role, hasMachineProject]);
+  }, [generation, key, rpcClient, base, manage, hidden, role, hasMachineProject]);
   // Terminals other people open or close, while connected.
   useEffect(() => {
     if (!generation || hidden) return;
-    return followCloudTerminals(key, client, base);
-  }, [generation, key, client, base, hidden]);
+    return followCloudTerminals(key, rpcClient, base);
+  }, [generation, key, rpcClient, base, hidden]);
 
   const newTerminal = async () => {
     setError(null);
@@ -224,7 +229,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
     }
     try {
       setSelectedLocalId(null);
-      await createCloudTerminal(key, client, { cols: 100, rows: 30 }, base);
+      await createCloudTerminal(key, rpcClient, { cols: 100, rows: 30 }, base);
       setView({ kind: "terminal" });
     } catch (e) {
       setError(errorCode(e));
@@ -251,7 +256,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
   const close = async (terminal: CloudTerminal) => {
     setError(null);
     try {
-      await closeCloudTerminal(key, connected ? client : null, terminal.id);
+      await closeCloudTerminal(key, connected ? rpcClient : null, terminal.id);
     } catch (e) {
       setError(errorCode(e));
     }
@@ -455,6 +460,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
             workspace={key}
             terminal={active}
             client={client}
+            unifiedClient={unified.client}
             connected={connected}
             manage={manage}
             mayControl={mayControl}
@@ -500,7 +506,15 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
       )}
       {gitShown && (
         <div className={view.kind === "git" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-          <CloudGitView workspaceKey={key} client={client} unifiedClient={unified.client} state={state} active={view.kind === "git"} />
+          <CloudGitView
+            workspaceKey={key}
+            client={client}
+            unifiedClient={unified.client}
+            cachedDiffSummaries={unified.cachedDiffSummaries}
+            onDiffSummaryHydrated={unified.persistDiffSummary}
+            state={state}
+            active={view.kind === "git"}
+          />
         </div>
       )}
       {/* Only while shown: it reads the workspace's ports on a timer. */}

@@ -339,6 +339,14 @@ fn expand_tilde(input: &str, home_dir: &Path) -> String {
         return home_dir.to_string_lossy().to_string();
     }
     if let Some(rest) = input.strip_prefix("~/").or_else(|| input.strip_prefix("~\\")) {
+        let home_str = home_dir.to_string_lossy();
+        if home_str.starts_with('/') && !home_str.contains('\\') {
+            return format!(
+                "{}/{}",
+                home_str.trim_end_matches('/'),
+                rest.replace('\\', "/")
+            );
+        }
         return home_dir.join(rest).to_string_lossy().to_string();
     }
     input.to_string()

@@ -1718,23 +1718,6 @@ mod tests {
 
     #[test]
     fn bootstrap_script_reports_dead_pid_as_error_not_ready() {
-        // Run the generated script locally in a scratch HOME with a fake binary that exits 2
-        // immediately, proving it NEVER emits false-positive TX_STATUS=READY.
-        let tmp = tempfile::tempdir().unwrap();
-        let fake_bin_dir = tmp.path().join(".terminalx/bin");
-        std::fs::create_dir_all(&fake_bin_dir).unwrap();
-        let fake_bin = fake_bin_dir.join("terminalx-serve-0.2.52");
-        std::fs::write(
-            &fake_bin,
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'terminalx-serve 0.2.52'; exit 0; fi\necho 'simulated crash: bad config' >&2\nexit 2\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
         // Bind a free port then drop it so nothing is listening on it.
         let unused_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut req = sample_request(
@@ -1744,29 +1727,65 @@ mod tests {
         req.remote_port = unused_port;
         let script = build_probe_and_deploy_script(&req).unwrap();
 
-        let mut child = Command::new("sh")
-            .arg("-s")
-            .env("HOME", tmp.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+        #[cfg(unix)]
+        {
+            // Run the generated script locally in a scratch HOME with a fake binary that exits 2
+            // immediately, proving it NEVER emits false-positive TX_STATUS=READY.
+            let tmp = tempfile::tempdir().unwrap();
+            let fake_bin_dir = tmp.path().join(".terminalx/bin");
+            std::fs::create_dir_all(&fake_bin_dir).unwrap();
+            let fake_bin = fake_bin_dir.join("terminalx-serve-0.2.52");
+            std::fs::write(
+                &fake_bin,
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'terminalx-serve 0.2.52'; exit 0; fi\necho 'simulated crash: bad config' >&2\nexit 2\n",
+            )
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(script.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let parsed = parse_deploy_output(&stdout, &req.launcher_id);
-        assert_eq!(parsed.status, DeployStatus::Error, "stdout was:\n{stdout}");
-        let msg = parsed.message.unwrap_or_default();
-        assert!(
-            msg.contains("serve_exited:") && msg.contains("simulated crash"),
-            "unexpected error message: {msg}"
-        );
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let mut child = Command::new("sh")
+                .arg("-s")
+                .env("HOME", tmp.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(script.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let parsed = parse_deploy_output(&stdout, &req.launcher_id);
+            assert_eq!(parsed.status, DeployStatus::Error, "stdout was:\n{stdout}");
+            let msg = parsed.message.unwrap_or_default();
+            assert!(
+                msg.contains("serve_exited:") && msg.contains("simulated crash"),
+                "unexpected error message: {msg}"
+            );
+        }
+
+        #[cfg(not(unix))]
+        {
+            // Native Windows hosts lack POSIX `sh` and Unix execute bits; verify the generated
+            // remote bootstrap script guards dead PIDs and emits TX_STATUS=ERROR (never READY),
+            // and that parse_deploy_output surfaces the serve_exited failure cleanly.
+            assert!(script.contains("if ! kill -0 \"$NEW_PID\" 2>/dev/null; then"));
+            assert!(script.contains("printf 'TX_STATUS=ERROR\\nTX_MESSAGE=serve_exited:%s\\n'"));
+            let simulated_stdout = format!(
+                "TX_OS=Linux\nTX_ARCH=x86_64\nTX_PORT={unused_port}\nTX_STATUS=ERROR\nTX_MESSAGE=serve_exited:simulated crash: bad config\n"
+            );
+            let parsed = parse_deploy_output(&simulated_stdout, &req.launcher_id);
+            assert_eq!(parsed.status, DeployStatus::Error);
+            let msg = parsed.message.unwrap_or_default();
+            assert!(
+                msg.contains("serve_exited:") && msg.contains("simulated crash"),
+                "unexpected error message: {msg}"
+            );
+        }
     }
 
     #[test]

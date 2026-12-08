@@ -50,6 +50,7 @@ createRoot(document.getElementById('root')).render(
 `;
 
 const server = await createCheckServer({
+  server: { host: "127.0.0.1" },
   plugins: [{
     resolveId(id) { if (id === "/general-access-entry.tsx") return "\0general-access-entry.tsx"; },
     async load(id) {
