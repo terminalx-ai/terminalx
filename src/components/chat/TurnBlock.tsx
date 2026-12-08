@@ -173,19 +173,22 @@ function TurnBody({
     liveInnerSteps,
     liveInnerOutside,
     liveTrailing,
+    liveQueued,
     hasRunningTool,
   } = useMemo(() => {
     const hasAnswer = turn.work.some((w) => w.kind === "text");
     const toolItems = turn.work.filter((w) => !outsideFold(w));
     const failure = failureOf(turn);
     const work = failure ? turn.work.filter((w) => !failure.merged.has(w.key)) : turn.work;
-    const firstStep = work.findIndex(inFoldSummary);
-    const lastFoldStep = work.reduce((last, w, i) => (inFoldSummary(w) ? i : last), -1);
+    const liveQueued = turn.live ? work.filter((w) => w.kind === "queued") : [];
+    const liveFlowWork = turn.live ? work.filter((w) => w.kind !== "queued") : work;
+    const firstStep = liveFlowWork.findIndex(inFoldSummary);
+    const lastFoldStep = liveFlowWork.reduce((last, w, i) => (inFoldSummary(w) ? i : last), -1);
     const lastStep = work.reduce((last, w, i) => (outsideFold(w) ? last : i), -1);
-    const leadingOutside = firstStep >= 0 ? work.slice(0, firstStep) : work;
-    const liveInnerSteps = firstStep >= 0 ? work.slice(firstStep, lastFoldStep + 1) : [];
+    const leadingOutside = firstStep >= 0 ? liveFlowWork.slice(0, firstStep) : liveFlowWork;
+    const liveInnerSteps = firstStep >= 0 ? liveFlowWork.slice(firstStep, lastFoldStep + 1) : [];
     const liveInnerOutside = liveInnerSteps.filter((w) => !inFoldSummary(w));
-    const liveTrailing = firstStep >= 0 ? work.slice(lastFoldStep + 1) : [];
+    const liveTrailing = firstStep >= 0 ? liveFlowWork.slice(lastFoldStep + 1) : [];
     const hasRunningTool = work.some(
       (w) =>
         (w.kind === "tool" && !w.call.result && !w.call.abandoned) ||
@@ -204,6 +207,7 @@ function TurnBody({
       liveInnerSteps,
       liveInnerOutside,
       liveTrailing,
+      liveQueued,
       hasRunningTool,
     };
   }, [turn]);
@@ -518,10 +522,7 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className={cn(
-              "mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-normal text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-              expanded ? "bg-surface-subtle hover:bg-surface-hover" : "hover:bg-surface-hover hover:text-foreground",
-            )}
+            className="mb-1.5 inline-flex max-w-full min-w-0 items-center gap-2 rounded-lg -mx-2 px-2 py-1 text-left text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             data-testid="turn-fold"
           >
             {isLiveStepsDone ? (
@@ -575,10 +576,7 @@ function TurnBody({
             type="button"
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
-            className={cn(
-              "mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-normal text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-              expanded ? "bg-surface-subtle hover:bg-surface-hover" : "hover:bg-surface-hover hover:text-foreground",
-            )}
+            className="mb-1.5 inline-flex max-w-full min-w-0 items-center gap-2 rounded-lg -mx-2 px-2 py-1 text-left text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             data-testid="turn-fold"
           >
             <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
@@ -604,10 +602,12 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="mt-1 mb-3 space-y-1.5 pl-3" data-testid="turn-fold-body">
+              <div className="mt-1 mb-3 space-y-1.5" data-testid="turn-fold-body">
                 {runningStepsNode}
                 {foldedSteps.length > 0 ? (
-                  renderTimelineSteps(foldedSteps)
+                  <div className="space-y-1.5 pl-3">
+                    {renderTimelineSteps(foldedSteps)}
+                  </div>
                 ) : !runningStepsNode ? (
                   <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
                 ) : null}
@@ -623,7 +623,7 @@ function TurnBody({
           {openSwarmLinkNode}
           {runningStepsNode}
           <div className="mb-3.5 space-y-1">
-            {orderContiguousActivityRuns(work).map(row)}
+            {orderContiguousActivityRuns(turn.live ? work.filter((w) => w.kind !== "queued") : work).map(row)}
           </div>
           {streamingThinkingNodes}
           {streamingToolNode}
@@ -653,6 +653,8 @@ function TurnBody({
       ) : working && !liveFoldable && hasActiveToolSpinner ? (
         <span role="status" className="sr-only" data-testid="working-live-status">Working</span>
       ) : null}
+
+      {liveQueued.map(row)}
 
       {failure && <FailureCard turn={turn} failure={failure} linkContext={linkContext} onRetry={onRetry} onRetryInNewChat={onRetryInNewChat} onCompact={onCompact} retryInNewChatUnavailable={retryInNewChatUnavailable} />}
 
