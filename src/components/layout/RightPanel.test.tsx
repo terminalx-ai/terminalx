@@ -517,7 +517,7 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
   expect(screen.queryByText("Side Panel Hub")).toBeNull();
   expect(screen.getByTestId("hub-search-input")).toBeTruthy();
-  expect(screen.getByTestId("hub-action-strip")).toBeTruthy();
+  expect(screen.getByTestId("hub-action-list")).toBeTruthy();
   expect(screen.getByTestId("hub-open-changes")).toBeTruthy();
   expect(screen.getByTestId("hub-open-files")).toBeTruthy();
   expect(screen.getByTestId("hub-open-terminal")).toBeTruthy();

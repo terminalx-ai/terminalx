@@ -62,11 +62,21 @@ import {
   isPanelEditor,
   isReviewEditor,
   openPanelFile,
+  openArtifactTab,
   setActiveEditor,
   setPaneCollapsed,
   useEditors,
   type FileEditorEntry,
 } from "@/lib/editors";
+import { useLocalArtifacts } from "@/lib/localArtifacts";
+import {
+  extractOverviewArtifacts,
+  extractOverviewBackgroundTasks,
+  extractOverviewGoals,
+  extractOverviewPullRequests,
+  extractOverviewSubagents,
+  extractOverviewUploads,
+} from "@/lib/rightPanelOverview";
 import { closeTerminal, dockPanes, openDockTerminal, useTerminals } from "@/lib/terminal";
 import { showError } from "@/lib/errorToasts";
 import {
@@ -1184,6 +1194,30 @@ export const RightPanel = memo(function RightPanel({
       }));
   }, [terminalsState.panes, sessionId]);
 
+  const { artifacts: localArtifacts } = useLocalArtifacts(
+    hasLocalArtifacts && sessionId ? sessionId : "",
+    activeAuxTab === "hub" && hasLocalArtifacts,
+  );
+
+  const overviewPullRequests = useMemo(
+    () => extractOverviewPullRequests(events, linkedPrs),
+    [events, linkedPrs],
+  );
+  const overviewSubagents = useMemo(
+    () => extractOverviewSubagents(events, hubSubagents),
+    [events, hubSubagents],
+  );
+  const overviewBackgroundTasks = useMemo(
+    () => extractOverviewBackgroundTasks(events, backgroundTasks),
+    [events, backgroundTasks],
+  );
+  const overviewGoals = useMemo(() => extractOverviewGoals(events), [events]);
+  const overviewArtifacts = useMemo(
+    () => extractOverviewArtifacts(events, localArtifacts),
+    [events, localArtifacts],
+  );
+  const overviewUploads = useMemo(() => extractOverviewUploads(events), [events]);
+
   const activePanelFile = useMemo(() => {
     if (!activeAuxTab || !activeAuxTab.startsWith("file:")) return null;
     const targetId = activeAuxTab.slice("file:".length);
@@ -1900,9 +1934,12 @@ export const RightPanel = memo(function RightPanel({
               onRefresh={() => setRefreshTick((t) => t + 1)}
               openFiles={openCodeFiles}
               modifiedFiles={modifiedFiles}
-              pullRequests={linkedPrs}
-              subagents={hubSubagents}
-              backgroundTasks={backgroundTasks}
+              pullRequests={overviewPullRequests}
+              subagents={overviewSubagents}
+              backgroundTasks={overviewBackgroundTasks}
+              goals={overviewGoals}
+              artifacts={overviewArtifacts}
+              uploads={overviewUploads}
               onOpenCoreTab={(next) => openCoreTab(next)}
               onOpenHubTab={(next) => openHubTab(next)}
               onOpenTerminal={handleOpenPanelTerminal}
@@ -1921,6 +1958,38 @@ export const RightPanel = memo(function RightPanel({
                 }
               }}
               onOpenSubagent={(worker) => openSubagentTab(worker)}
+              onOpenArtifact={(artifact) => {
+                if (artifact.slug && sessionId) {
+                  openArtifactTab(sessionId, cwd, {
+                    slug: artifact.slug,
+                    title: artifact.title,
+                    version: artifact.version,
+                  });
+                  return;
+                }
+                if (artifact.path) {
+                  const rel = pathInFileRoot(artifact.path, cwd);
+                  if (rel) {
+                    handleOpenPanelFile(rel);
+                    return;
+                  }
+                }
+                if (hasArtifactsTab) openCoreTab("artifacts");
+              }}
+              onOpenUpload={(upload) => {
+                if (upload.path) {
+                  const rel = pathInFileRoot(upload.path, cwd);
+                  if (rel) {
+                    handleOpenPanelFile(rel);
+                    return;
+                  }
+                  if (/^https?:\/\//i.test(upload.path)) {
+                    handleOpenUrlFromHub(upload.path);
+                    return;
+                  }
+                }
+                openCoreTab("files");
+              }}
               onOpenUrl={handleOpenUrlFromHub}
               onFocusFile={(fileId) => {
                 const panelFile = openPanelFiles.find((entry) => entry.id === fileId);
