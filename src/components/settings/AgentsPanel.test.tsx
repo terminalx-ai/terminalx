@@ -642,4 +642,36 @@ describe("Agents · custom ACP agents", () => {
     await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
     expect(refreshHarnesses).toHaveBeenCalled();
   });
+
+  it("shows themed horizontal scrollbar and stable scroll controls when the agent list overflows", () => {
+    show([claude, codex, opencode]);
+    const tablist = screen.getByRole("tablist", { name: "Agents" });
+    expect(tablist.className).toContain("scrollbar-thin");
+    expect(tablist.className).toContain("overflow-x-auto");
+
+    let scrollLeft = 0;
+    Object.defineProperty(tablist, "clientWidth", { configurable: true, value: 300 });
+    Object.defineProperty(tablist, "scrollWidth", { configurable: true, value: 900 });
+    Object.defineProperty(tablist, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => { scrollLeft = value; },
+    });
+
+    fireEvent.scroll(tablist);
+    const leftBtn = screen.getByRole("button", { name: "Scroll agents left" }) as HTMLButtonElement;
+    const rightBtn = screen.getByRole("button", { name: "Scroll agents right" }) as HTMLButtonElement;
+    expect(leftBtn.disabled).toBe(true);
+    expect(rightBtn.disabled).toBe(false);
+
+    // Vertical mouse wheel scrolls the agent list horizontally when overflowing.
+    const wheel = new WheelEvent("wheel", { deltaY: 120, cancelable: true });
+    act(() => { tablist.dispatchEvent(wheel); });
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(120);
+
+    fireEvent.scroll(tablist);
+    expect(leftBtn.disabled).toBe(false);
+    expect(rightBtn.disabled).toBe(false);
+  });
 });

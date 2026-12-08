@@ -319,6 +319,7 @@
     border-radius: 9999px;
     border: 2px solid transparent;
     background-clip: padding-box;
+    min-width: 28px;
     min-height: 28px;
   }
   .scrollbar-thin::-webkit-scrollbar-thumb:hover,
@@ -496,14 +497,15 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
 }
 
 /* Responsive settings rows inside the Settings modal: wrap wide controls cleanly on narrow modals.
-   Keep stacked (flex-col) rows excluded so `flex-basis: 13rem` never turns into a 208px vertical gap under the label. */
-[data-testid="settings-modal"] [data-setting-id] > div > div:not(.flex-col) {
+   Scoped to row-layout settings so content sections (e.g. AgentsPanel) keep their own flex geometry,
+   and excluding stacked (flex-col) rows so `flex-basis: 13rem` never turns into a 208px vertical gap under the label. */
+[data-testid="settings-modal"] [data-setting-id][data-setting-layout="row"] > div > div:not(.flex-col) {
   flex-wrap: wrap;
 }
-[data-testid="settings-modal"] [data-setting-id] > div > div:not(.flex-col) > :first-child {
+[data-testid="settings-modal"] [data-setting-id][data-setting-layout="row"] > div > div:not(.flex-col) > :first-child {
   flex: 1 1 13rem;
 }
-[data-testid="settings-modal"] [data-setting-id] > div > div > :last-child {
+[data-testid="settings-modal"] [data-setting-id][data-setting-layout="row"] > div > div > :last-child {
   max-width: 100%;
 }
 
