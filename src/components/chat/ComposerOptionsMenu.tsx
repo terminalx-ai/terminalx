@@ -35,6 +35,7 @@ export function ComposerOptionsMenu({
   onRestoreStash,
   onToggleSideQuestion,
   sideQuestionOpen = false,
+  sideQuestionShortcut,
   onToggleVoiceMode,
   voiceModeActive = false,
   voiceBarOpen = false,
@@ -69,6 +70,7 @@ export function ComposerOptionsMenu({
   onRestoreStash?: () => void;
   onToggleSideQuestion?: () => void;
   sideQuestionOpen?: boolean;
+  sideQuestionShortcut?: string;
   onToggleVoiceMode?: () => void;
   voiceModeActive?: boolean;
   voiceBarOpen?: boolean;
@@ -290,6 +292,7 @@ export function ComposerOptionsMenu({
                   >
                     <MessageCircleQuestion aria-hidden className="text-muted-foreground" />
                     <span className="flex-1">{sideQuestionOpen ? "Hide side question" : "Ask side question"}</span>
+                    {sideQuestionShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{sideQuestionShortcut}</span>}
                   </button>
                 )}
               </div>

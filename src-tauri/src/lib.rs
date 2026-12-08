@@ -16,6 +16,8 @@ mod account;
 #[cfg(feature = "desktop")]
 mod ai_edit;
 #[cfg(feature = "desktop")]
+mod side_question;
+#[cfg(feature = "desktop")]
 mod composer_drafts;
 mod agent_accounts;
 mod agent_configs;
@@ -1318,6 +1320,8 @@ pub fn run() {
             commands::generate_commit_message,
             ai_edit::ai_edit,
             ai_edit::ai_edit_cancel,
+            side_question::ask_side_question,
+            side_question::cancel_side_question,
             composer_drafts::composer_drafts_load,
             composer_drafts::composer_draft_save,
             commands::git_identity,

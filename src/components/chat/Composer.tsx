@@ -1288,6 +1288,11 @@ export function Composer({
       setAiEditorOpen(true);
       return;
     }
+    if (onAskSideQuestion && !disabled && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.sideQuestion")) {
+      e.preventDefault();
+      setSideQuestionOpen((prev) => !prev);
+      return;
+    }
     if (!dictation.dictating && matchesShortcut(e.nativeEvent, "composer.historySearch")) {
       e.preventDefault();
       setHistoryOpen(true);
@@ -1393,6 +1398,7 @@ export function Composer({
   });
   const filteredModels = useMemo(() => filterModels(models, modelQuery), [models, modelQuery]);
   const modelSearchHint = joinKeycaps(keysOf("composer.openModelPicker"));
+  const sideQuestionShortcutHint = joinKeycaps(keysOf("composer.sideQuestion"));
   const cycleEffortHint = joinKeycaps(keysOf("composer.cycleEffort"));
   const snippetsShortcutHint = joinKeycaps(keysOf("composer.snippets"));
   const canPlanMode = PERMISSION_MODES.some((m) => m.id === "plan");
@@ -1496,7 +1502,10 @@ export function Composer({
         <SideQuestionDrawer
           sessionId={tab.id}
           open={sideQuestionOpen}
-          onClose={() => setSideQuestionOpen(false)}
+          onClose={() => {
+            setSideQuestionOpen(false);
+            requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+          }}
           turns={turns}
           onAsk={onAskSideQuestion}
           mainTurnBusy={busy}
@@ -1802,6 +1811,7 @@ export function Composer({
             onRestoreStash={restoreLatestStash}
             onToggleSideQuestion={onAskSideQuestion ? () => setSideQuestionOpen((prev) => !prev) : undefined}
             sideQuestionOpen={sideQuestionOpen}
+            sideQuestionShortcut={sideQuestionShortcutHint}
             onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
             voiceModeActive={voiceMode.state.enabled}
             voiceBarOpen={voiceMode.open}

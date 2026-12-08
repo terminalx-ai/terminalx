@@ -19,6 +19,7 @@ import {
 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { matchesShortcut } from "@/lib/shortcuts";
 import type { Turn } from "@/lib/transcript";
 import {
   askSideQuestion,
@@ -87,7 +88,7 @@ export function SideQuestionDrawer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" || matchesShortcut(event.nativeEvent, "composer.sideQuestion")) {
       event.preventDefault();
       onClose();
     }

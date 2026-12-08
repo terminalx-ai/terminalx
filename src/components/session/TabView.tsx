@@ -7,6 +7,7 @@ import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueCha
 import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { localAiEditor } from "@/lib/aiEdit";
+import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, pty, type FileInput, type ImageInput } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
@@ -1492,6 +1493,30 @@ export function TabView({
     () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || (forge !== "localOnly" && !isGitlab(forge)), session.id),
     [transcript, isGit, changes.files.length, deleteWorkspace, local, forge, session.id],
   );
+  const activeSideQuestionRef = useRef<string | null>(null);
+  useEffect(() => {
+    return () => {
+      if (activeSideQuestionRef.current) {
+        cancelSideQuestion(activeSideQuestionRef.current);
+        activeSideQuestionRef.current = null;
+      }
+    };
+  }, [session.id, tab.id]);
+  const askSideQuestionResponder = useMemo(
+    () =>
+      createSideQuestionResponder({
+        sessionId: local ? session.id : undefined,
+        tabId: local ? tab.id : undefined,
+        cwd: local ? session.cwd : undefined,
+        harness: tab.harness,
+        model: tab.model,
+        onActiveRequestChange: (requestId) => {
+          activeSideQuestionRef.current = requestId;
+        },
+      }),
+    [local, session.id, session.cwd, tab.id, tab.harness, tab.model],
+  );
+
   const composerCanSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live);
   const canSteer = !!(composerCanSteer && (!backend.changeHeldQueue || followUps === "hold"));
 
@@ -1631,6 +1656,7 @@ export function TabView({
             canSteer: composerCanSteer,
             queuedCount: heldQueue.items.length,
             onSendWithTrack: sendWithTrack,
+            onAskSideQuestion: askSideQuestionResponder,
             onDraftChange,
             onSend: send,
             sentAfter,

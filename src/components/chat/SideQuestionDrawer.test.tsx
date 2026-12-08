@@ -8,6 +8,8 @@ import type { TabEntry } from "@/types/session";
 import { resetSideQuestionsForTest } from "@/lib/sideQuestions";
 import { resetComposerDraftsForTest } from "@/lib/composerDrafts";
 import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
+import { isMac } from "@/lib/shortcuts";
+import { createSideQuestionResponder } from "@/lib/sideQuestion";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
 
 const { dragDropListener, invoke, openDialog } = vi.hoisted(() => ({
@@ -224,5 +226,77 @@ describe("Composer PRO-611 end-to-end integration", () => {
       [],
       undefined,
     );
+  });
+
+  it("toggles SideQuestionDrawer via composer.sideQuestion shortcut and runs live ask_side_question IPC without touching main send", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "ask_side_question") {
+        return {
+          answer: "Clean up the socket listener in the effect teardown.",
+          harness: "claude",
+          model: "haiku",
+          durationMs: 120,
+        };
+      }
+      return [];
+    });
+
+    const onSend = vi.fn();
+    const responder = createSideQuestionResponder({
+      sessionId: "sess-shortcut",
+      tabId: tab.id,
+      cwd: "/repo/demo",
+      harness: tab.harness,
+      model: tab.model,
+    });
+
+    function ShortcutHarness() {
+      const [draft, setDraft] = useState("");
+      return (
+        <Composer
+          tab={tab}
+          busy
+          turns={sampleTurns}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSend={onSend}
+          onStop={vi.fn()}
+          onSetModel={vi.fn()}
+          onSetEffort={vi.fn()}
+          onSetMode={vi.fn()}
+          onAskSideQuestion={responder}
+        />
+      );
+    }
+
+    render(<ShortcutHarness />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+
+    // Open via mod+alt+q keyboard shortcut.
+    fireEvent.keyDown(box, { key: "q", code: "KeyQ", ctrlKey: !isMac, metaKey: isMac, altKey: true });
+    const sqInput = await screen.findByTestId("side-question-input");
+    fireEvent.change(sqInput, { target: { value: "Does this mutate main chat?" } });
+    fireEvent.click(screen.getByTestId("side-question-submit"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("side-question-msg-assistant").textContent).toContain(
+        "Clean up the socket listener",
+      ),
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "ask_side_question",
+      expect.objectContaining({
+        question: "Does this mutate main chat?",
+        cwd: "/repo/demo",
+        harness: "claude",
+        model: "claude-opus-5-5",
+        contextSummary: expect.stringContaining("Check why websocket reconnects twice"),
+      }),
+    );
+    expect(onSend).not.toHaveBeenCalled();
+
+    // Toggle closed via the same shortcut from inside the side-question input.
+    fireEvent.keyDown(sqInput, { key: "q", code: "KeyQ", ctrlKey: !isMac, metaKey: isMac, altKey: true });
+    await waitFor(() => expect(screen.queryByTestId("side-question-drawer")).toBeNull());
   });
 });
