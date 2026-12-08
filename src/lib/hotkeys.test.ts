@@ -379,7 +379,7 @@ describe("Overview versus the first session tab", () => {
     cleanups.push(registerShortcut("app.agentDashboard", overview), registerShortcut("session.tab1", tab));
     const target = context === "terminal" ? terminal() : context === "composer" ? document.body.appendChild(document.createElement("textarea")) : document.body;
     if (context === "composer") cleanups.push(() => target.remove());
-    press({ key: "1", code: "Digit1", ctrlKey: true }, target);
+    press({ key: ")", code: "Digit0", ctrlKey: true, shiftKey: true }, target);
     expect(overview).toHaveBeenCalledOnce();
     expect(tab).not.toHaveBeenCalled();
     press({ key: "!", code: "Digit1", ctrlKey: true, shiftKey: true }, target);

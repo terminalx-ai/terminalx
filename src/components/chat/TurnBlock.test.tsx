@@ -542,10 +542,10 @@ describe("a turn's order and its failure", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("renders a calm shimmering Working line with no spinner when a turn has just started", () => {
+  it("renders a calm shimmering Working line with live elapsed timer and no spinner when a turn has just started", () => {
     render(<TurnBlock turn={{ ...turn([]), live: true } as Turn} sessionId="s" stream={[]} working workingSince={Date.now() - 18_000} />);
     const line = screen.getByTestId("working-line");
-    expect(line.textContent).toBe("Working");
+    expect(line.textContent).toBe("Working 18s");
     expect(line.querySelector(".text-shimmer")?.textContent).toBe("Working");
     expect(line.querySelectorAll("svg.animate-spin")).toHaveLength(0);
   });
@@ -778,12 +778,15 @@ describe("a pasted Markdown table in a message", () => {
 });
 
 describe("message lifecycle states", () => {
-  it("renders SendingMessage with calm pulsing status indicator and optional Cancel action", () => {
+  it("renders SendingMessage with immediate Working timer status (no Sending label) and optional Cancel action", () => {
     const onCancel = vi.fn();
     render(<SendingMessage message={{ text: "Give me a summary", images: [] }} onCancel={onCancel} />);
     const root = screen.getByTestId("sending-message");
     expect(root.textContent).toContain("Give me a summary");
-    expect(screen.getByRole("status").textContent).toContain("Sending…");
+    expect(root.textContent).not.toContain("Sending");
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("Working 0s");
+    expect(status.querySelector(".text-shimmer")?.textContent).toBe("Working");
     const cancelBtn = screen.getByTestId("sending-cancel");
     fireEvent.click(cancelBtn);
     expect(onCancel).toHaveBeenCalledOnce();
@@ -1048,9 +1051,9 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     // Default mode (foldToolCalls: true): walk through all 5 stages on one mounted turn.
     setPrefs({ foldToolCalls: true });
 
-    // Stage 1: Just started (no tool/command yet) -> single calm shimmering "Working", no spinner.
+    // Stage 1: Just started (no tool/command yet) -> single calm shimmering "Working 0s", no spinner.
     const view = render(<TurnBlock turn={baseTurn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now()} />);
-    expect(screen.getByTestId("working-line").textContent).toBe("Working");
+    expect(screen.getByTestId("working-line").textContent).toBe("Working 0s");
     expect(view.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
 
     // Stage 2: Command actively running (collapsed by default) -> "Running fetch repository updates >", no duplicate Working row or header spinner.
@@ -1154,7 +1157,7 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     verbose.rerender(<TurnBlock turn={stage4Turn} sessionId="s" cwd="/repo" stream={[]} working workingSince={Date.now() - 12_000} />);
     expect(screen.queryByTestId("tool-running")).toBeNull();
     expect(screen.getByTestId("working-line")).toBeDefined();
-    expect(screen.getByTestId("working-line").textContent).toBe("Working");
+    expect(screen.getByTestId("working-line").textContent).toBe("Working 12s");
     expect(verbose.container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
     verbose.unmount();
   });

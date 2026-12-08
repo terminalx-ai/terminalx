@@ -358,6 +358,7 @@ impl AcpProtocol {
             self.queued_prompts.push_back(prompt);
             return None;
         }
+        let is_fresh_turn = self.in_flight_prompts.is_empty();
         let id = self.alloc_id();
         self.pending_prompt_id = Some(id);
         let blocks = build_acp_prompt_blocks(&prompt.text, &prompt.images, self.supports_image_prompt);
@@ -366,8 +367,10 @@ impl AcpProtocol {
             self.cancel_retry_attempted = false;
             self.session_rebuild_attempted = false;
         }
-        self.last_assistant_text.clear();
-        self.turn_usage = None;
+        if is_fresh_turn {
+            self.last_assistant_text.clear();
+            self.turn_usage = None;
+        }
         Some(json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -763,6 +766,13 @@ impl AcpProtocol {
                         if Some(id) == self.pending_prompt_id {
                             self.pending_prompt_id = None;
                         }
+                        if !self.in_flight_prompts.is_empty() {
+                            // Concurrent mid-turn steering acknowledgement: this `session/prompt`
+                            // resolved while another prompt for the active turn is still in
+                            // flight on the ACP server. Keep the turn open (Working) until the
+                            // final in-flight prompt finishes.
+                            return out;
+                        }
                         if self.suppress_cancelled_turn_end && self.pending_prompt_id.is_none() {
                             self.suppress_cancelled_turn_end = false;
                             self.flush_queued_prompt(&mut out);
@@ -841,7 +851,9 @@ impl AcpProtocol {
                             if let Some(cause) = self.dialect.detect_retry_notice(text) {
                                 out.events.push(StructuredEvent::RetryNotice { cause });
                             } else {
-                                self.last_assistant_text.push_str(text);
+                                if !self.in_flight_prompts.is_empty() {
+                                    self.last_assistant_text.push_str(text);
+                                }
                                 out.events.push(StructuredEvent::TokenDelta {
                                     text: text.to_string(),
                                     block_id: None,

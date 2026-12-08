@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FirstMessagePreview } from "@/lib/agentEvents";
 import type { WorkspaceSetup } from "@/lib/workspaceSetup";
@@ -24,6 +24,7 @@ vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
 import { FirstMessage } from "./FirstMessage";
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
 });
 
@@ -80,10 +81,14 @@ const baseMessage: FirstMessagePreview = {
 };
 
 describe("FirstMessage", () => {
-  it("shows the sent prompt and shimmering Working status while starting without startup card chrome", () => {
+  it("shows the sent prompt and shimmering Working status with immediate timer counter, and never shows Sending", () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-12-08T15:00:00Z").getTime();
+    vi.setSystemTime(now);
+
     render(
       <FirstMessage
-        message={baseMessage}
+        message={{ ...baseMessage, startedAt: now }}
         session={baseSession}
         agent="Claude Code"
         setup={runningSetup}
@@ -92,12 +97,18 @@ describe("FirstMessage", () => {
 
     const root = screen.getByTestId("first-message");
     expect(root.textContent).toContain("Check the failing unit tests");
+    expect(root.textContent).not.toContain("Sending");
 
     const working = screen.getByTestId("working-line");
     expect(working.getAttribute("role")).toBe("status");
-    expect(working.textContent).toBe("Working");
+    expect(working.textContent).toBe("Working 0s");
     expect(working.querySelector(".text-shimmer")?.textContent).toBe("Working");
     expect(root.querySelectorAll("svg.animate-spin")).toHaveLength(0);
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(working.textContent).toBe("Working 3s");
 
     expect(root.textContent).not.toContain("Starting the session");
     expect(root.textContent).not.toContain("Starting Claude Code");

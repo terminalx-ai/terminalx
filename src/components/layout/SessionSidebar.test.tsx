@@ -1958,6 +1958,13 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     act(() => { fireEvent.keyDown(window, { key: isMac ? "Meta" : "Control", metaKey: isMac, ctrlKey: !isMac }); });
     const badges = within(web).getAllByTestId("quick-jump-badge").map((el) => el.textContent);
     expect(badges).toEqual([1, 2, 3, 4, 5, 6].map((n) => `${isMac ? "⌘" : "Ctrl+"}${n}`));
+
+    // Pressing Mod+1 and Mod+2 jumps directly to the matching sidebar sessions.
+    act(() => { fireEvent.keyDown(window, { key: "1", code: "Digit1", metaKey: isMac, ctrlKey: !isMac }); });
+    expect(store.getSessionStore().selectedSessionId).toBe("s1");
+    act(() => { fireEvent.keyDown(window, { key: "2", code: "Digit2", metaKey: isMac, ctrlKey: !isMac }); });
+    expect(store.getSessionStore().selectedSessionId).toBe("s2");
+
     act(() => { fireEvent.keyUp(window, { key: isMac ? "Meta" : "Control", metaKey: false, ctrlKey: false }); });
     expect(within(web).queryByTestId("quick-jump-badge")).toBeNull();
 

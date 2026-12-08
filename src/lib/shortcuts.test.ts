@@ -54,10 +54,10 @@ describe("the shortcut registry", () => {
       expect(disabled[id]).toEqual([]);
       expect(bindingProblem(id, binding, mac)).toBeNull();
     });
-    expect(disabled["app.agentDashboard"]).toEqual(["mod+1"]);
-    expect(enabled["session.tab2"]).toEqual(["mod+2"]);
-    expect(saveShortcut("organization.switch1", ["mod+shift+9"], { mac })).toEqual({ ok: true });
-    expect(resolveKeymap(getPrefs().shortcuts, mac, true)["organization.switch1"]).toEqual(["mod+shift+9"]);
+    expect(disabled["app.agentDashboard"]).toEqual(["mod+shift+0"]);
+    expect(enabled["session.tab2"]).toEqual(["mod+shift+2"]);
+    expect(saveShortcut("organization.switch1", ["mod+alt+9"], { mac })).toEqual({ ok: true });
+    expect(resolveKeymap(getPrefs().shortcuts, mac, true)["organization.switch1"]).toEqual(["mod+alt+9"]);
   });
 
   // PRO-362: the drafts drew ⇧⌘R for the Run view, which Automations has. Its own keys are free on every platform,
@@ -441,13 +441,13 @@ describe("matching a key event to an action", () => {
 
 
 describe("Overview navigation defaults", () => {
-  it.each([true, false])("reserves mod+1 for Overview and preserves explicit choices (mac=%s)", (mac) => {
+  it.each([true, false])("reserves mod+shift+0 for Overview and preserves explicit choices (mac=%s)", (mac) => {
     const defaults = resolveKeymap({}, mac);
-    expect(defaults["app.agentDashboard"]).toEqual(["mod+1"]);
+    expect(defaults["app.agentDashboard"]).toEqual(["mod+shift+0"]);
     expect(defaults["session.tab1"]).toEqual(["mod+shift+1"]);
-    expect(conflictOf("mod+1", "session.tab1", defaults)?.id).toBe("app.agentDashboard");
+    expect(conflictOf("mod+shift+0", "session.tab1", defaults)?.id).toBe("app.agentDashboard");
     expect(ariaKeyShortcut("mod+1", mac)).toBe(mac ? "Meta+1" : "Control+1");
-    expect(resolveKeymap({ "session.tab1": ["mod+1"] }, mac)["app.agentDashboard"]).toEqual([]);
+    expect(resolveKeymap({ "session.tab1": ["mod+shift+0"] }, mac)["app.agentDashboard"]).toEqual([]);
     const custom = resolveKeymap({ "app.agentDashboard": ["mod+shift+a"], "session.tab1": ["mod+1"] }, mac);
     expect(custom["app.agentDashboard"]).toEqual(["mod+shift+a"]);
     expect(custom["session.tab1"]).toEqual(["mod+1"]);

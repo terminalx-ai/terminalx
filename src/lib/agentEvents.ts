@@ -41,6 +41,8 @@ export interface FirstMessagePreview {
 export interface TabLog {
   /** The local Create prompt while sending, or with its error until it is recorded. */
   firstMessage?: FirstMessagePreview;
+  /** Epoch ms when the initial prompt was sent, kept through the first turn so the Working timer does not reset on handoff. */
+  firstTurnStartedAt?: number;
   loaded: boolean;
   /**
    * True only after a manager history read reconciled current ownership, or,
@@ -205,6 +207,9 @@ export function reconcileOptimisticTabLog(oldSessionId: string, oldTabId: string
       nextLog.firstMessage = oldLog.firstMessage;
       nextLog.loaded = true;
       nextLog.status = oldLog.status;
+      touch(newKey, true);
+    } else if (hasRecorded && nextLog.firstTurnStartedAt == null) {
+      nextLog.firstTurnStartedAt = oldLog.firstMessage.startedAt;
       touch(newKey, true);
     }
   }
@@ -400,7 +405,11 @@ export function applyEvent(ev: AgentEvent) {
     log.events = events;
     log.eventsDirty = true;
     if (!ev.subagent) retirePreviews(log, p, true);
-    if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) log.firstMessage = undefined;
+    if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) {
+      log.firstTurnStartedAt = log.firstMessage.startedAt;
+      log.firstMessage = undefined;
+    }
+    if (p.type === "turn_completed") log.firstTurnStartedAt = undefined;
     // A late recovery belongs in history. The runtime may already have cleared it and resumed work.
     touch(k, true);
     return;
@@ -445,7 +454,11 @@ export function applyEvent(ev: AgentEvent) {
   if (!ev.subagent) retirePreviews(log, p);
   log.events.push(ev);
   log.eventsDirty = true;
-  if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) log.firstMessage = undefined;
+  if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) {
+    log.firstTurnStartedAt = log.firstMessage.startedAt;
+    log.firstMessage = undefined;
+  }
+  if (p.type === "turn_completed") log.firstTurnStartedAt = undefined;
   if (p.type === "recovery" && p.kind) setTabStatus(ev.sessionId, ev.tabId, "waiting");
   // A reader's message is drawn in the frame it arrives in: the composer's own
   // stops being drawn as sending as soon as the runtime answers (#727).
@@ -560,7 +573,11 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
   const committed = events.filter((ev) => ev.payload.type !== "delta");
   if (committed.length) {
     const firstMessage = log.firstMessage;
-    if (firstMessage && committed.some((ev) => recordsFirstMessage(firstMessage, ev))) log.firstMessage = undefined;
+    if (firstMessage && committed.some((ev) => recordsFirstMessage(firstMessage, ev))) {
+      log.firstTurnStartedAt = firstMessage.startedAt;
+      log.firstMessage = undefined;
+    }
+    if (committed.some((ev) => ev.payload.type === "turn_completed")) log.firstTurnStartedAt = undefined;
     const byId = new Map(log.events.map((ev) => [ev.id, ev]));
     for (const ev of committed) byId.set(ev.id, ev);
     const savedSeqs = new Set([...byId.values()].filter((ev) => !transient(ev)).map((ev) => ev.seq));
