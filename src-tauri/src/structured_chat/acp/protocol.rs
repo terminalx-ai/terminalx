@@ -62,6 +62,7 @@ pub struct AcpProtocol {
     queued_prompts: VecDeque<QueuedPrompt>,
     pending_requests: HashMap<String, (Value, DialectRequest)>,
     cancel_retry_attempted: bool,
+    session_rebuild_attempted: bool,
     suppress_cancelled_turn_end: bool,
     initialized: bool,
     init_result: Value,
@@ -94,6 +95,7 @@ impl AcpProtocol {
             queued_prompts: VecDeque::new(),
             pending_requests: HashMap::new(),
             cancel_retry_attempted: false,
+            session_rebuild_attempted: false,
             suppress_cancelled_turn_end: false,
             initialized: false,
             init_result: Value::Null,
@@ -308,6 +310,13 @@ impl AcpProtocol {
     ) -> Option<Value> {
         let Some(sid) = self.session_id.clone() else {
             self.queued_prompts.push_back(prompt);
+            if self.initialized && self.pending_open_id.is_none() && self.pending_auth_id.is_none() {
+                if reset_cancel_retry {
+                    self.cancel_retry_attempted = false;
+                    self.session_rebuild_attempted = false;
+                }
+                return Some(self.build_open_attempt(OpenAttempt::New, None));
+            }
             return None;
         };
         if !self.pending_config_ids.is_empty() {
@@ -330,6 +339,7 @@ impl AcpProtocol {
         self.in_flight_prompts.push_back((id, prompt));
         if reset_cancel_retry {
             self.cancel_retry_attempted = false;
+            self.session_rebuild_attempted = false;
         }
         self.last_assistant_text.clear();
         self.turn_usage = None;
@@ -452,7 +462,7 @@ impl AcpProtocol {
                 }
             }
 
-            let failed_prompt = id.and_then(|req_id| self.take_in_flight_prompt(req_id));
+            let mut failed_prompt = id.and_then(|req_id| self.take_in_flight_prompt(req_id));
             if failed_prompt.is_none() && id.is_some() && id == self.pending_prompt_id {
                 self.pending_prompt_id = None;
             }
@@ -463,8 +473,8 @@ impl AcpProtocol {
             // If an ACP server rejects `session/prompt` because an earlier turn is still
             // parked on an unanswered permission/question (e.g. a lapsed card or stale
             // remote state), cancel the stale prompt once and automatically retry.
-            if let Some(prompt_text) = failed_prompt {
-                if looks_like_waiting_for_permission_error(&msg) && !self.cancel_retry_attempted {
+            if looks_like_waiting_for_permission_error(&msg) && !self.cancel_retry_attempted {
+                if let Some(prompt_text) = failed_prompt.take() {
                     self.cancel_retry_attempted = true;
                     self.queued_prompts.push_front(prompt_text);
                     out.outbound_frames
@@ -484,11 +494,27 @@ impl AcpProtocol {
                 }
             }
 
-            // Check for poisoned / lost session (e.g. Antigravity Corrupted thought signature).
+            // Check for poisoned / lost session (e.g. `Session not found:` or `Corrupted thought signature`).
             if self.dialect.classify_session_loss(code, &msg, data)
                 == SessionLossDisposition::RebuildSession
             {
                 self.session_id = None;
+                self.pending_config_ids.clear();
+                if let Some(prompt_text) = failed_prompt.take() {
+                    if !self.session_rebuild_attempted
+                        && self.initialized
+                        && self.pending_open_id.is_none()
+                    {
+                        self.session_rebuild_attempted = true;
+                        self.queued_prompts.push_front(prompt_text);
+                        out.outbound_frames
+                            .push(self.build_open_attempt(OpenAttempt::New, None));
+                        out.events.push(StructuredEvent::Status {
+                            text: "Session expired on provider; starting a fresh session and retrying…".into(),
+                        });
+                        return out;
+                    }
+                }
             }
 
             if code == -32000 || looks_like_auth_error(&msg) {
@@ -716,6 +742,7 @@ impl AcpProtocol {
                             return out;
                         }
                         self.cancel_retry_attempted = false;
+                        self.session_rebuild_attempted = false;
                         let stop_reason = result["stopReason"].as_str().unwrap_or("end_turn");
                         if let Some(failure_msg) = self
                             .dialect
