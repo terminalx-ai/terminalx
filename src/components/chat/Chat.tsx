@@ -1,6 +1,6 @@
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowDown, Loader2 } from "@/icons";
+import { ArrowDown, ChevronRight, Loader2 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, type Transcript, type Turn } from "@/lib/transcript";
@@ -25,6 +25,8 @@ import { turnFileChanges } from "@/lib/turnChanges";
 import { GoalBanner } from "./GoalBanner";
 
 const NEAR_BOTTOM_PX = 40;
+/** Height of the fade gradient (`-top-6`) extending above the floating footer. */
+const FOOTER_FADE_PX = 24;
 /** How many of the newest turns are drawn before the scroller has a size (a tab not on screen). */
 const FIRST_MOUNT = 12;
 /** Drawn beyond each edge of the view, so a scroll shows turns that are already laid out. */
@@ -429,7 +431,7 @@ export const Chat = memo(function Chat({
       lastTop.current = top;
       const dist = el.scrollHeight - top - el.clientHeight;
       if (dist < NEAR_BOTTOM_PX) smoothToBottomUntil.current = 0;
-      if (moved < 0 && dragging && dist >= 1) follow(false);
+      if (moved < 0 && (dragging || dist >= NEAR_BOTTOM_PX) && dist >= 1) follow(false);
       else if (moved > 0 && dist < NEAR_BOTTOM_PX) follow(true);
       // Not the reader's doing (they would be unpinned by now): back to the bottom.
       else if (moved < 0 && pinned.current && dist >= 1 && Date.now() >= smoothToBottomUntil.current) pinToBottom();
@@ -483,7 +485,7 @@ export const Chat = memo(function Chat({
   // New content while pinned keeps the bottom in view.
   useLayoutEffect(() => {
     if (pinned.current && Date.now() >= smoothToBottomUntil.current) pinToBottom();
-  }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, footerHeight, pinToBottom]);
+  }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, transcript.tasks.length, footerHeight, pinToBottom]);
 
   useLayoutEffect(() => {
     if (localSendAt === null || followedSend.current === localSendAt) return;
@@ -795,7 +797,7 @@ export const Chat = memo(function Chat({
       {find.bar}
       {transcript.goal && <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />}
       <div className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight } : undefined} className={cn("min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", promptMapClearance)}>
+      <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight + FOOTER_FADE_PX } : undefined} className={cn("min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", promptMapClearance)}>
         {screenReaderMode && (
           <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="screen-reader-announcer">
             {srAnnouncement}
@@ -866,6 +868,7 @@ export const Chat = memo(function Chat({
             );
           })}
           <div data-spacer aria-hidden style={{ height: turnTops[turns.length] - turnTops[end] }} />
+          {transcript.tasks.length > 0 && <RunningTasksIndicator tasks={transcript.tasks} />}
           {firstMessage}
           {sending && <SendingMessage message={sending} cwd={cwd} onCancel={onCancelSending} />}
           {pending}
@@ -910,8 +913,8 @@ export const Chat = memo(function Chat({
               )}
             </div>
           ))}
-          {/* Room to scroll the last of the transcript out from under the footer. Inside the content, so growing it re-pins. */}
-          <div aria-hidden style={{ height: footerHeight }} />
+          {/* Room to scroll the last of the transcript clear of the footer and its top fade. Inside the content, so growing it re-pins. */}
+          <div aria-hidden style={{ height: footerHeight > 0 ? footerHeight + FOOTER_FADE_PX : 0 }} />
           </SearchDisclosures>
           </DisclosureBulk>
           </DisclosureMemory>
@@ -1023,4 +1026,35 @@ export function resetTarget(turns: Turn[], index: number): ResetTarget {
   const later = turns.slice(index + 1);
   const files = new Set(later.flatMap((t) => (t.completed ? turnFileChanges(t).map((change) => change.path) : [])));
   return { turn: index + 1, removed: later.map((_, i) => index + 2 + i), files: files.size };
+}
+
+/** Subtle status line below the last reply when background tasks/processes are still running for this session. */
+function RunningTasksIndicator({ tasks }: { tasks: Transcript["tasks"] }) {
+  const [open, setOpen] = useState(false);
+  const count = tasks.length;
+  const label = count === 1 ? "1 task running" : `${count} tasks running`;
+  return (
+    <div className="-mt-4 mb-4" data-testid="chat-background-tasks" role="status" aria-live="polite">
+      <button
+        type="button"
+        onClick={() => setOpen((was) => !was)}
+        aria-expanded={open}
+        className="group/tasks inline-flex items-center gap-1.5 rounded-md py-1 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-info/80 motion-safe:animate-pulse-soft" />
+        <span className="tabular-nums">{label}</span>
+        <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
+      </button>
+      {open && (
+        <ul className="mt-1 space-y-1 pl-3 text-xs text-muted-foreground" data-testid="chat-background-tasks-list">
+          {tasks.map((task) => (
+            <li key={task.id} className="flex items-center gap-2 truncate">
+              <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
+              <span className="min-w-0 truncate font-mono text-[11px]">{task.label?.trim() || task.kind?.trim() || task.id}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }

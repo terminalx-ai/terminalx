@@ -698,9 +698,7 @@ impl CodexProtocol {
             {
                 // Automatic fresh-thread fallback when resuming a missing/corrupt thread!
                 self.thread_id = None;
-                out.events.push(StructuredEvent::Status {
-                    text: "Saved Codex thread could not be resumed; starting fresh thread…".into(),
-                });
+                log::info!("Saved Codex thread could not be resumed; starting fresh thread");
                 out.outbound_frames.push(self.build_open_thread(None));
                 return out;
             }

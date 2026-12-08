@@ -1821,6 +1821,10 @@ mod tests {
             !err_out.events.iter().any(|e| matches!(e, StructuredEvent::TurnFailed { .. })),
             "first Session not found should auto-rebuild rather than fail the turn"
         );
+        assert!(
+            !err_out.events.iter().any(|e| matches!(e, StructuredEvent::Status { .. })),
+            "auto-rebuilding an expired provider session should not emit a chat status notice"
+        );
         assert_eq!(err_out.outbound_frames.len(), 1);
         assert_eq!(err_out.outbound_frames[0]["method"], "session/new");
 

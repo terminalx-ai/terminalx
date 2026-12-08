@@ -1069,4 +1069,64 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     act(() => setPrefs({ promptMap: false, conversationWidth: "full" }));
     expect(chatScroller.className).not.toContain("pr-7");
   });
+
+  it("shows running background task count below the last reply and expands to list running tasks", () => {
+    const base = buildTranscript(syntheticLog(1, false), false);
+    const withTasks = {
+      ...base,
+      tasks: [
+        { id: "bg-1", label: "all --skip-checks", kind: "a background command" },
+        { id: "bg-2", label: "Monitor build pipeline", kind: "a monitor" },
+      ],
+    };
+    const { rerender } = render(
+      <Chat
+        sessionId="s"
+        transcript={withTasks}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+
+    const indicator = screen.getByTestId("chat-background-tasks");
+    expect(indicator.textContent).toContain("2 tasks running");
+    expect(screen.queryByTestId("chat-background-tasks-list")).toBeNull();
+
+    fireEvent.click(indicator.querySelector("button")!);
+    const list = screen.getByTestId("chat-background-tasks-list");
+    expect(list.textContent).toContain("all --skip-checks");
+    expect(list.textContent).toContain("Monitor build pipeline");
+
+    rerender(
+      <Chat
+        sessionId="s"
+        transcript={{ ...base, tasks: [{ id: "bg-1", label: "all --skip-checks" }] }}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+    expect(screen.getByTestId("chat-background-tasks").textContent).toContain("1 task running");
+
+    rerender(
+      <Chat
+        sessionId="s"
+        transcript={{ ...base, tasks: [] }}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+    expect(screen.queryByTestId("chat-background-tasks")).toBeNull();
+  });
 });

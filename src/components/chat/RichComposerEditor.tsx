@@ -2,6 +2,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ClipboardEvent,
@@ -449,8 +450,9 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync external `value` changes (draft restore, history recall, snippet insert, dictation, send clear) into CodeMirror.
-  useEffect(() => {
+  // Sync external `value` changes (draft restore, history recall, snippet insert, dictation, send clear) into CodeMirror
+  // before parent `useLayoutEffect` hooks (e.g. `useDictationInto`) position the caret via `setSelectionRange`.
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const current = view.state.doc.toString();
