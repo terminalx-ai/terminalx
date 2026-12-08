@@ -209,6 +209,111 @@ describe("RightPanelNewTabHub", () => {
     fireEvent.click(goalsHeader);
     expect(screen.getByText("Implement overview sections")).toBeTruthy();
   });
+
+  it("renders distinct icons for draft, merged, closed, and open PRs and routes PR clicks via URL or onOpenPullRequest", () => {
+    const onOpenCoreTab = vi.fn();
+    const onOpenUrl = vi.fn();
+    const onOpenPullRequest = vi.fn();
+    const prs = [
+      {
+        number: 420,
+        title: "chore: dummy PR (bump api version)",
+        url: "https://github.com/dudhatparesh/terminalx-saas/pull/420",
+        state: "draft" as const,
+      },
+      {
+        number: 421,
+        title: "Merged PR",
+        url: "https://github.com/dudhatparesh/terminalx-saas/pull/421",
+        state: "merged" as const,
+      },
+      {
+        number: 422,
+        title: "Closed PR",
+        state: "closed" as const,
+      },
+      {
+        number: 423,
+        title: "Open PR",
+        state: "open" as const,
+      },
+    ];
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={0}
+          checksFailing={false}
+          activeSwarmId={null}
+          hasArtifacts={false}
+          hasBrowser
+          hasPorts={false}
+          portsCount={0}
+          hasComputer={false}
+          hasTerminals={false}
+          openFiles={[]}
+          pullRequests={prs}
+          onOpenCoreTab={onOpenCoreTab}
+          onOpenHubTab={() => {}}
+          onOpenUrl={onOpenUrl}
+        />
+      </TooltipProvider>,
+    );
+
+    const draftBtn = screen.getByRole("button", { name: /#420/ });
+    const mergedBtn = screen.getByRole("button", { name: /#421/ });
+    const closedBtn = screen.getByRole("button", { name: /#422/ });
+    const openBtn = screen.getByRole("button", { name: /#423/ });
+
+    expect(draftBtn.getAttribute("data-pr-state")).toBe("draft");
+    expect(draftBtn.querySelector("svg")?.getAttribute("class")).toContain("text-muted-foreground");
+    expect(draftBtn.querySelector("svg")?.getAttribute("class")).not.toContain("text-add");
+
+    expect(mergedBtn.getAttribute("data-pr-state")).toBe("merged");
+    expect(mergedBtn.querySelector("svg")?.getAttribute("class")).toContain("text-merge");
+
+    expect(closedBtn.getAttribute("data-pr-state")).toBe("closed");
+    expect(closedBtn.querySelector("svg")?.getAttribute("class")).toContain("text-destructive");
+
+    expect(openBtn.getAttribute("data-pr-state")).toBe("open");
+    expect(openBtn.querySelector("svg")?.getAttribute("class")).toContain("text-add");
+
+    // Clicking a PR with a URL routes via onOpenUrl instead of opening an empty local branch tab.
+    fireEvent.click(draftBtn);
+    expect(onOpenUrl).toHaveBeenCalledWith("https://github.com/dudhatparesh/terminalx-saas/pull/420");
+    expect(onOpenCoreTab).not.toHaveBeenCalled();
+
+    // Clicking a PR without a URL falls back cleanly to opening the branch tab.
+    fireEvent.click(closedBtn);
+    expect(onOpenCoreTab).toHaveBeenCalledWith("branch");
+
+    // When onOpenPullRequest is supplied, it receives the PR summary directly.
+    rerender(
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={0}
+          checksFailing={false}
+          activeSwarmId={null}
+          hasArtifacts={false}
+          hasBrowser
+          hasPorts={false}
+          portsCount={0}
+          hasComputer={false}
+          hasTerminals={false}
+          openFiles={[]}
+          pullRequests={prs}
+          onOpenCoreTab={onOpenCoreTab}
+          onOpenHubTab={() => {}}
+          onOpenUrl={onOpenUrl}
+          onOpenPullRequest={onOpenPullRequest}
+        />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /#420/ }));
+    expect(onOpenPullRequest).toHaveBeenCalledWith(expect.objectContaining({ number: 420, state: "draft" }));
+  });
 });
 
 describe("RightPanelSideQuestionTab", () => {
@@ -271,6 +376,29 @@ describe("RightPanelSideQuestionTab", () => {
     // Clear resets thread.
     fireEvent.click(screen.getByTestId("side-question-clear"));
     expect(screen.getByTestId("side-question-empty")).toBeTruthy();
+  });
+
+  it("recomputes turns live when events are mutated in place and version increments", async () => {
+    const liveEvents: AgentEvent[] = [];
+    const { rerender } = render(
+      <RightPanelSideQuestionTab sessionId="s-live" cwd="/repo" events={liveEvents} version={0} />,
+    );
+    expect((await screen.findByTestId("side-question-snapshot-toggle")).textContent).toContain("0 turns");
+
+    liveEvents.push({
+      id: "live-1",
+      sessionId: "s-live",
+      tabId: "tab-1",
+      harness: "antigravity",
+      seq: 1,
+      ts: "2026-12-08T17:00:00Z",
+      payload: { type: "user_message", text: "Live mutated prompt", queued: false },
+    });
+    rerender(<RightPanelSideQuestionTab sessionId="s-live" cwd="/repo" events={liveEvents} version={1} />);
+    fireEvent.click(screen.getByTestId("side-question-refresh"));
+    await waitFor(() => {
+      expect(screen.getByTestId("side-question-snapshot-toggle").textContent).toContain("1 turn");
+    });
   });
 });
 

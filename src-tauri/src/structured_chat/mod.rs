@@ -845,6 +845,13 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
             },
             text: text.clone(),
         })],
+        StructuredEvent::AssistantMessage { text, block_id } => vec![Payload::AssistantText {
+            block: block_id.as_ref().map(|id| BlockRef {
+                message_id: id.clone(),
+                index: 0,
+            }),
+            text: text.clone(),
+        }],
         StructuredEvent::ThinkingDelta { text, block_id } => {
             vec![Payload::Delta(Delta::ThinkingDelta {
                 block: BlockRef {

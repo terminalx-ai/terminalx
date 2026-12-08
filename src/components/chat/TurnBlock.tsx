@@ -5,7 +5,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Users, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Users, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
 import { copyText } from "@/lib/clipboard";
@@ -32,6 +32,7 @@ import {
   isFocusToolName,
   isStepListToolName,
   RunningStepsBox,
+  summarizeTurnSteps,
 } from "./RunningStepsBox";
 import { AnsweredAskRow } from "./AskCards";
 import { ShellBlock } from "./ShellBlock";
@@ -436,17 +437,42 @@ function TurnBody({
     const active = turnSteps?.items.find((step) => step.status === "in_progress");
     return active ? (active.activeTitle ?? active.title) : null;
   }, [turnSteps]);
-  const liveHeaderLabel = turnFocus?.focus || activeStepLabel || currentChecklistFocus || "Working";
-  const isLiveRunningStep = Boolean(activeStepLabel || turnFocus?.focus);
+  const hasActiveChecklistStep = useMemo(
+    () => Boolean(turnSteps?.items.some((step) => step.status === "in_progress")),
+    [turnSteps],
+  );
+  const hasIncompleteChecklistStep = useMemo(
+    () => Boolean(turnSteps?.items.some((step) => step.status === "in_progress" || step.status === "pending")),
+    [turnSteps],
+  );
+  const effectiveFocus =
+    turnFocus?.focus && (!turnSteps || hasIncompleteChecklistStep || !hasStreamingOrTrailingAnswer)
+      ? turnFocus.focus
+      : null;
+  const liveHeaderLabel = effectiveFocus || activeStepLabel || currentChecklistFocus || "Working";
+  const isLiveRunningStep = Boolean(activeStepLabel || effectiveFocus || hasActiveChecklistStep);
   const isLiveActivelyWorking =
-    isActivelyProgressing && (working || hasRunningTool || !!effectiveStreamingTool || streamThinking.length > 0);
-  const isLiveThinkingOnly = !hasToolOrSubagentWork && !effectiveStreamingTool && !turnFocus?.focus && streamThinking.length > 0;
+    isActivelyProgressing &&
+    (working || hasRunningTool || !!effectiveStreamingTool || streamThinking.length > 0 || hasActiveChecklistStep);
+  const isLiveThinkingOnly =
+    !hasToolOrSubagentWork &&
+    !effectiveStreamingTool &&
+    !effectiveFocus &&
+    !hasActiveChecklistStep &&
+    streamThinking.length > 0;
   const isLiveStepsDone =
     turn.live &&
     hasFoldableWork &&
     !isLiveRunningStep &&
+    !(isActivelyProgressing && working && hasIncompleteChecklistStep) &&
     !streamThinking.length &&
     (hasStreamingOrTrailingAnswer || !isActivelyProgressing || !working);
+  const liveHeaderSince =
+    workingSince != null && Number.isFinite(workingSince) ? workingSince : streamThinking[0]?.startedAt;
+  const completedStepsSummary = useMemo(
+    () => (!turn.live && turnSteps ? summarizeTurnSteps(turnSteps.items) : null),
+    [turn.live, turnSteps],
+  );
   const liveDoneSummary = useMemo(
     () => (isLiveStepsDone ? summarizeLiveDoneSteps(liveInnerSteps, turn) : ""),
     [isLiveStepsDone, liveInnerSteps, turn],
@@ -507,7 +533,7 @@ function TurnBody({
               isLiveThinkingOnly ? (
                 <>
                   <span className="min-w-0 truncate tabular-nums">
-                    Thinking<ThinkingElapsed since={streamThinking[0]?.startedAt ?? workingSince} active={isActivelyProgressing} />
+                    Thinking<ThinkingElapsed since={liveHeaderSince} active={isActivelyProgressing} />
                   </span>
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
                 </>
@@ -545,7 +571,6 @@ function TurnBody({
       ) : foldable ? (
         <div className="mb-3.5">
           {openSwarmLinkNode}
-          {runningStepsNode}
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -557,16 +582,35 @@ function TurnBody({
             data-testid="turn-fold"
           >
             <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
+            {completedStepsSummary && (
+              <span
+                className="inline-flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-faint"
+                data-testid="turn-fold-steps-summary"
+              >
+                <span aria-hidden> · </span>
+                <span className="inline-flex items-center gap-1">
+                  {completedStepsSummary.allDone ? (
+                    <CheckCircle2 className="size-3.5 shrink-0 text-faint" aria-hidden />
+                  ) : completedStepsSummary.failed > 0 ? (
+                    <CircleX className="size-3.5 shrink-0 text-destructive/75" aria-hidden />
+                  ) : (
+                    <Circle className="size-3.5 shrink-0 text-faint/80" aria-hidden />
+                  )}
+                  <span>{completedStepsSummary.label}</span>
+                </span>
+              </span>
+            )}
             <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
           </button>
           {expanded ? (
             <>
               <div className="mt-1 mb-3 space-y-1.5 pl-3" data-testid="turn-fold-body">
+                {runningStepsNode}
                 {foldedSteps.length > 0 ? (
                   renderTimelineSteps(foldedSteps)
-                ) : (
+                ) : !runningStepsNode ? (
                   <p className="py-1 text-xs text-faint">No tool calls or thinking steps in this turn.</p>
-                )}
+                ) : null}
               </div>
               {trailingSteps.map(row)}
             </>
@@ -980,6 +1024,16 @@ export function effectiveTurnDurationMs(turn: Turn): number | null {
   return diff;
 }
 
+/** A prompt-less turn with no assistant reply that only ran background/watcher tool or subagent calls. */
+function isBackgroundActivityTurn(turn: Turn): boolean {
+  if (turn.prompt) return false;
+  if (turn.work.some((w) => w.kind === "text" && w.text.trim().length > 0)) return false;
+  return (
+    turn.toolCount > 0 ||
+    turn.work.some((w) => w.kind === "tool" || w.kind === "tool_group" || w.kind === "subagent")
+  );
+}
+
 function summarize(turn: Turn): string {
   const reasoningItems = turn.work.filter((w): w is Extract<WorkItem, { kind: "reasoning" }> => w.kind === "reasoning");
   const reasoningOnly = turn.toolCount === 0 && !turn.editedFiles && reasoningItems.length > 0 && !turn.work.some((w) => w.kind === "subagent");
@@ -998,6 +1052,24 @@ function summarize(turn: Turn): string {
   const heldPart = held.length === 1 ? held[0] : held.length > 1 ? `${held.length} held by a safety check` : null;
 
   const durationMs = effectiveTurnDurationMs(turn);
+  if (isBackgroundActivityTurn(turn)) {
+    const parts = ["Background activity"];
+    if (turn.toolCount > 0) parts.push(`${turn.toolCount} tool call${turn.toolCount === 1 ? "" : "s"}`);
+    if (heldPart) parts.push(heldPart);
+    if (turn.editedFiles > 0) parts.push(`${turn.editedFiles} file${turn.editedFiles === 1 ? "" : "s"} edited`);
+    if (durationMs != null && durationMs >= 1000) {
+      const status = turn.completed?.status;
+      parts.push(
+        status === "aborted"
+          ? `Stopped after ${formatDuration(durationMs)}`
+          : status && status !== "ok"
+            ? `Failed after ${formatDuration(durationMs)}`
+            : formatDuration(durationMs),
+      );
+    }
+    return parts.join(" · ");
+  }
+
   if (durationMs != null && durationMs >= 1000) {
     const status = turn.completed?.status;
     const primary =

@@ -2606,7 +2606,7 @@ impl SessionManager {
 
         let turn_is_open = rt_arc.lock().unwrap().turn_open;
         match event {
-            StructuredEvent::TurnStarted { .. } => {
+            StructuredEvent::TurnStarted { .. } | StructuredEvent::AssistantMessage { .. } => {
                 streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
             StructuredEvent::TokenDelta { text, .. } if turn_is_open => {
@@ -3005,22 +3005,59 @@ impl SessionManager {
         let needs_start = !matches!(rt.engine, Engine::StructuredStdio(_))
             || !self.structured_chat.is_alive(&session_id, &tab_id);
         if needs_start {
+            // Broadcast InProgress immediately before blocking on binary
+            // resolution, MCP setup, or child spawn so the sidebar working
+            // indicator appears without delay.
+            self.set_status(&mut rt, TabStatus::InProgress);
             // Release `TabRuntime` before resolving binaries, preparing MCP/env
             // files, or spawning/joining the provider process so status readers
             // and stdout callbacks never contend on this tab's lock.
             drop(rt);
             let (provider, session_key, config, on_event) =
                 self.prepare_structured_stdio_launch(rt_arc, entry, tab);
-            let info = self.structured_chat.start_session(config, Some(on_event))?;
+            let info = match self.structured_chat.start_session(config, Some(on_event)) {
+                Ok(info) => info,
+                Err(err) => {
+                    if let Some(tx) = receipt {
+                        let _ = tx.send(Err(err.to_string()));
+                    }
+                    let mut rt = rt_arc.lock().unwrap();
+                    rt.turn_open = false;
+                    self.set_status(&mut rt, TabStatus::Idle);
+                    return Err(err);
+                }
+            };
             rt = rt_arc.lock().unwrap();
-            self.accepting_work()?;
-            if rt.stopping {
-                bail!("Stop has not confirmed local process exit. Retry Stop before resuming.");
+            if let Err(err) = self.accepting_work() {
+                if let Some(tx) = receipt {
+                    let _ = tx.send(Err(err.to_string()));
+                }
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+                return Err(err);
             }
+            if rt.stopping {
+                let err = anyhow!(
+                    "Stop has not confirmed local process exit. Retry Stop before resuming."
+                );
+                if let Some(tx) = receipt {
+                    let _ = tx.send(Err(err.to_string()));
+                }
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Idle);
+                return Err(err);
+            }
+            let provider_session_id = info.provider_session_id.or_else(|| {
+                if let Engine::StructuredStdio(state) = &rt.engine {
+                    state.provider_session_id.clone()
+                } else {
+                    None
+                }
+            });
             rt.engine = Engine::StructuredStdio(TabStructuredState {
                 session_key,
                 provider,
-                provider_session_id: info.provider_session_id,
+                provider_session_id,
             });
         }
 
@@ -3073,6 +3110,10 @@ impl SessionManager {
             .collect();
 
         let had_no_ui_pending = rt.pending.is_empty();
+        // Set InProgress BEFORE publishing `UserMessage` so any `session_updated`
+        // emitted during `publish_prompt` already carries `status = InProgress`
+        // instead of overwriting the sidebar indicator back to stale Idle/Completed.
+        self.set_status(&mut rt, TabStatus::InProgress);
         let user_ev = self.publish_prompt(
             &mut rt,
             Payload::UserMessage {
@@ -3089,7 +3130,6 @@ impl SessionManager {
         );
         rt.open_turn();
         rt.turn_started_at = Some(Instant::now());
-        self.set_status(&mut rt, TabStatus::InProgress);
         drop(rt);
 
         if !needs_start {

@@ -75,6 +75,9 @@ pub struct AcpProtocol {
     active_native_mode: Option<String>,
     discovered_models: Vec<DiscoveredModel>,
     last_assistant_text: String,
+    text_block_seq: u64,
+    active_text_block_id: Option<String>,
+    committed_assistant_text_in_turn: bool,
     turn_usage: Option<StructuredUsage>,
 }
 
@@ -109,8 +112,42 @@ impl AcpProtocol {
             active_native_mode: None,
             discovered_models: Vec::new(),
             last_assistant_text: String::new(),
+            text_block_seq: 0,
+            active_text_block_id: None,
+            committed_assistant_text_in_turn: false,
             turn_usage: None,
         }
+    }
+
+    fn ensure_text_block_id(&mut self) -> String {
+        if let Some(id) = &self.active_text_block_id {
+            return id.clone();
+        }
+        self.text_block_seq += 1;
+        let id = format!("acp-m{}", self.text_block_seq);
+        self.active_text_block_id = Some(id.clone());
+        id
+    }
+
+    fn reset_turn_text_state(&mut self) {
+        self.last_assistant_text.clear();
+        self.active_text_block_id = None;
+        self.committed_assistant_text_in_turn = false;
+    }
+
+    /// Commit any accumulated mid-turn assistant narration as a persisted
+    /// `AssistantMessage` before emitting an interleaving tool call or ask so
+    /// pre-tool updates stay chronologically separated from post-tool replies.
+    fn flush_pending_assistant_text(&mut self, out: &mut AcpParseOutput) -> bool {
+        let text = std::mem::take(&mut self.last_assistant_text);
+        if text.trim().is_empty() {
+            return false;
+        }
+        let block_id = self.active_text_block_id.take();
+        self.committed_assistant_text_in_turn = true;
+        out.events
+            .push(StructuredEvent::AssistantMessage { text, block_id });
+        true
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -368,7 +405,7 @@ impl AcpProtocol {
             self.session_rebuild_attempted = false;
         }
         if is_fresh_turn {
-            self.last_assistant_text.clear();
+            self.reset_turn_text_state();
             self.turn_usage = None;
         }
         Some(json!({
@@ -544,6 +581,10 @@ impl AcpProtocol {
                         return out;
                     }
                 }
+            }
+
+            if self.in_flight_prompts.is_empty() {
+                self.reset_turn_text_state();
             }
 
             if code == -32000 || looks_like_auth_error(&msg) {
@@ -775,6 +816,7 @@ impl AcpProtocol {
                         }
                         if self.suppress_cancelled_turn_end && self.pending_prompt_id.is_none() {
                             self.suppress_cancelled_turn_end = false;
+                            self.reset_turn_text_state();
                             self.flush_queued_prompt(&mut out);
                             return out;
                         }
@@ -790,6 +832,7 @@ impl AcpProtocol {
                             {
                                 self.session_id = None;
                             }
+                            self.reset_turn_text_state();
                             out.events.push(StructuredEvent::TurnFailed {
                                 turn_id: None,
                                 message: failure_msg,
@@ -808,6 +851,17 @@ impl AcpProtocol {
                                 let text = std::mem::take(&mut self.last_assistant_text);
                                 (!text.trim().is_empty()).then_some(text)
                             };
+                            let final_block_id = self.active_text_block_id.take();
+                            let had_committed_text =
+                                std::mem::take(&mut self.committed_assistant_text_in_turn);
+                            if had_committed_text {
+                                if let Some(ref text) = final_text {
+                                    out.events.push(StructuredEvent::AssistantMessage {
+                                        text: text.clone(),
+                                        block_id: final_block_id,
+                                    });
+                                }
+                            }
                             out.events.push(StructuredEvent::TurnCompleted {
                                 turn_id: None,
                                 status,
@@ -851,12 +905,15 @@ impl AcpProtocol {
                             if let Some(cause) = self.dialect.detect_retry_notice(text) {
                                 out.events.push(StructuredEvent::RetryNotice { cause });
                             } else {
-                                if !self.in_flight_prompts.is_empty() {
+                                let block_id = if !self.in_flight_prompts.is_empty() {
                                     self.last_assistant_text.push_str(text);
-                                }
+                                    Some(self.ensure_text_block_id())
+                                } else {
+                                    None
+                                };
                                 out.events.push(StructuredEvent::TokenDelta {
                                     text: text.to_string(),
-                                    block_id: None,
+                                    block_id,
                                 });
                             }
                         }
@@ -880,6 +937,7 @@ impl AcpProtocol {
                         if !self.dialect.include_tool_call(&call_id, &raw_input) {
                             return out;
                         }
+                        self.flush_pending_assistant_text(&mut out);
                         let name = if update["kind"].as_str() == Some("execute") {
                             "execute".to_string()
                         } else {
@@ -949,6 +1007,7 @@ impl AcpProtocol {
                                 })
                                 .collect();
                             if !steps.is_empty() {
+                                self.flush_pending_assistant_text(&mut out);
                                 let call_id = format!("acp-plan-{}", self.alloc_id());
                                 out.events.push(StructuredEvent::ToolUse {
                                     call_id: call_id.clone(),
@@ -1097,6 +1156,7 @@ impl AcpProtocol {
                     }
                 }
 
+                self.flush_pending_assistant_text(&mut out);
                 let runtime_req = build_runtime_request(
                     req_id.clone(),
                     self.session_key.clone(),

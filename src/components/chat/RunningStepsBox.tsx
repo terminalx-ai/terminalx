@@ -21,6 +21,29 @@ export interface TurnFocusState {
   allKeys: Set<string>;
 }
 
+export interface TurnStepsSummary {
+  done: number;
+  failed: number;
+  total: number;
+  allDone: boolean;
+  label: string;
+}
+
+/** Compact step completion count for a completed turn's collapsed fold header (e.g. "4/4 steps"). */
+export function summarizeTurnSteps(steps: RunningStepItem[]): TurnStepsSummary | null {
+  if (!steps.length) return null;
+  const total = steps.length;
+  const done = steps.filter((step) => step.status === "done").length;
+  const failed = steps.filter((step) => step.status === "failed").length;
+  return {
+    done,
+    failed,
+    total,
+    allDone: done === total,
+    label: `${done}/${total} ${total === 1 ? "step" : "steps"}`,
+  };
+}
+
 const STEP_TOOL_NAMES = new Set(["update_steps", "TodoWrite", "update_plan", "plan"]);
 const FOCUS_TOOL_NAMES = new Set(["update_focus"]);
 
