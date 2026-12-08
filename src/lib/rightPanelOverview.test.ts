@@ -151,4 +151,73 @@ describe("rightPanelOverview extractors", () => {
     const uploads = extractOverviewUploads(events);
     expect(uploads.map((u) => u.label)).toEqual(["Media 1796741545827 E3513cbd", "Spec"]);
   });
+
+  it("extracts Pull Requests created in tool_call_completed.result.text and turn_completed.finalText with title and draft state", () => {
+    const events: AgentEvent[] = [
+      {
+        id: "e1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 1,
+        ts: "2026-12-08T16:18:23Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "pr-create-1",
+          name: "execute",
+          toolType: "other",
+          input: {
+            command: 'gh pr create --draft --base main --head chore/dummy --title "chore: dummy PR (bump api version)"',
+          },
+        },
+      },
+      {
+        id: "e2",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 2,
+        ts: "2026-12-08T16:18:47Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "pr-create-1",
+          result: {
+            text: "Command exited with code 0.\n\nCommand output:\nCreating draft pull request for chore/dummy into main\nhttps://github.com/dudhatparesh/terminalx-saas/pull/420\n",
+            isError: false,
+            exitCode: 0,
+          },
+        },
+      },
+      {
+        id: "e3",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 3,
+        ts: "2026-12-08T16:19:19Z",
+        payload: {
+          type: "turn_completed",
+          status: "ok",
+          authFailed: false,
+          finalText: "Created draft PR #420 — URL: https://github.com/dudhatparesh/terminalx-saas/pull/420 and referenced https://github.com/terminalx-ai/terminalx/pull/1858.",
+        },
+      },
+    ];
+
+    const prs = extractOverviewPullRequests(events, []);
+    expect(prs).toEqual([
+      {
+        number: 420,
+        title: "chore: dummy PR (bump api version)",
+        url: "https://github.com/dudhatparesh/terminalx-saas/pull/420",
+        state: "draft",
+      },
+      {
+        number: 1858,
+        title: "terminalx-ai/terminalx",
+        url: "https://github.com/terminalx-ai/terminalx/pull/1858",
+        state: "open",
+      },
+    ]);
+  });
 });

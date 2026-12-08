@@ -35,30 +35,141 @@ export function humanizeLabel(raw: string): string {
     .join(" ");
 }
 
+const PR_CREATE_TITLE_RE = /(?:^|\s)(?:--title|-t)(?:=|\s+)(?:"([^"]+)"|'([^']+)')/;
+const PR_JSON_OBJECT_RE = /\{[^{}]*"url"\s*:\s*"https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+"[^{}]*\}/g;
+
+function extractEventTextBlobs(payload: Record<string, unknown>): string[] {
+  const blobs: string[] = [];
+  if (typeof payload.text === "string" && payload.text) blobs.push(payload.text);
+  if (typeof payload.finalText === "string" && payload.finalText) blobs.push(payload.finalText);
+  if (typeof payload.content === "string" && payload.content) blobs.push(payload.content);
+  if (Array.isArray(payload.blocks)) {
+    for (const block of payload.blocks) {
+      if (block && typeof block === "object" && typeof (block as Record<string, unknown>).text === "string") {
+        blobs.push((block as Record<string, unknown>).text as string);
+      }
+    }
+  }
+  const result = payload.result as Record<string, unknown> | undefined;
+  if (result) {
+    if (typeof result.text === "string" && result.text) blobs.push(result.text);
+    if (typeof result.output === "string" && result.output) blobs.push(result.output);
+    if (typeof result.stdout === "string" && result.stdout) blobs.push(result.stdout);
+  }
+  return blobs;
+}
+
+function normalizePrState(raw: unknown, isDraft?: boolean): RightPanelPullRequestSummary["state"] {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "merged") return "merged";
+  if (s === "closed") return "closed";
+  if (isDraft === true || s === "draft") return "draft";
+  return "open";
+}
+
+function isRepoSlugTitle(title: string | undefined, repo: string): boolean {
+  return !title || title.trim().toLowerCase() === repo.trim().toLowerCase();
+}
+
 /**
  * Extract Pull Requests from GitHub session associations plus any GitHub PR URLs
- * created or referenced in conversation events.
+ * created or referenced in conversation events (including `turn_completed.finalText`,
+ * `tool_call_completed.result.text`, `gh pr create`, and `gh pr list --json`).
  */
 export function extractOverviewPullRequests(
   events: readonly AgentEvent[],
   linkedPrs: readonly RightPanelPullRequestSummary[],
 ): RightPanelPullRequestSummary[] {
   const byKey = new Map<string, RightPanelPullRequestSummary>();
+  const keyByNumber = new Map<number, string>();
+
+  const upsert = (pr: RightPanelPullRequestSummary, fallbackRepo?: string) => {
+    const primaryKey = pr.url ? pr.url.toLowerCase() : `#${pr.number}`;
+    const existingKey = byKey.has(primaryKey) ? primaryKey : keyByNumber.get(pr.number);
+    if (existingKey) {
+      const existing = byKey.get(existingKey)!;
+      const upgradedTitle =
+        pr.title && (!existing.title || (fallbackRepo && isRepoSlugTitle(existing.title, fallbackRepo)))
+          ? pr.title
+          : existing.title;
+      const upgradedState =
+        pr.state === "merged" || pr.state === "closed"
+          ? pr.state
+          : existing.state === "merged" || existing.state === "closed"
+            ? existing.state
+            : pr.state === "draft"
+              ? "draft"
+              : existing.state ?? pr.state;
+      byKey.set(existingKey, {
+        ...existing,
+        title: upgradedTitle,
+        url: existing.url ?? pr.url,
+        state: upgradedState,
+      });
+      return;
+    }
+    byKey.set(primaryKey, pr);
+    keyByNumber.set(pr.number, primaryKey);
+  };
+
   for (const pr of linkedPrs) {
-    const key = pr.url ? pr.url.toLowerCase() : `#${pr.number}`;
-    byKey.set(key, pr);
+    upsert(pr);
   }
+
+  // Track `gh pr create` metadata by callId so its tool result gets the exact PR title & draft flag.
+  const prCreateHints = new Map<string, { title?: string; draft: boolean }>();
 
   for (const event of events) {
     const payload = event.payload as Record<string, unknown> | undefined;
     if (!payload) continue;
-    const blobs: string[] = [];
-    if (typeof payload.text === "string") blobs.push(payload.text);
-    const result = payload.result as Record<string, unknown> | undefined;
-    if (result && typeof result.output === "string") blobs.push(result.output);
-    if (result && typeof result.stdout === "string") blobs.push(result.stdout);
 
+    if (payload.type === "tool_call_started" && typeof payload.callId === "string") {
+      const input = payload.input as Record<string, unknown> | undefined;
+      const cmd =
+        (input && typeof input.command === "string" && input.command) ||
+        (input && typeof input.CommandLine === "string" && input.CommandLine) ||
+        "";
+      if (/\bgh\s+pr\s+create\b/i.test(cmd)) {
+        const titleMatch = cmd.match(PR_CREATE_TITLE_RE);
+        const title = (titleMatch?.[1] ?? titleMatch?.[2])?.trim();
+        const draft = /(?:^|\s)(?:--draft|-d)(?:\s|$)/.test(cmd);
+        prCreateHints.set(payload.callId, { title, draft });
+      }
+    }
+
+    const callHint =
+      payload.type === "tool_call_completed" && typeof payload.callId === "string"
+        ? prCreateHints.get(payload.callId)
+        : undefined;
+
+    const blobs = extractEventTextBlobs(payload);
     for (const blob of blobs) {
+      // First check structured `gh pr list --json` / `gh pr view --json` objects for rich title & state.
+      PR_JSON_OBJECT_RE.lastIndex = 0;
+      let jsonMatch: RegExpExecArray | null;
+      while ((jsonMatch = PR_JSON_OBJECT_RE.exec(blob)) !== null) {
+        try {
+          const parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+          const url = typeof parsed.url === "string" ? parsed.url : "";
+          const urlParts = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)/.exec(url);
+          if (!urlParts) continue;
+          const number = typeof parsed.number === "number" ? parsed.number : Number(urlParts[2]);
+          if (!Number.isFinite(number)) continue;
+          const title = typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : urlParts[1];
+          upsert(
+            {
+              number,
+              title,
+              url: urlParts[0],
+              state: normalizePrState(parsed.state, parsed.isDraft === true),
+            },
+            urlParts[1],
+          );
+        } catch {
+          // Ignore malformed JSON fragments and fall through to regex URL extraction.
+        }
+      }
+
       PR_URL_RE.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = PR_URL_RE.exec(blob)) !== null) {
@@ -66,15 +177,25 @@ export function extractOverviewPullRequests(
         const number = Number(match[2]);
         const url = match[0];
         if (!Number.isFinite(number)) continue;
-        const key = url.toLowerCase();
-        if (byKey.has(key) || byKey.has(`#${number}`)) continue;
-        const mergedHint = new RegExp(`#${number}\\b[^\\n]{0,60}\\bmerged\\b`, "i").test(blob);
-        byKey.set(key, {
-          number,
-          title: repo,
-          url,
-          state: mergedHint ? "merged" : "open",
-        });
+        const mergedHint = new RegExp(`#${number}\\b[^\\n]{0,80}\\bmerged\\b`, "i").test(blob);
+        const closedHint = !mergedHint && new RegExp(`#${number}\\b[^\\n]{0,80}\\bclosed\\b`, "i").test(blob);
+        const draftHint =
+          !mergedHint &&
+          !closedHint &&
+          (callHint?.draft === true ||
+            /Creating draft pull request/i.test(blob) ||
+            new RegExp(`(?:draft\\s+pr\\s+#?${number}|#${number}[^\\n]{0,80}\\bdraft\\b|Status:\\s*Draft)`, "i").test(blob));
+        const inlineTitleMatch = new RegExp(`#${number}\\s*[—–:-]\\s*\`?([^\\n\`*]+)`, "i").exec(blob);
+        const title = callHint?.title || inlineTitleMatch?.[1]?.trim() || repo;
+        upsert(
+          {
+            number,
+            title,
+            url,
+            state: mergedHint ? "merged" : closedHint ? "closed" : draftHint ? "draft" : "open",
+          },
+          repo,
+        );
       }
     }
   }

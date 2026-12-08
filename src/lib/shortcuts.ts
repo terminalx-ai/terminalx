@@ -113,7 +113,7 @@ const STANDARD_ACTIONS = [
   { id: "app.newSession", label: "New session", group: "App", keys: ["mod+n"], menu: { section: "file", order: 0, label: "New Chat", target: "focused" } },
   { id: "app.startFrom", label: "Start session from…", group: "App", keys: ["mod+shift+n"], menu: { section: "file", order: 1.5, label: "Start From…" } },
   { id: "app.issues", label: "Issues", group: "App", keys: ["mod+i"], menu: { section: "go", order: 1, label: "Issues" } },
-  { id: "app.agentDashboard", label: "Overview", group: "App", keys: ["mod+1"], menu: { section: "go", order: 0, label: "Overview" } },
+  { id: "app.agentDashboard", label: "Overview", group: "App", keys: ["mod+shift+0"], menu: { section: "go", order: 0, label: "Overview" } },
   { id: "app.stats", label: "Stats & usage", group: "App", keys: ["mod+shift+u"] },
   { id: "app.automations", label: "Automations", group: "App", keys: ["mod+shift+r"], menu: { section: "go", order: 2, label: "Automations" } },
   // The Bots page (PRO-467); does nothing while Settings → Experimental → Bots is off.
@@ -158,17 +158,17 @@ const STANDARD_ACTIONS = [
   { id: "session.closeTab", label: "Close tab or file", group: "Session", keys: ["mod+w"], menu: { section: "file", order: 4, label: "Close Tab", target: "focused", separator: true } },
   { id: "session.nextTab", label: "Next tab", group: "Session", keys: ["mod+shift+]", "mod+tab"], macKeys: ["mod+shift+]", "ctrl+tab"] },
   { id: "session.previousTab", label: "Previous tab", group: "Session", keys: ["mod+shift+[", "mod+shift+tab"], macKeys: ["mod+shift+[", "ctrl+shift+tab"] },
-  // Overview owns mod+1 everywhere. Add Shift for tab 1; other positions keep their existing keys.
-  // Explicit saved bindings still win over these defaults, including a saved mod+1 for tab 1.
+  // Unshifted mod+1..9 belong to sidebar session quick-jump (matching the ⌘1..⌘9 row badges).
+  // Tab positions use Shift (⇧⌘1..⇧⌘9) uniformly; explicit saved bindings still win over these defaults.
   { id: "session.tab1", label: "Switch to tab 1", group: "Session", keys: ["mod+shift+1"] },
-  { id: "session.tab2", label: "Switch to tab 2", group: "Session", keys: ["mod+2"] },
-  { id: "session.tab3", label: "Switch to tab 3", group: "Session", keys: ["mod+3"] },
-  { id: "session.tab4", label: "Switch to tab 4", group: "Session", keys: ["mod+4"] },
-  { id: "session.tab5", label: "Switch to tab 5", group: "Session", keys: ["mod+5"] },
-  { id: "session.tab6", label: "Switch to tab 6", group: "Session", keys: ["mod+6"] },
-  { id: "session.tab7", label: "Switch to tab 7", group: "Session", keys: ["mod+7"] },
-  { id: "session.tab8", label: "Switch to tab 8", group: "Session", keys: ["mod+8"] },
-  { id: "session.lastTab", label: "Switch to last tab", group: "Session", keys: ["mod+9"] },
+  { id: "session.tab2", label: "Switch to tab 2", group: "Session", keys: ["mod+shift+2"] },
+  { id: "session.tab3", label: "Switch to tab 3", group: "Session", keys: ["mod+shift+3"] },
+  { id: "session.tab4", label: "Switch to tab 4", group: "Session", keys: ["mod+shift+4"] },
+  { id: "session.tab5", label: "Switch to tab 5", group: "Session", keys: ["mod+shift+5"] },
+  { id: "session.tab6", label: "Switch to tab 6", group: "Session", keys: ["mod+shift+6"] },
+  { id: "session.tab7", label: "Switch to tab 7", group: "Session", keys: ["mod+shift+7"] },
+  { id: "session.tab8", label: "Switch to tab 8", group: "Session", keys: ["mod+shift+8"] },
+  { id: "session.lastTab", label: "Switch to last tab", group: "Session", keys: ["mod+shift+9"] },
   { id: "session.focusOtherPane", label: "Focus next pane", group: "Session", keys: ["mod+alt+]"] },
   // PRO-232: expand or collapse every folded turn and tool call in the open chat (17.04).
   { id: "session.expandAllToolCalls", label: "Expand all tool calls", group: "Session", keys: ["mod+alt+o"] },

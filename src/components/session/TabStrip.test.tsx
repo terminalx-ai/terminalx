@@ -115,7 +115,7 @@ describe("a bot's chat (PRO-533)", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(backend.callsOf("browser_open_tab")).toEqual([]);
 
-    press(composer(), digit(3));
+    press(composer(), { ...digit(3), shiftKey: true });
     expect(shown()).toBe("Review");
     press(composer(), { key: "w", code: "KeyW" });
     await flush();
@@ -127,11 +127,11 @@ describe("a bot's chat (PRO-533)", () => {
 });
 
 describe("the tab shortcuts", () => {
-  it("are nine remappable actions for a place in the row, reserving unshifted mod+1 for Overview", () => {
+  it("are nine remappable actions for a place in the row, reserving unshifted mod+1..9 for sidebar session quick-jump", () => {
     const places = SHORTCUT_ACTIONS.filter((action) => /^session\.(tab\d|lastTab)$/.test(action.id));
     expect(places.map((action) => action.label)).toEqual([...Array.from({ length: 8 }, (_, i) => `Switch to tab ${i + 1}`), "Switch to last tab"]);
     for (const mac of [true, false]) {
-      expect(places.map((action) => defaultBindings(action.id, mac))).toEqual([["mod+shift+1"], ...Array.from({ length: 7 }, (_, i) => [`mod+${i + 2}`]), ["mod+9"]]);
+      expect(places.map((action) => defaultBindings(action.id, mac))).toEqual(Array.from({ length: 9 }, (_, i) => [`mod+shift+${i + 1}`]));
       // Each default is a key the app may take, and no other action has it.
       const all = SHORTCUT_ACTIONS.flatMap((action) => defaultBindings(action.id, mac));
       for (const action of [...places, ...SHORTCUT_ACTIONS.filter((other) => ["session.moveTabLeft", "session.moveTabRight", "session.reopenTab"].includes(other.id))]) {
@@ -148,33 +148,33 @@ describe("the tab shortcuts", () => {
   it("switch to a tab by its place while the focus is in the composer and in a terminal", async () => {
     render(<TabsHarness />);
     composer().focus();
-    const typed = press(composer(), digit(2));
+    const typed = press(composer(), { ...digit(2), shiftKey: true });
     expect(shown()).toBe("Fix flaky test");
     // The key is the app's: it is not typed into the composer.
     expect(typed.defaultPrevented).toBe(true);
 
     terminal().focus();
-    expect(press(terminal(), digit(3)).defaultPrevented).toBe(true);
+    expect(press(terminal(), { ...digit(3), shiftKey: true }).defaultPrevented).toBe(true);
     expect(shown()).toBe("Review");
 
     // 9 is the last tab, however many there are.
-    press(terminal(), digit(9));
+    press(terminal(), { ...digit(9), shiftKey: true });
     expect(shown()).toBe("Terminal 1");
 
     // There is no eighth tab: nothing changes, and the key still does not reach the shell.
-    expect(press(terminal(), digit(8)).defaultPrevented).toBe(true);
+    expect(press(terminal(), { ...digit(8), shiftKey: true }).defaultPrevented).toBe(true);
     expect(shown()).toBe("Terminal 1");
   });
 
   it("count the row as shown, across the workspace's sessions, and never reach another workspace", async () => {
     render(<TabsHarness />);
-    press(composer(), digit(4));
+    press(composer(), { ...digit(4), shiftKey: true });
     await flush();
     // The fourth tab is the other session's: its session is opened with it.
     expect(getSessionStore().selectedSessionId).toBe("b");
     expect(shown()).toBe("Docs");
     for (let n = 1; n <= 9; n++) {
-      press(composer(), { ...digit(n), shiftKey: n === 1 });
+      press(composer(), { ...digit(n), shiftKey: true });
       await flush();
       expect(getSessionStore().selectedSessionId).not.toBe("other");
     }
@@ -202,20 +202,20 @@ describe("the tab shortcuts", () => {
 
   it("use the keys the reader gave them", async () => {
     render(<TabsHarness />);
-    expect(saveShortcut("session.tab2", ["mod+shift+2"])).toEqual({ ok: true });
+    expect(saveShortcut("session.tab2", ["mod+2"])).toEqual({ ok: true });
     await flush();
-    press(composer(), digit(2));
-    expect(shown()).toBe(LONG);
     press(composer(), { key: "@", code: "Digit2", shiftKey: true });
+    expect(shown()).toBe(LONG);
+    press(composer(), digit(2));
     expect(shown()).toBe("Fix flaky test");
     // The others are as they were.
-    press(composer(), digit(3));
+    press(composer(), { ...digit(3), shiftKey: true });
     expect(shown()).toBe("Review");
   });
 
   it("close the open tab and bring the last closed one back", async () => {
     render(<TabsHarness />);
-    press(composer(), digit(3));
+    press(composer(), { ...digit(3), shiftKey: true });
     press(composer(), { key: "w", code: "KeyW" });
     await flush();
     expect(backend.callsOf("remove_tab")).toEqual([{ sessionId: "a", tabId: "a3" }]);
@@ -237,7 +237,7 @@ describe("the tab shortcuts", () => {
     const { dismissError, getErrorToasts } = await import("@/lib/errorToasts");
     const refused = vi.spyOn(api, "removeTab").mockRejectedValueOnce("Claude Code didn't stop within 10 seconds");
     render(<TabsHarness />);
-    press(composer(), digit(3));
+    press(composer(), { ...digit(3), shiftKey: true });
     press(composer(), { key: "w", code: "KeyW" });
     await flush();
     await flush();
@@ -367,7 +367,7 @@ describe("review tabs in the workspace row", () => {
     render(<TabsHarness reviews />);
     let id = "";
     act(() => { id = openReview(kind); });
-    press(review()!, digit(2));
+    press(review()!, { ...digit(2), shiftKey: true });
     expect(review()).toBeNull();
     expect(shown()).toBe("Fix flaky test");
     press(composer(), { key: "w", code: "KeyW" });
@@ -380,8 +380,8 @@ describe("review tabs in the workspace row", () => {
     expect(shown()).toBe(LONG);
     press(composer(), { key: "{", code: "BracketLeft", shiftKey: true });
     expect(review()).not.toBeNull();
-    press(review()!, digit(1));
-    press(composer(), digit(9));
+    press(review()!, { ...digit(1), shiftKey: true });
+    press(composer(), { ...digit(9), shiftKey: true });
     expect(review()).not.toBeNull();
     press(review()!, { key: "w", code: "KeyW" });
     await flush();
@@ -401,7 +401,7 @@ describe("review tabs in the workspace row", () => {
     expect(review()).toBeNull();
     expect(getTerminalState().selected.a.kind).toBe(kind);
     // Close an agent, open a review, then reopen the agent via its real shortcut.
-    press(composer(), digit(2));
+    press(composer(), { ...digit(2), shiftKey: true });
     press(composer(), { key: "w", code: "KeyW" });
     await flush();
     chooseReview("diff");
