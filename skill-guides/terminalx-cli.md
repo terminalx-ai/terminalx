@@ -2409,9 +2409,10 @@ Simulator rules:
   available device when calling `open` / `boot`.
 - `x` and `y` coordinates in `0.0..=1.0` are normalized screen fractions (portable across screen
   densities); values `> 1.0` are treated as physical pixels.
-- `open` defaults to `--presentation floating --slot primary`, surfacing the bottom-right live
-  simulator viewport automatically. Pass `--slot secondary` to open a second device side-by-side
-  (Duo mode), or `--presentation docked` to open inside the Right Panel.
+- `open` defaults to `--presentation docked`, surfacing the live simulator docked inside the
+  Right Panel's `Simulator` tab automatically. Pass `--float` (or `--presentation floating`) to open
+  in the bottom-right floating viewport, or `--slot secondary` to open a second device side-by-side
+  in floating Duo mode.
 - When a simulator is already streaming in the UI, `screenshot` reuses the latest cached frame
   immediately with zero extra capture overhead.
 

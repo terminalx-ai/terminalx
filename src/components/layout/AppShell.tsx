@@ -55,6 +55,7 @@ import { startNotifications } from "@/lib/notify";
 import { bootCloudWorkClaims } from "@/lib/cloudWorkClaims";
 import { subscribeTabPty } from "@/lib/tabViews";
 import { subscribeTerminals } from "@/lib/terminal";
+import { initSimulatorEvents } from "@/lib/simulator";
 import { MergedCleanupNotices } from "@/components/ui/MergedCleanupNotices";
 import { CloseUndoNotices } from "@/components/ui/CloseUndoNotices";
 import { Toasts } from "@/components/ui/Toasts";
@@ -229,6 +230,7 @@ export function AppShell() {
     void subscribeAgentEvents();
     void subscribeTabPty();
     void subscribeTerminals();
+    initSimulatorEvents();
     void bootSessions();
     // Launch where the app was left (PRO-130): the session and its panel tab, or the page.
     bootLastView();
@@ -705,6 +707,7 @@ export function AppShell() {
                 </Suspense>
               </ErrorBoundary>
             )}
+            <Suspense fallback={null}><SimulatorFloatingDock /></Suspense>
           </>
         )}
       </div>
@@ -925,7 +928,6 @@ function UnselectedWorkspace({
       )}
       </PanelPresence>
       {underDialog && <Suspense fallback={null}><NewSessionDialog onClose={closeNewSession} onCreated={onCreated} /></Suspense>}
-      <Suspense fallback={null}><SimulatorFloatingDock /></Suspense>
     </>
   );
 }

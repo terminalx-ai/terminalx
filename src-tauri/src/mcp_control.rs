@@ -372,11 +372,16 @@ impl ControlService {
                 obj.entry("title".to_string()).or_insert_with(|| json!(title));
             }
         }
+        let page_id = result
+            .get("browserPageId")
+            .or_else(|| result.get("page"))
+            .or_else(|| result.get("tab").and_then(|t| t.get("id")))
+            .and_then(Value::as_str);
         self.sink.emit(
             "browser_ui_focus",
             &json!({
                 "sessionId": caller_field(&params, "session"),
-                "pageId": result.get("page").and_then(Value::as_str),
+                "pageId": page_id,
                 "url": url,
             }),
         );
@@ -432,11 +437,16 @@ impl ControlService {
                     }
                     other => other?,
                 };
+                let page_id = final_res
+                    .get("browserPageId")
+                    .or_else(|| final_res.get("page"))
+                    .or_else(|| final_res.get("tab").and_then(|t| t.get("id")))
+                    .and_then(Value::as_str);
                 self.sink.emit(
                     "browser_ui_focus",
                     &json!({
                         "sessionId": caller_field(&params, "session"),
-                        "pageId": final_res.get("page").and_then(Value::as_str),
+                        "pageId": page_id,
                         "url": url,
                     }),
                 );

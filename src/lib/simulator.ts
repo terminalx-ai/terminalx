@@ -210,20 +210,19 @@ export function initSimulatorEvents() {
       deviceId: p.deviceId,
       name: p.name ?? p.deviceId,
     };
-    if (p.action === "open" || p.action === "float") {
-      if (p.presentation === "panel") {
-        setState({ panelTarget: target });
+    if (p.action === "open" || p.action === "float" || p.action === "dock") {
+      const pres = (p.presentation ?? "").toLowerCase();
+      const isDocked = p.action === "dock" || pres === "panel" || pres === "docked" || pres === "dock";
+      if (isDocked) {
+        setState({
+          panelTarget: target,
+          floating: removeTargetFromFloating(state.floating, p.platform, p.deviceId),
+        });
         showPanelTab("simulator");
       } else {
         openFloatingSimulator(target, p.slot === "secondary" ? "secondary" : "primary");
       }
       void refreshSimulators();
-    } else if (p.action === "dock") {
-      setState({
-        panelTarget: target,
-        floating: removeTargetFromFloating(state.floating, p.platform, p.deviceId),
-      });
-      showPanelTab("simulator");
     } else if (p.action === "close") {
       setState({
         floating: removeTargetFromFloating(state.floating, p.platform, p.deviceId),

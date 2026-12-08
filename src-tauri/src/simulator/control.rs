@@ -80,7 +80,14 @@ pub fn handle(rt: &Arc<SimulatorRuntime>, command: &str, params: Value) -> Resul
             let booted = devices::boot_device(target.platform, &target.id)?;
             let show_ui = params.get("ui").and_then(Value::as_bool).unwrap_or(true);
             let slot = opt_str(&params, "slot").unwrap_or("primary").to_string();
-            let presentation = opt_str(&params, "presentation").unwrap_or("floating").to_string();
+            let raw_presentation = opt_str(&params, "presentation").map(|s| s.to_ascii_lowercase());
+            let presentation = match raw_presentation.as_deref() {
+                Some("floating") | Some("float") => "floating".to_string(),
+                Some("panel") | Some("dock") | Some("docked") => "docked".to_string(),
+                // Duo (`slot: "secondary"`) floats side-by-side; otherwise default to docked in the Right Panel.
+                _ if slot == "secondary" => "floating".to_string(),
+                _ => "docked".to_string(),
+            };
             if show_ui {
                 rt.emit(
                     UI_EVENT,

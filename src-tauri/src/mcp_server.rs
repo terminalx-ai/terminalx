@@ -785,14 +785,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "simulator_open",
-            "description": "Boot (if needed) and open an iOS Simulator or Android Emulator live inside TerminalX's bottom-right floating simulator viewport (or Right Panel). Supports duo view via slot='secondary'.",
+            "description": "Boot (if needed) and open an iOS Simulator or Android Emulator live inside TerminalX (docked in the Right Panel Simulator tab by default, or in the bottom-right floating viewport with presentation='floating'). Supports duo view via slot='secondary'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "device": { "type": "string", "description": "Device UDID, AVD name, adb serial, or name substring (defaults to first booted/available device)." },
                     "platform": { "type": "string", "enum": ["ios", "android"], "description": "Platform of the device." },
                     "slot": { "type": "string", "enum": ["primary", "secondary"], "description": "Slot in the floating simulator ('secondary' opens a side-by-side duo)." },
-                    "presentation": { "type": "string", "enum": ["floating", "panel"], "description": "Show in bottom-right floating viewport (default) or Right Panel." }
+                    "presentation": { "type": "string", "enum": ["docked", "floating", "panel"], "description": "Show docked inside the Right Panel Simulator tab (default) or in the bottom-right floating viewport ('floating')." }
                 },
                 "additionalProperties": false
             }

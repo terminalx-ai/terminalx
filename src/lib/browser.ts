@@ -21,6 +21,11 @@ export interface BrowserState {
   loaded: boolean;
   pages: BrowserPage[];
   screencast: Record<string, { state: ScreencastState; message?: string }>;
+  /** Browser page IDs opened inside the Right Panel (kept out of the main chat tab strip). */
+  panelPageIds: ReadonlySet<string>;
+  /** Most recent page explicitly focused in the Right Panel via CLI/MCP (`browser_ui_focus`). */
+  focusedPanelPageId: string | null;
+  focusedPanelSeq: number;
 }
 
 export interface Frame {
@@ -29,7 +34,38 @@ export interface Frame {
   height: number;
 }
 
-let state: BrowserState = { loaded: false, pages: [], screencast: {} };
+const PANEL_PAGE_IDS_KEY = "terminalx.browser.panelPageIds";
+
+function readSavedPanelPageIds(): Set<string> {
+  try {
+    const raw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(PANEL_PAGE_IDS_KEY) : null;
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return new Set(parsed.filter((v): v is string => typeof v === "string" && v.length > 0));
+  } catch {
+    // ignore storage errors
+  }
+  return new Set();
+}
+
+function savePanelPageIds(ids: ReadonlySet<string>) {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(PANEL_PAGE_IDS_KEY, JSON.stringify([...ids]));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let state: BrowserState = {
+  loaded: false,
+  pages: [],
+  screencast: {},
+  panelPageIds: readSavedPanelPageIds(),
+  focusedPanelPageId: null,
+  focusedPanelSeq: 0,
+};
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 function set(patch: Partial<BrowserState>) {
@@ -47,6 +83,28 @@ export function useBrowser(): BrowserState {
 
 export function getBrowserState(): BrowserState {
   return state;
+}
+
+/** Whether a browser page belongs to the Right Panel rather than the main session tab strip. */
+export function isPanelBrowserPage(pageId: string): boolean {
+  return state.panelPageIds.has(pageId);
+}
+
+/** Mark a browser page as owned by the Right Panel so it stays out of the main chat tab strip. */
+export function markPanelBrowserPage(pageId: string) {
+  if (!pageId || state.panelPageIds.has(pageId)) return;
+  const next = new Set(state.panelPageIds);
+  next.add(pageId);
+  savePanelPageIds(next);
+  set({ panelPageIds: next });
+}
+
+function unmarkPanelBrowserPage(pageId: string) {
+  if (!pageId || !state.panelPageIds.has(pageId)) return;
+  const next = new Set(state.panelPageIds);
+  next.delete(pageId);
+  savePanelPageIds(next);
+  set({ panelPageIds: next });
 }
 
 /**
@@ -84,11 +142,26 @@ export function lastFrame(pageId: string): Frame | undefined {
 }
 
 function receivePages(pages: BrowserPage[]) {
+  const prevIds = new Set(state.pages.map((page) => page.id));
   const ids = new Set(pages.map((page) => page.id));
   const screencast = { ...state.screencast };
   for (const id of Object.keys(screencast)) if (!ids.has(id)) delete screencast[id];
   for (const id of [...lastFrames.keys()]) if (!ids.has(id)) lastFrames.delete(id);
-  set({ loaded: true, pages, screencast });
+  let panelPageIds = state.panelPageIds;
+  if (panelPageIds.size > 0) {
+    let changed = false;
+    const pruned = new Set<string>();
+    for (const id of panelPageIds) {
+      // Keep any page still open, or newly marked before its first `browser_pages_changed` arrives.
+      if (ids.has(id) || !prevIds.has(id)) pruned.add(id);
+      else changed = true;
+    }
+    if (changed) {
+      panelPageIds = pruned;
+      savePanelPageIds(panelPageIds);
+    }
+  }
+  set({ loaded: true, pages, screencast, panelPageIds });
 }
 
 let booted: Promise<void> | null = null;
@@ -116,11 +189,19 @@ async function boot() {
       set({ screencast: { ...state.screencast, [pageId]: { state: next, message } } });
     });
     await listen<{ sessionId?: string | null; pageId?: string | null; url?: string | null }>("browser_ui_focus", (e) => {
+      const pageId = e.payload.pageId ?? null;
+      if (pageId) {
+        const next = new Set(state.panelPageIds);
+        next.add(pageId);
+        savePanelPageIds(next);
+        set({
+          panelPageIds: next,
+          focusedPanelPageId: pageId,
+          focusedPanelSeq: state.focusedPanelSeq + 1,
+        });
+      }
       showPanelTab("browser");
       void refreshBrowserPages().catch(() => {});
-      if (e.payload.sessionId && e.payload.pageId) {
-        setSelectedBrowser(e.payload.sessionId, e.payload.pageId);
-      }
     });
   } catch {
     /* outside a webview */
@@ -135,6 +216,7 @@ export async function refreshBrowserPages() {
 export async function openBrowserTab(sessionId: string, cwd: string, url?: string | null): Promise<string> {
   await bootBrowser();
   const opened = await browserApi.openTab(cwd, url ?? null);
+  unmarkPanelBrowserPage(opened.browserPageId);
   setSelectedBrowser(sessionId, opened.browserPageId);
   return opened.browserPageId;
 }
@@ -146,6 +228,7 @@ export async function openBrowserTab(sessionId: string, cwd: string, url?: strin
 export async function openBrowserPage(cwd: string, url?: string | null): Promise<string> {
   await bootBrowser();
   const opened = await browserApi.openTab(cwd, url ?? null);
+  markPanelBrowserPage(opened.browserPageId);
   await refreshBrowserPages().catch(() => undefined);
   return opened.browserPageId;
 }
@@ -167,6 +250,7 @@ export async function closeBrowserPage(sessionId: string, pageId: string) {
 
 /** Select a page in the app; `focus` also raises its Chromium window. */
 export async function activateBrowserPage(sessionId: string, pageId: string, focus = false) {
+  unmarkPanelBrowserPage(pageId);
   setSelectedBrowser(sessionId, pageId);
   await browserApi.activatePage(pageId, focus).catch((error) => console.error("browser activate failed", error));
 }

@@ -84,6 +84,14 @@ export function BrowserPanel({
   }, []);
 
   useEffect(() => {
+    if (!state.focusedPanelPageId) return;
+    if (pages.some((p) => p.id === state.focusedPanelPageId || p.browserPageId === state.focusedPanelPageId)) {
+      setPicked(state.focusedPanelPageId);
+      setAdding(false);
+    }
+  }, [state.focusedPanelPageId, state.focusedPanelSeq, pages.length]);
+
+  useEffect(() => {
     if (!pendingArtifactUrl || !isArtifactPreviewUrl(pendingArtifactUrl.url)) return;
     const url = pendingArtifactUrl.url;
     const id = `artifact:${pendingArtifactUrl.seq}`;

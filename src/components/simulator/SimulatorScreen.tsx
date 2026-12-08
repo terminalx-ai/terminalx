@@ -97,6 +97,12 @@ export function SimulatorScreen({
     return () => window.clearTimeout(id);
   }, [notice]);
 
+  useEffect(() => {
+    if (!inputError) return;
+    const id = window.setTimeout(() => setInputError(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [inputError]);
+
   const aspect =
     streamState?.width && streamState?.height
       ? streamState.width / streamState.height

@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 use crate::cli::{invalid, Action, Tokens};
 use crate::control::ControlError;
 
-pub const HELP: &str = r#"  iOS & Android Simulators (rendered in TerminalX's floating bottom-right viewport or Right Panel):
+pub const HELP: &str = r#"  iOS & Android Simulators (rendered docked in TerminalX's Right Panel by default, or floating bottom-right):
   terminalx simulator status | list [--platform ios|android]
-  terminalx simulator open|boot [--device ID|NAME] [--platform ios|android] [--slot primary|secondary] [--panel]
+  terminalx simulator open|boot [--device ID|NAME] [--platform ios|android] [--presentation docked|floating] [--float|--dock|--panel] [--slot primary|secondary]
   terminalx simulator shutdown [--device ID|NAME] [--platform ios|android]
   terminalx simulator screenshot [--device ID|NAME] [--platform ios|android] [--path FILE]
   terminalx simulator tap --x N --y N [--device ID|NAME] [--platform ios|android]
@@ -38,8 +38,14 @@ pub(crate) fn parse(tokens: &mut Tokens) -> Result<Action, ControlError> {
             if let Some(slot) = tokens.option("--slot")? {
                 params.insert("slot".into(), Value::String(slot));
             }
-            if tokens.flag("--panel")? {
-                params.insert("presentation".into(), Value::String("panel".into()));
+            if let Some(pres) = tokens.option("--presentation")? {
+                params.insert("presentation".into(), Value::String(pres));
+            }
+            if tokens.flag("--panel")? || tokens.flag("--dock")? || tokens.flag("--docked")? {
+                params.insert("presentation".into(), Value::String("docked".into()));
+            }
+            if tokens.flag("--float")? || tokens.flag("--floating")? {
+                params.insert("presentation".into(), Value::String("floating".into()));
             }
             if tokens.flag("--no-ui")? {
                 params.insert("ui".into(), Value::Bool(false));
