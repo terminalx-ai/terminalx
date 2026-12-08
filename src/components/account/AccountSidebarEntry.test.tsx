@@ -133,6 +133,7 @@ it("opens the same account menu, with Log out, from the quiet footer's compact i
   publish(connected);
   render(<AccountSidebarEntry onOpenAccount={mocks.open} compact />);
   const trigger = screen.getByRole("button", { name: "Account" });
+  expect(trigger.className).toContain("focus-visible:ring-inset");
   // The icon alone: the name is not drawn beside it.
   expect(screen.queryByText("Ada")).toBeNull();
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });

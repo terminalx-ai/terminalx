@@ -11,7 +11,7 @@
  * - `RightPanelPluginsTab`: quick-access Customizations (Skills, Plugins, MCP)
  *   launcher.
  */
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -231,16 +231,16 @@ const ACTION_ROW_CLASS =
   "flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
 
 const STRIP_TILE_CLASS =
-  "group relative flex h-9 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-transparent px-1 text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40 @[250px]:h-10 @[360px]:h-14 @[360px]:px-1.5";
+  "group relative flex h-9 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-transparent px-1 text-muted-foreground outline-none transition-colors hover:border-hairline hover:bg-veil-raised hover:text-foreground active:bg-selected/70 focus-visible:border-ring/50 focus-visible:bg-veil-raised focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-40 @[250px]:h-10 @[360px]:h-14 @[360px]:px-1.5";
 
 const ITEM_ROW_CLASS =
-  "flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs text-foreground/85 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
+  "flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left text-xs text-foreground/85 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
 
 function SectionHeader({ label, count }: { label: string; count: number }) {
   return (
-    <div className="flex items-center gap-1.5 px-2.5 pb-0.5 text-2xs font-medium text-muted-foreground">
-      <span>{label}</span>
-      <span className="rounded bg-veil-raised px-1.5 py-px font-mono text-3xs tabular-nums text-faint">
+    <div className="flex min-w-0 items-center gap-1.5 px-2.5 pb-0.5 text-2xs font-medium text-muted-foreground">
+      <span className="truncate">{label}</span>
+      <span className="shrink-0 rounded bg-veil-raised px-1.5 py-px font-mono text-3xs tabular-nums text-faint">
         {count}
       </span>
     </div>
@@ -280,6 +280,7 @@ export function RightPanelNewTabHub({
   const [showAllPrs, setShowAllPrs] = useState(false);
   const [showAllTasks, setShowAllTasks] = useState(false);
   const [showAllModified, setShowAllModified] = useState(false);
+  const [focusedStripIdx, setFocusedStripIdx] = useState<number>(0);
 
   const normalizedQuery = query.trim().toLowerCase();
   const launchUrl = useMemo(() => normalizeLaunchUrl(query), [query]);
@@ -487,6 +488,51 @@ export function RightPanelNewTabHub({
     }
   };
 
+  const handleStripKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.key !== "ArrowRight" &&
+      event.key !== "ArrowLeft" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    );
+    if (buttons.length === 0) return;
+    const currentIndex = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    let nextIndex: number;
+    if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = buttons.length - 1;
+    } else if (event.key === "ArrowRight") {
+      nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % buttons.length;
+    } else {
+      nextIndex = currentIndex <= 0 ? buttons.length - 1 : currentIndex - 1;
+    }
+    event.preventDefault();
+    const target = buttons[nextIndex];
+    const stripIndexAttr = target.dataset.stripIndex;
+    if (stripIndexAttr !== undefined) {
+      setFocusedStripIdx(Number(stripIndexAttr));
+    }
+    target.focus();
+  }, []);
+
+  const firstEnabledStripIdx = useMemo(() => {
+    const idx = primaryActions.findIndex((item) => !item.disabled);
+    return idx === -1 ? primaryActions.length : idx;
+  }, [primaryActions]);
+
+  const activeStripIdx =
+    focusedStripIdx >= 0 &&
+    focusedStripIdx <= primaryActions.length &&
+    (focusedStripIdx === primaryActions.length || !primaryActions[focusedStripIdx]?.disabled)
+      ? focusedStripIdx
+      : firstEnabledStripIdx;
+
   const displayedPrs = showAllPrs || normalizedQuery ? filteredPrs : filteredPrs.slice(0, 4);
   const displayedTasks = showAllTasks || normalizedQuery ? filteredTasks : filteredTasks.slice(0, 4);
   const displayedModified =
@@ -552,12 +598,14 @@ export function RightPanelNewTabHub({
 
       {/* Compact horizontal section icon strip (default) or filtered search results */}
       {!normalizedQuery ? (
-        <nav
-          aria-label="Side panel actions"
+        <div
+          role="toolbar"
+          aria-label="Panel quick actions"
           data-testid="hub-action-strip"
-          className="grid w-full grid-cols-4 gap-1 @[250px]:grid-cols-7 @[250px]:gap-0.5 @[360px]:gap-1"
+          onKeyDown={handleStripKeyDown}
+          className="grid w-full grid-cols-4 gap-1 p-0.5 @[250px]:grid-cols-7 @[250px]:gap-0.5 @[360px]:gap-1"
         >
-          {primaryActions.map((item) => {
+          {primaryActions.map((item, idx) => {
             const Icon = item.icon;
             const accessibleLabel = item.badge != null ? `${item.label} (${item.badge})` : item.label;
             return (
@@ -565,9 +613,12 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   data-testid={item.testId}
+                  data-strip-index={idx}
                   aria-label={accessibleLabel}
                   title={item.disabled ? item.label : undefined}
                   disabled={item.disabled}
+                  tabIndex={activeStripIdx === idx ? 0 : -1}
+                  onFocus={() => setFocusedStripIdx(idx)}
                   onClick={item.onSelect}
                   className={STRIP_TILE_CLASS}
                 >
@@ -609,7 +660,10 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   data-testid="hub-overflow-menu"
+                  data-strip-index={primaryActions.length}
                   aria-label="More side panel options"
+                  tabIndex={activeStripIdx === primaryActions.length ? 0 : -1}
+                  onFocus={() => setFocusedStripIdx(primaryActions.length)}
                   className={STRIP_TILE_CLASS}
                 >
                   <span className="relative flex size-5 items-center justify-center">
@@ -665,7 +719,7 @@ export function RightPanelNewTabHub({
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-        </nav>
+        </div>
       ) : (
         visibleActions.length > 0 && (
           <nav aria-label="Side panel actions" className="flex flex-col gap-0.5">
@@ -721,8 +775,8 @@ export function RightPanelNewTabHub({
                 className={ITEM_ROW_CLASS}
               >
                 <FileCode2 aria-hidden className="size-3.5 shrink-0 text-info" />
-                <span className="truncate font-medium text-foreground">{name}</span>
-                {dir && <span className="truncate text-2xs text-faint">{dir}</span>}
+                <span className="shrink-0 truncate font-medium text-foreground">{name}</span>
+                {dir && <span className="min-w-0 flex-1 truncate text-2xs text-faint">{dir}</span>}
               </button>
             );
           })}

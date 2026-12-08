@@ -335,6 +335,32 @@ it("frames the body inside an inset sheet card, shows the collapsed bottom dock 
   expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
 });
 
+it("persists explicit Hide bottom terminal dock across session switches and remounts, and restores in 1 click via More menu", async () => {
+  const { setPrefs } = await import("@/lib/prefs");
+  const view = render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-hide-a" />);
+  expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
+
+  // Direct Hide from TerminalDock persists panelTerminalDock: false.
+  fireEvent.click(screen.getByTestId("mock-terminal-dock-hide"));
+  expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: false, panelTerminalOpen: false });
+
+  // Switching to another session keeps the dock hidden.
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-hide-b" />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+
+  // Unmounting and remounting keeps the dock hidden.
+  view.unmount();
+  const remounted = render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-hide-b" />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+
+  // + Hub -> More -> Show bottom terminal dock restores it in 1 click.
+  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByTestId("hub-toggle-legacy-dock"));
+  expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: true, panelTerminalOpen: true });
+  remounted.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-hide-b" version={1} />);
+  expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
+});
+
 it("shows the bottom dock whenever something unfolds it from a hidden state, keeps it pinned when folded, and saves the + menu switch", async () => {
   const { setPrefs } = await import("@/lib/prefs");
   prefsState.panelTerminalDock = false;

@@ -749,7 +749,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               data-testid="sidebar-footer-usage"
               data-usage-tone={isErrorTone ? "error" : isWarningTone ? "warning" : "normal"}
               className={cn(
-                "h-7 shrink-0 gap-1 rounded-md px-2 text-xs font-medium tabular-nums focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-3.5",
+                "h-7 shrink-0 gap-1 rounded-md px-2 text-xs font-medium tabular-nums focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-3.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5",
                 isErrorTone
                   ? "bg-pill-error-bg text-pill-error-fg ring-1 ring-inset ring-pill-error-border hover:bg-pill-error-bg"
                   : isWarningTone

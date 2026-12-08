@@ -1048,6 +1048,9 @@ it("renders a self-explanatory compact quota chip in SidebarUsageButton when liv
   const chip = screen.getByTestId("sidebar-footer-usage");
   expect(chip.textContent).toBe("82%");
   expect(chip.getAttribute("data-usage-tone")).toBe("error");
+  expect(chip.className).toContain("shrink-0");
+  expect(chip.className).toContain("focus-visible:ring-inset");
+  expect(chip.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
   fireEvent.click(chip);
   expect(document.querySelector("[data-usage-popover]")).not.toBeNull();
 

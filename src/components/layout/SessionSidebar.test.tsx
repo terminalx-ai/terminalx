@@ -1152,8 +1152,9 @@ describe("the archive (#718)", () => {
     await act(async () => { fireEvent.click(within(archivedBar).getByRole("button", { name: /Unarchive/ })); });
     expect(archiveCalls().at(-1)).toEqual({ sessionIds: ["a", "c"], archived: false });
 
-    // Return to active view, pick a range of live rows, then Escape lets go of them.
-    fireEvent.click(screen.getByTestId("sidebar-archived-back"));
+    // Unarchiving the last archived sessions automatically returns to the active view.
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+    // Pick a range of live rows, then Escape lets go of them.
     act(() => { fireEvent.click(row("a"), { ctrlKey: true }); });
     act(() => { fireEvent.click(row("c"), { shiftKey: true }); });
     expect(screen.getByRole("toolbar", { name: "3 conversations selected" })).toBeTruthy();
@@ -1197,6 +1198,83 @@ describe("the archive (#718)", () => {
     act(() => { fireEvent.click(row); });
     expect(store.getSessions().selectedSessionId).toBe("b");
     expect(selection.getPickedSessions()).toEqual([]);
+  });
+
+  it("handles Escape to clear search or return to active, refined empty search with Clear search, and auto-returns on last unarchive or delete", async () => {
+    await boot([
+      session("here", "/repos/web", at(5)),
+      session("old-web", "/repos/web", at(2), { archived: true, branch: "dev" }),
+      session("old-chat", chatsPath, at(1), { archived: true }),
+    ]);
+    const dialog = await import("@/lib/confirm");
+    vi.mocked(dialog.confirmInApp).mockReset().mockResolvedValue(true);
+    mount();
+
+    fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
+    const archivedView = screen.getByTestId("sidebar-archived-view");
+    const searchInput = screen.getByTestId("sidebar-archived-search") as HTMLInputElement;
+
+    // Refined empty search state shows the query and a 1-click Clear search button.
+    fireEvent.change(searchInput, { target: { value: "no-such-thread" } });
+    const emptyMatches = screen.getByTestId("sidebar-archived-no-matches");
+    expect(emptyMatches.textContent).toContain("No archived sessions matching “no-such-thread”.");
+    fireEvent.click(within(emptyMatches).getByRole("button", { name: "Clear search" }));
+    expect(searchInput.value).toBe("");
+    expect(within(archivedView).getByRole("button", { name: /^Talk old-web/ })).toBeTruthy();
+
+    // First Escape clears a non-empty search query; second Escape from an archived row exits to Active.
+    fireEvent.change(searchInput, { target: { value: "old-web" } });
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput.value).toBe("");
+    expect(screen.getByTestId("sidebar-archived-view")).toBeTruthy();
+
+    const archivedRowBtn = within(archivedView).getByRole("button", { name: /^Talk old-web/ });
+    fireEvent.keyDown(archivedRowBtn, { key: "Escape" });
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+
+    // Bulk selection takes precedence on Escape before exiting Archived sub-view.
+    fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
+    const reopened = screen.getByTestId("sidebar-archived-view");
+    const rowWeb = within(reopened).getByRole("button", { name: /^Talk old-web/ });
+    act(() => { fireEvent.click(rowWeb, { metaKey: true }); });
+    expect(screen.getByRole("toolbar", { name: "1 conversation selected" })).toBeTruthy();
+    fireEvent.keyDown(rowWeb, { key: "Escape" });
+    expect(screen.queryByTestId("sidebar-bulk-bar")).toBeNull();
+    expect(screen.getByTestId("sidebar-archived-view")).toBeTruthy();
+
+    // Unarchiving one keeps Archived open (1 left); deleting the last archived session auto-returns to Active.
+    await act(async () => { fireEvent.click(within(reopened).getByRole("button", { name: "Unarchive Talk old-web" })); });
+    expect(within(screen.getByTestId("sidebar-archived-view")).getByText("Archived (1)")).toBeTruthy();
+
+    await act(async () => { fireEvent.click(within(screen.getByTestId("sidebar-archived-view")).getByRole("button", { name: "Delete Talk old-chat" })); });
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+    expect(screen.queryByTestId("sidebar-archived-entry")).toBeNull();
+    expect(within(screen.getByRole("group", { name: "web" })).getByRole("button", { name: "dev, Talk old-web" })).toBeTruthy();
+  });
+
+  it("keeps SidebarFooter resilient at narrow widths with Settings, compact Account, and inset focus rings", async () => {
+    await boot([session("here", "/repos/web", at(5))]);
+    mount();
+    const footer = screen.getByTestId("sidebar-footer");
+    expect(footer.className).toContain("@container/sidebar-footer");
+    expect(footer.className).toContain("overflow-hidden");
+    expect(footer.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
+    const settingsBtn = screen.getByTestId("sidebar-footer-settings");
+    expect(settingsBtn.className).toContain("mr-auto");
+    expect(settingsBtn.className).toContain("min-w-0");
+    expect(settingsBtn.className).toContain("shrink");
+    expect(settingsBtn.className).toContain("focus-visible:ring-inset");
+    const settingsLabel = within(settingsBtn).getByText("Settings");
+    expect(settingsLabel.className).toContain("truncate");
+    expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
+
+    // Titlebar Home and Search buttons share consistent optical icon sizing and inset focus rings.
+    const titlebar = screen.getByTestId("sidebar-titlebar");
+    for (const btn of within(titlebar).getAllByRole("button")) {
+      expect(btn.className).toContain("rounded-lg");
+      expect(btn.className).toContain("focus-visible:ring-inset");
+      expect(btn.className).toContain("[&_svg]:size-4");
+    }
   });
 });
 

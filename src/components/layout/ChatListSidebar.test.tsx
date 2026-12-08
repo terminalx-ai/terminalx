@@ -221,6 +221,14 @@ describe("the archive in the chat list (#718)", () => {
 
     fireEvent.click(screen.getByTestId("sidebar-archived-back"));
     expect(rowTitles()).toEqual(["Talk old", "Talk live"]);
+
+    // Unarchiving the last remaining archived session auto-returns to Active view.
+    fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
+    expect(screen.getByTestId("sidebar-archived-view")).toBeTruthy();
+    await act(async () => { fireEvent.click(within(screen.getByTestId("sidebar-archived-view")).getByRole("button", { name: "Unarchive Talk older" })); });
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+    expect(screen.queryByTestId("sidebar-archived-entry")).toBeNull();
+    expect(rowTitles()).toEqual(["Talk old", "Talk live", "Talk older"]);
   });
 
   it("picks chats for the bulk bar as the project view does", async () => {

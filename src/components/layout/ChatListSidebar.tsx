@@ -129,6 +129,9 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const openArchivedSubView = () => {
     if (filter.filter !== "all") setSidebarFilter("all");
     setShowArchived(true);
+    requestAnimationFrame(() => {
+      navRef.current?.querySelector<HTMLElement>('[data-testid="sidebar-archived-view"]')?.focus({ preventScroll: true });
+    });
   };
 
   return (

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeys } from "@/lib/hotkeys";
-import { ChevronDown, ChevronUp, Columns2, Eraser, PanelBottomClose, Plus, Smartphone, X } from "@/icons";
+import { ChevronDown, ChevronUp, Columns2, PanelBottomClose, Plus, Smartphone, X } from "@/icons";
 import { ConnectedDevices, useConnectedDevices } from "@/components/pairing/ConnectedDevices";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { closeTerminal, dockPanes, openDockTerminal, peekInstance, selectSessionTab, useTerminals } from "@/lib/terminal";
+import { closeTerminal, dockPanes, openDockTerminal, selectSessionTab, useTerminals } from "@/lib/terminal";
 import { useSessionStore } from "@/lib/sessions";
 import { visibleActions, type RepositoryAction } from "@/lib/repositoryActions";
 import type { ActionRun } from "@/lib/actionRunner";
@@ -25,7 +25,7 @@ const clampHeight = (h: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h))
 /** Where the project's run actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-1.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[380px]:px-2", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
+export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-1.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[440px]:px-2", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
 
 export function DockDot({ label, className }: { label: string; className: string }) {
   return <span role="img" aria-label={label} title={label} className={cn("ml-1 inline-block size-1.5 shrink-0 rounded-full", className)} />;
@@ -140,14 +140,6 @@ export function TerminalDock({
     }
   }, [starting, panes.length, view, open, sessionId, cwd]);
 
-  const clearCurrent = useCallback(() => {
-    if (!current) return;
-    const term = peekInstance(current.id)?.term;
-    if (!term) return;
-    term.clear();
-    term.focus();
-  }, [current]);
-
   const show = (tab: string) => {
     setPicked(tab);
     setPrefs({ panelTerminalOpen: true });
@@ -256,7 +248,7 @@ export function TerminalDock({
                   role="tab"
                   aria-selected={selected}
                   onClick={() => show(pane.id)}
-                  className="flex h-full shrink-0 items-center rounded-full pl-2.5 pr-1 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="flex h-full shrink-0 items-center rounded-full pl-2 pr-0.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                 >
                   {label}
                 </button>
@@ -265,7 +257,7 @@ export function TerminalDock({
                   aria-label={`Close ${label}`}
                   onClick={() => void closeTerminal(pane.id)}
                   className={cn(
-                    "mr-1 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "mr-0.5 flex size-4 items-center justify-center rounded-full text-muted-foreground outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                     selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
                   )}
                 >
@@ -308,18 +300,11 @@ export function TerminalDock({
             </WithTooltip>
           )}
           {open && view === "terminal" && current && (
-            <>
-              <WithTooltip label="Clear terminal">
-                <Button variant="ghost" size="icon-xs" aria-label="Clear active terminal" onClick={clearCurrent} className="text-muted-foreground">
-                  <Eraser />
-                </Button>
-              </WithTooltip>
-              <WithTooltip label="Close active terminal">
-                <Button variant="ghost" size="icon-xs" aria-label="Close active terminal" onClick={() => void closeTerminal(current.id)} className="text-muted-foreground">
-                  <X />
-                </Button>
-              </WithTooltip>
-            </>
+            <WithTooltip label="Close active terminal">
+              <Button variant="ghost" size="icon-xs" aria-label="Close active terminal" onClick={() => void closeTerminal(current.id)} className="text-muted-foreground">
+                <X />
+              </Button>
+            </WithTooltip>
           )}
           <WithTooltip label="Hide bottom terminal dock">
             <Button

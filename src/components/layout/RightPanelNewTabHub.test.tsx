@@ -149,6 +149,62 @@ describe("RightPanelNewTabHub", () => {
     fireEvent.click(screen.getByTestId("hub-open-plugins"));
     expect(onOpenHubTab).toHaveBeenCalledTimes(2);
   });
+
+  it("supports roving ArrowRight/ArrowLeft/Home/End keyboard navigation across enabled toolbar tiles", () => {
+    render(
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={2}
+          checksFailing={false}
+          activeSwarmId={null}
+          hasArtifacts
+          hasBrowser
+          hasPorts={false}
+          portsCount={0}
+          hasComputer={false}
+          hasTerminals
+          canOpenLocalShell={false}
+          openFiles={[]}
+          onOpenCoreTab={() => {}}
+          onOpenHubTab={() => {}}
+        />
+      </TooltipProvider>,
+    );
+
+    const toolbar = screen.getByRole("toolbar", { name: "Panel quick actions" });
+    const changes = screen.getByTestId("hub-open-changes");
+    const files = screen.getByTestId("hub-open-files");
+    const browser = screen.getByTestId("hub-open-browser");
+    const more = screen.getByTestId("hub-overflow-menu");
+
+    expect(changes.tabIndex).toBe(0);
+    expect(files.tabIndex).toBe(-1);
+
+    changes.focus();
+    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(files);
+    expect(files.tabIndex).toBe(0);
+    expect(changes.tabIndex).toBe(-1);
+
+    // Disabled Terminal tile is skipped cleanly when pressing ArrowRight.
+    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(browser);
+
+    // End jumps to More overflow trigger; Home jumps back to Changes.
+    fireEvent.keyDown(toolbar, { key: "End" });
+    expect(document.activeElement).toBe(more);
+    expect(more.tabIndex).toBe(0);
+
+    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(changes);
+
+    fireEvent.keyDown(toolbar, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(more);
+
+    fireEvent.keyDown(toolbar, { key: "Home" });
+    expect(document.activeElement).toBe(changes);
+  });
 });
 
 describe("RightPanelSideQuestionTab", () => {

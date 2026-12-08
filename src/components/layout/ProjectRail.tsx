@@ -320,12 +320,12 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                 ? cn(
                     "h-[34px] border border-border bg-raised/60 font-medium text-foreground/95 hover:bg-surface-hover hover:text-foreground",
                     destinations.length > 1 && "mb-1",
-                    pressed && "bg-selected text-foreground",
+                    pressed && "bg-selected text-foreground shadow-hairline",
                   )
                 : cn(
                     "h-[32px] border-transparent",
                     pressed
-                      ? "bg-selected text-foreground"
+                      ? "bg-selected font-medium text-foreground shadow-hairline"
                       : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
                   ),
             )}

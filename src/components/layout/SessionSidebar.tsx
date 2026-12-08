@@ -42,7 +42,7 @@ import { showFloatingWindow } from "@/lib/floating";
 import { isQuickChat, quickChatPlace } from "@/lib/quickChats";
 import { listedUnderBot } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
-import { useShortcutKeys } from "@/lib/hotkeys";
+import { hasEscapeOverlay, useShortcutKeys } from "@/lib/hotkeys";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { AccountSidebarEntry } from "@/components/account/AccountSidebarEntry";
@@ -683,6 +683,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const openArchivedSubView = () => {
     if (filter.filter !== "all") setSidebarFilter("all");
     setShowArchived(true);
+    requestAnimationFrame(() => {
+      navRef.current?.querySelector<HTMLElement>('[data-testid="sidebar-archived-view"]')?.focus({ preventScroll: true });
+    });
   };
 
   return (
@@ -887,6 +890,17 @@ export function ArchivedSidebarView({
   onBack: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+  const prevCountRef = useRef(sessions.length);
+  useEffect(() => {
+    const prev = prevCountRef.current;
+    prevCountRef.current = sessions.length;
+    if (prev > 0 && sessions.length === 0) {
+      onBackRef.current();
+    }
+  }, [sessions.length]);
   const { sections: localSections } = useLocalSections();
   const needle = query.trim().toLocaleLowerCase();
   const grouped = useMemo(() => {
@@ -938,10 +952,35 @@ export function ArchivedSidebarView({
     );
   };
 
+  const handleArchivedKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target as HTMLElement | null;
+    if (target && target.dataset.testid !== "sidebar-archived-search" && target.closest("input, textarea, select, [contenteditable=true]")) return;
+    if (hasEscapeOverlay()) return;
+    if (getPickedSessions().length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      clearPicked();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (query) {
+      setQuery("");
+    } else {
+      onBack();
+    }
+  };
+
   return (
-    <div data-testid="sidebar-archived-view" className="flex flex-col">
+    <div
+      data-testid="sidebar-archived-view"
+      tabIndex={-1}
+      onKeyDown={handleArchivedKeyDown}
+      className="flex min-w-0 flex-col outline-none"
+    >
       <div className="sticky top-0 z-10 bg-(--surface-shell,var(--surface-chrome)) pb-2">
-        <div className="flex h-8 items-center gap-1">
+        <div className="flex h-8 min-w-0 items-center gap-1">
           <Button
             variant="ghost"
             size="xs"
@@ -951,39 +990,40 @@ export function ArchivedSidebarView({
               if (event.detail > 0) event.currentTarget.blur();
               onBack();
             }}
-            className="gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            className="shrink-0 gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           >
             <ArrowLeft className="size-3.5" />
             <span>Active</span>
           </Button>
-          <span className="ml-auto truncate text-xs font-medium tabular-nums text-muted-foreground">
+          <span
+            title={`Archived (${sessions.length})`}
+            className="ml-auto min-w-0 truncate text-xs font-medium tabular-nums text-muted-foreground"
+          >
             Archived ({sessions.length})
           </span>
           <ViewMenu />
         </div>
-        <div className="relative mt-1">
+        <div className="relative mt-1 min-w-0">
           <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
           <input
+            ref={searchInputRef}
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
-              event.stopPropagation();
-              if (query) setQuery("");
-              else onBack();
-            }}
             placeholder="Filter archived sessions…"
             aria-label="Filter archived sessions"
             data-testid="sidebar-archived-search"
-            className="h-8 w-full rounded-lg border border-border-subtle bg-well pl-8 pr-7 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors focus:border-ring/60 focus:ring-2 focus:ring-ring/30"
+            className="h-8 w-full min-w-0 rounded-lg border border-border-subtle bg-well pl-8 pr-7 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors focus:border-ring/60 focus:ring-2 focus:ring-inset focus:ring-ring/30"
           />
           {query && (
             <button
               type="button"
               aria-label="Clear filter"
-              onClick={() => setQuery("")}
-              className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-faint hover:text-foreground"
+              onClick={() => {
+                setQuery("");
+                searchInputRef.current?.focus();
+              }}
+              className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-faint outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               <X className="size-3" />
             </button>
@@ -992,18 +1032,34 @@ export function ArchivedSidebarView({
       </div>
 
       {sessions.length === 0 ? (
-        <div className="px-3 py-6 text-center text-xs text-faint" data-testid="sidebar-archived-empty">
-          No archived sessions.{" "}
-          <button type="button" onClick={onBack} className="underline underline-offset-2 outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+        <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-xs text-faint" data-testid="sidebar-archived-empty">
+          <p>No archived sessions.</p>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={onBack}
+            className="h-7 rounded-lg px-2.5 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          >
             Back to active
-          </button>
+          </Button>
         </div>
       ) : shownCount === 0 ? (
-        <div className="px-3 py-6 text-center text-xs text-faint" data-testid="sidebar-archived-no-matches">
-          No matching archived sessions.{" "}
-          <button type="button" onClick={() => setQuery("")} className="underline underline-offset-2 outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
-            Clear filter
-          </button>
+        <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-xs text-faint" data-testid="sidebar-archived-no-matches">
+          <p className="max-w-full break-words leading-relaxed">
+            No archived sessions matching “<span className="text-muted-foreground">{query.trim()}</span>”.
+          </p>
+          <Button
+            variant="ghost"
+            size="xs"
+            data-testid="sidebar-archived-clear-search"
+            onClick={() => {
+              setQuery("");
+              searchInputRef.current?.focus();
+            }}
+            className="h-7 rounded-lg px-2.5 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          >
+            Clear search
+          </Button>
         </div>
       ) : (
         <>
@@ -1091,14 +1147,14 @@ export function SidebarFooter({
 }) {
   if (showAccountFooter) {
     return (
-      <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2.5 py-2" data-testid="sidebar-account-row">
+      <div className="flex shrink-0 items-center gap-1 overflow-hidden border-t border-hairline px-2.5 py-2" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
         <div className="min-w-0 flex-1">
           <AccountSidebarEntry onOpenAccount={onOpenAccount} />
         </div>
         <UpdateButton />
         <WithTooltip label="Settings" shortcut="app.settings" side="top">
-          <Button variant="ghost" size="icon-sm" className="shrink-0 focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" aria-label="Settings" onClick={() => onOpenSettings()}>
+          <Button variant="ghost" size="icon-sm" className="shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" aria-label="Settings" onClick={() => onOpenSettings()}>
             <Settings />
           </Button>
         </WithTooltip>
@@ -1106,11 +1162,14 @@ export function SidebarFooter({
     );
   }
   return (
-    <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2 pb-2 pt-1.5" data-testid="sidebar-footer">
+    <div
+      className="@container/sidebar-footer flex shrink-0 items-center gap-1 overflow-hidden border-t border-hairline px-2 pb-2 pt-1.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5"
+      data-testid="sidebar-footer"
+    >
       <WithTooltip label="Settings" shortcut="app.settings" side="top">
         <Button
           variant="ghost"
-          className="h-8 min-w-0 justify-start gap-2 rounded-lg px-2.5 text-sm font-normal text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
+          className="mr-auto h-8 min-w-0 shrink justify-start gap-2 rounded-lg px-2.5 text-sm font-normal text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:gap-1.5 @max-[220px]/sidebar-footer:px-1.5"
           aria-label="Settings"
           data-testid="sidebar-footer-settings"
           onClick={(event) => {
@@ -1119,15 +1178,16 @@ export function SidebarFooter({
           }}
         >
           <Settings />
-          <span className="truncate">Settings</span>
+          <span className="min-w-0 truncate">Settings</span>
         </Button>
       </WithTooltip>
-      <div className="min-w-0 flex-1" />
       <SidebarUsageButton
         onOpenAgentSettings={() => onOpenSettings("agents")}
         onOpenUsageDetails={() => onOpenSettings("stats")}
       />
-      <UpdateButton />
+      <div className="contents @max-[220px]/sidebar-footer:[&_button]:min-w-0 @max-[220px]/sidebar-footer:[&_button]:gap-1 @max-[220px]/sidebar-footer:[&_button]:px-1.5">
+        <UpdateButton />
+      </div>
       {/* The account menu (who is signed in, Log out), or Sign in, kept to one quiet icon beside Settings. */}
       <AccountSidebarEntry onOpenAccount={onOpenAccount} compact />
     </div>
@@ -1732,7 +1792,13 @@ export function ArchivedSessions({ id, count, opened, children }: { id: string; 
 export function UnarchiveButton({ session, title }: { session: SessionEntry; title: string }) {
   return (
     <WithTooltip label="Unarchive">
-      <Button variant="ghost" size="icon-xs" aria-label={`Unarchive ${title}`} onClick={() => void archiveSession(session.id, false).catch(reportError(`Couldn't unarchive “${title}”`))}>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label={`Unarchive ${title}`}
+        className="rounded-md focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+        onClick={() => void archiveSession(session.id, false).catch(reportError(`Couldn't unarchive “${title}”`))}
+      >
         <ArchiveRestore />
       </Button>
     </WithTooltip>
@@ -1747,7 +1813,7 @@ function DeleteArchivedButton({ session, title }: { session: SessionEntry; title
         variant="ghost"
         size="icon-xs"
         aria-label={`Delete ${title}`}
-        className="hover:text-destructive"
+        className="rounded-md hover:text-destructive focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         onClick={() => void confirmDeleteSession(session)}
       >
         <Trash2 />
@@ -2555,7 +2621,7 @@ export function ConversationRow({
             {session.archived && <UnarchiveButton session={session} title={title} />}
             {inArchive && session.archived && <DeleteArchivedButton session={session} title={title} />}
             <DropdownMenuTrigger asChild {...menu.trigger}>
-              <Button variant="ghost" size="icon-xs" aria-label={`Menu for ${title}`}>
+              <Button variant="ghost" size="icon-xs" aria-label={`Menu for ${title}`} className="rounded-md focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
                 <EllipsisVertical />
               </Button>
             </DropdownMenuTrigger>

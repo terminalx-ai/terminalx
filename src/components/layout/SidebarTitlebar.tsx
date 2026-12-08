@@ -69,7 +69,7 @@ export function SidebarTitlebar({
             if (event.detail > 0) event.currentTarget.blur();
             onHide();
           }}
-          className="text-faint hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          className="rounded-lg text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
         >
           <PanelLeft />
         </Button>
@@ -91,8 +91,10 @@ export function SidebarTitlebar({
                   onOpenHome();
                 }}
                 className={cn(
-                  "rounded-lg focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-                  homeActive ? "bg-selected text-foreground" : "text-faint hover:text-foreground",
+                  "rounded-lg transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
+                  homeActive
+                    ? "bg-selected text-foreground shadow-hairline"
+                    : "text-faint hover:bg-surface-hover hover:text-foreground",
                 )}
               >
                 <Home />
@@ -111,7 +113,7 @@ export function SidebarTitlebar({
                   if (event.detail > 0) event.currentTarget.blur();
                   onSearch();
                 }}
-                className="rounded-lg text-faint hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                className="rounded-lg text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
               >
                 <Search />
               </Button>
@@ -387,8 +389,10 @@ export function ViewMenu() {
             aria-label={label}
             title={label}
             className={cn(
-              "rounded-md focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-              filter.active || showArchived || hasAdvancedFilter ? "bg-veil-raised text-foreground" : "text-faint hover:text-foreground",
+              "rounded-md transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+              filter.active || showArchived || hasAdvancedFilter
+                ? "bg-veil-raised text-foreground"
+                : "text-faint hover:bg-surface-hover hover:text-foreground",
             )}
             data-testid="sidebar-filter"
             data-filter={filter.filter}
