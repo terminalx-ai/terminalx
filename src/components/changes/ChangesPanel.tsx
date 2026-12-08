@@ -125,19 +125,28 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     turnReview ? "combined" : "single",
   );
   const [agentEditsRailOpen, setAgentEditsRailOpen] = useState(true);
+  const [agentEditsRailToggled, setAgentEditsRailToggled] = useState(false);
+  const [focusedDiff, setFocusedDiff] = useState<{ path: string; seq: number } | null>(null);
   const [turnSearchOpen, setTurnSearchOpen] = useState(false);
   const [turnSearchQuery, setTurnSearchQuery] = useState("");
   const agentTab = useAgentTab(sessionId);
   // History is the repository's view, which reads for itself. Uncommitted is too, except while a
-  // merge is in progress (#736): then the merge's own view (what is the base's, what was changed
-  // here, what is conflicted) leads, so it is read here like the other scopes.
+  // merge is in progress (#736) or when reviewing uncommitted files in stacked combined mode: then
+  // it is read here like the other scopes.
   const reads = Boolean(turnReview) || choice.scope !== "history";
-  const repo = turnReview ? null : choice.scope === "history" ? "history" : choice.scope === "uncommitted" && !result?.merge ? "uncommitted" : null;
+  const repo = turnReview
+    ? null
+    : choice.scope === "history"
+      ? "history"
+      : choice.scope === "uncommitted" && !result?.merge && diffViewMode !== "combined"
+        ? "uncommitted"
+        : null;
   // What is chosen now, for a step that finishes after an await: Apply's check must not put back a scope changed meanwhile.
   const latestChoice = useRef(choice);
   latestChoice.current = choice;
   const choose = (next: ChangesChoice) => {
     setTurnReview(null);
+    setFocusedDiff(null);
     setTurnSearchOpen(false);
     setTurnSearchQuery("");
     latestChoice.current = next;
@@ -150,8 +159,10 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   };
   const applyTurnReview = (req: TurnReviewRequest) => {
     setTurnReview(req);
+    setFocusedDiff(req.focusPath ? { path: req.focusPath, seq: Date.now() } : null);
     setDiffViewMode("combined");
     setAgentEditsRailOpen(true);
+    setAgentEditsRailToggled(false);
     setTurnSearchOpen(false);
     setTurnSearchQuery("");
     setResult(null);
@@ -161,6 +172,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   };
   const clearTurnReview = () => {
     setTurnReview(null);
+    setFocusedDiff(null);
     setTurnSearchOpen(false);
     setTurnSearchQuery("");
     setResult(null);
@@ -350,12 +362,17 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     // The check took a while: the target joins the choice as it is now, keeping a scope picked during it.
     choose({ ...latestChoice.current, target });
   };
-  // Turn, checkpoint and commit scopes are fixed snapshots; All and Uncommitted are live comparisons a tab can refresh.
-  const fixed = choice.scope === "turn" || choice.scope === "checkpoint" || choice.scope === "commit";
-  // A file opens the scope's one review tab, which stacks every changed file (PRO-392); the panel stays as it is.
-  const onOpenDiff = editor ? (file: ChangedFile, range: ChangeRange) => openReviewStack(editor.sessionId, editor.root, file.path, fixed
-    ? { scope: "turn", range, turnLabel: choice.scope === "commit" && choice.commit ? `Commit ${choice.commit.slice(0, 7)}` : choice.scope === "checkpoint" ? "Turn" : undefined }
-    : { scope: "all", range, target: choice.target, uncommitted: choice.scope === "uncommitted" }) : undefined;
+  // Clicking a changed file opens it right inside this Right Panel in stacked wrapped diff mode
+  // (just like clicking Review on a turn) instead of opening a separate tab over the main composer.
+  const onOpenDiff = editor
+    ? (file: ChangedFile, range: ChangeRange) => {
+        if (latestChoice.current.scope === "history" && range.head) {
+          choose({ ...latestChoice.current, scope: "commit", commit: range.head });
+        }
+        setFocusedDiff((prev) => ({ path: file.path, seq: (prev?.seq ?? 0) + 1 }));
+        setDiffViewMode("combined");
+      }
+    : undefined;
   // A Checks row whose file this list does not have yet: read All changes, then open the file (PRO-234).
   useEffect(() => onThreadJumpFallback(source.key, async (thread) => {
     const all = await source.reviewRange(choice.target, false);
@@ -549,6 +566,21 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             )}
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && (
+              <Button
+                size="icon-xs"
+                variant={agentEditsRailOpen ? "secondary" : "ghost"}
+                aria-label="Toggle changed files sidebar"
+                aria-pressed={agentEditsRailOpen}
+                title="Toggle changed files sidebar"
+                onClick={() => {
+                  setAgentEditsRailToggled(true);
+                  setAgentEditsRailOpen((prev) => !prev);
+                }}
+              >
+                <PanelRight className="size-3.5" />
+              </Button>
+            )}
             {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
             <Button
               size="icon-xs"
@@ -572,7 +604,10 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
               aria-pressed={agentEditsRailOpen}
               data-testid="toggle-agent-edits-rail"
               title="Toggle Agent Edits sidebar"
-              onClick={() => setAgentEditsRailOpen((prev) => !prev)}
+              onClick={() => {
+                setAgentEditsRailToggled(true);
+                setAgentEditsRailOpen((prev) => !prev);
+              }}
             >
               <PanelRight className="size-3.5" />
             </Button>
@@ -618,6 +653,21 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                   },
                 ]}
               />
+            )}
+            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && (
+              <Button
+                size="icon-xs"
+                variant={agentEditsRailOpen ? "secondary" : "ghost"}
+                aria-label="Toggle changed files sidebar"
+                aria-pressed={agentEditsRailOpen}
+                title="Toggle changed files sidebar"
+                onClick={() => {
+                  setAgentEditsRailToggled(true);
+                  setAgentEditsRailOpen((prev) => !prev);
+                }}
+              >
+                <PanelRight className="size-3.5" />
+              </Button>
             )}
             {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
           </div>
@@ -665,9 +715,12 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             reviewTabId={reviewTabId}
             onSendCommentsToChat={onSendCommentsToChat}
             turnReviewMode={Boolean(turnReview)}
-            showAgentEditsRail={Boolean(turnReview) && agentEditsRailOpen}
+            showAgentEditsRail={agentEditsRailOpen}
+            forceAgentEditsRail={agentEditsRailToggled}
+            agentEditsTitle={turnReview ? "Agent Edits" : "Changed Files"}
             searchQuery={turnReview ? turnSearchQuery : ""}
-            focusPath={turnReview?.focusPath ?? null}
+            focusPath={focusedDiff?.path ?? turnReview?.focusPath ?? null}
+            focusSeq={focusedDiff?.seq ?? 0}
           />
         ) : (
           <ChangesBody openFileAction={openFileAction} onOpenDiff={onOpenDiff} key={`${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`} source={source} files={result?.files ?? []} loading={loading} error={error} range={result?.range ?? null}
