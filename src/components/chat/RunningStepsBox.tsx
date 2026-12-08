@@ -27,7 +27,8 @@ const FOCUS_TOOL_NAMES = new Set(["update_focus"]);
 function normalizeToolName(name: string): string {
   const trimmed = name.trim();
   const idx = trimmed.lastIndexOf("__");
-  return idx >= 0 ? trimmed.slice(idx + 2) : trimmed;
+  const base = idx >= 0 ? trimmed.slice(idx + 2) : trimmed;
+  return base.replace(/^Run\s+/i, "");
 }
 
 export function isStepListToolName(name: string): boolean {

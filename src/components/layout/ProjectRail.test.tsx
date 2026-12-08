@@ -59,12 +59,12 @@ it("keeps Overview keycaps and ARIA in sync when Overview and nav keycaps visibi
     />,
   );
   const overview = screen.getByRole("button", { name: /^Overview/ });
-  expect(overview.getAttribute("aria-keyshortcuts")).toBe("Control+1");
-  expect(overview.textContent).toContain("Ctrl+1");
+  expect(overview.getAttribute("aria-keyshortcuts")).toBe("Control+Shift+0");
+  expect(overview.textContent).toContain("Ctrl+Shift+0");
   act(() => setPrefs({ shortcuts: { "app.agentDashboard": ["mod+shift+a", "mod+0"] } }));
   expect(overview.getAttribute("aria-keyshortcuts")).toBe("Control+Shift+A Control+0");
   expect(overview.textContent).toContain("Ctrl+Shift+A");
-  const unboundCases: Record<string, string[]>[] = [{ "session.tab1": ["mod+1"] }, { "app.agentDashboard": [] }];
+  const unboundCases: Record<string, string[]>[] = [{ "session.tab1": ["mod+shift+0"] }, { "app.agentDashboard": [] }];
   for (const shortcuts of unboundCases) {
     act(() => setPrefs({ shortcuts }));
     expect(overview.hasAttribute("aria-keyshortcuts")).toBe(false);

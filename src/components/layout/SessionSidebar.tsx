@@ -42,7 +42,7 @@ import { showFloatingWindow } from "@/lib/floating";
 import { isQuickChat, quickChatPlace } from "@/lib/quickChats";
 import { listedUnderBot } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
-import { hasEscapeOverlay, useShortcutKeys } from "@/lib/hotkeys";
+import { hasEscapeOverlay, registerHotkey, useShortcutKeys } from "@/lib/hotkeys";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { AccountSidebarEntry } from "@/components/account/AccountSidebarEntry";
@@ -53,7 +53,7 @@ import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { cn } from "@/lib/cn";
 import { agent, errorMessage } from "@/lib/api";
 import { reportError, showError } from "@/lib/errorToasts";
-import { effectiveSidebarGroupBy, setPrefs, usePrefs } from "@/lib/prefs";
+import { effectiveSidebarGroupBy, getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { openWorkspaceSplitPane } from "@/lib/workspaceSplitTree";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import { branchSessionsAsTabs } from "@/lib/tabLayouts";
@@ -409,6 +409,47 @@ export function useMetaHeld(): boolean {
   return held;
 }
 
+/**
+ * Bind Cmd+1..9 (Ctrl+1..9 off macOS) to switch directly to the visible sidebar
+ * session assigned to that quick-jump slot. Respects open modal overlays and any
+ * explicit user shortcut override bound to `mod+<n>`.
+ */
+export function useSidebarQuickJump(slots: ReadonlyMap<string, number>): void {
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
+  useEffect(() => {
+    const disposers: Array<() => void> = [];
+    for (let slot = 1; slot <= 9; slot++) {
+      const chord = `mod+${slot}`;
+      disposers.push(
+        registerHotkey(
+          chord,
+          () => {
+            if (hasEscapeOverlay()) return false;
+            const customShortcuts = getPrefs().shortcuts;
+            for (const bindings of Object.values(customShortcuts)) {
+              if (Array.isArray(bindings) && bindings.includes(chord)) {
+                return false;
+              }
+            }
+            for (const [id, num] of slotsRef.current) {
+              if (num === slot) {
+                selectSession(id);
+                return true;
+              }
+            }
+            return false;
+          },
+          { global: true, priority: 10 },
+        ),
+      );
+    }
+    return () => {
+      for (const dispose of disposers) dispose();
+    };
+  }, []);
+}
+
 /** Automatically pin an unpinned session when its message activity advances while Auto Pin is enabled. */
 export function useAutoPin(sessions: readonly SessionEntry[], enabled: boolean) {
   const seen = useRef<Map<string, string | null> | null>(null);
@@ -635,6 +676,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     return slots;
   }, [showLocal, pinned, sectionedSessions.sections, groups, chats, store.selectedSessionId, showArchived, sidebarSort, order]);
   const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: quickJumpSlots }), [metaHeld, quickJumpSlots]);
+  useSidebarQuickJump(quickJumpSlots);
   const run = (action: () => Promise<unknown>) => () => {
     action().then(() => setError(null), (cause) => setError(errorMessage(cause)));
   };

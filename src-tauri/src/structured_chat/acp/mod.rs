@@ -1950,4 +1950,98 @@ mod tests {
         let flushed = flushed_prompt.expect("queued prompt must flush once session/new completes");
         assert_eq!(flushed["params"]["sessionId"], "fresh-live-sid");
     }
+
+    #[test]
+    fn acp_steering_ack_does_not_emit_premature_turn_completed_or_bleed_idle_text() {
+        let cfg = sample_cfg(ProviderKind::Antigravity);
+        let mut proto = AcpProtocol::new(&cfg);
+        let init = proto.build_initialize();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": { "protocolVersion": 2, "agentCapabilities": {}, "authMethods": [] }
+            }),
+            1,
+        );
+        let open_out = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "agy-steer-1" } }),
+            2,
+        );
+        for frame in open_out.outbound_frames {
+            if let Some(cid) = frame["id"].as_u64() {
+                let _ = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 3);
+            }
+        }
+
+        // Idle reactive wakeup text arriving between turns must NOT bleed into the next user turn.
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "PR watcher check: no new open PRs." }
+                    }
+                }
+            }),
+            4,
+        );
+
+        let p1 = proto.build_prompt("Create one dummy PR.").expect("prompt 1");
+        let p2 = proto
+            .build_prompt("like just updating version number in package.json")
+            .expect("steering prompt 2");
+
+        // Steering prompt 2 resolves immediately to ack the steer while prompt 1 is still active.
+        let steer_ack = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": p2["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+            5,
+        );
+        assert!(
+            !steer_ack
+                .events
+                .iter()
+                .any(|e| matches!(e, StructuredEvent::TurnCompleted { .. })),
+            "steering ack must NOT emit premature TurnCompleted while prompt 1 is still in flight"
+        );
+
+        // Agent finishes its work under prompt 1 and emits the real answer.
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Created draft PR #420." }
+                    }
+                }
+            }),
+            6,
+        );
+
+        let done = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": p1["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+            7,
+        );
+        let completed: Vec<_> = done
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                StructuredEvent::TurnCompleted { final_text, .. } => Some(final_text.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completed, vec![Some("Created draft PR #420.")]);
+    }
 }

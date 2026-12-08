@@ -2604,11 +2604,12 @@ impl SessionManager {
         use crate::structured_chat::provider::StructuredEvent;
         use crate::structured_chat::structured_event_to_payloads;
 
+        let turn_is_open = rt_arc.lock().unwrap().turn_open;
         match event {
             StructuredEvent::TurnStarted { .. } => {
                 streamed_text.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
-            StructuredEvent::TokenDelta { text, .. } => {
+            StructuredEvent::TokenDelta { text, .. } if turn_is_open => {
                 streamed_text
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -2659,27 +2660,16 @@ impl SessionManager {
             if is_live_activity {
                 rt.last_activity = Instant::now();
             }
-            if !rt.turn_open
-                && matches!(
-                    event,
-                    StructuredEvent::TokenDelta { .. }
-                        | StructuredEvent::ThinkingDelta { .. }
-                        | StructuredEvent::ToolUse { .. }
-                        | StructuredEvent::ToolResult { .. }
-                )
-            {
-                rt.open_turn();
-                rt.turn_started_at = Some(Instant::now());
-                if rt.status != TabStatus::Waiting {
-                    self.set_status(&mut rt, TabStatus::InProgress);
-                }
-            }
             if let StructuredEvent::TurnStarted {
                 provider_session_id,
                 ..
             } = event
             {
-                if !rt.turn_open {
+                // Pre-warming an ACP session emits `TurnStarted` during handshake to
+                // advertise `provider_session_id` before any user prompt is sent.
+                // Only open a turn if the tab is actively running a prompt; otherwise
+                // `rt.turn_open` would stay wedged true and queue the user's first message.
+                if !rt.turn_open && rt.status == TabStatus::InProgress {
                     rt.open_turn();
                     rt.turn_started_at = Some(Instant::now());
                 }
