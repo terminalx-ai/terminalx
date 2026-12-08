@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "@/types/events";
 import {
+  extractBackgroundTasksFromTranscript,
   extractOverviewArtifacts,
   extractOverviewBackgroundTasks,
   extractOverviewGoals,
@@ -9,6 +10,7 @@ import {
   extractOverviewUploads,
   humanizeLabel,
 } from "./rightPanelOverview";
+import { buildTranscript } from "./transcript";
 
 describe("rightPanelOverview extractors", () => {
   it("humanizes filenames and slugs cleanly", () => {
@@ -339,5 +341,302 @@ describe("rightPanelOverview extractors", () => {
       status: "done",
       kind: "shell",
     });
+  });
+
+  it("extracts latest steps from consecutive Run update_steps calls grouped into a tool_group", () => {
+    const events: AgentEvent[] = [
+      {
+        id: "u1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 1,
+        ts: "2026-12-08T17:00:00Z",
+        payload: { type: "user_message", text: "Fix overview reactivity", queued: false },
+      },
+      {
+        id: "st1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 2,
+        ts: "2026-12-08T17:00:01Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "steps-1",
+          name: "Run update_steps",
+          toolType: "other",
+          input: {
+            steps: [
+              { title: "Inspect memos", status: "in_progress" },
+              { title: "Run tests", status: "pending" },
+            ],
+          },
+        },
+      },
+      {
+        id: "st1-end",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 3,
+        ts: "2026-12-08T17:00:02Z",
+        payload: { type: "tool_call_completed", callId: "steps-1", result: { text: "ok", isError: false } },
+      },
+      {
+        id: "st2",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 4,
+        ts: "2026-12-08T17:00:03Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "steps-2",
+          name: "Run update_steps",
+          toolType: "other",
+          input: {
+            steps: [
+              { title: "Inspect memos", status: "done" },
+              { title: "Run tests", status: "in_progress" },
+            ],
+          },
+        },
+      },
+      {
+        id: "st2-end",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 5,
+        ts: "2026-12-08T17:00:04Z",
+        payload: { type: "tool_call_completed", callId: "steps-2", result: { text: "ok", isError: false } },
+      },
+      {
+        id: "st3",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 6,
+        ts: "2026-12-08T17:00:05Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "steps-3",
+          name: "Run update_steps",
+          toolType: "other",
+          input: {
+            steps: [
+              { title: "Inspect memos", status: "done" },
+              { title: "Run tests", status: "done" },
+            ],
+          },
+        },
+      },
+      {
+        id: "st3-end",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 7,
+        ts: "2026-12-08T17:00:06Z",
+        payload: { type: "tool_call_completed", callId: "steps-3", result: { text: "ok", isError: false } },
+      },
+    ];
+
+    const goals = extractOverviewGoals(events);
+    expect(goals.map((g) => ({ title: g.title, status: g.status }))).toEqual([
+      { title: "Inspect memos", status: "done" },
+      { title: "Run tests", status: "done" },
+    ]);
+  });
+
+  it("marks daemons with non-zero exit codes as error (never running) and supersedes earlier failed retries", () => {
+    const failedOnlyEvents: AgentEvent[] = [
+      {
+        id: "f1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 1,
+        ts: "2026-12-08T16:00:00Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "daemon-exitcode",
+          name: "execute",
+          toolType: "shell",
+          input: {
+            command: "cargo run --bin terminalx-server",
+            description: "Start terminalx-server API daemon",
+            isDaemon: true,
+          },
+        },
+      },
+      {
+        id: "f2",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 2,
+        ts: "2026-12-08T16:00:02Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "daemon-exitcode",
+          result: {
+            text: "Command exited with code 1.\nAddress already in use",
+            isError: false,
+            exitCode: 1,
+          },
+        },
+      },
+      {
+        id: "f3",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 3,
+        ts: "2026-12-08T16:00:03Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "daemon-text-only",
+          name: "run_command",
+          toolType: "shell",
+          input: {
+            CommandLine: "pnpm worker",
+            toolSummary: "Start background worker",
+            IsDaemon: true,
+          },
+        },
+      },
+      {
+        id: "f4",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 4,
+        ts: "2026-12-08T16:00:04Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "daemon-text-only",
+          result: {
+            text: "Command exited with code 127.\ncommand not found",
+            isError: false,
+          },
+        },
+      },
+    ];
+
+    const failedOnly = extractOverviewBackgroundTasks(failedOnlyEvents, []);
+    expect(failedOnly).toEqual([
+      {
+        id: "cmd:daemon-exitcode",
+        label: "Start terminalx-server API daemon",
+        status: "error",
+        kind: "shell",
+      },
+      {
+        id: "cmd:daemon-text-only",
+        label: "Start background worker",
+        status: "error",
+        kind: "shell",
+      },
+    ]);
+    expect(failedOnly.filter((t) => t.status === "running")).toHaveLength(0);
+
+    // Now a later attempt of "Start terminalx-server API daemon" succeeds and runs in the background,
+    // plus another unrelated daemon runs: should supersede the earlier failed attempt and count 2 running.
+    const retriedEvents: AgentEvent[] = [
+      ...failedOnlyEvents,
+      {
+        id: "r1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 5,
+        ts: "2026-12-08T16:00:10Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "daemon-retry-ok",
+          name: "execute",
+          toolType: "shell",
+          input: {
+            command: "PORT=4040 cargo run --bin terminalx-server",
+            description: "Start terminalx-server API daemon",
+            isDaemon: true,
+          },
+        },
+      },
+      {
+        id: "r2",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 6,
+        ts: "2026-12-08T16:00:12Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "daemon-retry-ok",
+          result: {
+            text: "Tool is running as a background task with task id: conv/task-api-2",
+            isError: false,
+          },
+        },
+      },
+      {
+        id: "r3",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 7,
+        ts: "2026-12-08T16:00:15Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "daemon-vite",
+          name: "execute",
+          toolType: "shell",
+          input: {
+            command: "pnpm dev",
+            description: "Start Vite dev server",
+            isDaemon: true,
+          },
+        },
+      },
+      {
+        id: "r4",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 8,
+        ts: "2026-12-08T16:00:16Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "daemon-vite",
+          result: {
+            text: "Tool is running as a background task with task id: conv/task-vite",
+            isError: false,
+          },
+        },
+      },
+    ];
+
+    const retried = extractOverviewBackgroundTasks(retriedEvents, []);
+    expect(retried.filter((t) => t.label === "Start terminalx-server API daemon")).toEqual([
+      {
+        id: "conv/task-api-2",
+        label: "Start terminalx-server API daemon",
+        status: "running",
+        kind: "shell",
+      },
+    ]);
+    expect(retried.filter((t) => t.status === "running")).toHaveLength(2);
+    expect(retried.find((t) => t.label === "Start background worker")?.status).toBe("error");
+
+    // Even when transcript.tasks already includes the running task ID, earlier failed attempts are still superseded.
+    const transcriptWithLiveTask = {
+      ...buildTranscript(retriedEvents, false),
+      tasks: [{ id: "conv/task-api-2", kind: "shell", label: "Start terminalx-server API daemon" }],
+    };
+    const fromTranscript = extractBackgroundTasksFromTranscript(transcriptWithLiveTask, []);
+    expect(fromTranscript.filter((t) => t.label === "Start terminalx-server API daemon")).toHaveLength(1);
+    expect(fromTranscript.filter((t) => t.status === "running")).toHaveLength(2);
   });
 });

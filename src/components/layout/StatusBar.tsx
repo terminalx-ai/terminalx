@@ -434,9 +434,26 @@ function isAccountWindow(window: UsageWindow): boolean {
 /** The runtime's `STALE_MS` (`status/usage.rs`): a window not updated for this long is last known. */
 const USAGE_STALE_MS = 30 * 60_000;
 
-/** Past its reset, for either provider (#772): none of its usage still counts, and only an answer says what does now. */
+/**
+ * Past its reset, for either provider (#772): none of its usage still counts,
+ * and only an answer says what does now. When the provider already returned a
+ * fresh, non-stale reading at or after `resetsAt` (e.g. a quota bucket whose
+ * `reset_at` timestamp lags behind active usage), do not flag the fresh reading
+ * as expired.
+ */
 function usageExpired(window: UsageWindow, now: number): boolean {
-  return window.resetsAt != null && window.resetsAt <= now;
+  if (window.resetsAt == null || window.resetsAt > now) return false;
+  if (!window.stale && window.updatedAt >= window.resetsAt && now - window.updatedAt < USAGE_STALE_MS) {
+    return false;
+  }
+  return true;
+}
+
+/** A window's displayable reset timestamp: omits past timestamps on fresh non-expired readings. */
+function effectiveReset(window: UsageWindow, now: number): number | null {
+  if (window.resetsAt == null) return null;
+  if (window.resetsAt <= now && !usageExpired(window, now)) return null;
+  return window.resetsAt;
 }
 
 /**
@@ -471,7 +488,8 @@ function windowTrailer(window: UsageWindow, now: number): string | null {
   if (usageExpired(window, now)) return `${windowLabel(window)} expired`;
   if (usageStale(window, now)) return `${windowLabel(window)} stale`;
   if (!isAccountWindow(window)) return windowLabel(window);
-  return window.resetsAt == null ? null : formatResetCountdown(window.resetsAt, now, "");
+  const reset = effectiveReset(window, now);
+  return reset == null ? null : formatResetCountdown(reset, now, "");
 }
 
 type CanonicalWindowKind = "5h" | "7d" | "fable";
@@ -527,8 +545,10 @@ function isCodexSubLimit(window: UsageWindow): boolean {
   return window.agent === "codex" && !CODEX_ACCOUNT_KEY.test(window.key);
 }
 
-function nextReset(windows: UsageWindow[]): number | null {
-  const resets = windows.map((window) => window.resetsAt).filter((value): value is number => value != null);
+function nextReset(windows: UsageWindow[], now: number): number | null {
+  const resets = windows
+    .map((window) => effectiveReset(window, now))
+    .filter((value): value is number => value != null);
   return resets.length ? Math.min(...resets) : null;
 }
 
@@ -684,6 +704,19 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
     usage.codexRefresh?.skipped?.nextAt ?? null,
     usage.antigravityRefresh?.skipped?.nextAt ?? null,
   ]);
+  const expiredRefreshAttempted = useRef<Set<string>>(new Set());
+  const expiredRefreshKey = windows
+    .filter((window) => usageExpired(window, now) && !refreshPaused(providerRefresh(usage, window.agent), now))
+    .map((window) => `${window.agent}:${window.key}:${window.resetsAt}:${window.updatedAt}`)
+    .join("|");
+  useEffect(() => {
+    if (!settings.usage || usageRefreshing || !expiredRefreshKey) return;
+    const keys = expiredRefreshKey.split("|");
+    const unseen = keys.filter((key) => !expiredRefreshAttempted.current.has(key));
+    if (unseen.length === 0) return;
+    for (const key of unseen) expiredRefreshAttempted.current.add(key);
+    void Promise.resolve(refreshUsage()).catch(() => {});
+  }, [settings.usage, usageRefreshing, expiredRefreshKey]);
   const isSidebarIcon = variant === "sidebar-icon";
   if (!isSidebarIcon && (!settings.usage || (!providerProbePending && !AGENTS.some((agent) => available.has(agent))))) return null;
 
@@ -693,9 +726,10 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
   }).sort((a, b) => b.tightest.usedPercent - a.tightest.usedPercent);
   if (groups.length === 0 && !usageError) return null;
   const usageLabel = groups.length
-    ? groups.flatMap(({ agent, windows: agentWindows }) => orderedWindows(agentWindows).map((window) =>
-      `${agentName(agent)} ${windowLabel(window)} ${Math.round(shownPercent(window, settings.percent))}% ${settings.percent}${usageExpired(window, now) ? ", window expired; awaiting update" : window.resetsAt == null ? "" : `, resets ${formatResetCountdown(window.resetsAt, now, "")}`}`,
-    )).join("; ")
+    ? groups.flatMap(({ agent, windows: agentWindows }) => orderedWindows(agentWindows).map((window) => {
+      const reset = effectiveReset(window, now);
+      return `${agentName(agent)} ${windowLabel(window)} ${Math.round(shownPercent(window, settings.percent))}% ${settings.percent}${usageExpired(window, now) ? ", window expired; awaiting update" : reset == null ? "" : `, resets ${formatResetCountdown(reset, now, "")}`}`;
+    })).join("; ")
     : isSidebarIcon ? "Usage & quota" : "Usage unavailable";
   const primaryWindow = groups[0]?.tightest ?? null;
   const isErrorTone = usageError != null || (primaryWindow != null && !usageStale(primaryWindow, now) && primaryWindow.usedPercent >= 80);
@@ -884,7 +918,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               {groups.map(({ agent, windows: agentWindows, tightest }, index) => {
                 // Compact pairs the tightest window's percent with that window's own reset;
                 // Detailed lists every window, so its headline reset is the soonest one.
-                const reset = compactMode ? tightest.resetsAt : nextReset(agentWindows);
+                const reset = compactMode ? effectiveReset(tightest, now) : nextReset(agentWindows, now);
                 const lastKnown = agentWindows.some((window) => usageStale(window, now));
                 return (
                   <li key={agent} className={cn(index > 0 && "border-t border-hairline")}>
@@ -1065,6 +1099,7 @@ function AgentUsageDetail({
       <div className="flex flex-col gap-3">
         {orderedWindows(windows).map((window) => {
           const shown = Math.round(shownPercent(window, percent));
+          const reset = effectiveReset(window, now);
           return (
             <div key={window.key}>
               <div className="mb-1.5 text-xs font-medium">{detailWindowLabel(window)}</div>
@@ -1073,7 +1108,7 @@ function AgentUsageDetail({
               </div>
               <div className="mt-1 flex items-center justify-between gap-3 text-2xs tabular-nums text-muted-foreground">
                 <span>{shown}% {percent}{usageStale(window, now) ? " (last known)" : ""}</span>
-                {window.resetsAt != null ? <span>{usageResetLabel(window.resetsAt, now)}</span> : null}
+                {reset != null ? <span>{usageResetLabel(reset, now)}</span> : null}
               </div>
               <div className="mt-0.5 text-2xs text-faint">{formatUpdatedAgo(window.updatedAt, now)}</div>
             </div>

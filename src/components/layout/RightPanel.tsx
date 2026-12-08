@@ -54,6 +54,7 @@ import { openSwarmWorkerTab } from "@/lib/tabActions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, gh, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
+import { openExternalWebUrl } from "@/lib/externalUrl";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
 import { requestUncommittedScope } from "@/lib/onDemandReview";
@@ -1209,22 +1210,22 @@ export const RightPanel = memo(function RightPanel({
 
   const overviewPullRequests = useMemo(
     () => extractOverviewPullRequests(events, linkedPrs),
-    [events, linkedPrs],
+    [events, linkedPrs, version],
   );
   const overviewSubagents = useMemo(
     () => extractOverviewSubagents(events, hubSubagents),
-    [events, hubSubagents],
+    [events, hubSubagents, version],
   );
   const overviewBackgroundTasks = useMemo(
     () => extractOverviewBackgroundTasks(events, backgroundTasks),
-    [events, backgroundTasks],
+    [events, backgroundTasks, version],
   );
-  const overviewGoals = useMemo(() => extractOverviewGoals(events), [events]);
+  const overviewGoals = useMemo(() => extractOverviewGoals(events), [events, version]);
   const overviewArtifacts = useMemo(
     () => extractOverviewArtifacts(events, localArtifacts),
-    [events, localArtifacts],
+    [events, localArtifacts, version],
   );
-  const overviewUploads = useMemo(() => extractOverviewUploads(events), [events]);
+  const overviewUploads = useMemo(() => extractOverviewUploads(events), [events, version]);
 
   const activePanelFile = useMemo(() => {
     if (!activeAuxTab || !activeAuxTab.startsWith("file:")) return null;
@@ -1329,6 +1330,28 @@ export const RightPanel = memo(function RightPanel({
       }
     },
     [browser, sessionId, cwd, openCoreTab],
+  );
+
+  const handleOpenPullRequestFromHub = useCallback(
+    (pr: RightPanelPullRequestSummary) => {
+      const isLocalBranchPr = linkedPrs.some(
+        (linked) =>
+          (pr.url && linked.url && linked.url.toLowerCase() === pr.url.toLowerCase()) ||
+          (!pr.url && linked.number === pr.number),
+      );
+      if (pr.url && !isLocalBranchPr) {
+        if (browser && sessionId) {
+          handleOpenUrlFromHub(pr.url);
+        } else {
+          void openExternalWebUrl(pr.url).catch(() => {
+            openCoreTab("branch");
+          });
+        }
+        return;
+      }
+      openCoreTab("branch");
+    },
+    [linkedPrs, browser, sessionId, handleOpenUrlFromHub, openCoreTab],
   );
 
   useEffect(() => {
@@ -1998,6 +2021,7 @@ export const RightPanel = memo(function RightPanel({
                 }
                 openCoreTab("files");
               }}
+              onOpenPullRequest={handleOpenPullRequestFromHub}
               onOpenUrl={handleOpenUrlFromHub}
               onFocusFile={(fileId) => {
                 const panelFile = openPanelFiles.find((entry) => entry.id === fileId);
@@ -2066,6 +2090,7 @@ export const RightPanel = memo(function RightPanel({
                 sessionId={sessionId}
                 cwd={cwd}
                 events={events}
+                version={version}
                 live={live}
                 mentionTabId={mentionTabId}
               />
