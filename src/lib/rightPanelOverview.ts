@@ -1,7 +1,7 @@
 import { extractStepsFromToolCall } from "@/components/chat/RunningStepsBox";
 import type { LocalArtifactRecord } from "@/lib/localArtifacts";
 import type { SwarmWorker } from "@/lib/swarmBoard";
-import { buildTranscript } from "@/lib/transcript";
+import { buildTranscript, type Transcript } from "@/lib/transcript";
 import type { AgentEvent } from "@/types/events";
 import type {
   RightPanelArtifactSummary,
@@ -14,8 +14,9 @@ import type {
 
 const PR_URL_RE = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)/g;
 const SUBAGENT_TOOL_NAMES = new Set(["invoke_subagent", "Agent", "Task", "spawn_agent"]);
-const SHELL_TOOL_NAMES = new Set(["run_command", "Bash", "bash", "execute_command", "shell"]);
+const SHELL_TOOL_NAMES = new Set(["execute", "run_command", "Bash", "bash", "execute_command", "shell"]);
 const ARTIFACT_WRITE_TOOLS = new Set(["write_file", "Write"]);
+const TASK_ID_RE = /task id:\s*([^\s"'`]+)/i;
 
 function normalizeToolName(name: string): string {
   const trimmed = name.trim();
@@ -139,54 +140,181 @@ export function extractOverviewSubagents(
   return list;
 }
 
+function formatScheduleLabel(input: Record<string, unknown>, cronExpr: string | null, durationSecs: number | null): string {
+  const prompt =
+    (typeof input.Prompt === "string" && input.Prompt.trim()) ||
+    (typeof input.prompt === "string" && input.prompt.trim()) ||
+    "";
+  let base = "Scheduled watcher";
+  if (prompt) {
+    const firstLine = prompt.split("\n")[0].trim();
+    const colonIdx = firstLine.indexOf(":");
+    if (colonIdx > 2 && colonIdx <= 44) {
+      base = firstLine.slice(0, colonIdx).trim();
+    } else {
+      const sentence = firstLine.split(/[.!?](?:\s|$)/)[0].trim();
+      base = sentence.length > 56 ? `${sentence.slice(0, 55).trimEnd()}…` : sentence;
+    }
+  }
+  if (cronExpr) return `${base} (${cronExpr})`;
+  if (durationSecs != null && durationSecs > 0) return `${base} (${durationSecs}s)`;
+  return base;
+}
+
+/**
+ * Extract Background Tasks from a built Transcript + live terminal panes:
+ * covers terminal shells, daemon/background shell commands (`execute`,
+ * `run_command`, `Bash`), and scheduled/cron watchers (`schedule`, `Run schedule`,
+ * `CronCreate`), respecting later `manage_task(kill)` / `CronDelete` calls.
+ */
+export function extractBackgroundTasksFromTranscript(
+  transcript: Pick<Transcript, "turns"> & { tasks?: Transcript["tasks"] },
+  terminalTasks: readonly RightPanelBackgroundTask[],
+): RightPanelBackgroundTask[] {
+  const list: RightPanelBackgroundTask[] = terminalTasks.map((t) => ({
+    ...t,
+    kind: t.kind ?? "shell",
+  }));
+  const seen = new Set(list.map((t) => t.id));
+  const killedTaskIds = new Set<string>();
+
+  if (Array.isArray(transcript.tasks)) {
+    for (const task of transcript.tasks) {
+      if (!task.id || seen.has(task.id)) continue;
+      seen.add(task.id);
+      list.push({
+        id: task.id,
+        label: task.label?.trim() || task.kind?.trim() || task.id,
+        status: "running",
+        kind: task.kind?.toLowerCase().includes("schedule") || task.kind?.toLowerCase().includes("cron")
+          ? "schedule"
+          : "shell",
+      });
+    }
+  }
+
+  // First pass: collect task/job IDs explicitly stopped via manage_task(kill) or CronDelete.
+  for (const turn of transcript.turns) {
+    for (const item of turn.work) {
+      if (item.kind !== "tool") continue;
+      const toolLower = normalizeToolName(item.call.name).toLowerCase();
+      const input = (item.call.input && typeof item.call.input === "object"
+        ? item.call.input
+        : {}) as Record<string, unknown>;
+      if (toolLower.includes("manage_task")) {
+        const action = String(input.Action ?? input.action ?? "").toLowerCase();
+        const taskId = String(input.TaskId ?? input.taskId ?? "").trim();
+        if (action === "kill" && taskId) killedTaskIds.add(taskId);
+      } else if (toolLower === "crondelete" || toolLower === "delete_schedule") {
+        const id = String(input.id ?? input.jobId ?? input.TaskId ?? "").trim();
+        if (id) killedTaskIds.add(id);
+      }
+    }
+  }
+
+  for (const turn of transcript.turns) {
+    for (const item of turn.work) {
+      if (item.kind !== "tool") continue;
+      const tool = normalizeToolName(item.call.name);
+      const toolLower = tool.toLowerCase();
+      const input = (item.call.input && typeof item.call.input === "object"
+        ? item.call.input
+        : {}) as Record<string, unknown>;
+      const resultText = item.call.result?.text ?? "";
+      const taskIdMatch = resultText.match(TASK_ID_RE);
+      const matchedTaskId = taskIdMatch?.[1]?.trim() ?? null;
+      const isKilled = Boolean(matchedTaskId && killedTaskIds.has(matchedTaskId));
+      const isDaemon = input.IsDaemon === true || input.isDaemon === true;
+      const isRunningCall = !item.call.result && !item.call.abandoned;
+
+      const cronExpr =
+        (typeof input.CronExpression === "string" && input.CronExpression.trim()) ||
+        (typeof input.cronExpression === "string" && input.cronExpression.trim()) ||
+        (typeof input.cron === "string" && input.cron.trim()) ||
+        null;
+      const durationSecs =
+        typeof input.DurationSeconds === "number"
+          ? input.DurationSeconds
+          : typeof input.durationSeconds === "number"
+            ? input.durationSeconds
+            : null;
+
+      const isScheduleTool =
+        toolLower === "schedule" ||
+        toolLower === "run schedule" ||
+        toolLower === "croncreate" ||
+        Boolean(cronExpr) ||
+        durationSecs != null;
+
+      if (isScheduleTool) {
+        const id = matchedTaskId ?? `sched:${item.call.callId}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const status: RightPanelBackgroundTask["status"] = item.call.result?.isError
+          ? "error"
+          : isKilled
+            ? "done"
+            : isDaemon || Boolean(cronExpr) || isRunningCall
+              ? "running"
+              : "done";
+        list.push({
+          id,
+          label: formatScheduleLabel(input, cronExpr, durationSecs),
+          status,
+          kind: "schedule",
+        });
+        continue;
+      }
+
+      if (!SHELL_TOOL_NAMES.has(tool) && !SHELL_TOOL_NAMES.has(toolLower)) continue;
+      const spawnedBg = /running as a background task/i.test(resultText);
+      const isBg =
+        isDaemon ||
+        input.run_in_background === true ||
+        input.background === true ||
+        spawnedBg;
+      if (!isBg) continue;
+
+      const id = matchedTaskId ?? `cmd:${item.call.callId}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const label =
+        (typeof input.toolSummary === "string" && input.toolSummary.trim()) ||
+        (typeof input.description === "string" && input.description.trim()) ||
+        (typeof input.CommandLine === "string" && input.CommandLine.trim()) ||
+        (typeof input.command === "string" && input.command.trim()) ||
+        "Background command";
+      const status: RightPanelBackgroundTask["status"] = item.call.result?.isError
+        ? "error"
+        : isKilled
+          ? "done"
+          : isDaemon || spawnedBg || isRunningCall
+            ? "running"
+            : "done";
+      list.push({ id, label, status, kind: "shell" });
+    }
+  }
+
+  // Running tasks first, preserving recency within each status group.
+  return list.sort((a, b) => {
+    const rank = (s: RightPanelBackgroundTask["status"]) => (s === "running" ? 0 : s === "error" ? 1 : 2);
+    return rank(a.status) - rank(b.status);
+  });
+}
+
 /**
  * Extract Background Tasks from live terminal panes plus background/daemon shell
- * commands recorded in conversation events.
+ * commands and scheduled watchers recorded in conversation events.
  */
 export function extractOverviewBackgroundTasks(
   events: readonly AgentEvent[],
   terminalTasks: readonly RightPanelBackgroundTask[],
 ): RightPanelBackgroundTask[] {
-  const list: RightPanelBackgroundTask[] = [...terminalTasks];
-  const seen = new Set(terminalTasks.map((t) => t.id));
-
-  if (events.length > 0) {
-    const transcript = buildTranscript(events as AgentEvent[], false);
-    for (const turn of transcript.turns) {
-      for (const item of turn.work) {
-        if (item.kind !== "tool") continue;
-        const tool = normalizeToolName(item.call.name);
-        if (!SHELL_TOOL_NAMES.has(tool)) continue;
-        const input = (item.call.input && typeof item.call.input === "object"
-          ? item.call.input
-          : {}) as Record<string, unknown>;
-        const isRunning = !item.call.result && !item.call.abandoned;
-        const isBg =
-          input.IsDaemon === true ||
-          input.run_in_background === true ||
-          input.background === true ||
-          (isRunning && typeof input.CommandLine === "string");
-        if (!isBg) continue;
-        const id = `cmd:${item.call.callId}`;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const label =
-          (typeof input.toolSummary === "string" && input.toolSummary.trim()) ||
-          (typeof input.description === "string" && input.description.trim()) ||
-          (typeof input.CommandLine === "string" && input.CommandLine.trim()) ||
-          (typeof input.command === "string" && input.command.trim()) ||
-          "Background command";
-        const status: RightPanelBackgroundTask["status"] = isRunning
-          ? "running"
-          : item.call.result?.isError
-            ? "error"
-            : "done";
-        list.push({ id, label, status });
-      }
-    }
+  if (events.length === 0) {
+    return terminalTasks.map((t) => ({ ...t, kind: t.kind ?? "shell" }));
   }
-
-  return list;
+  const transcript = buildTranscript(events as AgentEvent[], false);
+  return extractBackgroundTasksFromTranscript(transcript, terminalTasks);
 }
 
 /**

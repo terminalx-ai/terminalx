@@ -151,4 +151,124 @@ describe("rightPanelOverview extractors", () => {
     const uploads = extractOverviewUploads(events);
     expect(uploads.map((u) => u.label)).toEqual(["Media 1796741545827 E3513cbd", "Spec"]);
   });
+
+  it("extracts scheduled cron watchers, normalized execute daemons, and marks killed tasks done", () => {
+    const events: AgentEvent[] = [
+      {
+        id: "s1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 1,
+        ts: "2026-12-08T15:53:56Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "sched-1",
+          name: "Run schedule",
+          toolType: "other",
+          input: {
+            CronExpression: "*/5 * * * *",
+            IsDaemon: true,
+            Prompt: "PR watcher tick: Check for newly created PRs in dudhatparesh/terminalx-saas.",
+          },
+        },
+      },
+      {
+        id: "s2",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 2,
+        ts: "2026-12-08T15:54:00Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "exec-1",
+          name: "execute",
+          toolType: "shell",
+          input: {
+            command: "pnpm dev",
+            description: "Start Vite dev server on port 1420",
+            isDaemon: true,
+          },
+        },
+      },
+      {
+        id: "s3",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 3,
+        ts: "2026-12-08T15:54:02Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "exec-1",
+          result: {
+            text: "Tool is running as a background task with task id: conv/task-2098",
+            isError: false,
+          },
+        },
+      },
+      {
+        id: "s4",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 4,
+        ts: "2026-12-08T15:54:10Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "exec-2",
+          name: "execute",
+          toolType: "shell",
+          input: { command: "./raccoon", description: "Old dev app", isDaemon: true },
+        },
+      },
+      {
+        id: "s5",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 5,
+        ts: "2026-12-08T15:54:11Z",
+        payload: {
+          type: "tool_call_completed",
+          callId: "exec-2",
+          result: { text: "Tool is running as a background task with task id: conv/task-old", isError: false },
+        },
+      },
+      {
+        id: "s6",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "antigravity",
+        seq: 6,
+        ts: "2026-12-08T15:55:00Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "kill-1",
+          name: "manage_task",
+          toolType: "other",
+          input: { Action: "kill", TaskId: "conv/task-old" },
+        },
+      },
+    ];
+
+    const tasks = extractOverviewBackgroundTasks(events, []);
+    expect(tasks).toHaveLength(3);
+    expect(tasks[0]).toMatchObject({
+      label: "PR watcher tick (*/5 * * * *)",
+      status: "running",
+      kind: "schedule",
+    });
+    expect(tasks[1]).toMatchObject({
+      label: "Start Vite dev server on port 1420",
+      status: "running",
+      kind: "shell",
+    });
+    expect(tasks[2]).toMatchObject({
+      label: "Old dev app",
+      status: "done",
+      kind: "shell",
+    });
+  });
 });

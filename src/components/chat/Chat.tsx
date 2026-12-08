@@ -23,6 +23,9 @@ import { PromptMap } from "./PromptMap";
 import { ReadingAloudBar } from "./ReadingAloudBar";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { GoalBanner } from "./GoalBanner";
+import { showPanelOverview } from "@/lib/panelTab";
+import { extractBackgroundTasksFromTranscript } from "@/lib/rightPanelOverview";
+import { useTerminals } from "@/lib/terminal";
 
 const NEAR_BOTTOM_PX = 40;
 /** Height of the fade gradient (`-top-6`) extending above the floating footer. */
@@ -243,6 +246,31 @@ export const Chat = memo(function Chat({
   const [unreadCount, setUnreadCount] = useState(0);
   const smoothToBottomUntil = useRef(0);
   const turns = transcript.turns;
+  const terminalsState = useTerminals();
+  const activeBackgroundTasks = useMemo<Transcript["tasks"]>(() => {
+    const merged: Transcript["tasks"] = [...(transcript.tasks ?? [])];
+    const seen = new Set(merged.map((t) => t.id));
+    const terminalTasks = sessionId
+      ? terminalsState.panes
+          .filter((pane) => pane.sessionId === sessionId && !pane.hidden && !pane.exited)
+          .map((pane, idx) => ({
+            id: pane.id,
+            label: pane.title?.trim() || `Shell ${idx + 1}`,
+            status: "running" as const,
+            kind: "shell" as const,
+          }))
+      : [];
+    for (const task of extractBackgroundTasksFromTranscript(transcript, terminalTasks)) {
+      if (task.status !== "running" || seen.has(task.id)) continue;
+      seen.add(task.id);
+      merged.push({
+        id: task.id,
+        kind: task.kind ?? "shell",
+        label: task.label,
+      });
+    }
+    return merged;
+  }, [transcript, terminalsState.panes, sessionId]);
   /** Each drawn turn's height as last measured, by key; one never drawn is taken to be `ESTIMATED_TURN_PX`. */
   const heights = useRef(new Map<string, number>());
   /** The turns drawn while the reader is off the bottom, and the scroller's height. */
@@ -868,7 +896,9 @@ export const Chat = memo(function Chat({
             );
           })}
           <div data-spacer aria-hidden style={{ height: turnTops[turns.length] - turnTops[end] }} />
-          {transcript.tasks.length > 0 && <RunningTasksIndicator tasks={transcript.tasks} />}
+          {activeBackgroundTasks.length > 0 && (
+            <RunningTasksIndicator tasks={activeBackgroundTasks} onOpenOverview={showPanelOverview} />
+          )}
           {firstMessage}
           {sending && <SendingMessage message={sending} cwd={cwd} onCancel={onCancelSending} />}
           {pending}
@@ -1029,7 +1059,13 @@ export function resetTarget(turns: Turn[], index: number): ResetTarget {
 }
 
 /** Subtle status line below the last reply when background tasks/processes are still running for this session. */
-function RunningTasksIndicator({ tasks }: { tasks: Transcript["tasks"] }) {
+function RunningTasksIndicator({
+  tasks,
+  onOpenOverview,
+}: {
+  tasks: Transcript["tasks"];
+  onOpenOverview?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const count = tasks.length;
   const label = count === 1 ? "1 task running" : `${count} tasks running`;
@@ -1050,7 +1086,17 @@ function RunningTasksIndicator({ tasks }: { tasks: Transcript["tasks"] }) {
           {tasks.map((task) => (
             <li key={task.id} className="flex items-center gap-2 truncate">
               <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
-              <span className="min-w-0 truncate font-mono text-[11px]">{task.label?.trim() || task.kind?.trim() || task.id}</span>
+              {onOpenOverview ? (
+                <button
+                  type="button"
+                  onClick={onOpenOverview}
+                  className="min-w-0 truncate text-left font-mono text-2xs transition-colors hover:text-foreground"
+                >
+                  {task.label?.trim() || task.kind?.trim() || task.id}
+                </button>
+              ) : (
+                <span className="min-w-0 truncate font-mono text-2xs">{task.label?.trim() || task.kind?.trim() || task.id}</span>
+              )}
             </li>
           ))}
         </ul>
