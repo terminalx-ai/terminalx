@@ -1447,6 +1447,8 @@ pub struct TabRuntime {
     last_background_tasks: Vec<crate::events::BackgroundTask>,
     /// Active background tasks tracked for `StructuredStdio` sessions (keyed by task/call id).
     structured_bg_tasks: HashMap<String, crate::events::BackgroundTask>,
+    /// Active provider-managed subagents currently working in this turn (keyed by child_id).
+    structured_active_subagents: HashSet<String>,
     /// Short labels of recent `StructuredStdio` tool calls so backgrounded results keep a readable title.
     structured_tool_labels: HashMap<String, String>,
     /// The transcript the tab's last CLI was writing, and how far it had been
@@ -2757,6 +2759,13 @@ impl SessionManager {
                     self.publish_structured_background_tasks(&mut rt);
                 }
             }
+            if let StructuredEvent::SubagentUpdate { child_id, state, .. } = event {
+                if matches!(state, crate::structured_chat::provider::SubagentState::Working) {
+                    rt.structured_active_subagents.insert(child_id.clone());
+                } else {
+                    rt.structured_active_subagents.remove(child_id);
+                }
+            }
             if let StructuredEvent::RuntimeRequest { request } = event {
                 rt.pending.insert(
                     request.request_id.clone(),
@@ -2825,6 +2834,7 @@ impl SessionManager {
                 if closes_turn {
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
+                    rt.structured_active_subagents.clear();
                     rt.pending.clear();
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         let next = rt.queued.remove(0);
@@ -3059,6 +3069,17 @@ impl SessionManager {
                 provider,
                 provider_session_id,
             });
+        }
+
+        // If the previous turn stalled and raised `RecoveryKind::Timeout`, let a
+        // fresh user prompt ("continue") clear the stale recovery banner and
+        // dispatch immediately instead of sitting queued behind the timed-out turn.
+        if !needs_start && rt.turn_open && rt.recovery == Some(RecoveryKind::Timeout) {
+            rt.stalled_at = None;
+            rt.recovery = None;
+            self.recovery_cleared(&mut rt, "user_continued");
+            rt.turn_open = false;
+            rt.structured_active_subagents.clear();
         }
 
         // Queue follow-ups sent while a StructuredStdio turn is still open so the
@@ -3354,11 +3375,13 @@ impl SessionManager {
             // there is not a stall the app can call.
             let by_hand = matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some());
             // An in-flight tool execution (e.g. `gh pr checks --watch`, test
-            // suite, long build) on a live agent process is active work, not a
-            // silent stall with unknown outcome.
-            let active_tool_in_flight = rt.has_open_tool_call() && self.tab_process_alive(&rt);
+            // suite, long build) or active provider subagents on a live agent
+            // process are active work, not a silent stall with unknown outcome.
+            let active_work_in_flight =
+                (rt.has_open_tool_call() || !rt.structured_active_subagents.is_empty())
+                    && self.tab_process_alive(&rt);
             if !by_hand
-                && !active_tool_in_flight
+                && !active_work_in_flight
                 && recovery::is_stale(rt.turn_open && rt.status == TabStatus::InProgress, quiet, patience)
             {
                 let kind = if matches!(&rt.engine, Engine::Cli(p) if p.awaiting_delivery.is_some()) {
@@ -4059,6 +4082,7 @@ impl SessionManager {
             background: None,
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
+            structured_active_subagents: HashSet::new(),
             structured_tool_labels: HashMap::new(),
             left_at: None,
             prepared_baseline: None,

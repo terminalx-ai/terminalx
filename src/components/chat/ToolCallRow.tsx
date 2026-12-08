@@ -544,7 +544,8 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex w-full min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-left text-sm transition-colors",
+          "flex w-full min-w-0 items-center rounded-control px-2 py-1 text-left text-sm transition-colors",
+          isHumanizedShellTarget ? "gap-1" : "gap-1.5",
           expandable && "cursor-pointer hover:bg-surface-hover",
         )}
         data-testid="tool-row"

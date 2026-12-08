@@ -1426,4 +1426,108 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     render(<TurnBlock turn={answeredNoPrompt} sessionId="s" stream={[]} working={false} />);
     expect(screen.getByTestId("turn-fold").textContent).toBe("Worked for 12s");
   });
+
+  it("keeps turn-fold hover-only without a resting background card, aligns expanded checklist flush, and renders queued follow-ups below streaming text", () => {
+    const liveTurnWithQueued: Turn = {
+      key: "live-queued-order",
+      seq: 50,
+      ts: "2026-12-08T10:00:00Z",
+      live: true,
+      toolCount: 1,
+      editedFiles: 0,
+      prompt: { text: "Review all PRs", seq: 50, ts: "2026-12-08T10:00:00Z" },
+      work: [
+        {
+          kind: "tool",
+          key: "t1",
+          call: {
+            callId: "c1",
+            name: "execute",
+            toolType: "shell",
+            input: { command: "gh pr list", description: "list open PRs" },
+            seq: 51,
+            result: { text: "[]", isError: false, exitCode: 0 },
+          },
+        },
+        {
+          kind: "queued",
+          key: "q1",
+          seq: 52,
+          text: "how is it going?",
+          ts: "2026-12-08T10:05:00Z",
+        },
+      ],
+    };
+
+    const view = render(
+      <TurnBlock
+        turn={liveTurnWithQueued}
+        sessionId="s"
+        stream={[{ ref: { messageId: "m1", index: 0 }, kind: "text", text: "Fetched the 5 open PRs.", partialJson: "", done: false }]}
+        working
+        workingSince={Date.now() - 5000}
+      />,
+    );
+
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.className).toContain("-mx-2");
+    expect(fold.className).toContain("hover:bg-surface-hover");
+    expect(fold.className).not.toContain("bg-surface-subtle");
+
+    fireEvent.click(fold);
+    expect(fold.className).not.toContain("bg-surface-subtle");
+
+    // Queued follow-up must appear AFTER the streaming reply in DOM order, never above it.
+    const streamEl = screen.getByText("Fetched the 5 open PRs.");
+    const queuedEl = screen.getByText("how is it going?");
+    expect(Boolean(streamEl.compareDocumentPosition(queuedEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    view.unmount();
+
+    // Completed turn expanded checklist sits flush inside turn-fold-body without pl-3 indent.
+    const completedStepsTurn: Turn = {
+      key: "done-steps-flush",
+      seq: 60,
+      ts: "2026-12-08T10:00:00Z",
+      live: false,
+      toolCount: 2,
+      editedFiles: 0,
+      prompt: { text: "Audit repo", seq: 60, ts: "2026-12-08T10:00:00Z" },
+      completed: { status: "ok", ts: "2026-12-08T10:00:48Z", durationMs: 48_000 },
+      work: [
+        {
+          kind: "tool",
+          key: "s1",
+          call: {
+            callId: "step-1",
+            name: "Run update_steps",
+            toolType: "other",
+            input: { steps: [{ title: "Inspect package.json", status: "done" }] },
+            seq: 61,
+            result: { text: "", isError: false },
+          },
+        },
+        {
+          kind: "tool",
+          key: "cmd-1",
+          call: {
+            callId: "exec-1",
+            name: "execute",
+            toolType: "shell",
+            input: { command: "ls", description: "list workspace apps" },
+            seq: 62,
+            result: { text: "apps", isError: false, exitCode: 0 },
+          },
+        },
+        { kind: "text", key: "ans-1", seq: 63, text: "All done." },
+      ],
+    };
+
+    render(<TurnBlock turn={completedStepsTurn} sessionId="s" stream={[]} working={false} />);
+    const doneFold = screen.getByTestId("turn-fold");
+    fireEvent.click(doneFold);
+    expect(doneFold.className).not.toContain("bg-surface-subtle");
+    const foldBody = screen.getByTestId("turn-fold-body");
+    expect(foldBody.className).not.toContain("pl-3");
+    expect(within(foldBody).getByTestId("running-steps-box")).toBeTruthy();
+  });
 });

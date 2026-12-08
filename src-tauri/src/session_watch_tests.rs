@@ -448,6 +448,7 @@ impl Rig {
             background: None,
             last_background_tasks: Vec::new(),
             structured_bg_tasks: HashMap::new(),
+            structured_active_subagents: HashSet::new(),
             structured_tool_labels: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
@@ -5259,4 +5260,55 @@ fn send_structured_stdio_broadcasts_in_progress_immediately_before_spawn_and_rol
     );
     assert_eq!(rig.status(), TabStatus::Idle);
     assert!(!rig.rt.lock().unwrap().turn_open);
+}
+
+#[cfg_attr(windows, ignore = "runs a POSIX command in a live pane")]
+#[test]
+fn watch_tabs_does_not_timeout_while_structured_subagents_are_working() {
+    use crate::structured_chat::provider::{StructuredEvent, SubagentState};
+
+    let rig = Rig::with_live_pane();
+    rig.start_turn();
+
+    let streamed = Mutex::new(String::new());
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::SubagentUpdate {
+            child_id: "sub-1".into(),
+            label: Some("PR #379 reviewer".into()),
+            state: SubagentState::Working,
+            tokens: None,
+            error: None,
+        },
+        &streamed,
+    );
+    assert!(rig.rt.lock().unwrap().structured_active_subagents.contains("sub-1"));
+
+    // Even well past `PATIENCE.stall` while parallel subagents are actively working
+    // on a live process, `watch_tabs` must NOT raise a false Timeout banner.
+    rig.advance(PATIENCE.stall * 3);
+    rig.tick();
+    assert_eq!(rig.recovery(), None, "active working subagent must prevent false Timeout");
+
+    // Once the subagent completes and the turn goes quiet past PATIENCE.stall, Timeout can fire normally.
+    rig.manager.handle_structured_stdio_event(
+        &rig.rt,
+        SESSION,
+        TAB,
+        &StructuredEvent::SubagentUpdate {
+            child_id: "sub-1".into(),
+            label: Some("PR #379 reviewer".into()),
+            state: SubagentState::Completed,
+            tokens: None,
+            error: None,
+        },
+        &streamed,
+    );
+    assert!(rig.rt.lock().unwrap().structured_active_subagents.is_empty());
+    rig.stamp();
+    rig.advance(PATIENCE.stall);
+    rig.tick();
+    assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
 }
