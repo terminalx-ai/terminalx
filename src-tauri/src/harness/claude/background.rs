@@ -66,6 +66,8 @@ struct Task {
     /// The CLI's own id for it, once its result has said.
     id: Option<String>,
     what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,11 +254,13 @@ impl Ledger {
                 }
             }
             "Monitor" => {
-                self.tasks.insert(id.into(), Task { id: None, what: "a monitor".into() });
+                let label = task_label(input);
+                self.tasks.insert(id.into(), Task { id: None, what: "a monitor".into(), label });
             }
             _ if input["run_in_background"].as_bool() == Some(true) => {
                 let what = if name == "Bash" { "a background command" } else { "a background agent" };
-                self.tasks.insert(id.into(), Task { id: None, what: what.into() });
+                let label = task_label(input);
+                self.tasks.insert(id.into(), Task { id: None, what: what.into(), label });
             }
             _ => {}
         }
@@ -277,7 +281,7 @@ impl Ledger {
             }
             // Sent to the background while it ran.
             None if !failed && structured["backgroundTaskId"].is_string() => {
-                self.tasks.insert(id.into(), Task { id: task_id.map(String::from), what: "a background command".into() });
+                self.tasks.insert(id.into(), Task { id: task_id.map(String::from), what: "a background command".into(), label: None });
             }
             None => {}
         }
@@ -352,6 +356,50 @@ impl Ledger {
     fn automation_outstanding(&self, now: DateTime<Utc>) -> Option<String> {
         self.outstanding(now).or_else(|| (!self.automation_notifications.is_empty()).then(|| "a background notification awaiting the agent".into()))
     }
+
+    /// Snapshot of currently running background tasks for the transcript UI.
+    pub fn active_tasks(&self, now: DateTime<Utc>) -> Vec<crate::events::BackgroundTask> {
+        let mut out = Vec::new();
+        for (key, task) in &self.tasks {
+            out.push(crate::events::BackgroundTask {
+                id: task.id.clone().unwrap_or_else(|| key.clone()),
+                label: task.label.clone().or_else(|| Some(task.what.clone())),
+                kind: Some(task.what.clone()),
+            });
+        }
+        if self.wakeup.is_some_and(|due| now < due + WAKEUP_SLACK) {
+            out.push(crate::events::BackgroundTask {
+                id: "wakeup".into(),
+                label: Some("Scheduled wakeup".into()),
+                kind: Some("wakeup".into()),
+            });
+        }
+        for (key, cron) in &self.crons {
+            if now < cron.made + CRON_LIFETIME {
+                out.push(crate::events::BackgroundTask {
+                    id: cron.id.clone().unwrap_or_else(|| key.clone()),
+                    label: Some(if cron.recurring { "Recurring job" } else { "Scheduled job" }.into()),
+                    kind: Some("cron".into()),
+                });
+            }
+        }
+        out
+    }
+}
+
+fn task_label(input: &Value) -> Option<String> {
+    let raw = input["description"]
+        .as_str()
+        .or_else(|| input["command"].as_str())
+        .or_else(|| input["prompt"].as_str())?
+        .lines()
+        .find(|line| !line.trim().is_empty())?
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let truncated: String = raw.chars().take(80).collect();
+    Some(truncated)
 }
 
 /// The text of a tag's first occurrence in `block`, trimmed.
@@ -474,6 +522,15 @@ impl Watch {
             log::debug!("read {} for background work: {error}", self.aimed.0.display());
         }
         self.ledger.outstanding(now)
+    }
+
+    /// Snapshot of currently active background tasks for UI status updates.
+    /// Avoids re-reading disk when the tail observer is already caught up.
+    pub fn active_tasks(&mut self, now: DateTime<Utc>) -> Vec<crate::events::BackgroundTask> {
+        if self.tail.reading() != self.aimed || !self.partial.is_empty() {
+            let _ = self.catch_up();
+        }
+        self.ledger.active_tasks(now)
     }
 
     pub fn automation_outstanding(&mut self, now: DateTime<Utc>) -> Option<String> {
@@ -969,5 +1026,26 @@ mod tests {
         WATCH_DISK_READS.with(|c| c.set(0));
         assert_eq!(watch.lock().unwrap().outstanding(at(1)).as_deref(), Some("a background command it has not heard back from"));
         assert_eq!(WATCH_DISK_READS.with(|c| c.get()), 0, "Watch should reuse parsed values from Tail without re-reading disk");
+    }
+
+    #[test]
+    fn active_tasks_lists_running_background_commands_with_labels_until_notified() {
+        let mut ledger = Ledger::for_tab(false);
+        ledger.read(&tool_use("t1", "Bash", serde_json::json!({ "command": "./scripts/release/all --skip-checks", "description": "Run release build", "run_in_background": true })));
+        ledger.read(&tool_result("t1", "running", serde_json::json!({ "backgroundTaskId": "b1" }), false));
+        ledger.read(&tool_use("t2", "Monitor", serde_json::json!({ "description": "Watch CI status" })));
+        ledger.read(&tool_result("t2", "watching", serde_json::json!({ "taskId": "m1" }), false));
+
+        let tasks = ledger.active_tasks(at(1));
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].id, "b1");
+        assert_eq!(tasks[0].label.as_deref(), Some("Run release build"));
+        assert_eq!(tasks[1].id, "m1");
+        assert_eq!(tasks[1].label.as_deref(), Some("Watch CI status"));
+
+        ledger.read(&queued(&notification("b1", "t1", "completed")));
+        let remaining = ledger.active_tasks(at(2));
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "m1");
     }
 }

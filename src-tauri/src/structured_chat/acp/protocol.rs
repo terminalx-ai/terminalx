@@ -509,9 +509,7 @@ impl AcpProtocol {
                         self.queued_prompts.push_front(prompt_text);
                         out.outbound_frames
                             .push(self.build_open_attempt(OpenAttempt::New, None));
-                        out.events.push(StructuredEvent::Status {
-                            text: "Session expired on provider; starting a fresh session and retrying…".into(),
-                        });
+                        log::info!("ACP session expired on provider; starting a fresh session and retrying");
                         return out;
                     }
                 }

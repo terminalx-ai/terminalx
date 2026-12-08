@@ -1443,6 +1443,12 @@ pub struct TabRuntime {
     /// its transcript when an idle stop is weighed (#696). `None` for any
     /// other agent, and once the CLI is let go of.
     background: Option<Arc<Mutex<claude::background::Watch>>>,
+    /// Last published `BackgroundTasksChanged` snapshot so we only emit when the list changes.
+    last_background_tasks: Vec<crate::events::BackgroundTask>,
+    /// Active background tasks tracked for `StructuredStdio` sessions (keyed by task/call id).
+    structured_bg_tasks: HashMap<String, crate::events::BackgroundTask>,
+    /// Short labels of recent `StructuredStdio` tool calls so backgrounded results keep a readable title.
+    structured_tool_labels: HashMap<String, String>,
     /// The transcript the tab's last CLI was writing, and how far it had been
     /// read when that CLI was let go of: where to read on from if a CLI is
     /// started on the same conversation by hand (#437).
@@ -2647,10 +2653,26 @@ impl SessionManager {
             return;
         }
         let mut closed_turn_err: Option<Option<String>> = None;
+        let mut next_queued: Option<PendingMessage> = None;
         {
             let mut rt = rt_arc.lock().unwrap();
             if is_live_activity {
                 rt.last_activity = Instant::now();
+            }
+            if !rt.turn_open
+                && matches!(
+                    event,
+                    StructuredEvent::TokenDelta { .. }
+                        | StructuredEvent::ThinkingDelta { .. }
+                        | StructuredEvent::ToolUse { .. }
+                        | StructuredEvent::ToolResult { .. }
+                )
+            {
+                rt.open_turn();
+                rt.turn_started_at = Some(Instant::now());
+                if rt.status != TabStatus::Waiting {
+                    self.set_status(&mut rt, TabStatus::InProgress);
+                }
             }
             if let StructuredEvent::TurnStarted {
                 provider_session_id,
@@ -2669,6 +2691,80 @@ impl SessionManager {
                         t.provider_session_id = Some(psid.clone());
                         Ok(())
                     });
+                }
+            }
+            if let StructuredEvent::ToolUse { call_id, name, input, .. } = event {
+                let label = input["toolSummary"]
+                    .as_str()
+                    .or_else(|| input["description"].as_str())
+                    .or_else(|| input["command"].as_str())
+                    .or_else(|| input["Prompt"].as_str())
+                    .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
+                    .map(|s| s.trim().chars().take(80).collect::<String>())
+                    .filter(|s| !s.is_empty());
+                if let Some(ref text) = label {
+                    if rt.structured_tool_labels.len() > 64 {
+                        rt.structured_tool_labels.clear();
+                    }
+                    rt.structured_tool_labels.insert(call_id.clone(), text.clone());
+                }
+                let mut bg_changed = false;
+                if input["run_in_background"].as_bool() == Some(true) || name == "Monitor" {
+                    let kind = if name == "Monitor" { "a monitor" } else if name == "Bash" { "a background command" } else { "a background task" };
+                    rt.structured_bg_tasks.insert(
+                        call_id.clone(),
+                        crate::events::BackgroundTask {
+                            id: call_id.clone(),
+                            label: label.or_else(|| Some(kind.to_string())),
+                            kind: Some(kind.to_string()),
+                        },
+                    );
+                    bg_changed = true;
+                } else if matches!(name.as_str(), "TaskStop" | "KillShell") {
+                    if let Some(tid) = input["task_id"].as_str().or_else(|| input["shell_id"].as_str()) {
+                        let before = rt.structured_bg_tasks.len();
+                        rt.structured_bg_tasks.retain(|k, v| k != tid && v.id != tid);
+                        bg_changed = rt.structured_bg_tasks.len() != before;
+                    }
+                } else if name.ends_with("manage_task") && input["Action"].as_str() == Some("kill") {
+                    if let Some(tid) = input["TaskId"].as_str() {
+                        let before = rt.structured_bg_tasks.len();
+                        rt.structured_bg_tasks.retain(|k, v| k != tid && v.id != tid);
+                        bg_changed = rt.structured_bg_tasks.len() != before;
+                    }
+                }
+                if bg_changed {
+                    self.publish_structured_background_tasks(&mut rt);
+                }
+            }
+            if let StructuredEvent::ToolResult { call_id, output, is_error, .. } = event {
+                let mut bg_changed = false;
+                if *is_error {
+                    bg_changed = rt.structured_bg_tasks.remove(call_id).is_some();
+                } else if let Some(rest) = output.split("Tool is running as a background task with task id: ").nth(1) {
+                    if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
+                        let label = rt.structured_tool_labels.get(call_id).cloned().or_else(|| Some("Background task".to_string()));
+                        rt.structured_bg_tasks.insert(
+                            tid.to_string(),
+                            crate::events::BackgroundTask {
+                                id: tid.to_string(),
+                                label,
+                                kind: Some("background".to_string()),
+                            },
+                        );
+                        bg_changed = true;
+                    }
+                } else if output.contains("Status: DONE") || output.contains("Status: FAILED") || output.contains("Status: KILLED") || output.contains("Status: CANCELLED") {
+                    if let Some(rest) = output.split("Task: ").nth(1) {
+                        if let Some(tid) = rest.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
+                            let before = rt.structured_bg_tasks.len();
+                            rt.structured_bg_tasks.retain(|k, v| k != tid && v.id != tid);
+                            bg_changed = rt.structured_bg_tasks.len() != before;
+                        }
+                    }
+                }
+                if bg_changed {
+                    self.publish_structured_background_tasks(&mut rt);
                 }
             }
             if let StructuredEvent::RuntimeRequest { request } = event {
@@ -2740,8 +2836,66 @@ impl SessionManager {
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
                     rt.pending.clear();
-                    self.set_status(&mut rt, TabStatus::Completed);
+                    if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
+                        let next = rt.queued.remove(0);
+                        let provider_session_id = match &rt.engine {
+                            Engine::StructuredStdio(state) => state.provider_session_id.clone(),
+                            _ => None,
+                        };
+                        self.publish(
+                            &mut rt,
+                            Payload::TurnStarted {
+                                model: None,
+                                provider_session_id,
+                                prompt_seq: Some(next.seq),
+                                started_by: None,
+                                initiating_prompt: None,
+                            },
+                            None,
+                        );
+                        rt.open_turn();
+                        rt.turn_started_at = Some(Instant::now());
+                        self.set_status(&mut rt, TabStatus::InProgress);
+                        next_queued = Some(next);
+                    } else {
+                        self.set_status(&mut rt, TabStatus::Completed);
+                    }
                 }
+            }
+        }
+        if let Some(next) = next_queued {
+            let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
+                .message
+                .images
+                .into_iter()
+                .map(|(media_type, data)| crate::structured_chat::provider::PromptImage {
+                    media_type,
+                    data,
+                    path: None,
+                })
+                .collect();
+            if let Err(err) = self.structured_chat.send_prompt_with_images(
+                session_id,
+                tab_id,
+                &next.message.text,
+                &prompt_images,
+            ) {
+                let mut rt = rt_arc.lock().unwrap();
+                self.publish(
+                    &mut rt,
+                    Payload::TurnCompleted {
+                        status: TurnStatus::Error,
+                        final_text: Some(err.to_string()),
+                        detail: None,
+                        duration_ms: None,
+                        usage: None,
+                        auth_failed: false,
+                        head: None,
+                    },
+                    None,
+                );
+                rt.turn_open = false;
+                self.set_status(&mut rt, TabStatus::Completed);
             }
         }
         if let Some(swarm_err) = closed_turn_err {
@@ -2877,6 +3031,44 @@ impl SessionManager {
                 session_key,
                 provider,
                 provider_session_id: info.provider_session_id,
+            });
+        }
+
+        // Queue follow-ups sent while a StructuredStdio turn is still open so the
+        // previous turn's TurnCompleted attaches to the previous turn before the
+        // follow-up starts (preserving transcript order and live progress status).
+        if !needs_start && rt.turn_open {
+            let user_ev = self.publish_prompt(
+                &mut rt,
+                Payload::UserMessage {
+                    author: prompt.author.clone(),
+                    bot: prompt.bot.clone(),
+                    text: prompt.display,
+                    images: refs,
+                    files: prompt.files.clone(),
+                    baseline: None,
+                    queued: true,
+                    cwd: Some(entry.cwd.clone()),
+                },
+                prompt.request_id,
+            );
+            rt.queued.push(PendingMessage {
+                message: QueuedMessage {
+                    id: uuid::Uuid::now_v7().to_string(),
+                    text: prompt.agent,
+                    images: wire_images,
+                },
+                privacy: crate::data_privacy::remote_ticket(),
+                seq: user_ev.seq,
+            });
+            drop(rt);
+            if let Some(tx) = receipt {
+                let _ = tx.send(Ok(()));
+            }
+            return Ok(SendOutcome {
+                queued: true,
+                events: vec![user_ev],
+                in_input: false,
             });
         }
 
@@ -3835,6 +4027,9 @@ impl SessionManager {
             stop_in_flight: false,
             stopping_pid: None,
             background: None,
+            last_background_tasks: Vec::new(),
+            structured_bg_tasks: HashMap::new(),
+            structured_tool_labels: HashMap::new(),
             left_at: None,
             prepared_baseline: None,
             log_path,
@@ -6615,6 +6810,20 @@ impl SessionManager {
         let rt_arc = self.runtime(session_id, tab_id)?;
         {
             let mut rt = rt_arc.lock().unwrap();
+            if matches!(rt.engine, Engine::StructuredStdio(_)) {
+                let Some(pos) = rt.queued.iter().position(|q| q.seq == seq) else { return Ok(()); };
+                if !rt.turn_open { return Ok(()); }
+                if pos > 0 {
+                    let item = rt.queued.remove(pos);
+                    rt.queued.insert(0, item);
+                }
+                self.cancel_asks(&mut rt);
+                let key = rt.key();
+                drop(rt);
+                let _ = self.structured_chat.cancel_turn(session_id, tab_id);
+                self.observer.interrupted(&key);
+                return Ok(());
+            }
             if matches!(rt.engine, Engine::CodexStdio(_)) {
                 if !rt.turn_open || !rt.queued.iter().any(|q| q.seq == seq) { return Ok(()); }
                 if !matches!(&rt.engine, Engine::CodexStdio(engine) if engine.can_interrupt()) { return Ok(()); }
@@ -6660,7 +6869,7 @@ impl SessionManager {
         let pos = rt.queued.iter().position(|q| q.message.id == message_id);
         let removed = pos.map(|p| rt.queued.remove(p));
         if let Some(pending) = &removed { self.with_provider_state(&rt, |state| state.queue.cancel(pending.seq, &pending.message.id)); }
-        if matches!(rt.engine, Engine::CodexStdio(_)) {
+        if matches!(rt.engine, Engine::CodexStdio(_) | Engine::StructuredStdio(_)) {
             if let Some(seq) = removed.as_ref().map(|q| q.seq) {
                 rt.stdio_followups.authorities.remove(&seq);
                 self.publish(&mut rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None);
@@ -6962,6 +7171,12 @@ impl SessionManager {
             rt.turn_open = false;
             rt.open_tool_calls.clear();
             rt.pending.clear();
+            rt.structured_bg_tasks.clear();
+            rt.structured_tool_labels.clear();
+            if !rt.last_background_tasks.is_empty() {
+                rt.last_background_tasks.clear();
+                self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+            }
             rt.queued.clear();
             if !keep_unread {
                 self.set_status(&mut rt, TabStatus::Idle);
@@ -9320,6 +9535,12 @@ impl SessionManager {
         rt.restart_claim = None;
         rt.clear_route_mark();
         rt.background = None;
+        rt.structured_bg_tasks.clear();
+        rt.structured_tool_labels.clear();
+        if !rt.last_background_tasks.is_empty() {
+            rt.last_background_tasks.clear();
+            self.publish(rt, Payload::BackgroundTasksChanged { tasks: Vec::new() }, None);
+        }
         self.cli_panes.lock().unwrap_or_else(|e| e.into_inner()).remove(&rt.key());
         let Engine::Cli(p) = &rt.engine else { return None };
         let pane = p.pane_id.clone();
@@ -9387,12 +9608,36 @@ impl SessionManager {
         matches!(&rt.engine, Engine::Cli(p) if std::ptr::eq(p.tail.as_ref(), tail))
     }
 
+    fn publish_structured_background_tasks(&self, rt: &mut TabRuntime) {
+        let mut tasks: Vec<crate::events::BackgroundTask> = rt.structured_bg_tasks.values().cloned().collect();
+        tasks.sort_by(|a, b| a.id.cmp(&b.id));
+        if tasks != rt.last_background_tasks {
+            rt.last_background_tasks = tasks.clone();
+            self.publish(rt, Payload::BackgroundTasksChanged { tasks }, None);
+        }
+    }
+
+    fn sync_cli_background_tasks(&self, rt_arc: &Arc<Mutex<TabRuntime>>) {
+        let watch = {
+            let rt = rt_arc.lock().unwrap();
+            rt.background.clone()
+        };
+        let Some(watch) = watch else { return };
+        let tasks = watch.lock().unwrap().active_tasks(chrono::Utc::now());
+        let mut rt = rt_arc.lock().unwrap();
+        if rt.background.is_some() && tasks != rt.last_background_tasks {
+            rt.last_background_tasks = tasks.clone();
+            self.publish(&mut rt, Payload::BackgroundTasksChanged { tasks }, None);
+        }
+    }
+
     fn pump_read_from(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tail: &tui::Tail, read: impl FnOnce() -> Vec<tui::Record>) {
         // Do not hold runtime while reading the file. This separate gate
         // orders readers through application, after the path/cursor locks
         // have been released. No caller may wait for it while holding runtime.
         let application = tail.application.lock().unwrap();
         self.pump_read_guarded(rt_arc, tail, read(), Some(application));
+        self.sync_cli_background_tasks(rt_arc);
     }
 
     /// One read of the transcript: its payloads, and what it last said about

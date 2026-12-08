@@ -542,10 +542,8 @@ impl OpenCode {
         match tag {
             "session_get" if !ok => {
                 self.resume = None;
-                vec![
-                    Action::Emit(Payload::Status { text: "The previous OpenCode session could not be resumed; starting a new one.".into(), handoff: None }),
-                    self.open_session(),
-                ]
+                log::info!("OpenCode session_get failed; starting a new session");
+                vec![self.open_session()]
             }
             "session_new" | "session_get" => {
                 if !ok {
@@ -1291,6 +1289,7 @@ mod tests {
         assert!(https(&acts)[0].1.ends_with("/session/old"));
         let acts = o.handle(r#"{"raccoon_http":{"tag":"session_get","status":404,"body":{"error":{"message":"not found"}}}}"#);
         assert_eq!(https(&acts)[0].0, "session_new");
+        assert!(emits(&acts).is_empty(), "lost session fallback should not emit a chat status notice");
         o.handle(r#"{"raccoon_http":{"tag":"session_new","status":200,"body":{"id":"s2"}}}"#);
         let a = o.handle(r#"{"type":"session.error","properties":{"sessionID":"s2","error":{"name":"ProviderAuthError","data":{"message":"Invalid API key"}}}}"#);
         assert!(matches!(emits(&a)[0], Payload::TurnCompleted { status: TurnStatus::Error, auth_failed: true, .. }));

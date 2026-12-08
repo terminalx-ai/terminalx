@@ -766,10 +766,8 @@ impl Acp {
                 Pending::SessionLoad => {
                     self.loading = false;
                     self.resume = None;
-                    vec![
-                        Action::Emit(Payload::Status { text: "The previous conversation could not be resumed; starting a new one.".into(), handoff: None }),
-                        self.open_session(),
-                    ]
+                    log::info!("ACP session/load failed; starting a new session");
+                    vec![self.open_session()]
                 }
                 Pending::Initialize | Pending::Authenticate | Pending::SessionNew | Pending::Prompt => self.fail_turn(message),
                 Pending::SetMode => vec![Action::Emit(Payload::Status { text: message, handoff: None })],
