@@ -131,6 +131,62 @@ pub fn browser_profiles(state: State<'_, crate::AppState>) -> Vec<super::profile
     runtime(&state).profiles.list()
 }
 
+#[tauri::command]
+pub fn browser_profile_create(
+    state: State<'_, crate::AppState>,
+    label: String,
+    id: Option<String>,
+) -> CmdResult<super::profiles::BrowserProfile> {
+    runtime(&state).profiles.create(&label, id.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn browser_profile_delete(
+    state: State<'_, crate::AppState>,
+    id: String,
+) -> CmdResult<super::profiles::BrowserProfile> {
+    let rt = runtime(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let deleted = ops::profile_delete(&rt, &serde_json::json!({ "profile": id })).map_err(err)?;
+        let profile = deleted
+            .get("deleted")
+            .cloned()
+            .ok_or_else(|| "Browser profile deletion returned no profile.".to_string())?;
+        serde_json::from_value(profile).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn browser_import_detect() -> CmdResult<Vec<super::import::DetectedBrowserSource>> {
+    tauri::async_runtime::spawn_blocking(super::import::detect_sources)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn browser_import_domains(source_id: String) -> CmdResult<Vec<super::import::BrowserImportDomain>> {
+    tauri::async_runtime::spawn_blocking(move || super::import::list_domains(&source_id).map_err(err))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn browser_import_cookies(
+    state: State<'_, crate::AppState>,
+    source_id: String,
+    target_profile: String,
+    domains: Option<Vec<String>>,
+) -> CmdResult<super::import::BrowserImportResult> {
+    let rt = runtime(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        super::import::import_cookies(&rt, &source_id, &target_profile, domains).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// The element under a point of a page, as the annotation overlay's Element
 /// tool attaches it to a note. Everything in it comes from the page, so the
 /// app holds it to its own limits however much the page returns.

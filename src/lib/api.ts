@@ -3700,6 +3700,26 @@ export interface BrowserNavigation {
   url?: string;
   title?: string;
 }
+export interface BrowserImportSource {
+  id: string;
+  browserId: string;
+  browserName: string;
+  family: "chromium" | "firefox";
+  profileDirName: string;
+  profileLabel: string;
+  requiresKeychain: boolean;
+}
+export interface BrowserImportDomain {
+  domain: string;
+  count: number;
+}
+export interface BrowserImportResult {
+  sourceId: string;
+  profileId: string;
+  imported: number;
+  skipped: number;
+  domainsImported: number;
+}
 export const browser = {
   pages: () => invoke<BrowserPage[]>("browser_pages"),
   openTab: (workspace: string, url?: string | null, profile?: string | null) =>
@@ -3710,6 +3730,13 @@ export const browser = {
     invoke<BrowserNavigation>("browser_navigate", { pageId, action, url: url ?? null }),
   screencast: (pageId: string, live: boolean) => invoke<void>("browser_screencast", { pageId, live }),
   profiles: () => invoke<BrowserProfile[]>("browser_profiles"),
+  createProfile: (label: string, id?: string | null) =>
+    invoke<BrowserProfile>("browser_profile_create", { label, id: id ?? null }),
+  deleteProfile: (id: string) => invoke<BrowserProfile>("browser_profile_delete", { id }),
+  detectImportSources: () => invoke<BrowserImportSource[]>("browser_import_detect"),
+  listImportDomains: (sourceId: string) => invoke<BrowserImportDomain[]>("browser_import_domains", { sourceId }),
+  importCookies: (sourceId: string, targetProfile: string, domains?: string[] | null) =>
+    invoke<BrowserImportResult>("browser_import_cookies", { sourceId, targetProfile, domains: domains ?? null }),
 };
 
 // ---- the floating chat window

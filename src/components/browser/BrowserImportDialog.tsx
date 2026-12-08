@@ -1,0 +1,491 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Check, CheckCircle2, Globe, KeyRound, Loader2, Plus, RefreshCw, Search } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Segmented } from "@/components/ui/controls";
+import {
+  browser as browserApi,
+  errorMessage,
+  type BrowserImportDomain,
+  type BrowserImportResult,
+  type BrowserImportSource,
+  type BrowserProfile,
+} from "@/lib/api";
+import { cn } from "@/lib/cn";
+
+type ScopeMode = "all" | "selected";
+
+export interface BrowserImportDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Pre-selected TerminalX managed profile ID (defaults to `"default"`). */
+  defaultTargetProfile?: string;
+  /** Called after a successful import so callers can refresh profiles or tabs. */
+  onImported?: (result: BrowserImportResult) => void;
+}
+
+/**
+ * Import cookies and logged-in sessions from an installed desktop browser
+ * (Chrome, Arc, Brave, Edge, Chromium, Vivaldi, Dia, Opera, Firefox) into one
+ * of TerminalX's managed browser profiles.
+ */
+export function BrowserImportDialog({
+  open,
+  onOpenChange,
+  defaultTargetProfile = "default",
+  onImported,
+}: BrowserImportDialogProps) {
+  const [sources, setSources] = useState<BrowserImportSource[]>([]);
+  const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
+  const [loadingSources, setLoadingSources] = useState(false);
+  const [selectedSourceId, setSelectedSourceId] = useState<string>("");
+  const [targetProfile, setTargetProfile] = useState<string>(defaultTargetProfile);
+
+  const [scope, setScope] = useState<ScopeMode>("selected");
+  const [domains, setDomains] = useState<BrowserImportDomain[]>([]);
+  const [loadingDomains, setLoadingDomains] = useState(false);
+  const [domainQuery, setDomainQuery] = useState("");
+  const [selectedDomains, setSelectedDomains] = useState<Set<string>>(new Set());
+
+  const [creatingProfile, setCreatingProfile] = useState(false);
+  const [newProfileLabel, setNewProfileLabel] = useState("");
+  const [creatingBusy, setCreatingBusy] = useState(false);
+
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<BrowserImportResult | null>(null);
+
+  const loadSourcesAndProfiles = useCallback(async () => {
+    setLoadingSources(true);
+    setError(null);
+    try {
+      const [detected, managed] = await Promise.all([
+        browserApi.detectImportSources(),
+        browserApi.profiles(),
+      ]);
+      const list = Array.isArray(detected) ? detected : [];
+      const profileList = Array.isArray(managed) && managed.length > 0
+        ? managed
+        : [{ id: "default", label: "Default", created: "" }];
+      setSources(list);
+      setProfiles(profileList);
+      setSelectedSourceId((prev) => (prev && list.some((s) => s.id === prev) ? prev : list[0]?.id ?? ""));
+      setTargetProfile((prev) =>
+        profileList.some((p) => p.id === prev) ? prev : defaultTargetProfile || profileList[0].id,
+      );
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setLoadingSources(false);
+    }
+  }, [defaultTargetProfile]);
+
+  useEffect(() => {
+    if (!open) return;
+    setResult(null);
+    setError(null);
+    setDomainQuery("");
+    setSelectedDomains(new Set());
+    void loadSourcesAndProfiles();
+  }, [open, loadSourcesAndProfiles]);
+
+  useEffect(() => {
+    if (!open || !selectedSourceId) {
+      setDomains([]);
+      return;
+    }
+    let active = true;
+    setLoadingDomains(true);
+    setResult(null);
+    setSelectedDomains(new Set());
+    browserApi
+      .listImportDomains(selectedSourceId)
+      .then((list) => {
+        if (active) setDomains(Array.isArray(list) ? list : []);
+      })
+      .catch((cause) => {
+        if (active) {
+          setDomains([]);
+          setError(errorMessage(cause));
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingDomains(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, selectedSourceId]);
+
+  const selectedSource = useMemo(
+    () => sources.find((s) => s.id === selectedSourceId) ?? null,
+    [sources, selectedSourceId],
+  );
+
+  const filteredDomains = useMemo(() => {
+    const q = domainQuery.trim().toLowerCase();
+    if (!q) return domains.slice(0, 80);
+    return domains.filter((d) => d.domain.includes(q)).slice(0, 80);
+  }, [domains, domainQuery]);
+
+  const totalCookieCount = useMemo(
+    () => domains.reduce((sum, d) => sum + d.count, 0),
+    [domains],
+  );
+
+  const toggleDomain = (domain: string) => {
+    setSelectedDomains((prev) => {
+      const next = new Set(prev);
+      if (next.has(domain)) next.delete(domain);
+      else next.add(domain);
+      return next;
+    });
+  };
+
+  const handleCreateProfile = async () => {
+    const label = newProfileLabel.trim();
+    if (!label || creatingBusy) return;
+    setCreatingBusy(true);
+    setError(null);
+    try {
+      const created = await browserApi.createProfile(label);
+      setProfiles((prev) => [...prev.filter((p) => p.id !== created.id), created]);
+      setTargetProfile(created.id);
+      setNewProfileLabel("");
+      setCreatingProfile(false);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setCreatingBusy(false);
+    }
+  };
+
+  const canImport =
+    Boolean(selectedSourceId) &&
+    !importing &&
+    !loadingSources &&
+    (scope === "all" || selectedDomains.size > 0);
+
+  const handleImport = async () => {
+    if (!canImport) return;
+    setImporting(true);
+    setError(null);
+    setResult(null);
+    try {
+      const domainFilter = scope === "selected" ? [...selectedDomains] : null;
+      const outcome = await browserApi.importCookies(selectedSourceId, targetProfile, domainFilter);
+      setResult(outcome);
+      onImported?.(outcome);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const targetProfileLabel =
+    profiles.find((p) => p.id === targetProfile)?.label ?? targetProfile;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        width="max-w-[36rem]"
+        data-testid="browser-import-dialog"
+        className="flex flex-col gap-4"
+      >
+        <div className="space-y-1 pr-6">
+          <DialogTitle className="flex items-center gap-2 text-base font-semibold">
+            <KeyRound aria-hidden className="size-4 text-muted-foreground" />
+            Import browser logins
+          </DialogTitle>
+          <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+            Copy active cookies from Chrome, Arc, Brave, Edge, or Firefox into TerminalX&apos;s built-in browser so agents can work in your signed-in apps.
+          </DialogDescription>
+        </div>
+
+        {/* 1. Source browser profile */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="browser-import-source" className="text-xs font-medium text-foreground">
+              Source browser profile
+            </label>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={loadingSources || importing}
+              onClick={() => void loadSourcesAndProfiles()}
+            >
+              <RefreshCw className={cn("size-3", loadingSources && "animate-spin")} />
+              Refresh
+            </Button>
+          </div>
+
+          {loadingSources ? (
+            <div className="flex items-center gap-2 rounded-lg border border-hairline bg-well px-3 py-2.5 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" />
+              Scanning installed browsers…
+            </div>
+          ) : sources.length === 0 ? (
+            <div className="rounded-lg border border-hairline bg-well px-3 py-3 text-xs text-muted-foreground">
+              No supported browser profiles were found on this computer. Sign in to Chrome, Arc, Brave, Edge, or Firefox first, then refresh.
+            </div>
+          ) : (
+            <div className="grid max-h-36 gap-1.5 overflow-y-auto pr-0.5 scrollbar-thin" role="radiogroup" aria-label="Source browser profile">
+              {sources.map((src) => {
+                const active = src.id === selectedSourceId;
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`import-source-${src.id}`}
+                    onClick={() => setSelectedSourceId(src.id)}
+                    className={cn(
+                      "flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                      active
+                        ? "border-accent/60 bg-selected text-foreground"
+                        : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Globe aria-hidden className="size-3.5 shrink-0 text-faint" />
+                      <span className="truncate font-medium text-foreground">{src.browserName}</span>
+                      <span className="truncate text-muted-foreground">· {src.profileLabel}</span>
+                    </span>
+                    {active && <Check aria-hidden className="size-3.5 shrink-0 text-accent" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 2. Site selection */}
+        {selectedSource && (
+          <section className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground">
+                Sites to import
+                {domains.length > 0 && (
+                  <span className="ml-1.5 font-normal text-muted-foreground">
+                    ({domains.length} sites · {totalCookieCount} cookies)
+                  </span>
+                )}
+              </span>
+              <Segmented
+                aria-label="Import scope"
+                value={scope}
+                onChange={(v) => setScope(v)}
+                options={[
+                  { value: "selected", label: "Selected sites" },
+                  { value: "all", label: "All sites" },
+                ]}
+              />
+            </div>
+
+            {scope === "selected" && (
+              <div className="space-y-2 rounded-lg border border-hairline bg-well p-2.5">
+                <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-1">
+                    <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
+                    <input
+                      aria-label="Filter sites"
+                      value={domainQuery}
+                      onChange={(e) => setDomainQuery(e.target.value)}
+                      placeholder="Filter domains (e.g. github.com, linear.app)…"
+                      className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
+                    />
+                  </div>
+                  {selectedDomains.size > 0 && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setSelectedDomains(new Set())}
+                    >
+                      Clear ({selectedDomains.size})
+                    </Button>
+                  )}
+                </div>
+
+                {loadingDomains ? (
+                  <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+                    <Loader2 className="size-3.5 animate-spin" />
+                    Reading available sites…
+                  </div>
+                ) : filteredDomains.length === 0 ? (
+                  <p className="py-2 text-xs text-muted-foreground">
+                    {domains.length === 0 ? "No active cookies found in this profile." : "No domains match your filter."}
+                  </p>
+                ) : (
+                  <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto scrollbar-thin" data-testid="import-domain-list">
+                    {filteredDomains.map((item) => {
+                      const picked = selectedDomains.has(item.domain);
+                      return (
+                        <button
+                          key={item.domain}
+                          type="button"
+                          aria-pressed={picked}
+                          data-testid={`import-domain-${item.domain}`}
+                          onClick={() => toggleDomain(item.domain)}
+                          className={cn(
+                            "inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                            picked
+                              ? "border-accent/70 bg-accent/15 text-foreground"
+                              : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                          )}
+                        >
+                          {picked && <Check aria-hidden className="size-3 text-accent" />}
+                          <span className="max-w-[14rem] truncate font-mono text-2xs">{item.domain}</span>
+                          <span className="text-2xs text-faint tabular-nums">{item.count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 3. Destination TerminalX profile */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-foreground">Destination TerminalX profile</span>
+            {!creatingProfile && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setCreatingProfile(true)}
+              >
+                <Plus className="size-3" />
+                New profile
+              </Button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Destination TerminalX profile">
+            {profiles.map((profile) => {
+              const active = profile.id === targetProfile;
+              return (
+                <button
+                  key={profile.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setTargetProfile(profile.id)}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    active
+                      ? "border-accent/70 bg-selected font-medium text-foreground"
+                      : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                  )}
+                >
+                  {active && <Check aria-hidden className="size-3 text-accent" />}
+                  {profile.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {creatingProfile && (
+            <div className="flex items-center gap-2">
+              <input
+                autoFocus
+                aria-label="New profile name"
+                value={newProfileLabel}
+                onChange={(e) => setNewProfileLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleCreateProfile();
+                  } else if (e.key === "Escape") {
+                    setCreatingProfile(false);
+                  }
+                }}
+                placeholder="e.g. Work, Staging, QA"
+                className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-well px-2.5 text-xs outline-none focus:border-accent/60"
+              />
+              <Button
+                type="button"
+                size="xs"
+                disabled={!newProfileLabel.trim() || creatingBusy}
+                onClick={() => void handleCreateProfile()}
+              >
+                {creatingBusy ? <Loader2 className="size-3 animate-spin" /> : "Create"}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setCreatingProfile(false);
+                  setNewProfileLabel("");
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
+        </section>
+
+        {/* Privacy note */}
+        <p className="text-2xs leading-relaxed text-muted-foreground">
+          Reads a temporary snapshot copy so your browser can stay open.
+          {selectedSource?.requiresKeychain
+            ? " On macOS, Keychain may prompt once to decrypt Chromium cookies."
+            : ""}
+        </p>
+
+        {error && (
+          <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {error}
+          </p>
+        )}
+
+        {result && (
+          <div
+            role="status"
+            data-testid="browser-import-result"
+            className="flex items-center gap-2 rounded-lg border border-add/40 bg-add/10 px-3 py-2 text-xs text-foreground"
+          >
+            <CheckCircle2 aria-hidden className="size-4 shrink-0 text-add" />
+            <span>
+              Imported <strong>{result.imported}</strong> {result.imported === 1 ? "cookie" : "cookies"} across{" "}
+              <strong>{result.domainsImported}</strong> {result.domainsImported === 1 ? "site" : "sites"} into{" "}
+              <strong>{targetProfileLabel}</strong>.
+              {result.skipped > 0 ? ` (${result.skipped} skipped)` : ""}
+            </span>
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2 border-t border-hairline pt-3">
+          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            {result ? "Done" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            data-testid="browser-import-submit"
+            disabled={!canImport}
+            onClick={() => void handleImport()}
+          >
+            {importing ? (
+              <>
+                <Loader2 className="animate-spin" />
+                Importing…
+              </>
+            ) : scope === "selected" ? (
+              `Import ${selectedDomains.size || ""} ${selectedDomains.size === 1 ? "site" : "sites"}`.trim()
+            ) : (
+              "Import all sites"
+            )}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

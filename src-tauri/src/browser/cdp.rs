@@ -366,6 +366,68 @@ pub fn call_on_page(rt: &BrowserRuntime, target: &Target, method: &str, params: 
     .map_err(|e| BrowserError::new("browser_error", e))
 }
 
+/// Resolve the DevTools WebSocket URL for a browser profile session, launching
+/// the managed browser daemon if it is not running yet.
+pub fn session_ws_url(rt: &BrowserRuntime, session: &super::bridge::Session) -> BrowserResult<String> {
+    let cdp_url = rt.bridge.with_session(session, |ctx| {
+        if !ctx.lane.launched {
+            let _ = ctx.run(&["tab", "list"], ExecOptions::default())?;
+        }
+        let value = ctx.run(&["get", "cdp-url"], ExecOptions::default())?;
+        value
+            .get("cdpUrl")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| BrowserError::new("browser_error", "agent-browser did not report a DevTools URL."))
+    })?;
+    if cdp_url.starts_with("ws://") || cdp_url.starts_with("wss://") {
+        return Ok(cdp_url);
+    }
+    let port = parse_port(&cdp_url).ok_or_else(|| BrowserError::new("browser_error", format!("Unreadable DevTools URL {cdp_url}.")))?;
+    let targets = list_page_targets(port)?;
+    targets
+        .into_iter()
+        .next()
+        .map(|t| t.ws_url)
+        .ok_or_else(|| BrowserError::new("browser_error", "No DevTools target is available for cookie import."))
+}
+
+/// Inject CDP `CookieParam` objects into a managed browser profile via
+/// `Storage.setCookies` in batches, falling back per-cookie if any batch
+/// contains a cookie Chromium rejects.
+pub fn inject_cookies_for_session(
+    rt: &BrowserRuntime,
+    session: &super::bridge::Session,
+    cookies: Vec<Value>,
+) -> BrowserResult<(usize, usize)> {
+    if cookies.is_empty() {
+        return Ok((0, 0));
+    }
+    let ws_url = session_ws_url(rt, session)?;
+    block_on_cdp(async move {
+        let mut conn = PageConnection::connect(&ws_url).await?;
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        for chunk in cookies.chunks(100) {
+            let batch = json!({ "cookies": chunk });
+            if conn.call("Storage.setCookies", batch, |_, _| {}).await.is_ok() {
+                imported += chunk.len();
+                continue;
+            }
+            for cookie in chunk {
+                let single = json!({ "cookies": [cookie] });
+                if conn.call("Storage.setCookies", single, |_, _| {}).await.is_ok() {
+                    imported += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+        Ok((imported, skipped))
+    })
+    .map_err(|e| BrowserError::new("browser_error", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

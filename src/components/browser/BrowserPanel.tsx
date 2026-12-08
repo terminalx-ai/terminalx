@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Globe, Plus, RefreshCw, X } from "@/icons";
+import { Globe, KeyRound, Plus, RefreshCw, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import * as apiModule from "@/lib/api";
@@ -8,6 +8,7 @@ import { bootBrowser, closeBrowserPage, focusBrowserPage, openBrowserPage, pages
 import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
 import { isArtifactPreviewUrl, listRemoteDevProxies } from "@/lib/remoteDevProxy";
+import { BrowserImportDialog } from "./BrowserImportDialog";
 import { BrowserView } from "./BrowserView";
 
 interface LocalPortSuggestion {
@@ -75,6 +76,7 @@ export function BrowserPanel({
   const pages = [...pagesFor(state.pages, cwd), ...artifactPages];
   const [picked, setPicked] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const tabListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -227,6 +229,18 @@ export function BrowserPanel({
               <Plus />
             </Button>
           </WithTooltip>
+          <WithTooltip label="Import browser logins">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Import browser logins"
+              data-testid="browser-panel-import-btn"
+              className="ml-auto shrink-0 self-center text-muted-foreground"
+              onClick={() => setImportOpen(true)}
+            >
+              <KeyRound className="size-3.5" />
+            </Button>
+          </WithTooltip>
         </div>
       )}
       <div className="min-h-0 flex-1">
@@ -238,12 +252,18 @@ export function BrowserPanel({
             allPages={state.pages}
             onOpened={opened}
             onOpenArtifact={openArtifact}
+            onOpenImport={() => setImportOpen(true)}
             onCancel={pages.length ? () => setAdding(false) : undefined}
           />
         ) : (
           page && <BrowserView key={page.id} session={{ id: sessionId }} page={page} active={active} compact />
         )}
       </div>
+      <BrowserImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        defaultTargetProfile={page?.profileId && page.profileId !== "artifact" ? page.profileId : "default"}
+      />
     </div>
   );
 }
@@ -265,6 +285,7 @@ function StartPage({
   allPages,
   onOpened,
   onOpenArtifact,
+  onOpenImport,
   onCancel,
 }: {
   sessionId: string;
@@ -273,6 +294,7 @@ function StartPage({
   allPages: readonly BrowserPage[];
   onOpened: (id: string) => void;
   onOpenArtifact?: (url: string) => void;
+  onOpenImport: () => void;
   onCancel?: () => void;
 }) {
   const [url, setUrl] = useState("");
@@ -463,11 +485,24 @@ function StartPage({
           {error}
         </p>
       )}
-      {onCancel && (
-        <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
-          Back to the open page
+      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          data-testid="browser-start-import-btn"
+          className="rounded-full"
+          onClick={onOpenImport}
+        >
+          <KeyRound className="size-3" />
+          Import browser logins…
         </Button>
-      )}
+        {onCancel && (
+          <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
+            Back to the open page
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
