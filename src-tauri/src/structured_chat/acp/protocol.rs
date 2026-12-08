@@ -65,6 +65,7 @@ pub struct AcpProtocol {
     session_rebuild_attempted: bool,
     suppress_cancelled_turn_end: bool,
     initialized: bool,
+    session_opened: bool,
     init_result: Value,
     supports_load_session: bool,
     supports_resume_session: bool,
@@ -98,6 +99,7 @@ impl AcpProtocol {
             session_rebuild_attempted: false,
             suppress_cancelled_turn_end: false,
             initialized: false,
+            session_opened: false,
             init_result: Value::Null,
             supports_load_session: false,
             supports_resume_session: false,
@@ -135,7 +137,7 @@ impl AcpProtocol {
     /// already open and the dialect maps this mode to a different native ACP mode.
     pub fn set_permission_mode(&mut self, mode: &str) -> Option<Value> {
         self.config.permission_mode = Some(mode.to_string());
-        if self.session_id.is_none() || mode.trim().is_empty() {
+        if !self.session_opened || self.session_id.is_none() || mode.trim().is_empty() {
             return None;
         }
         let native_mode = self
@@ -210,6 +212,7 @@ impl AcpProtocol {
     fn build_open_attempt(&mut self, attempt: OpenAttempt, sid: Option<&str>) -> Value {
         let id = self.alloc_id();
         self.pending_open_id = Some((id, attempt));
+        self.session_opened = false;
         let cwd = self.config.cwd.to_string_lossy().into_owned();
         let meta = self.dialect.session_meta(&self.init_result, &self.config);
         let mut params = match (attempt, sid) {
@@ -308,16 +311,38 @@ impl AcpProtocol {
         prompt: QueuedPrompt,
         reset_cancel_retry: bool,
     ) -> Option<Value> {
-        let Some(sid) = self.session_id.clone() else {
+        // Never send `session/prompt` before `initialize` -> `authenticate` ->
+        // `session/resume` / `session/load` / `session/new` has actually opened
+        // a live session on the ACP server (even when `session_id` is pre-seeded
+        // with a saved `provider_session_id` for resumption).
+        if !self.initialized
+            || !self.session_opened
+            || self.pending_init_id.is_some()
+            || self.pending_auth_id.is_some()
+            || self.pending_open_id.is_some()
+        {
             self.queued_prompts.push_back(prompt);
-            if self.initialized && self.pending_open_id.is_none() && self.pending_auth_id.is_none() {
+            if self.initialized
+                && self.pending_init_id.is_none()
+                && self.pending_auth_id.is_none()
+                && self.pending_open_id.is_none()
+                && !self.session_opened
+            {
                 if reset_cancel_retry {
                     self.cancel_retry_attempted = false;
                     self.session_rebuild_attempted = false;
                 }
-                return Some(self.build_open_attempt(OpenAttempt::New, None));
+                return Some(self.build_open_session());
             }
             return None;
+        }
+        let Some(sid) = self.session_id.clone() else {
+            self.queued_prompts.push_back(prompt);
+            if reset_cancel_retry {
+                self.cancel_retry_attempted = false;
+                self.session_rebuild_attempted = false;
+            }
+            return Some(self.build_open_attempt(OpenAttempt::New, None));
         };
         if !self.pending_config_ids.is_empty() {
             self.queued_prompts.push_back(prompt);
@@ -394,7 +419,9 @@ impl AcpProtocol {
     }
 
     fn flush_queued_prompt(&mut self, out: &mut AcpParseOutput) {
-        if self.pending_config_ids.is_empty()
+        if self.session_opened
+            && self.pending_open_id.is_none()
+            && self.pending_config_ids.is_empty()
             && self.pending_prompt_id.is_none()
             && self.pending_requests.is_empty()
         {
@@ -499,6 +526,7 @@ impl AcpProtocol {
                 == SessionLossDisposition::RebuildSession
             {
                 self.session_id = None;
+                self.session_opened = false;
                 self.pending_config_ids.clear();
                 if let Some(prompt_text) = failed_prompt.take() {
                     if !self.session_rebuild_attempted
@@ -602,6 +630,7 @@ impl AcpProtocol {
                     if let Some((open_id, _)) = self.pending_open_id {
                         if id == open_id {
                             self.pending_open_id = None;
+                            self.session_opened = true;
                             if let Some(sid) = result["sessionId"].as_str() {
                                 self.session_id = Some(sid.to_string());
                             }

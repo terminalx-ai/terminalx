@@ -1865,4 +1865,85 @@ mod tests {
         let retry_frame = proto.build_prompt("analyse the codebase").expect("retry must open a new session");
         assert_eq!(retry_frame["method"], "session/new");
     }
+
+    #[test]
+    fn resumed_session_queues_prompt_until_open_handshake_completes() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.provider_session_id = Some("saved-expired-sid".into());
+        let mut proto = AcpProtocol::new(&cfg);
+        let init_req = proto.build_initialize();
+        let init_id = init_req["id"].as_u64().unwrap();
+
+        // Calling build_prompt immediately after spawn (before initialize / session/resume
+        // completes) MUST queue instead of sending a premature `session/prompt` with the
+        // saved (not-yet-resumed) session ID.
+        assert!(
+            proto.build_prompt("hello").is_none(),
+            "prompt must be queued until session/resume or session/new resolves"
+        );
+        assert!(
+            proto.set_permission_mode("bypass").is_none(),
+            "set_permission_mode must not send session/set_mode before session is opened"
+        );
+
+        let init_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init_id,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": false,
+                        "sessionCapabilities": { "resume": {} }
+                    },
+                    "authMethods": []
+                }
+            }),
+            1,
+        );
+        assert_eq!(init_out.outbound_frames.len(), 1);
+        assert_eq!(init_out.outbound_frames[0]["method"], "session/resume");
+        let resume_id = init_out.outbound_frames[0]["id"].as_u64().unwrap();
+
+        // `session/resume` fails with `Session not found:` -> falls back cleanly to `session/new`
+        // with zero TurnFailed errors.
+        let resume_err = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": resume_id,
+                "error": { "code": -32603, "message": "Session not found: saved-expired-sid" }
+            }),
+            2,
+        );
+        assert!(
+            !resume_err.events.iter().any(|e| matches!(e, StructuredEvent::TurnFailed { .. })),
+            "failed session/resume should fall back silently to session/new"
+        );
+        assert_eq!(resume_err.outbound_frames.len(), 1);
+        assert_eq!(resume_err.outbound_frames[0]["method"], "session/new");
+        let new_id = resume_err.outbound_frames[0]["id"].as_u64().unwrap();
+
+        // Once `session/new` resolves, the queued prompt flushes with the brand-new session ID.
+        let new_out = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": new_id, "result": { "sessionId": "fresh-live-sid" } }),
+            3,
+        );
+        let mut flushed_prompt = new_out
+            .outbound_frames
+            .iter()
+            .find(|f| f["method"] == "session/prompt")
+            .cloned();
+        for frame in &new_out.outbound_frames {
+            if frame["method"] != "session/prompt" {
+                if let Some(cid) = frame["id"].as_u64() {
+                    let cfg_out = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 4);
+                    if let Some(p) = cfg_out.outbound_frames.into_iter().find(|f| f["method"] == "session/prompt") {
+                        flushed_prompt = Some(p);
+                    }
+                }
+            }
+        }
+        let flushed = flushed_prompt.expect("queued prompt must flush once session/new completes");
+        assert_eq!(flushed["params"]["sessionId"], "fresh-live-sid");
+    }
 }
