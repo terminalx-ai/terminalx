@@ -21,7 +21,19 @@ import {
   BoundedNumberInput,
 } from "@/components/automations/automationFormStyles";
 import { automationsApi, errorMessage, issues as issuesApi, type Issue } from "@/lib/api";
-import { cronForInterval, describeCronWeekdays, describeSchedule, INTERVAL_PRESETS, isValidFiveFieldCron, isValidTimezone, parseIntervalCron, supportedTimezones } from "@/lib/automationSchedule";
+import {
+  cronForInterval,
+  describeCronWeekdays,
+  describeSchedule,
+  INTERVAL_PRESETS,
+  isValidFiveFieldCron,
+  isValidOnceDate,
+  isValidTimezone,
+  parseIntervalCron,
+  supportedTimezones,
+  utcIsoForZonedWallTime,
+  zonedWallParts,
+} from "@/lib/automationSchedule";
 import promptTokens from "@/lib/automationPromptTokens.json";
 import { createAutomation, updateAutomation } from "@/lib/automations";
 import { confirmInApp } from "@/lib/confirm";
@@ -72,10 +84,25 @@ function toLocalDateTimeValue(iso: string): string {
 }
 
 type TriggerKind = "schedule" | "issues" | "linear" | "pullRequests";
-type CadenceChoice = SchedulePreset | "interval" | "cron";
+type CadenceChoice = SchedulePreset | "interval" | "once" | "cron";
 type WorkspaceModeChoice = "newWorktree" | "session-reuse" | "session-new";
 
+function defaultOnceIso(): string {
+  const ahead = Date.now() + 60 * 60_000;
+  const rounded = Math.ceil(ahead / (15 * 60_000)) * (15 * 60_000);
+  return new Date(rounded).toISOString();
+}
+
+function initialOnceParts(schedule: AutomationSchedule): { date: string; time: string } {
+  const tz = isValidTimezone(schedule.timezone) ? schedule.timezone : "UTC";
+  return (
+    zonedWallParts(schedule.dtstart, tz) ??
+    zonedWallParts(defaultOnceIso(), tz) ?? { date: new Date().toISOString().slice(0, 10), time: "09:00" }
+  );
+}
+
 function initialCadenceFor(schedule: AutomationSchedule): CadenceChoice {
+  if (schedule.kind === "once") return "once";
   if (schedule.kind === "cron") {
     const interval = parseIntervalCron(schedule.cron);
     if (interval && INTERVAL_PRESETS.some((p) => p.interval.unit === interval.unit && p.interval.every === interval.every)) {
@@ -314,7 +341,10 @@ export function AutomationEditor({
     : "";
   const [input, setInput] = useState(() => initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom));
   const [cadenceMode, setCadenceMode] = useState<CadenceChoice>(() => initialCadenceFor(input.schedule));
-  const [moreOpen, setMoreOpen] = useState(() => Boolean((automation ?? duplicateFrom)?.precheck || (automation ?? duplicateFrom)?.baseRef || ((automation ?? duplicateFrom)?.missedRunGraceMinutes ?? 60) !== 60));
+  const [onceDate, setOnceDate] = useState(() => initialOnceParts(input.schedule).date);
+  const [onceTime, setOnceTime] = useState(() => initialOnceParts(input.schedule).time);
+  const [timeoutText, setTimeoutText] = useState(() => (input.runTimeoutMinutes != null ? String(input.runTimeoutMinutes) : ""));
+  const [moreOpen, setMoreOpen] = useState(() => Boolean((automation ?? duplicateFrom)?.precheck || (automation ?? duplicateFrom)?.baseRef || ((automation ?? duplicateFrom)?.missedRunGraceMinutes ?? 60) !== 60 || (automation ?? duplicateFrom)?.runTimeoutMinutes != null));
   const [startsText, setStartsText] = useState(() => toLocalDateTimeValue(input.schedule.dtstart));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -333,10 +363,14 @@ export function AutomationEditor({
   useEffect(() => {
     if (open) {
       const fresh = initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom);
+      const parts = initialOnceParts(fresh.schedule);
       setInput(fresh);
       setCadenceMode(initialCadenceFor(fresh.schedule));
+      setOnceDate(parts.date);
+      setOnceTime(parts.time);
+      setTimeoutText(fresh.runTimeoutMinutes != null ? String(fresh.runTimeoutMinutes) : "");
       setStartsText(toLocalDateTimeValue(fresh.schedule.dtstart));
-      setMoreOpen(Boolean(fresh.precheck || fresh.baseRef || fresh.missedRunGraceMinutes !== 60));
+      setMoreOpen(Boolean(fresh.precheck || fresh.baseRef || fresh.missedRunGraceMinutes !== 60 || fresh.runTimeoutMinutes != null));
       baselineRef.current = JSON.stringify(fresh);
       userEditedRef.current = false;
       nameEditedRef.current = false;
@@ -492,6 +526,17 @@ export function AutomationEditor({
   const cadenceChoice: CadenceChoice = cadenceMode;
   const setCadence = (choice: CadenceChoice) => {
     setCadenceMode(choice);
+    if (choice === "once") {
+      const existingMs = Date.parse(input.schedule.dtstart);
+      const seedIso = Number.isFinite(existingMs) && existingMs > Date.now() ? input.schedule.dtstart : defaultOnceIso();
+      const tz = isValidTimezone(input.schedule.timezone) ? input.schedule.timezone : "UTC";
+      const parts = zonedWallParts(seedIso, tz) ?? initialOnceParts({ ...input.schedule, dtstart: seedIso });
+      setOnceDate(parts.date);
+      setOnceTime(parts.time);
+      setStartsText(toLocalDateTimeValue(seedIso));
+      patchSchedule({ kind: "once", preset: undefined, cron: undefined, weekdays: [], dtstart: seedIso });
+      return;
+    }
     if (choice === "interval") {
       const existing = parseIntervalCron(input.schedule.cron);
       const nextCron = existing ? cronForInterval(existing) : cronForInterval({ unit: "minutes", every: 15 });
@@ -546,7 +591,11 @@ export function AutomationEditor({
   const cronValid = polled || input.schedule.kind !== "cron" || isValidFiveFieldCron(input.schedule.cron);
   const cronWeekdays = input.schedule.kind === "cron" ? describeCronWeekdays(input.schedule.cron) : null;
   const timezoneValid = polled || isValidTimezone(input.schedule.timezone);
+  const onceDateValid = polled || cadenceChoice !== "once" || isValidOnceDate(onceDate);
   const dtstartValid = polled || Number.isFinite(new Date(input.schedule.dtstart).getTime());
+  const timeoutTrimmed = timeoutText.trim();
+  const timeoutValid = timeoutTrimmed === ""
+    || (/^\d+$/.test(timeoutTrimmed) && input.runTimeoutMinutes != null && input.runTimeoutMinutes >= 1 && input.runTimeoutMinutes <= 1440);
 
   const validationIssues = useMemo(() => {
     const issues: string[] = [];
@@ -559,7 +608,9 @@ export function AutomationEditor({
     if (!precheckReady(input.precheck)) issues.push("Enter a first-check command");
     if (!polled && !cronValid) issues.push("Enter a valid 5-field cron expression");
     if (!polled && !timezoneValid) issues.push("Enter a valid IANA timezone");
+    if (!polled && !onceDateValid) issues.push("Enter a valid run date (YYYY-MM-DD)");
     if (!polled && !dtstartValid) issues.push("Choose a valid start time");
+    if (!timeoutValid) issues.push("Run timeout must be between 1 and 1440 minutes");
     if (input.issueTrigger) {
       if (!isValidGithubRepo(input.issueTrigger.repo)) issues.push("Enter repository as owner/name");
       if (!input.issueTrigger.query.trim()) issues.push("Enter an issue search query");
@@ -569,7 +620,7 @@ export function AutomationEditor({
       issues.push(input.eventTrigger.source.kind === "linearIssue" ? "Choose a Linear team" : "Enter a repository and select at least one PR event");
     }
     return issues;
-  }, [input, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, dtstartValid]);
+  }, [input, selection.harness?.id, selection.unavailableModel, polled, cronValid, timezoneValid, onceDateValid, dtstartValid, timeoutValid]);
 
   const canSave = validationIssues.length === 0;
   const isDirty = userEditedRef.current && JSON.stringify(input) !== baselineRef.current;
@@ -595,17 +646,31 @@ export function AutomationEditor({
     }
   };
 
-  // Inline presentation handles Escape directly when no menu/listbox/dialog is active.
+  // Inline presentation handles Escape directly when no menu/listbox/dialog/popover is active.
   useEffect(() => {
     if (!open || presentation !== "inline") return;
+    let overlayOpenOnCapture = false;
+    const onWindowKeyDownCapture = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        overlayOpenOnCapture = Boolean(document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]'));
+      }
+    };
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (event.defaultPrevented || overlayOpenOnCapture) {
+        overlayOpenOnCapture = false;
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')) return;
       event.preventDefault();
       void requestClose();
     };
+    window.addEventListener("keydown", onWindowKeyDownCapture, true);
     window.addEventListener("keydown", onWindowKeyDown);
-    return () => window.removeEventListener("keydown", onWindowKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onWindowKeyDownCapture, true);
+      window.removeEventListener("keydown", onWindowKeyDown);
+    };
   }, [open, presentation, isDirty, saving]);
 
   const save = async () => {
@@ -676,10 +741,10 @@ export function AutomationEditor({
   if (!open) return null;
 
   const canvasBody = (
-    <div className="mx-auto w-full max-w-3xl">
+    <div className={cn("mx-auto w-full", presentation === "inline" ? "max-w-4xl" : "max-w-3xl")}>
       {/* Row 1: Borderless large inline Title + amber Required pill + Cancel/Create actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
+        <div className="flex min-h-9 min-w-0 flex-1 items-center gap-2.5">
           <input
             autoFocus
             aria-label="Name"
@@ -930,9 +995,51 @@ export function AutomationEditor({
                     { value: "weekly", label: "Every week" },
                     { value: "hourly", label: "Every hour" },
                     { value: "interval", label: "Every N min / hrs" },
+                    { value: "once", label: "Once" },
                     { value: "cron", label: "Custom cron" },
                   ]}
                 />
+                {cadenceChoice === "once" && (
+                  <>
+                    <span>on</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="Run date"
+                      data-testid="automation-once-date"
+                      value={onceDate}
+                      maxLength={10}
+                      aria-invalid={!onceDateValid || undefined}
+                      onChange={(event) => {
+                        const nextDate = event.target.value;
+                        setOnceDate(nextDate);
+                        const iso = utcIsoForZonedWallTime(nextDate, onceTime, input.schedule.timezone);
+                        if (iso) {
+                          patchSchedule({ dtstart: iso });
+                          setStartsText(toLocalDateTimeValue(iso));
+                        } else {
+                          patchSchedule({ dtstart: "" });
+                        }
+                      }}
+                      placeholder="YYYY-MM-DD"
+                      className="h-8 w-28 rounded-xl border border-hairline bg-card/80 px-3 font-mono text-xs font-medium text-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-surface-hover focus:border-ring/50 focus:ring-2 focus:ring-ring/20 aria-[invalid=true]:border-destructive/60"
+                    />
+                    <span>at</span>
+                    <OnyxTimePicker
+                      aria-label="Time"
+                      variant="pill"
+                      value={onceTime}
+                      onChange={(nextTime) => {
+                        setOnceTime(nextTime);
+                        const iso = utcIsoForZonedWallTime(onceDate, nextTime, input.schedule.timezone);
+                        if (iso) {
+                          patchSchedule({ dtstart: iso });
+                          setStartsText(toLocalDateTimeValue(iso));
+                        }
+                      }}
+                    />
+                  </>
+                )}
                 {cadenceChoice === "interval" && (
                   <>
                     <span>every</span>
@@ -1003,9 +1110,23 @@ export function AutomationEditor({
                   value={input.schedule.timezone}
                   zones={timezones}
                   aria-invalid={!timezoneValid || undefined}
-                  onChange={(timezone) => patchSchedule({ timezone })}
+                  onChange={(timezone) => {
+                    if (cadenceChoice === "once") {
+                      const iso = utcIsoForZonedWallTime(onceDate, onceTime, timezone);
+                      patchSchedule({ timezone, ...(iso ? { dtstart: iso } : {}) });
+                      if (iso) setStartsText(toLocalDateTimeValue(iso));
+                    } else {
+                      patchSchedule({ timezone });
+                    }
+                  }}
                 />
               </div>
+              {cadenceChoice === "once" && !onceDateValid && (
+                <span className="text-2xs font-normal text-destructive">Enter a valid calendar date as YYYY-MM-DD (e.g. 2026-12-15).</span>
+              )}
+              {cadenceChoice === "once" && onceDateValid && (
+                <span className="text-2xs text-faint">Runs once at this time, then disables itself automatically.</span>
+              )}
 
               {cadenceChoice === "cron" && (
                 <div className="flex min-w-0 flex-col gap-1">
@@ -1042,8 +1163,8 @@ export function AutomationEditor({
 
       {/* Section: Instructions */}
       <section className="mt-6" aria-label="Instructions">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <div className="mb-2 flex min-h-5 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-h-5 items-center gap-2">
             <label htmlFor={promptId} className="text-xs font-medium text-muted-foreground">
               Instructions
             </label>
@@ -1098,6 +1219,7 @@ export function AutomationEditor({
           <span className="truncate text-2xs font-normal text-faint">
             {[
               input.precheck ? "first check" : null,
+              input.runTimeoutMinutes != null ? `timeout: ${input.runTimeoutMinutes}m` : null,
               input.baseRef ? `base: ${input.baseRef}` : null,
               !polled && input.missedRunGraceMinutes !== 60 ? `grace: ${input.missedRunGraceMinutes}m` : null,
               !input.enabled ? "paused" : null,
@@ -1164,7 +1286,7 @@ export function AutomationEditor({
               <Switch checked={input.enabled} onCheckedChange={(enabled) => patch({ enabled })} />
             </label>
 
-            {!polled && (
+            {!polled && cadenceChoice !== "once" && (
               <div className="flex min-w-0 flex-col gap-1">
                 <label className={AUTOMATION_LABEL}>
                   Starts
@@ -1196,35 +1318,74 @@ export function AutomationEditor({
               </div>
             )}
 
-            {isGit && (polled || input.workspace === "newWorktree") && (
-              <div className="flex min-w-0 flex-col gap-1" data-testid="automation-advanced-section">
-                <label className={AUTOMATION_LABEL}>
-                  Base branch or ref
-                  <input
-                    value={input.baseRef ?? ""}
-                    onChange={(event) => patch({ baseRef: event.target.value.trim() ? event.target.value : null })}
-                    className={`${AUTOMATION_INPUT} font-mono`}
-                    placeholder="Default branch (HEAD)"
-                  />
-                </label>
-                <span className="text-2xs text-faint">Git ref new run worktrees branch from.</span>
-              </div>
-            )}
-
-            {!polled && (
+            <div className="col-span-2 grid gap-x-4 gap-y-3.5 automation-editor-grid" data-testid="automation-advanced-section">
               <div className="flex min-w-0 flex-col gap-1">
                 <label className={AUTOMATION_LABEL}>
-                  Missed run grace (minutes)
-                  <BoundedNumberInput
-                    min={0}
+                  Run timeout (minutes)
+                  <input
+                    type="number"
+                    min={1}
                     max={1440}
-                    value={input.missedRunGraceMinutes}
-                    onChange={(missedRunGraceMinutes) => patch({ missedRunGraceMinutes })}
+                    step={1}
+                    value={timeoutText}
+                    data-testid="automation-run-timeout"
+                    aria-invalid={!timeoutValid || undefined}
+                    onChange={(event) => {
+                      const raw = event.target.value;
+                      setTimeoutText(raw);
+                      const trimmed = raw.trim();
+                      if (!trimmed) {
+                        patch({ runTimeoutMinutes: null });
+                        return;
+                      }
+                      const parsed = Number(trimmed);
+                      if (/^\d+$/.test(trimmed) && Number.isInteger(parsed) && parsed >= 1 && parsed <= 1440) {
+                        patch({ runTimeoutMinutes: parsed });
+                      } else {
+                        patch({ runTimeoutMinutes: null });
+                      }
+                    }}
+                    placeholder="No limit"
+                    className={`${AUTOMATION_INPUT} font-mono`}
                   />
                 </label>
-                <span className="text-2xs text-faint">Run late if the app reopens within this window; older missed runs are skipped.</span>
+                {!timeoutValid ? (
+                  <span className="text-2xs font-normal text-destructive">Enter a whole number from 1 to 1440 minutes, or leave blank for no limit.</span>
+                ) : (
+                  <span className="text-2xs text-faint">Stop an active run after this many minutes (1–1440). Leave blank for no limit.</span>
+                )}
               </div>
-            )}
+
+              {isGit && (polled || input.workspace === "newWorktree") && (
+                <div className="flex min-w-0 flex-col gap-1">
+                  <label className={AUTOMATION_LABEL}>
+                    Base branch or ref
+                    <input
+                      value={input.baseRef ?? ""}
+                      onChange={(event) => patch({ baseRef: event.target.value.trim() ? event.target.value : null })}
+                      className={`${AUTOMATION_INPUT} font-mono`}
+                      placeholder="Default branch (HEAD)"
+                    />
+                  </label>
+                  <span className="text-2xs text-faint">Git ref new run worktrees branch from.</span>
+                </div>
+              )}
+
+              {!polled && (
+                <div className="flex min-w-0 flex-col gap-1">
+                  <label className={AUTOMATION_LABEL}>
+                    Missed run grace (minutes)
+                    <BoundedNumberInput
+                      min={0}
+                      max={1440}
+                      value={input.missedRunGraceMinutes}
+                      onChange={(missedRunGraceMinutes) => patch({ missedRunGraceMinutes })}
+                    />
+                  </label>
+                  <span className="text-2xs text-faint">Run late if the app reopens within this window; older missed runs are skipped.</span>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </details>
@@ -1258,7 +1419,7 @@ export function AutomationEditor({
         onKeyDown={handleKeyDown}
       >
         <form id={formId} onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-7 scrollbar-thin @[720px]:px-10 @[720px]:py-9">
+          <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin px-6 pt-6 pb-10">
             {canvasBody}
           </div>
         </form>

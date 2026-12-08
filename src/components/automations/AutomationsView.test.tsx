@@ -1228,4 +1228,81 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     }));
     expect(screen.getByText(/Every 4 hours/)).toBeTruthy();
   });
+
+  it("configures Run timeout (minutes) with 1..1440 validation and surfaces Timeout metadata in Detail view", async () => {
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Bounded audit" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Audit within timeout." } });
+    openMoreOptions();
+
+    const timeoutInput = screen.getByTestId("automation-run-timeout") as HTMLInputElement;
+    expect(timeoutInput.value).toBe("");
+
+    // Out-of-range timeout blocks Create
+    fireEvent.change(timeoutInput, { target: { value: "0" } });
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(timeoutInput, { target: { value: "1441" } });
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Valid timeout saves cleanly and appears in Detail view metadata
+    fireEvent.change(timeoutInput, { target: { value: "30" } });
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    await screen.findByRole("heading", { name: "Bounded audit" });
+    expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({ runTimeoutMinutes: 30 }));
+    expect(screen.getByTestId("automation-timeout-meta").textContent).toBe("Timeout 30m");
+    expect(screen.getByTestId("automation-timeout-pill").textContent).toBe("Timeout 30m");
+
+    // Reopening in Edit populates 30 and allows clearing back to null
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const editTimeout = (await screen.findByTestId("automation-run-timeout")) as HTMLInputElement;
+    expect(editTimeout.value).toBe("30");
+    fireEvent.change(editTimeout, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("table", { name: "Automation runs" });
+    expect(updateAutomation).toHaveBeenLastCalledWith("automation-3", expect.objectContaining({ runTimeoutMinutes: null }));
+  });
+
+  it("creates a one-time (Once) automation using Onyx controls with zero native date/time inputs", async () => {
+    const { container } = render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+
+    pickCombo("Repeats", "Once");
+    expect(container.querySelectorAll('input[type="date"]').length).toBe(0);
+    expect(container.querySelectorAll('input[type="time"]').length).toBe(0);
+    expect(container.querySelectorAll("select").length).toBe(0);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Release cutover" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Run release checklist." } });
+
+    const dateInput = screen.getByTestId("automation-once-date") as HTMLInputElement;
+    // Invalid calendar date disables Create
+    fireEvent.change(dateInput, { target: { value: "2026-02-31" } });
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Valid date + OnyxTimePicker + UTC timezone saves kind: "once" with exact UTC dtstart
+    fireEvent.change(dateInput, { target: { value: "2026-12-15" } });
+    pickCombo("Time", "10:30 AM");
+    fireEvent.click(screen.getByRole("combobox", { name: "Timezone" }));
+    fireEvent.click(screen.getByRole("option", { name: "UTC" }));
+
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    await screen.findByRole("heading", { name: "Release cutover" });
+    expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
+      schedule: expect.objectContaining({
+        kind: "once",
+        timezone: "UTC",
+        dtstart: "2026-12-15T10:30:00.000Z",
+      }),
+    }));
+    expect(screen.getByText("One-time")).toBeTruthy();
+    expect(screen.getByText(/Once · Dec 15, 2026/)).toBeTruthy();
+  });
 });

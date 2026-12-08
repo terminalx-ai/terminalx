@@ -114,8 +114,8 @@ function BotsTeam({ focus }: { focus: boolean }) {
         )}
       </BotsHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
-        <div className="flex min-w-0 flex-col gap-5 px-6 py-4">
+      <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
+        <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-5 px-6 py-4">
           {!store.loaded && (
             <p role="status" className="flex items-center gap-2 text-xs text-faint" data-testid="bots-reading">
               <Loader2 className="size-3.5 animate-spin" /> Reading the bots…
@@ -202,12 +202,14 @@ function BotRoleMemoryPage({ botId }: { botId: string }) {
           <Button variant="ghost" size="sm" onClick={() => { keepRoleDraft(botId, null); showBotsTeam(true); }} data-testid="bot-role-leave-discard">Leave and discard them</Button>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
-        {bot ? <BotRoleMemory bot={bot} bots={store.bots} unreadable={store.unreadable} /> : (
-          <p className="px-6 py-6 text-xs text-faint" role={store.loaded ? "alert" : "status"}>
-            {!store.loaded ? "Reading the bots…" : store.error ? `Couldn't read the bots: ${store.error}` : "This bot is no longer on the team."}
-          </p>
-        )}
+      <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
+        <div className="mx-auto w-full max-w-4xl">
+          {bot ? <BotRoleMemory bot={bot} bots={store.bots} unreadable={store.unreadable} /> : (
+            <p className="px-6 py-6 text-xs text-faint" role={store.loaded ? "alert" : "status"}>
+              {!store.loaded ? "Reading the bots…" : store.error ? `Couldn't read the bots: ${store.error}` : "This bot is no longer on the team."}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );

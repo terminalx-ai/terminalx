@@ -1503,7 +1503,7 @@ export function NewSessionView({
       <div
         className={cn(
           "relative flex min-h-0 flex-1 flex-col",
-          !modal && "overflow-y-auto scrollbar-thin",
+          !modal && "overflow-y-scroll scrollbar-gutter-stable scrollbar-thin",
           modal ? "" : compact ? "justify-center p-3" : "px-6",
         )}
       >

@@ -99,7 +99,7 @@ const list = [
     schedule: baseSchedule,
     precheck: { command: 'git status --porcelain', timeoutSeconds: 45 },
     missedRunGraceMinutes: 60,
-    runTimeoutMinutes: null,
+    runTimeoutMinutes: 30,
     nextRunAt: '2026-12-06T09:00:00Z',
     lastRunAt: '2026-12-05T09:00:00Z',
     lastOutcome: 'completed',
@@ -127,7 +127,7 @@ const list = [
     schedule: baseSchedule,
     precheck: null,
     missedRunGraceMinutes: 60,
-    runTimeoutMinutes: null,
+    runTimeoutMinutes: 30,
     nextRunAt: '2026-12-06T09:00:00Z',
     lastRunAt: '2026-12-05T08:00:00Z',
     lastOutcome: 'failed',
@@ -381,9 +381,27 @@ try {
       await attentionBtn.click();
       await page.getByText(/Nightly visual regression/).first().waitFor();
 
-      // Open detail view, click full run row to expand, open inline Duplicate canvas, Escape back to list
+      // Capture unified column geometry on List view (for 0px width/X parity across List -> Detail -> Inline Create)
+      const listCol = await page.evaluate(() => {
+        const col = document.querySelector(".automation-workspace .max-w-4xl");
+        const r = col?.getBoundingClientRect();
+        return r ? { x: r.left, w: r.width } : null;
+      });
+      assert.ok(listCol, `${mode}/${width}px List max-w-4xl column exists`);
+
+      // Open detail view, verify 0px column width/X jump, Timeout 30m metadata, click full run row to expand, open inline Duplicate canvas, Escape back to list
       await card.locator("button").first().click();
       await page.getByRole("table", { name: "Automation runs" }).waitFor();
+      const detailCol = await page.evaluate(() => {
+        const col = document.querySelector(".automation-workspace .max-w-4xl");
+        const r = col?.getBoundingClientRect();
+        return r ? { x: r.left, w: r.width } : null;
+      });
+      assert.ok(detailCol, `${mode}/${width}px Detail max-w-4xl column exists`);
+      assert.equal(Math.abs(detailCol.w - listCol.w) <= 0.5, true, `${mode}/${width}px Detail vs List width jump (${detailCol.w} vs ${listCol.w})`);
+      assert.equal(Math.abs(detailCol.x - listCol.x) <= 0.5, true, `${mode}/${width}px Detail vs List X jump (${detailCol.x} vs ${listCol.x})`);
+      await page.getByTestId("automation-timeout-meta").waitFor();
+      assert.equal(await page.getByTestId("automation-timeout-meta").textContent(), "Timeout 30m");
       await page.getByText("#42").click();
       await page.getByText("All visual regression checks passed.").waitFor();
       await page.getByRole("button", { name: "Duplicate automation" }).click();
@@ -402,7 +420,9 @@ try {
       await page.getByRole("button", { name: "New", exact: true }).click();
       await page.getByTestId("automation-editor-canvas").waitFor();
       const editorLayout = await page.evaluate(() => {
-        const scroller = document.querySelector(".automation-workspace .overflow-y-auto");
+        const scroller = document.querySelector(".automation-workspace .overflow-y-scroll, .automation-workspace .overflow-y-auto");
+        const col = document.querySelector(".automation-workspace .max-w-4xl");
+        const colRect = col?.getBoundingClientRect();
         return {
           isModalDialog: !!document.querySelector('[role="dialog"]'),
           nativeSelects: document.querySelectorAll("select").length,
@@ -410,6 +430,8 @@ try {
           nativeDateInputs: document.querySelectorAll('input[type="date"]').length,
           radixComboboxes: document.querySelectorAll('button[role="combobox"]').length,
           sidewaysOverflow: scroller ? scroller.scrollWidth > scroller.clientWidth + 1 : true,
+          colX: colRect ? colRect.left : null,
+          colW: colRect ? colRect.width : null,
         };
       });
       assert.equal(editorLayout.isModalDialog, false, `${mode}/${width}px inline create canvas (not modal dialog)`);
@@ -418,6 +440,22 @@ try {
       assert.equal(editorLayout.nativeDateInputs, 0, `${mode}/${width}px zero native date inputs`);
       assert.equal(editorLayout.radixComboboxes >= 4, true, `${mode}/${width}px Onyx Radix comboboxes present`);
       assert.equal(editorLayout.sidewaysOverflow, false, `${mode}/${width}px zero sideways overflow`);
+      assert.equal(Math.abs(editorLayout.colW - listCol.w) <= 0.5, true, `${mode}/${width}px Editor vs List width jump (${editorLayout.colW} vs ${listCol.w})`);
+      assert.equal(Math.abs(editorLayout.colX - listCol.x) <= 0.5, true, `${mode}/${width}px Editor vs List X jump (${editorLayout.colX} vs ${listCol.x})`);
+
+      // Verify 0px vertical jump when typing into Instructions (clearing Required pill)
+      const instrBox = page.getByRole("textbox", { name: "Instructions" });
+      const instrYBefore = await instrBox.evaluate((el) => el.getBoundingClientRect().top);
+      await instrBox.fill("Check build health.");
+      const instrYAfter = await instrBox.evaluate((el) => el.getBoundingClientRect().top);
+      assert.equal(Math.abs(instrYAfter - instrYBefore) <= 0.5, true, `${mode}/${width}px Instructions vertical jump on Required clear (${instrYBefore} -> ${instrYAfter})`);
+
+      // Verify Escape from OnyxTimePicker closes ONLY the popover and never leaks to Discard dialog
+      await page.getByRole("combobox", { name: "Time", exact: true }).click();
+      await page.getByRole("listbox").waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("listbox").waitFor({ state: "detached" });
+      assert.equal(await page.getByText("Discard unsaved changes?").count(), 0, `${mode}/${width}px Escape from TimePicker does not open Discard dialog`);
 
       // Exercise Onyx dropdowns (Repeats -> Every N min / hrs interval preset + Weekdays & Time) and verify popover stays inside viewport
       await page.getByRole("combobox", { name: "Repeats" }).click();
@@ -432,19 +470,29 @@ try {
       await page.getByRole("combobox", { name: "Interval", exact: true }).click();
       await page.getByRole("option", { name: "4 hours", exact: true }).click();
       await page.getByRole("combobox", { name: "Repeats" }).click();
+      await page.getByRole("option", { name: "Once", exact: true }).click();
+      const onceDateInput = page.getByTestId("automation-once-date");
+      await onceDateInput.waitFor();
+      await onceDateInput.fill("2026-12-20");
+      assert.equal(await page.locator('input[type="date"], input[type="time"], select').count(), 0, `${mode}/${width}px Once mode zero native date/time/select`);
+      await page.getByRole("combobox", { name: "Repeats" }).click();
       await page.getByRole("option", { name: "Weekdays", exact: true }).click();
       await page.getByRole("combobox", { name: "Time", exact: true }).click();
       await page.getByRole("option", { name: "10:30 AM", exact: true }).click();
 
-      // On wide viewport, also open More options and exercise Starter Template + Precheck 'Try it' + Base branch
+      // On wide viewport, also open More options and verify 0px horizontal scrollbar shift + Starter Template + Precheck 'Try it' + Run timeout + Base branch
       if (width >= 1000) {
+        const colXBeforeMore = await page.evaluate(() => document.querySelector(".automation-workspace .max-w-4xl")?.getBoundingClientRect().left ?? 0);
         await page.getByTestId("automation-more-options").locator("summary").click();
+        const colXAfterMore = await page.evaluate(() => document.querySelector(".automation-workspace .max-w-4xl")?.getBoundingClientRect().left ?? 0);
+        assert.equal(Math.abs(colXAfterMore - colXBeforeMore) <= 0.5, true, `${mode}/${width}px More options scrollbar horizontal shift (${colXBeforeMore} -> ${colXAfterMore})`);
         await page.getByRole("button", { name: "Daily PR & diff review" }).click();
         assert.equal(await page.getByRole("textbox", { name: "Name" }).inputValue(), "Daily PR & diff review");
         await page.getByRole("switch", { name: "Run a first check" }).click();
         await page.getByRole("textbox", { name: "Command" }).fill("./check.sh");
         await page.getByRole("button", { name: /Try it/ }).click();
         await page.getByText("PR #1775 ready for audit").waitFor();
+        await page.getByTestId("automation-run-timeout").fill("45");
         await page.getByRole("textbox", { name: "Base branch or ref" }).fill("origin/main");
       } else {
         await page.getByRole("textbox", { name: "Name" }).fill("Draft automation");
