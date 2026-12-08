@@ -483,6 +483,51 @@ export function createCloudViewBridge(
   return new WorkspaceRpcClient(transport, clientOptions);
 }
 
+const ADAPTED_UNIFIED_CLIENT = Symbol("terminalx.adaptedUnifiedClient");
+
+/**
+ * Adapts a unified `WorkspaceRpcClient` to the legacy `@terminalx/portable/workspace`
+ * client shape consumed by `src/components/cloud/*` views and helpers (`cloudFileSource`,
+ * `listRepositories`, `RemoteGit`, `usePorts`, `syncCloudTerminals`, etc.).
+ *
+ * Routes all `.call(method, params)` requests through `unifiedClient.request()` while
+ * preserving `.onNotification`, `.onState`, `.hasCapability`, `.supports`, and all other
+ * properties/methods from `fallbackLegacy`. Unwraps wrapped transport `cause` errors so
+ * legacy domain error handlers (`WorkspaceRpcError`, `gitErrorMessage`, `fileErrorText`)
+ * retain their exact error codes.
+ */
+export function adaptUnifiedClientForLegacyConsumers<
+  T extends Pick<LegacyWorkspaceRpcClient, "call"> & object,
+>(unifiedClient: WorkspaceRpcClient | null | undefined, fallbackLegacy: T): T {
+  if (!unifiedClient) return fallbackLegacy;
+  if ((fallbackLegacy as Record<PropertyKey, unknown>)[ADAPTED_UNIFIED_CLIENT] === unifiedClient) {
+    return fallbackLegacy;
+  }
+  return new Proxy(fallbackLegacy, {
+    get(target, property, receiver) {
+      if (property === ADAPTED_UNIFIED_CLIENT) return unifiedClient;
+      if (property === "call") {
+        return async <TResult = Record<string, unknown>>(
+          method: string,
+          params?: Record<string, unknown>,
+        ): Promise<TResult> => {
+          try {
+            return await unifiedClient.request<TResult>(method, params ?? {});
+          } catch (error) {
+            if (error instanceof WorkspaceRpcClientError) {
+              if (error.data instanceof Error) throw error.data;
+              if (error.cause instanceof Error) throw error.cause;
+            }
+            throw error;
+          }
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(receiver) : value;
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // React hooks: useUnifiedWorkspaceClient & useUnifiedSessionStream
 // ---------------------------------------------------------------------------
@@ -593,11 +638,18 @@ export function useUnifiedWorkspaceClient(
       return;
     }
 
-    void replicaCache.get(targetKey).then((snapshot) => {
-      if (cancelled) return;
-      setCachedSnapshot(snapshot);
-      setIsStale(snapshot !== null);
-    });
+    void replicaCache
+      .get(targetKey)
+      .then((snapshot) => {
+        if (cancelled) return;
+        setCachedSnapshot(snapshot);
+        setIsStale(snapshot !== null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCachedSnapshot(null);
+        setIsStale(false);
+      });
 
     return () => {
       cancelled = true;

@@ -6,18 +6,20 @@
  * enabling instant stale-while-revalidate session hydration from `ReplicaCache`
  * and unified RPC transport access across cloud workspaces and paired machines.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { CloudWorkspaceConnection, WorkspaceTarget } from "@/lib/api";
 import {
   createReplicaCache,
   type ReplicaCache,
+  type ReplicaDiffSummary,
   type ReplicaSessionRecord,
   type WorkspaceReplicaSnapshot,
 } from "@/lib/replicaCache";
 import {
-  createCloudViewBridge,
+  useUnifiedWorkspaceClient,
   workspaceRpcTargetKey,
   type WorkspaceRpcClient,
+  type WorkspaceRpcConnectionState,
   type WorkspaceRpcTarget,
 } from "@/lib/unifiedWorkspace";
 
@@ -71,19 +73,26 @@ function isBridgeableConnection(connection: CloudWorkspaceConnection | null | un
   );
 }
 
+const EMPTY_DIFF_SUMMARIES: Record<string, ReplicaDiffSummary> = {};
+
 export interface UseCloudUnifiedWorkspaceResult {
   client: WorkspaceRpcClient | null;
   target: Extract<WorkspaceRpcTarget, { kind: "cloud" | "ssh" }>;
   targetKey: string;
+  state: WorkspaceRpcConnectionState;
+  reconnect: () => Promise<void>;
   cachedSnapshot: WorkspaceReplicaSnapshot | null;
   cachedSessions: ReplicaSessionRecord[];
+  cachedDiffSummaries: Record<string, ReplicaDiffSummary>;
   isStale: boolean;
   persistSessions: (sessions: ReplicaSessionRecord[], lastSeq?: number) => Promise<void>;
+  persistDiffSummary: (repoKey: string, summary: ReplicaDiffSummary) => Promise<void>;
 }
 
 /**
- * React hook for cloud workspace views: wraps the active `CloudWorkspaceConnection`
- * with `createCloudViewBridge` and hydrates/persists session snapshots through
+ * React hook for cloud workspace views: delegates to `useUnifiedWorkspaceClient`
+ * over the active `CloudWorkspaceConnection` lease (without owning/closing the
+ * underlying lease) and hydrates/persists session and diff snapshots through
  * `ReplicaCache`.
  */
 export function useCloudUnifiedWorkspace(
@@ -103,46 +112,25 @@ export function useCloudUnifiedWorkspace(
   );
   const targetKey = useMemo(() => workspaceRpcTargetKey(target), [target]);
 
-  const client = useMemo(() => {
-    if (!isBridgeableConnection(connection)) return null;
-    return createCloudViewBridge(target, connection);
-  }, [target, connection]);
+  const legacyClient = useMemo(
+    () => (isBridgeableConnection(connection) ? connection.client : null),
+    [connection],
+  );
 
-  // Dispose only the lightweight bridge wrapper on unmount; never closes the underlying lease.
-  useEffect(() => {
-    if (!client) return;
-    return () => {
-      void client.close();
-    };
-  }, [client]);
+  const unified = useUnifiedWorkspaceClient(target, {
+    legacyClient,
+    replicaCache: cache,
+  });
 
-  const [cachedSnapshot, setCachedSnapshot] = useState<WorkspaceReplicaSnapshot | null>(null);
-  const [isStale, setIsStale] = useState(false);
+  const [persisted, setPersisted] = useState<{
+    targetKey: string;
+    snapshot: WorkspaceReplicaSnapshot | null;
+  } | null>(null);
 
-  // Hydrate cached snapshot immediately on workspace switch.
-  useEffect(() => {
-    let cancelled = false;
-    if (!cache) {
-      setCachedSnapshot(null);
-      setIsStale(false);
-      return;
-    }
-    void cache
-      .get(targetKey)
-      .then((snapshot) => {
-        if (cancelled) return;
-        setCachedSnapshot(snapshot);
-        setIsStale(snapshot !== null);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setCachedSnapshot(null);
-        setIsStale(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [cache, targetKey]);
+  const effectiveSnapshot =
+    persisted && persisted.targetKey === targetKey ? persisted.snapshot : unified.cachedSnapshot;
+  const isStale =
+    persisted && persisted.targetKey === targetKey ? false : unified.isStale;
 
   const persistSessions = useCallback(
     async (sessions: ReplicaSessionRecord[], lastSeq?: number) => {
@@ -152,19 +140,39 @@ export function useCloudUnifiedWorkspace(
         ...(lastSeq !== undefined ? { lastSeq } : {}),
         updatedAt: Date.now(),
       });
-      setCachedSnapshot(updated);
-      setIsStale(false);
+      setPersisted({ targetKey, snapshot: updated });
+    },
+    [cache, targetKey],
+  );
+
+  const persistDiffSummary = useCallback(
+    async (repoKey: string, summary: ReplicaDiffSummary) => {
+      if (!cache || !repoKey) return;
+      const updated = await cache.patch(targetKey, {
+        diffSummaries: {
+          [repoKey]: {
+            ...summary,
+            updatedAt: summary.updatedAt ?? Date.now(),
+          },
+        },
+        updatedAt: Date.now(),
+      });
+      setPersisted({ targetKey, snapshot: updated });
     },
     [cache, targetKey],
   );
 
   return {
-    client,
+    client: unified.client,
     target,
     targetKey,
-    cachedSnapshot,
-    cachedSessions: cachedSnapshot?.sessions ?? [],
+    state: unified.state,
+    reconnect: unified.reconnect,
+    cachedSnapshot: effectiveSnapshot,
+    cachedSessions: effectiveSnapshot?.sessions ?? [],
+    cachedDiffSummaries: effectiveSnapshot?.diffSummaries ?? EMPTY_DIFF_SUMMARIES,
     isStale,
     persistSessions,
+    persistDiffSummary,
   };
 }

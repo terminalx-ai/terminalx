@@ -157,4 +157,45 @@ describe("useCloudUnifiedWorkspace + ReplicaCache cloud bridge (PRO-614)", () =>
 
     expect(screen.getByTestId("cloud-agents").getAttribute("data-unified-bridge")).toBe("active");
   });
+
+  it("exposes unified connection state, reconnect, and ReplicaCache diffSummaries hydration/persistence", async () => {
+    const cache = createReplicaCache({ backend: "memory" });
+    await cache.put({
+      workspaceKey: "cloud:org-1:ws-diffs",
+      sessions: [],
+      diffSummaries: {
+        app: { branch: "main", filesChanged: 2, additions: 14, deletions: 3 },
+      },
+      lastSeq: 5,
+    });
+
+    const { connection } = makeFakeConnection("ws-diffs");
+    const { result } = renderHook(() =>
+      useCloudUnifiedWorkspace(connection, { replicaCache: cache }),
+    );
+
+    await waitFor(() => expect(result.current.cachedDiffSummaries.app?.filesChanged).toBe(2));
+    expect(result.current.state.status).toBe("connected");
+    expect(typeof result.current.reconnect).toBe("function");
+    await expect(result.current.reconnect()).resolves.toBeUndefined();
+
+    await act(async () => {
+      await result.current.persistDiffSummary("app", {
+        branch: "feat/unify",
+        filesChanged: 4,
+        additions: 40,
+        deletions: 7,
+      });
+    });
+
+    expect(result.current.cachedDiffSummaries.app).toMatchObject({
+      branch: "feat/unify",
+      filesChanged: 4,
+      additions: 40,
+      deletions: 7,
+    });
+    expect(result.current.isStale).toBe(false);
+    const stored = await cache.get("cloud:org-1:ws-diffs");
+    expect(stored?.diffSummaries.app?.branch).toBe("feat/unify");
+  });
 });

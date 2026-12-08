@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RpcWireRequest } from "@terminalx/portable/rpc";
 import { WorkspaceRpcClient, type WorkspaceConnectionState, type WorkspaceTransport } from "@terminalx/portable/workspace";
+import { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -230,5 +231,88 @@ describe("a repository list that fails to read (3.7)", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(fake.calls("git.repositories").length).toBeGreaterThan(before));
     await waitFor(() => expect(screen.queryByText(/git is busy/)).toBeNull());
+  });
+});
+
+describe("CloudGitView unified transport and ReplicaCache diff summaries (PRO-614)", () => {
+  it("routes git RPCs through unifiedClient.request, renders cached diff summary while disconnected, and persists live diff summary", async () => {
+    const fake = runtime();
+    const legacyClient = new WorkspaceRpcClient(fake);
+    const unifiedCalls: string[] = [];
+    const unifiedClient = new UnifiedWorkspaceRpcClient({
+      target: { kind: "cloud", organizationId: "org-1", workspaceId: "ws-git-unified" },
+      async request<TResult = unknown, TParams = Record<string, unknown>>(method: string, params?: TParams) {
+        unifiedCalls.push(method);
+        if (method === "git.repositories") {
+          return { repositories: [{ repo: "app", branch: "feature/x", head: "abc", remote: null, defaultBranch: "main" }] } as TResult;
+        }
+        if (method === "git.status") {
+          return status(String((params as Record<string, unknown> | undefined)?.repo ?? "app"), "feature/x") as TResult;
+        }
+        if (method === "git.workingChanges") {
+          return { repo: "app", head: "tree1", files: [{ path: "app.txt", status: "modified", additions: 5, deletions: 2 }] } as TResult;
+        }
+        if (method === "lifecycle.dispositionFacts") {
+          return { v: 1, repositories: [], activeTasks: [], runningProcesses: 0, observedAt: 1 } as TResult;
+        }
+        return {} as TResult;
+      },
+      subscribe: () => () => {},
+    });
+    const onDiffSummaryHydrated = vi.fn();
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <CloudGitView
+          workspaceKey="cloud:org-1:ws-git-unified"
+          client={legacyClient}
+          unifiedClient={unifiedClient}
+          cachedDiffSummaries={{
+            app: { branch: "feature/cached", filesChanged: 3, additions: 12, deletions: 4 },
+          }}
+          onDiffSummaryHydrated={onDiffSummaryHydrated}
+          state={{ state: "connecting", attempt: 0 }}
+          active
+        />
+      </TooltipProvider>,
+    );
+
+    // Offline/connecting view hydrates cached diff summary from ReplicaCache immediately.
+    const cachedBanner = screen.getByTestId("cloud-git-cached-diff");
+    expect(cachedBanner.textContent).toContain("Cached");
+    expect(cachedBanner.textContent).toContain("app · feature/cached");
+    expect(cachedBanner.textContent).toContain("3 changed files");
+    expect(cachedBanner.textContent).toContain("+12");
+    expect(cachedBanner.textContent).toContain("-4");
+
+    // Connecting routes git.repositories, git.status, git.workingChanges, and dispositionFacts via unifiedClient.
+    fake.setState(manage);
+    rerender(
+      <TooltipProvider>
+        <CloudGitView
+          workspaceKey="cloud:org-1:ws-git-unified"
+          client={legacyClient}
+          unifiedClient={unifiedClient}
+          cachedDiffSummaries={{
+            app: { branch: "feature/cached", filesChanged: 3, additions: 12, deletions: 4 },
+          }}
+          onDiffSummaryHydrated={onDiffSummaryHydrated}
+          state={manage}
+          active
+        />
+      </TooltipProvider>,
+    );
+
+    await screen.findByText("app.txt");
+    await waitFor(() => expect(onDiffSummaryHydrated).toHaveBeenCalledWith(
+      "app",
+      expect.objectContaining({ branch: "feature/x", filesChanged: 1, additions: 5, deletions: 2 }),
+    ));
+    expect(unifiedCalls).toContain("git.repositories");
+    expect(unifiedCalls).toContain("git.status");
+    expect(unifiedCalls).toContain("git.workingChanges");
+    expect(unifiedCalls).toContain("lifecycle.dispositionFacts");
+    expect(fake.sent).toHaveLength(0);
+    await unifiedClient.close();
   });
 });

@@ -8,7 +8,7 @@ import { openWorkspaceRestore } from "@/lib/dialogs";
 import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { LocalShareButton } from "./ShareSessionDialog";
 import { PanelPresence } from "@/components/layout/PanelPresence";
-import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -48,6 +48,7 @@ import { WorkspaceNameEditor } from "./WorkspaceNameEditor";
 import { workspaceName } from "@/lib/dashboard";
 import { localSessionBackend, terminalViewOf } from "@/lib/sessionBackend";
 import type { CloudSessionModel } from "@/lib/cloudSession";
+import { useUnifiedWorkspaceClient, type WorkspaceRpcTarget } from "@/lib/unifiedWorkspace";
 import { cloudAgentLabel } from "@/lib/cloudRowState";
 import { AccessChip, NotSharedNotice, PresenceAvatars } from "@/components/cloud/CloudCollab";
 import { CloudResourceNotice } from "@/components/cloud/CloudResourceNotice";
@@ -324,11 +325,29 @@ function CloudPanelPlaceholder({
 function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEntry; cloud: CloudSessionModel; tab?: TabEntry; checkFix?: ReturnType<typeof useFixCheckErrors> }) {
   const log = useTabLogEvents(cloud.backend.logSessionId, tab?.id ?? "");
   const live = tab?.status === "in_progress" || tab?.status === "waiting";
+  const unifiedTarget = useMemo<WorkspaceRpcTarget>(
+    () =>
+      cloud.machine
+        ? { kind: "ssh", host: cloud.machine.machineId, workspaceId: cloud.machine.projectId || cloud.machine.machineId }
+        : { kind: "cloud", organizationId: cloud.orgId, workspaceId: cloud.workspaceId },
+    [cloud.machine?.machineId, cloud.machine?.projectId, cloud.orgId, cloud.workspaceId],
+  );
+  const bridgeableClient =
+    cloud.client &&
+    typeof cloud.client.call === "function" &&
+    typeof cloud.client.onNotification === "function" &&
+    typeof cloud.client.onState === "function"
+      ? cloud.client
+      : null;
+  const unifiedWorkspace = useUnifiedWorkspaceClient(unifiedTarget, {
+    legacyClient: bridgeableClient,
+    replicaCache: null,
+  });
   // PRO-28: only for someone who may use previews; it never connects or wakes the workspace.
   const ports = cloud.ports.offered
     ? (active: boolean) => (
         <Suspense fallback={null}>
-          <CloudPortsView workspaceKey={cloud.workspaceKey} cloudTarget={cloud.machine ? null : { workspaceId: cloud.workspaceId, organizationId: cloud.orgId }} client={cloud.client} state={cloud.ports.state} connectionId={cloud.ports.connectionId} mayOpen active={active} />
+          <CloudPortsView workspaceKey={cloud.workspaceKey} cloudTarget={cloud.machine ? null : { workspaceId: cloud.workspaceId, organizationId: cloud.orgId }} client={cloud.client} unifiedClient={unifiedWorkspace.client} state={cloud.ports.state} connectionId={cloud.ports.connectionId} mayOpen active={active} />
         </Suspense>
       )
     : null;

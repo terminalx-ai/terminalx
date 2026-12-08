@@ -111,13 +111,13 @@ in
       };
 
       linkFile = mkOption {
-        type = types.nullOr types.path;
+        type = types.nullOr types.str;
         default = null;
         description = "Path to the relay link JSON file passed via `--relay-link` (use sops-nix or agenix).";
       };
 
       noisePublicKeyFile = mkOption {
-        type = types.nullOr types.path;
+        type = types.nullOr types.str;
         default = null;
         description = "Optional path to the pinned `Noise_NK` static server public key.";
       };
@@ -134,7 +134,7 @@ in
       };
 
       environmentFile = mkOption {
-        type = types.nullOr types.path;
+        type = types.nullOr types.str;
         default = null;
         description = ''
           Path to a root-owned 0600 systemd `EnvironmentFile` supplying `OP_CONNECT_TOKEN`

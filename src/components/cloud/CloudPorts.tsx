@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { thisComputer } from "@/lib/platform";
 import { Hash, Loader2, PlugZap } from "@/icons";
 import type { ListedPort, WorkspaceConnectionState, WorkspaceRpcClient } from "@terminalx/portable/workspace";
@@ -8,7 +8,7 @@ import { api, type CloudPortForward, type CloudPortSettings, type CloudWorkspace
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { useReducedMotion } from "@/lib/reducedMotion";
-import type { WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
+import { adaptUnifiedClientForLegacyConsumers, type WorkspaceRpcClient as UnifiedWorkspaceRpcClient } from "@/lib/unifiedWorkspace";
 import { openSettingRow } from "@/lib/settingsLinks";
 import {
   copyForwardUrl,
@@ -289,7 +289,11 @@ export interface PortsModel {
  * is a listener on this Mac's loopback over the encrypted connection: there
  * is no public address. Nothing here starts a stopped workspace.
  */
-export function usePorts({ workspaceKey, cloudTarget, client, state, connectionId, mayOpen, active, phase2 = false }: PortsInputs): PortsModel {
+export function usePorts({ workspaceKey, cloudTarget, client, unifiedClient = null, state, connectionId, mayOpen, active, phase2 = false }: PortsInputs): PortsModel {
+  const rpcClient = useMemo(
+    () => (client ? adaptUnifiedClientForLegacyConsumers(unifiedClient, client) : null),
+    [unifiedClient, client],
+  );
   const connected = state.state === "connected";
   // On a paired machine the views name it and speak from its own state.
   const machine = useMachinePlace();
@@ -297,7 +301,7 @@ export function usePorts({ workspaceKey, cloudTarget, client, state, connectionI
   const previewLinksEnabled = !!resolvedCloudTarget && !machine;
   const where = machine ? `on ${machine.name}` : "in the workspace";
   const supported = connected && state.capabilities.includes("ports/1");
-  const usable = supported && mayOpen && !!connectionId && !!client;
+  const usable = supported && mayOpen && !!connectionId && !!rpcClient;
   // A machine's forwards wait while it is away and come back with it: they are followed meanwhile too.
   const follows = usable || (!!machine && !connected && mayOpen && !!connectionId);
   const generation = connected ? `${state.runtimeGeneration}:${state.runtimeEpoch ?? ""}:${state.link ?? 0}` : state.state;
@@ -365,12 +369,12 @@ export function usePorts({ workspaceKey, cloudTarget, client, state, connectionI
 
   // Read while shown and connected; never while hidden. One read at a time.
   useEffect(() => {
-    if (!active || !usable || !connectionId || !client) return;
+    if (!active || !usable || !connectionId || !rpcClient) return;
     let cancelled = false;
     let timer: number | undefined;
     const tick = async () => {
       if (document.visibilityState !== "hidden") {
-        const [ports] = await Promise.all([client.listPorts().catch(() => null), readPortForwards(connectionId)]);
+        const [ports] = await Promise.all([rpcClient.listPorts().catch(() => null), readPortForwards(connectionId)]);
         if (!cancelled && ports) {
           notePortProcesses(connectionId, ports.ports);
           setListening(ports.ports);
@@ -384,7 +388,7 @@ export function usePorts({ workspaceKey, cloudTarget, client, state, connectionI
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [active, usable, client, connectionId, generation]);
+  }, [active, usable, rpcClient, connectionId, generation]);
 
   const forward = async (port: number, options?: { localPort?: number; row?: boolean; replaceOtherWorkspaces?: boolean }): Promise<boolean> => {
     if (!connectionId) return false;

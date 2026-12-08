@@ -25,8 +25,8 @@ services:
       - /tmp:rw,noexec,nosuid,size=128m
     environment:
       TERMINALX_HOME: /var/lib/terminalx
-      HOME: /run/terminalx/home
-      TMPDIR: /run/terminalx/tmp
+      HOME: /run/terminalx
+      TMPDIR: /tmp
       XDG_RUNTIME_DIR: /run/terminalx
       RUST_LOG: ${RUST_LOG:-info}
       # Optional: connect through a self-hosted Noise_NK relay endpoint.
@@ -90,7 +90,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "test -d /run/noise-relay && (exec 3<>/dev/tcp/127.0.0.1/8081) 2>/dev/null || exit 1",
+          "test -d /run/noise-relay && test -w /run/noise-relay && ((command -v curl >/dev/null 2>&1 && curl -fsS http://127.0.0.1:8081/healthz >/dev/null 2>&1) || grep -Eq ' (0100007F|00000000):1F91 [0-9A-F:]+ 0A ' /proc/net/tcp)",
         ]
       interval: 30s
       timeout: 5s
