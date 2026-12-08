@@ -1,14 +1,15 @@
-import { useEffect, useState } from "react";
-import { Check, Loader2, RefreshCw } from "@/icons";
+import { useCallback, useEffect, useState } from "react";
+import { Check, KeyRound, Loader2, Plus, RefreshCw, Trash2 } from "@/icons";
+import { BrowserImportDialog } from "@/components/browser/BrowserImportDialog";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
-import { api, errorMessage, type BrowserRuntimeStatus } from "@/lib/api";
+import { api, browser as browserApi, errorMessage, type BrowserProfile, type BrowserRuntimeStatus } from "@/lib/api";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { SettingsCardGroup, SettingsCardRow } from "./SettingsCard";
 
 /**
- * Settings → Browser: built-in browser runtime, website link routing, link actions,
- * and preview / port forwarding shortcuts.
+ * Settings → Browser: built-in browser runtime, profiles & imported logins,
+ * website link routing, link actions, and preview / port forwarding shortcuts.
  */
 export function BrowserSettingsTab({
   onOpenProjectPreview,
@@ -21,6 +22,22 @@ export function BrowserSettingsTab({
   const [status, setStatus] = useState<BrowserRuntimeStatus | null>(null);
   const [busy, setBusy] = useState<"check" | "install" | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [addingProfile, setAddingProfile] = useState(false);
+  const [newProfileLabel, setNewProfileLabel] = useState("");
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+
+  const loadProfiles = useCallback(async () => {
+    try {
+      const list = await browserApi.profiles();
+      setProfiles(Array.isArray(list) ? list : []);
+    } catch {
+      setProfiles([]);
+    }
+  }, []);
 
   const refresh = async () => {
     setBusy("check");
@@ -36,7 +53,39 @@ export function BrowserSettingsTab({
 
   useEffect(() => {
     void refresh();
-  }, []);
+    void loadProfiles();
+  }, [loadProfiles]);
+
+  const handleCreateProfile = async () => {
+    const label = newProfileLabel.trim();
+    if (!label || profileBusy) return;
+    setProfileBusy(true);
+    setProfileError(null);
+    try {
+      await browserApi.createProfile(label);
+      setNewProfileLabel("");
+      setAddingProfile(false);
+      await loadProfiles();
+    } catch (cause) {
+      setProfileError(errorMessage(cause));
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    if (profileBusy || id === "default") return;
+    setProfileBusy(true);
+    setProfileError(null);
+    try {
+      await browserApi.deleteProfile(id);
+      await loadProfiles();
+    } catch (cause) {
+      setProfileError(errorMessage(cause));
+    } finally {
+      setProfileBusy(false);
+    }
+  };
 
   const install = async () => {
     setBusy("install");
@@ -112,6 +161,95 @@ export function BrowserSettingsTab({
         />
       </SettingsCardGroup>
 
+      <SettingsCardGroup title="Profiles & Imported Logins">
+        <SettingsCardRow
+          label="Import browser logins"
+          description="Copy active cookies from Chrome, Arc, Brave, Edge, or Firefox into a TerminalX browser profile so agents can work in sites you are already signed into."
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              className="rounded-full"
+              data-testid="settings-browser-import-btn"
+              onClick={() => setImportOpen(true)}
+            >
+              <KeyRound className="size-3.5" />
+              Import logins…
+            </Button>
+          }
+        />
+
+        <SettingsCardRow
+          label="Managed browser profiles"
+          description="Each profile keeps its own persistent cookies, logins, and downloads."
+          control={
+            !addingProfile ? (
+              <Button size="sm" variant="outline" className="rounded-full" onClick={() => setAddingProfile(true)}>
+                <Plus className="size-3.5" />
+                Add profile
+              </Button>
+            ) : undefined
+          }
+        >
+          <div className="space-y-2 pt-1">
+            {addingProfile && (
+              <div className="flex items-center gap-2">
+                <input
+                  autoFocus
+                  aria-label="New browser profile name"
+                  value={newProfileLabel}
+                  onChange={(e) => setNewProfileLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleCreateProfile();
+                    } else if (e.key === "Escape") {
+                      setAddingProfile(false);
+                    }
+                  }}
+                  placeholder="e.g. Work, Staging"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-well px-2.5 text-xs outline-none focus:border-accent/60"
+                />
+                <Button size="xs" disabled={!newProfileLabel.trim() || profileBusy} onClick={() => void handleCreateProfile()}>
+                  {profileBusy ? <Loader2 className="size-3 animate-spin" /> : "Create"}
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => { setAddingProfile(false); setNewProfileLabel(""); }}>
+                  Cancel
+                </Button>
+              </div>
+            )}
+            {profiles.length > 0 && (
+              <ul className="grid gap-1.5" data-testid="settings-browser-profiles">
+                {profiles.map((profile) => (
+                  <li
+                    key={profile.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-well px-3 py-1.5 text-xs"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-medium text-foreground">{profile.label}</span>
+                      <span className="font-mono text-2xs text-faint">{profile.id}</span>
+                    </span>
+                    {profile.id !== "default" && (
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={`Delete profile ${profile.label}`}
+                        disabled={profileBusy}
+                        onClick={() => void handleDeleteProfile(profile.id)}
+                      >
+                        <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {profileError && <p role="alert" className="text-xs text-destructive">{profileError}</p>}
+          </div>
+        </SettingsCardRow>
+      </SettingsCardGroup>
+
       <SettingsCardGroup title="Previews & Forwarding">
         <SettingsCardRow
           wrap
@@ -135,6 +273,11 @@ export function BrowserSettingsTab({
           }
         />
       </SettingsCardGroup>
+      <BrowserImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        onImported={() => void loadProfiles()}
+      />
     </div>
   );
 }
