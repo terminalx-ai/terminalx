@@ -9,21 +9,159 @@ const PEEK_OFFSET_PX = 10;
 const PEEK_SCALE_STEP = 0.05;
 const PEEK_OPACITIES = [1, 0.92, 0.8, 0.66] as const;
 
+/**
+ * Interactive composer controls that persistent error toasts and held-queue notices must stay clear of
+ * so users can always read/retry errors without losing access to the held tray or Send/Stop controls.
+ */
+const AVOID = "[data-composer-box], [data-toast-avoid], [data-held-tray]";
+const CLEARANCE = 12;
+const DEFAULT_BAND = 160;
+const TOP_SAFE_MARGIN = 16;
+const MIN_STACK = 72;
+
 const COLUMN = "pointer-events-none fixed z-(--z-notice) flex max-w-[calc(100vw-2rem)] flex-col gap-2";
 
-type Place = { top: string; bottom: string; width: string };
+type Place = { top: string; bottom: string; width: string; widthPx: number; right: number; bottomInset: number };
 const PLACES: Record<"main" | "floating", Place> = {
   main: {
     top: "top-22 right-4 max-h-[calc(100dvh-8rem)]",
     bottom: "bottom-8 right-4 max-h-[calc(100dvh-3rem)]",
     width: "w-[380px]",
+    widthPx: 380,
+    right: 16,
+    bottomInset: 32,
   },
   floating: {
     top: "top-22 right-3 max-h-[calc(100dvh-7rem)]",
     bottom: "bottom-3 right-3 max-h-[calc(100dvh-1.5rem)]",
     width: "w-[320px]",
+    widthPx: 320,
+    right: 12,
+    bottomInset: 12,
   },
 };
+
+type BottomClearance = { bottom: number; maxHeight: number };
+
+function nodeAffectsAvoid(node: Node): boolean {
+  if (!(node instanceof Element)) return false;
+  return node.matches(AVOID) || node.querySelector(AVOID) !== null;
+}
+
+/**
+ * Compute a lifted bottom offset when the bottom-right deck contains an error toast or a held-queue
+ * tray is open and the default bottom-right zone intersects `[data-composer-box]`, `[data-held-tray]`,
+ * or `[data-toast-avoid]`. Always evaluates against the default unlifted zone first and iteratively
+ * clears stacked controls (e.g. held tray above composer) to prevent oscillation.
+ */
+function useBottomClearance(place: Place, stackElement: HTMLDivElement | null, active: boolean, expanded: boolean): BottomClearance | null {
+  const [clearance, setClearance] = useState<BottomClearance | null>(null);
+  const { right, bottomInset, widthPx } = place;
+
+  useLayoutEffect(() => {
+    if (!active || !stackElement) {
+      setClearance(null);
+      return;
+    }
+
+    const measure = () => {
+      const hasErrorToast = stackElement.querySelector("[data-error-toast]") !== null;
+      const avoidNodes = [...document.querySelectorAll<HTMLElement>(AVOID)];
+      const hasHeldTray = avoidNodes.some((node) => node.matches("[data-held-tray]"));
+      if (!hasErrorToast && !hasHeldTray) {
+        setClearance((prev) => (prev === null ? prev : null));
+        return;
+      }
+
+      const columnWidth = Math.min(widthPx, window.innerWidth - 2 * right);
+      const zoneRight = window.innerWidth - right;
+      const zoneLeft = Math.max(right, zoneRight - columnWidth);
+      const defaultBottomY = window.innerHeight - bottomInset;
+      const measuredHeight = Math.round(stackElement.getBoundingClientRect().height);
+      const effectiveHeight = Math.max(measuredHeight, DEFAULT_BAND);
+
+      const overlappingColumn = avoidNodes
+        .map((node) => node.getBoundingClientRect())
+        .filter((box) => box.width > 0 && box.height > 0 && box.right > zoneLeft && box.left < zoneRight);
+
+      let candidateBottomY = defaultBottomY;
+      for (let i = 0; i < overlappingColumn.length; i++) {
+        const candidateTopY = candidateBottomY - effectiveHeight;
+        const hitting = overlappingColumn.filter((box) => box.bottom > candidateTopY && box.top < candidateBottomY);
+        if (!hitting.length) break;
+        const nextBottomY = Math.floor(Math.min(...hitting.map((box) => box.top)) - CLEARANCE);
+        if (nextBottomY >= candidateBottomY) break;
+        candidateBottomY = nextBottomY;
+      }
+
+      if (candidateBottomY >= defaultBottomY) {
+        setClearance((prev) => (prev === null ? prev : null));
+        return;
+      }
+
+      const clampedHeight = Math.min(measuredHeight > 0 ? measuredHeight : MIN_STACK, Math.max(window.innerHeight - 2 * TOP_SAFE_MARGIN, MIN_STACK));
+      const minBottomY = TOP_SAFE_MARGIN + clampedHeight;
+      const finalBottomY = Math.max(candidateBottomY, minBottomY);
+      const nextBottom = Math.max(bottomInset, Math.round(window.innerHeight - finalBottomY));
+      const nextMaxHeight = Math.max(Math.round(finalBottomY - TOP_SAFE_MARGIN), MIN_STACK);
+
+      setClearance((prev) =>
+        prev && prev.bottom === nextBottom && prev.maxHeight === nextMaxHeight
+          ? prev
+          : { bottom: nextBottom, maxHeight: nextMaxHeight },
+      );
+    };
+
+    measure();
+    let frame = 0;
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
+
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    const syncAvoidObservers = () => {
+      if (!ro) return;
+      ro.disconnect();
+      ro.observe(stackElement);
+      for (const box of document.querySelectorAll<HTMLElement>(AVOID)) ro.observe(box);
+    };
+    syncAvoidObservers();
+
+    const bodyObserver = typeof MutationObserver !== "undefined"
+      ? new MutationObserver((records) => {
+          let relevant = false;
+          for (const record of records) {
+            if (record.target === stackElement || stackElement.contains(record.target)) {
+              relevant = true;
+              break;
+            }
+            for (const node of record.addedNodes) if (nodeAffectsAvoid(node)) { relevant = true; break; }
+            if (relevant) break;
+            for (const node of record.removedNodes) if (nodeAffectsAvoid(node)) { relevant = true; break; }
+            if (relevant) break;
+          }
+          if (!relevant) return;
+          syncAvoidObservers();
+          schedule();
+        })
+      : null;
+    if (document.body) bodyObserver?.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", schedule);
+
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("resize", schedule);
+      ro?.disconnect();
+      bodyObserver?.disconnect();
+    };
+  }, [active, stackElement, expanded, right, bottomInset, widthPx]);
+
+  return clearance;
+}
 
 /** The element the toasts stack in, for a notice raised from deep in a page to join. */
 let stack: HTMLElement | null = null;
@@ -151,6 +289,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
   const interacting = (hovered || focused) && count > 0;
   const expanded = interacting && count >= 2;
   const hiddenCount = !expanded && count > MAX_PEEK + 1 ? count - (MAX_PEEK + 1) : 0;
+  const clearance = useBottomClearance(place, element, count > 0, expanded);
 
   // Reset hover/focus holds whenever the last toast leaves.
   useEffect(() => {
@@ -246,7 +385,12 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
       <div data-notice-column="top" className={cn(COLUMN, place.top, place.width)}>
         {waiting}
       </div>
-      <div data-notice-column="bottom" className={cn(COLUMN, place.bottom, place.width)}>
+      <div
+        data-notice-column="bottom"
+        data-notice-lifted={clearance ? "true" : undefined}
+        style={clearance ? { bottom: `${clearance.bottom}px`, maxHeight: `${clearance.maxHeight}px` } : undefined}
+        className={cn(COLUMN, place.bottom, place.width)}
+      >
         <div
           data-notice-hover-region=""
           onMouseEnter={handleMouseEnter}
@@ -269,6 +413,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
             data-notice-stack-state={count === 0 ? "empty" : count === 1 ? "single" : expanded ? "expanded" : "collapsed"}
             onFocus={handleFocus}
             onBlur={handleBlur}
+            style={expanded && clearance ? { maxHeight: `${clearance.maxHeight}px` } : undefined}
             className={cn(
               "relative flex min-h-0 flex-col gap-2",
               count > 0 ? "pointer-events-auto" : "pointer-events-none",

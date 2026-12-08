@@ -24,6 +24,15 @@ function composer(box: Box) {
   element.setAttribute("data-composer-box", "");
   element.getBoundingClientRect = () => rect(box);
   document.body.append(element);
+  return element;
+}
+
+function heldTray(box: Box) {
+  const element = document.createElement("div");
+  element.setAttribute("data-held-tray", "");
+  element.getBoundingClientRect = () => rect(box);
+  document.body.append(element);
+  return element;
 }
 
 const columnOf = (text: string) => screen.getByText(text).closest("[data-notice-column]")?.getAttribute("data-notice-column");
@@ -284,6 +293,55 @@ it("takes the bottom corner on its own when the page has no notice column", () =
   expect(own.className).toContain("right-4");
   expect(own.className).toContain("w-[380px]");
   expect(own.className).not.toContain("w-[26rem]");
+});
+
+it("lifts error toasts clear of both an overlapping composer and the held follow-ups tray above it", () => {
+  composer({ left: 483, right: 1215, top: 756, bottom: 850 });
+  heldTray({ left: 483, right: 1215, top: 574, bottom: 740 });
+  render(
+    <NoticeColumn>
+      <div role="alert" data-error-toast="">Couldn't reorder held messages</div>
+      <div role="alert" data-error-toast="">Couldn't resume the held messages</div>
+    </NoticeColumn>,
+  );
+
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  // Clears heldTray.top (574) by 12px clearance -> bottom edge at y=562 -> bottom=900-562=338px.
+  expect(bottom.dataset.noticeLifted).toBe("true");
+  expect(bottom.style.bottom).toBe("338px");
+  expect(bottom.style.maxHeight).toBe("546px");
+});
+
+it("keeps error toasts at the default bottom-right anchor when the composer does not intersect that corner", () => {
+  // Right panel open: composer ends left of the 380px bottom-right column (1440 - 16 - 380 = 1044).
+  composer({ left: 280, right: 980, top: 756, bottom: 850 });
+  render(
+    <NoticeColumn>
+      <div role="alert" data-error-toast="">Couldn't switch branch</div>
+    </NoticeColumn>,
+  );
+
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  expect(bottom.dataset.noticeLifted).toBeUndefined();
+  expect(bottom.style.bottom).toBe("");
+});
+
+it("clamps lifted clearance inside short viewports so error toasts never clip off the top edge", () => {
+  vi.stubGlobal("innerWidth", 760);
+  vi.stubGlobal("innerHeight", 480);
+  composer({ left: 120, right: 700, top: 360, bottom: 450 });
+  heldTray({ left: 120, right: 700, top: 60, bottom: 350 });
+  render(
+    <NoticeColumn>
+      <div role="alert" data-error-toast="">Couldn't resume the held messages</div>
+    </NoticeColumn>,
+  );
+
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  expect(bottom.dataset.noticeLifted).toBe("true");
+  // Clamped so bottom edge stays at least TOP_SAFE_MARGIN (16) + MIN_STACK (72) = 88px from top -> bottom <= 392px.
+  expect(Number.parseInt(bottom.style.bottom, 10)).toBeLessThanOrEqual(392);
+  expect(Number.parseInt(bottom.style.maxHeight, 10)).toBeGreaterThanOrEqual(72);
 });
 
 it("does not run forced-layout polling intervals when idle", () => {
