@@ -1273,4 +1273,157 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     expect(verboseRows[3].textContent).toContain("check pull request #276");
     verbose.unmount();
   });
+
+  it("keeps the live fold header elapsed timer monotonic from Working through Thinking into active tool steps", () => {
+    setPrefs({ foldToolCalls: true });
+    const now = Date.now();
+    const turnStartedAt = now - 7_000;
+    const baseTurn: Turn = { ...turn([]), live: true, toolCount: 0, work: [] } as unknown as Turn;
+
+    // 1. Before any thinking/tool token: Working 7s
+    const view = render(
+      <TurnBlock
+        turn={baseTurn}
+        sessionId="s"
+        cwd="/repo"
+        stream={[]}
+        working
+        progressing
+        workingSince={turnStartedAt}
+      />,
+    );
+    expect(screen.getByTestId("working-line").textContent).toBe("Working 7s");
+
+    // 2. First thinking token arrives with a newer startedAt (~1s ago): fold header prefers workingSince (7s/8s, NOT 1s).
+    const thinkingStream = [
+      {
+        kind: "thinking" as const,
+        ref: { messageId: "m1", index: 0 },
+        text: "Planning the edits...",
+        partialJson: "",
+        done: false,
+        startedAt: now - 1_000,
+      },
+    ];
+    view.rerender(
+      <TurnBlock
+        turn={baseTurn}
+        sessionId="s"
+        cwd="/repo"
+        stream={thinkingStream}
+        working
+        progressing
+        workingSince={turnStartedAt}
+      />,
+    );
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.textContent).toMatch(/^Thinking for [78]s$/);
+    expect(fold.textContent).not.toContain("for 1s");
+
+    // 3. Tool begins at 14s: fold header continues monotonically at 14s.
+    const toolTurn: Turn = {
+      ...baseTurn,
+      toolCount: 1,
+      work: [
+        {
+          kind: "tool",
+          key: "c1",
+          call: { callId: "c1", name: "Bash", toolType: "shell", seq: 2, input: { command: "pnpm test", description: "run tests" } },
+        },
+      ],
+    } as unknown as Turn;
+    view.rerender(
+      <TurnBlock
+        turn={toolTurn}
+        sessionId="s"
+        cwd="/repo"
+        stream={[]}
+        working
+        progressing
+        workingSince={now - 14_000}
+      />,
+    );
+    expect(screen.getByTestId("turn-fold").textContent).toMatch(/^Running run tests 1[45]s$/);
+
+    // 4. Fallback when workingSince is absent: uses streamThinking[0].startedAt cleanly.
+    view.rerender(
+      <TurnBlock
+        turn={baseTurn}
+        sessionId="s"
+        cwd="/repo"
+        stream={[{ ...thinkingStream[0], startedAt: now - 3_000 }]}
+        working
+        progressing
+      />,
+    );
+    expect(screen.getByTestId("turn-fold").textContent).toMatch(/^Thinking for [34]s$/);
+    view.unmount();
+  });
+
+  it("labels prompt-less background watcher folds clearly instead of bare N tool calls", () => {
+    setPrefs({ foldToolCalls: true });
+    const makeBgTools = (count: number): Turn["work"] =>
+      Array.from({ length: count }, (_, i) => ({
+        kind: "tool" as const,
+        key: `bg-${i}`,
+        call: {
+          callId: `bg-${i}`,
+          name: "Bash",
+          toolType: "shell",
+          seq: i + 1,
+          input: { command: `poll-status ${i + 1}`, description: `Poll check ${i + 1}` },
+          result: { text: "pending", isError: false, exitCode: 0 },
+        },
+      }));
+
+    // 1. Prompt-less turn with 11 background tool calls and no assistant answer -> "Background activity · 11 tool calls".
+    const watcherTurn: Turn = {
+      key: "bg-watcher",
+      seq: 10,
+      ts: "2026-12-08T10:00:00Z",
+      live: false,
+      toolCount: 11,
+      editedFiles: 0,
+      work: makeBgTools(11),
+    };
+    const view = render(<TurnBlock turn={watcherTurn} sessionId="s" stream={[]} working={false} />);
+    const fold = screen.getByTestId("turn-fold");
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(fold.textContent).toBe("Background activity · 11 tool calls");
+    fireEvent.click(fold);
+    expect(within(screen.getByTestId("turn-fold-body")).getAllByTestId("tool-row")).toHaveLength(11);
+    view.unmount();
+
+    // 2. Single tool call uses singular wording and includes duration when completed with durationMs.
+    const timedBgTurn: Turn = {
+      key: "bg-timed",
+      seq: 20,
+      ts: "2026-12-08T10:01:00Z",
+      live: false,
+      toolCount: 1,
+      editedFiles: 0,
+      completed: { status: "ok", ts: "2026-12-08T10:01:12Z", durationMs: 12_000 },
+      work: makeBgTools(1),
+    };
+    const timedView = render(<TurnBlock turn={timedBgTurn} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-fold").textContent).toBe("Background activity · 1 tool call · 12s");
+    timedView.unmount();
+
+    // 3. Prompt-less turn that DOES have an assistant answer keeps the standard Worked summary.
+    const answeredNoPrompt: Turn = {
+      key: "bg-answered",
+      seq: 30,
+      ts: "2026-12-08T10:02:00Z",
+      live: false,
+      toolCount: 2,
+      editedFiles: 0,
+      completed: { status: "ok", ts: "2026-12-08T10:02:12Z", durationMs: 12_000 },
+      work: [
+        ...makeBgTools(2),
+        { kind: "text", key: "bg-ans", seq: 33, text: "CI checks passed." },
+      ],
+    };
+    render(<TurnBlock turn={answeredNoPrompt} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-fold").textContent).toBe("Worked for 12s");
+  });
 });
