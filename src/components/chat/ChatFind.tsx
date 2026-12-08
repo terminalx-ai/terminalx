@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, CaseSensitive, Search, X } from "@/icons";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
 import { SearchToggle } from "@/components/editor/SearchControls";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { hasEscapeOverlay, keycaps, useHotkey, useShortcut } from "@/lib/hotkeys";
@@ -154,7 +155,7 @@ export function useChatFind({ root, scroller, transcript, footerHeight }: {
   }, [scroller, open, query, matchCase, includeToolOutput, activeId, occurrence, footerHeight, name]);
 
   // A compact card floating at the transcript's top right, over the reading rather than pushing it down.
-  const bar = open ? <div role="search" aria-label="Find in chat" className="@container/chat-find absolute right-4 top-3 z-30 flex h-10 w-[min(480px,calc(100%-2rem))] items-center gap-1 rounded-lg bg-popover px-2 text-xs shadow-elevated hairline focus-within:ring-2 focus-within:ring-ring/40" data-testid="chat-find">
+  const bar = open ? <div role="search" aria-label="Find in chat" className="@container/chat-find absolute right-4 top-3 z-30 flex h-10 w-[min(480px,calc(100%-2rem))] items-center gap-1 rounded-lg border border-border-control bg-popover px-2 text-xs shadow-elevated focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40" data-testid="chat-find">
     <style>{`::highlight(${name}) { background-color: #e4b64866; color: inherit; } ::highlight(${name}-active) { background-color: #e4b648; color: #171717; }`}</style>
     {rects.length > 0 && createPortal(rects.map((rect, i) => <span key={i} aria-hidden data-chat-search-highlight className="pointer-events-none fixed z-20" style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, background: rect.active ? "#e4b64888" : "#e4b64844", outline: rect.active ? "1px solid #b78719" : undefined }} />), document.body)}
     <Search className="ml-0.5 size-3.5 shrink-0 text-faint" aria-hidden />
@@ -166,10 +167,15 @@ export function useChatFind({ root, scroller, transcript, footerHeight }: {
     <WithTooltip label="Previous match" keys={keycaps("mod+shift+g")}><Button variant="ghost" size="icon-xs" aria-label="Previous match" disabled={!matches.length} onClick={() => move(true)}><ArrowUp /></Button></WithTooltip>
     <WithTooltip label="Next match" keys={keycaps("mod+g")}><Button variant="ghost" size="icon-xs" aria-label="Next match" disabled={!matches.length} onClick={() => move(false)}><ArrowDown /></Button></WithTooltip>
     <SearchToggle label="Match case" pressed={matchCase} onClick={() => { setMatchCase(!matchCase); setSelected(0); }}><CaseSensitive className="size-3.5" /></SearchToggle>
-    <label title="Include tool output in search" className={cn("flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-veil-raised focus-within:ring-2 focus-within:ring-ring/40", includeToolOutput && "bg-veil-raised text-foreground")}>
-      <input type="checkbox" className="size-3.5 accent-accent outline-none" checked={includeToolOutput} onChange={() => { setIncludeToolOutput(!includeToolOutput); setSelected(0); }} />
+    <Checkbox
+      checked={includeToolOutput}
+      onChange={(next) => { setIncludeToolOutput(next); setSelected(0); }}
+      label="Tool output"
+      title="Include tool output in search"
+      className={cn("h-6 rounded-md px-1.5 transition-colors hover:bg-veil-raised", includeToolOutput && "bg-veil-raised text-foreground")}
+    >
       <span>Tool{" "}<span className="@max-[380px]/chat-find:sr-only">output</span></span>
-    </label>
+    </Checkbox>
     <WithTooltip label="Close find" keys={keycaps("escape")}><Button variant="ghost" size="icon-xs" aria-label="Close find" onClick={close}><X /></Button></WithTooltip>
   </div> : null;
   return { bar, disclosures, hasMatch: !!active };

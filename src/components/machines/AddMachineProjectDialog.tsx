@@ -58,7 +58,7 @@ export function AddMachineProjectDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && close()}>
-      <DialogContent width="max-w-[600px]" showClose={false} className="gap-0 p-0" data-testid="add-machine-project">
+      <DialogContent width="max-w-[600px]" showClose={false} className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto scrollbar-thin p-0" data-testid="add-machine-project">
         <header className="flex min-h-14 items-center gap-2.5 border-b border-hairline px-5 py-2.5">
           <FolderPlus className="size-[17px] shrink-0 text-muted-foreground" aria-hidden />
           <div className="min-w-0 leading-4">
@@ -88,7 +88,7 @@ export function AddMachineProjectDialog({
                 disabled={cloning && tab !== t.value}
                 onClick={() => setTab(t.value)}
                 className={cn(
-                  "flex h-7 items-center whitespace-nowrap rounded-[5px] px-3 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                  "flex h-7 items-center whitespace-nowrap rounded-[5px] px-3 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50",
                   tab === t.value ? "bg-selected text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -166,7 +166,7 @@ function FolderTab({
           </p>
         )}
       </div>
-      <footer className="flex min-h-14 items-center gap-3 border-t border-hairline px-5 py-2.5">
+      <footer className="flex min-h-14 flex-wrap items-center gap-3 border-t border-hairline px-5 py-2.5">
         <div className="min-w-0 flex-1" data-testid="add-machine-project-choice" aria-live="polite">
           {chosen ? (
             <>
@@ -334,7 +334,7 @@ function CloneTab({
             onKeyDown={(event) => {
               if (event.key === "Enter" && destination && !running) void start();
             }}
-            className="h-9 w-full min-w-0 rounded-lg border border-hairline bg-well px-3 font-mono text-xs outline-none placeholder:font-sans placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+            className="h-9 w-full min-w-0 rounded-lg border border-hairline-strong bg-well px-3 font-mono text-xs outline-none transition-colors placeholder:font-sans placeholder:text-faint focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
           />
           <p className="text-xs text-faint">Cloned with {machine.name}’s own Git sign-in.</p>
         </div>
@@ -368,7 +368,7 @@ function CloneTab({
           </p>
         )}
       </div>
-      <footer className="flex min-h-14 items-center gap-3 border-t border-hairline px-5 py-2.5">
+      <footer className="flex min-h-14 flex-wrap items-center gap-3 border-t border-hairline px-5 py-2.5">
         <div className="min-w-0 flex-1" data-testid="add-machine-project-choice" aria-live="polite">
           {destination ? (
             <>

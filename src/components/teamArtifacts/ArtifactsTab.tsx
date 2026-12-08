@@ -51,12 +51,22 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
     openAgents();
   };
   return (
-    <div className="overflow-hidden rounded-xl border border-hairline bg-popover text-left shadow-lg" data-testid="team-template-picker">
-      <label className="flex items-center gap-2 border-b border-hairline px-3 py-2">
-        <Search aria-hidden className="size-3.5 text-faint" />
+    <div className="overflow-hidden rounded-xl border border-hairline-strong bg-popover text-left shadow-elevated" data-testid="team-template-picker">
+      <div className="flex items-center gap-2 border-b border-hairline px-3 py-2 focus-within:bg-well/40">
+        <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
         <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search templates…" aria-label="Search templates" spellCheck={false}
-          className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint" />
-      </label>
+          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint" />
+        {query && (
+          <button
+            type="button"
+            aria-label="Clear template search"
+            onClick={() => setQuery("")}
+            className="grid size-4 shrink-0 place-items-center rounded-full text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
+          >
+            <X aria-hidden className="size-3" />
+          </button>
+        )}
+      </div>
       <div className="px-3 pt-3 pb-1 text-2xs font-medium uppercase tracking-wider text-faint">Team templates · {org.name}</div>
       {artifacts === null ? (
         <p className="px-3 py-4 text-xs text-faint">{error ? "Team templates could not be reached." : "Loading…"}</p>
@@ -85,7 +95,7 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
           {matches.map((template) => (
             <li key={template.id} className="group relative" data-testid="team-template">
               <button type="button" disabled={!tabId} onClick={() => insert(template)}
-                className="flex w-full items-start gap-3 rounded-lg px-2 py-2 pr-9 text-left hover:bg-veil-strong disabled:opacity-60">
+                className="flex w-full items-start gap-3 rounded-lg px-2 py-2 pr-9 text-left outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-60">
                 <ArtifactIcon artifact={{ ...template, template: false }} className="mt-0.5" />
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-baseline gap-2">
@@ -98,7 +108,7 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon-xs" aria-label={`${template.title} actions`}
-                    className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><Ellipsis /></Button>
+                    className="absolute top-1.5 right-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><Ellipsis /></Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
                   <DropdownMenuItem disabled={!tabId} onSelect={() => insert(template)}><AtSign />Insert @{template.slug}</DropdownMenuItem>
@@ -127,11 +137,11 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
 export function ArtifactsTab({ orgId, tabId }: { orgId: string; tabId: string | null }) {
   const [picking, setPicking] = useState(false);
   return (
-    <div className="flex h-full flex-col items-center overflow-y-auto scrollbar-thin px-6 pt-10 pb-6 text-center" data-testid="panel-artifacts">
+    <div className="flex h-full flex-col items-center overflow-y-auto bg-background scrollbar-thin px-6 pt-10 pb-6 text-center" data-testid="panel-artifacts">
       <EmptyMark />
       <p className="mt-3 text-xs font-medium text-foreground">Nothing published yet</p>
       <p className="mt-1 max-w-[19rem] text-xs leading-5 text-muted-foreground">Pages an agent publishes for the team appear on the overview.</p>
-      <pre className="mt-3 rounded-lg border border-hairline px-3 py-2 text-left font-mono text-2xs leading-5 text-muted-foreground">{"terminalx artifact publish plan.html \\\n  --title \"Seat migration plan\""}</pre>
+      <pre className="mt-3 rounded-xl border border-hairline bg-well px-3 py-2 text-left font-mono text-2xs leading-5 text-muted-foreground">{"terminalx artifact publish plan.html \\\n  --title \"Seat migration plan\""}</pre>
       <Button variant="secondary" size="sm" className={cn("mt-4", picking && "ring-2 ring-ring/40")} aria-expanded={picking} onClick={() => setPicking((open) => !open)}>
         <LayoutTemplate />Start from a template
       </Button>

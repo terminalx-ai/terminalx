@@ -124,7 +124,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
       <DialogContent
         width="max-w-[38rem]"
         overlayClassName="bg-black/50 backdrop-blur-[2px]"
-        className="rounded-[24px] border-0 bg-popover p-6 shadow-[0_24px_80px_rgba(0,0,0,0.48),inset_0_0_0_0.5px_var(--border)]"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto scrollbar-thin rounded-[24px] border-0 bg-popover p-6 shadow-[0_24px_80px_rgba(0,0,0,0.48),inset_0_0_0_0.5px_var(--border)]"
         data-testid="install-skill-dialog"
       >
         <DialogHeader>
@@ -193,7 +193,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
                       aria-checked={item.folder === chosen}
                       onClick={() => setChosen(item.folder)}
                       className={cn(
-                        "flex h-6 items-center rounded-full border px-2 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                        "flex h-6 items-center rounded-full border px-2 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         item.folder === chosen ? "border-ring/50 bg-selected text-foreground" : "border-hairline-strong bg-veil-card text-muted-foreground hover:bg-veil-raised",
                         item.problem && "text-destructive",
                       )}

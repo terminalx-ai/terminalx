@@ -1110,9 +1110,11 @@ export function TerminalPromptCard({
                     disabled={!answering}
                     onClick={() => setChosen(i)}
                     className={cn(
-                      "group flex items-start gap-3 rounded-control border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                      "group flex items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                       answering ? "cursor-pointer" : "cursor-default",
-                      on ? "border-accent/50 bg-accent/[0.07]" : "border-border-subtle enabled:hover:border-border-control enabled:hover:bg-surface-hover",
+                      on
+                        ? "bg-accent/12 ring-1 ring-inset ring-accent/35"
+                        : "ring-1 ring-inset ring-border-subtle enabled:hover:bg-surface-hover",
                     )}
                   >
                     <span className={cn("mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border", on ? "border-accent bg-accent" : "border-muted-foreground/50")}>

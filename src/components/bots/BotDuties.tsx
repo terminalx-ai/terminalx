@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppWindow, CalendarClock, CircleDot, Github, Hash, Hourglass, Link, Loader2, Moon, Plus, Send, Users, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { OnyxTimePicker } from "@/components/ui/select";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
@@ -331,9 +332,15 @@ export function QuietHoursCard({ bot, quiet, loaded, onSaved }: { bot: Bot; quie
       </div>
       {editing ? (
         <div className="mt-2 flex flex-col gap-2">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <label className="flex items-center gap-1.5">From <input type="time" value={from} onChange={(event) => setFrom(event.target.value)} className="h-7 rounded-md bg-well px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring/30" /></label>
-            <label className="flex items-center gap-1.5">to <input type="time" value={to} onChange={(event) => setTo(event.target.value)} className="h-7 rounded-md bg-well px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring/30" /></label>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <span>From</span>
+              <OnyxTimePicker aria-label="From" variant="pill" className="h-7 px-2.5 text-xs" value={from} onChange={setFrom} />
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span>to</span>
+              <OnyxTimePicker aria-label="to" variant="pill" className="h-7 px-2.5 text-xs" value={to} onChange={setTo} />
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button size="xs" disabled={busy || !from || !to || from === to} onClick={() => save({ from, to })}>Save</Button>

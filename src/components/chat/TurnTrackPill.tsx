@@ -1,8 +1,7 @@
 /**
  * Interactive `queue` / `steer` / `interrupt` track pill for mid-turn follow-ups (PRO-611).
  *
- * Turn-dispatch routing semantics adapted from t3code's `composerDispatch.ts` (MIT License)
- * and wired to TerminalX's held-queue (`followUpRoute`) and structured-chat turn control.
+ * Wired to TerminalX's held-queue (`followUpRoute`) and structured-chat turn control.
  */
 import type { KeyboardEvent } from "react";
 import { ChevronDown, Clock, CornerDownRight, Zap } from "@/icons";
@@ -146,10 +145,10 @@ export function TurnTrackPill({
         const Icon = option.id === "queue" ? Clock : option.id === "steer" ? CornerDownRight : Zap;
         const activeTone =
           option.id === "interrupt"
-            ? "bg-pill-waiting-bg text-pill-waiting-fg ring-1 ring-pill-waiting-border shadow-xs"
+            ? "bg-pill-waiting-bg text-pill-waiting-fg ring-1 ring-inset ring-pill-waiting-border shadow-xs"
             : option.id === "steer"
-              ? "bg-accent/15 text-accent ring-1 ring-accent/30 shadow-xs"
-              : "bg-composer text-foreground ring-1 ring-border-control shadow-xs";
+              ? "bg-accent/15 text-accent ring-1 ring-inset ring-accent/30 shadow-xs"
+              : "bg-composer text-foreground ring-1 ring-inset ring-border-control shadow-xs";
 
         return (
           <button
@@ -166,7 +165,7 @@ export function TurnTrackPill({
             }}
             onKeyDown={(event) => handleKeyDown(event, option.id)}
             className={cn(
-              "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
               checked ? activeTone : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
               isDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent hover:text-muted-foreground",
             )}
@@ -232,7 +231,7 @@ export function TurnTrackChip({
           <ChevronDown aria-hidden className="size-3 text-faint" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[16rem]">
+      <DropdownMenuContent align="start" className="min-w-[min(16rem,calc(100vw-2rem))]">
         <DropdownMenuLabel>Follow-up mode</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={effectiveValue} onValueChange={(next) => onChange(next as TurnTrackMode)}>
           {TURN_TRACK_OPTIONS.map((option) => {

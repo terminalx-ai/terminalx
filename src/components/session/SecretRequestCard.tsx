@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { EyeOff, KeyRound, ShieldCheck } from "lucide-react";
+import { EyeOff, KeyRound, ShieldCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { cn } from "@/lib/cn";
@@ -330,7 +330,7 @@ export function SecretRequestCard({
           <KeyRound className="size-3" aria-hidden="true" />
           1Password Secret Injection
         </p>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {meta && (
             <span className="min-w-0 truncate text-xs text-faint" title={meta} data-testid="secret-request-meta">
               {meta}
@@ -338,10 +338,10 @@ export function SecretRequestCard({
           )}
           <Chip
             data-testid="secret-context-badge"
-            className="border-border-control bg-surface-subtle text-foreground"
+            className="max-w-full border-border-control bg-surface-subtle text-foreground"
           >
-            <EyeOff className="size-3" aria-hidden="true" />
-            Hidden from agent context
+            <EyeOff className="size-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">Hidden from agent context</span>
           </Chip>
         </div>
       </div>

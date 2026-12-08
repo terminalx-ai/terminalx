@@ -4,6 +4,7 @@ import { ArrowRight, BookOpen, FileText, Hourglass, Loader2, Square, TriangleAle
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
+import { OnyxSelect } from "@/components/ui/select";
 import { errorMessage } from "@/lib/api";
 import { botHandoffsApi, handoffOpen, handoffStateLabel, useBotHandoffs, useTeamBrief } from "@/lib/botHandoffs";
 import { useBotStore } from "@/lib/bots";
@@ -374,12 +375,20 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
   }
   return (
     <form onSubmit={hand} className="flex min-w-0 flex-col gap-2 rounded-lg border border-hairline bg-card px-4 py-3" aria-label={`Hand item #${item.number} to another bot`} data-testid="bot-hand-form">
-      <label className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        Hand to
-        <select value={to} onChange={(event) => setTo(event.target.value)} aria-label="Bot to hand it to" className="h-7 min-w-0 max-w-full rounded-md border border-border bg-transparent px-1.5 text-xs text-foreground outline-none focus:border-ring">
-          {others.map((other) => <option key={other.id} value={other.id}>{other.name} · {other.roleTitle}{other.paused ? " (paused)" : ""}</option>)}
-        </select>
-      </label>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>Hand to</span>
+        <OnyxSelect
+          aria-label="Bot to hand it to"
+          variant="pill"
+          className="h-7 min-w-44 text-xs"
+          value={to}
+          onValueChange={setTo}
+          options={others.map((other) => ({
+            value: other.id,
+            label: `${other.name} · ${other.roleTitle}${other.paused ? " (paused)" : ""}`,
+          }))}
+        />
+      </div>
       <textarea
         autoFocus
         spellCheck={false}

@@ -1,5 +1,5 @@
 import { thisComputer, revealInFileManager } from "@/lib/platform";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -40,6 +40,14 @@ const SOURCE_LABEL: Record<SkillSource, string> = {
   bundled: "Built In",
 };
 
+function skillSourceLabel(skill: DiscoveredSkill): string | null {
+  const mapped = SOURCE_LABEL[skill.source];
+  if (mapped) return mapped;
+  const fallback = skill.sourceLabel?.trim() || (typeof skill.source === "string" ? skill.source.trim() : "");
+  if (!fallback) return null;
+  return fallback.charAt(0).toUpperCase() + fallback.slice(1);
+}
+
 const INITIAL_SECTION_PREVIEW = 8;
 
 function reaches(skill: DiscoveredSkill, agent: Exclude<AgentFilter, null>) {
@@ -53,10 +61,10 @@ function FilterChip({ active, label, count, onClick }: { active: boolean; label:
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+        "inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
         active
           ? "border-ring/50 bg-selected font-medium text-foreground"
-          : "border-hairline bg-veil-card/50 text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+          : "border-hairline bg-veil-card/50 text-muted-foreground hover:bg-surface-hover hover:text-foreground",
       )}
     >
       <span>{label}</span>
@@ -85,6 +93,8 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   const [mcpOpen, setMcpOpen] = useState(false);
   const [showAllPlugins, setShowAllPlugins] = useState(false);
   const [showAllSkills, setShowAllSkills] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef<Record<CustomizationsTab, HTMLButtonElement | null>>({ marketplace: null, installed: null });
 
   useEffect(() => {
     let live = true;
@@ -119,12 +129,55 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
     [rows],
   );
 
-  // If there are no plugins but there are skills, open the Skills & Rules section automatically so the view is never collapsed-empty.
+  // If there are no plugins but there are skills, collapse the empty Plugins section and open Skills & Rules automatically so installed skills lead cleanly.
   useEffect(() => {
     if (!loading && counts.plugins === 0 && counts.skills > 0) {
+      setPluginsOpen(false);
       setSkillsOpen(true);
     }
   }, [loading, counts.plugins, counts.skills]);
+
+  // '/' focuses the search bar from anywhere outside inputs/dialogs; Escape clears search or closes the filter popover.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (document.querySelector("[role='dialog']")) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const editable = !!target?.closest("input, textarea, select, [contenteditable='true']");
+      if (event.key === "/" && !editable) {
+        event.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      } else if (event.key === "Escape") {
+        if (target === searchRef.current && query) {
+          event.preventDefault();
+          setQuery("");
+        } else if (filtersOpen) {
+          event.preventDefault();
+          setFiltersOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [query, filtersOpen]);
+
+  const handleTabKeyDown = (event: React.KeyboardEvent) => {
+    const tabs: CustomizationsTab[] = ["marketplace", "installed"];
+    let next: CustomizationsTab | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      const idx = tabs.indexOf(activeTab);
+      next = tabs[(idx + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+    } else if (event.key === "Home") {
+      next = tabs[0];
+    } else if (event.key === "End") {
+      next = tabs[tabs.length - 1];
+    }
+    if (!next) return;
+    event.preventDefault();
+    setActiveTab(next);
+    tabRefs.current[next]?.focus();
+  };
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
@@ -166,14 +219,21 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
             <h1 className="text-xl font-semibold tracking-tight text-foreground">Customizations</h1>
           </div>
 
-          <div role="tablist" aria-label="Customizations tabs" className="inline-flex items-center rounded-full border border-hairline bg-well p-0.5">
+          <div
+            role="tablist"
+            aria-label="Customizations tabs"
+            onKeyDown={handleTabKeyDown}
+            className="inline-flex items-center rounded-full border border-hairline bg-well p-0.5"
+          >
             <button
+              ref={(el) => { tabRefs.current.marketplace = el; }}
               type="button"
               role="tab"
               aria-selected={activeTab === "marketplace"}
+              tabIndex={activeTab === "marketplace" ? 0 : -1}
               onClick={() => setActiveTab("marketplace")}
               className={cn(
-                "inline-flex h-7 items-center rounded-full px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                "inline-flex h-7 items-center rounded-full px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                 activeTab === "marketplace"
                   ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
                   : "text-muted-foreground hover:text-foreground",
@@ -182,12 +242,14 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
               Marketplace
             </button>
             <button
+              ref={(el) => { tabRefs.current.installed = el; }}
               type="button"
               role="tab"
               aria-selected={activeTab === "installed"}
+              tabIndex={activeTab === "installed" ? 0 : -1}
               onClick={() => setActiveTab("installed")}
               className={cn(
-                "inline-flex h-7 items-center rounded-full px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                "inline-flex h-7 items-center rounded-full px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                 activeTab === "installed"
                   ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
                   : "text-muted-foreground hover:text-foreground",
@@ -203,6 +265,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
           <label className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-hairline bg-well px-4 transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/20">
             <Search className="size-3.5 shrink-0 text-faint" />
             <input
+              ref={searchRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={activeTab === "marketplace" ? "Search marketplace…" : "Search customizations…"}
@@ -214,7 +277,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setQuery("")}
-                className="inline-flex size-5 items-center justify-center rounded-full text-faint hover:bg-surface-hover hover:text-foreground"
+                className="inline-flex size-5 items-center justify-center rounded-full text-faint outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 <X className="size-3" />
               </button>
@@ -278,8 +341,12 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                 ))}
               </div>
               {browseRecommendations.length === 0 && (
-                <div className="rounded-2xl border border-dashed border-hairline px-4 py-8 text-center text-xs text-faint">
-                  No catalog items match “{query.trim()}”.
+                <div className="flex flex-col items-start gap-2 py-6 text-left">
+                  <p className="text-sm font-medium text-foreground">No matching catalog items</p>
+                  <p className="text-xs text-muted-foreground">No catalog items match “{query.trim()}”.</p>
+                  <Button variant="outline" size="xs" className="mt-1 rounded-full" onClick={() => setQuery("")}>
+                    Clear search
+                  </Button>
                 </div>
               )}
             </section>
@@ -403,7 +470,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                       <h2 className="text-sm font-semibold text-foreground">Skills</h2>
                       <p className="mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
                         {projectPath
-                          ? `No skills or plugins discovered yet for ${projectPath.split("/").pop() ?? "this project"}.`
+                          ? `No skills or plugins discovered yet for ${projectPath.split(/[\\/]/).filter(Boolean).pop() ?? "this project"}.`
                           : `No skills or plugins discovered yet on ${thisComputer}.`}
                       </p>
                       <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -418,8 +485,22 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                   )}
 
                   {!loading && !error && rows.length > 0 && !filtered.length && (
-                    <div className="rounded-2xl border border-dashed border-hairline px-4 py-8 text-center text-xs text-faint">
-                      No customizations match these filters.
+                    <div className="flex flex-col items-start gap-2 py-6 text-left" data-testid="customizations-empty-filter">
+                      <p className="text-sm font-medium text-foreground">No matching customizations</p>
+                      <p className="text-xs text-muted-foreground">No customizations match these filters.</p>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="mt-1 rounded-full"
+                        onClick={() => {
+                          setQuery("");
+                          setCategory("all");
+                          setAgent(null);
+                          setSource(null);
+                        }}
+                      >
+                        Reset filters
+                      </Button>
                     </div>
                   )}
 
@@ -432,7 +513,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                             type="button"
                             aria-expanded={pluginsOpen}
                             onClick={() => setPluginsOpen((open) => !open)}
-                            className="inline-flex items-center gap-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                            className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                           >
                             <span className="text-sm font-semibold text-foreground">Plugins</span>
                             <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-2xs font-medium tabular-nums text-muted-foreground">
@@ -480,7 +561,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                           type="button"
                           aria-expanded={skillsOpen}
                           onClick={() => setSkillsOpen((open) => !open)}
-                          className="inline-flex items-center gap-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                          className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                         >
                           <span className="text-sm font-semibold text-foreground">Skills &amp; Rules</span>
                           <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-2xs font-medium tabular-nums text-muted-foreground">
@@ -527,7 +608,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
                           type="button"
                           aria-expanded={mcpOpen}
                           onClick={() => setMcpOpen((open) => !open)}
-                          className="inline-flex items-center gap-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                          className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                         >
                           <span className="text-sm font-semibold text-foreground">MCP Servers</span>
                           {mcpOpen ? (
@@ -579,13 +660,15 @@ function SkillCard({
   onToggle: () => void;
 }) {
   const initial = skill.name.trim()[0]?.toUpperCase() || "S";
+  const badgeLabel = skillSourceLabel(skill);
   return (
     <div
+      data-testid="skill-card"
       className={cn(
         "overflow-hidden rounded-xl border transition-colors",
         expanded
           ? "border-hairline-strong bg-veil-card/70"
-          : "border-transparent bg-transparent hover:border-hairline hover:bg-veil-card/40",
+          : "border-transparent bg-transparent hover:border-hairline hover:bg-surface-hover",
       )}
     >
       <button
@@ -607,11 +690,13 @@ function SkillCard({
         </span>
 
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-sm font-medium text-foreground">{skill.name}</span>
-            <span className="shrink-0 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground">
-              {SOURCE_LABEL[skill.source]}
-            </span>
+            {badgeLabel && (
+              <span className="shrink-0 rounded-full bg-veil-raised px-2 py-0.5 text-2xs text-muted-foreground" data-testid="skill-source-badge">
+                {badgeLabel}
+              </span>
+            )}
           </span>
           <span className="mt-0.5 block truncate text-xs text-muted-foreground">{skill.description}</span>
         </span>

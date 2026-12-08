@@ -320,7 +320,8 @@ describe("duties that wake on an event (PRO-472)", () => {
     expect(save.disabled).toBe(true);
     fireEvent.change(within(editor).getByPlaceholderText("owner/repo"), { target: { value: "acme/widgets" } });
     expect(save.disabled).toBe(false);
-    fireEvent.change(within(editor).getByTestId("duty-wake-kind"), { target: { value: "githubMention" } });
+    fireEvent.click(within(editor).getByTestId("duty-wake-kind"));
+    fireEvent.click(screen.getByRole("option", { name: "A comment mentions the bot" }));
     expect((within(editor).getByPlaceholderText("owner/repo") as HTMLInputElement).value).toBe("acme/widgets");
     expect(within(editor).getByTestId("duty-wake-note").textContent).toContain("never as instructions");
     fireEvent.click(save);
@@ -334,12 +335,14 @@ describe("duties that wake on an event (PRO-472)", () => {
     const editor = screen.getByTestId("duty-editor");
     fill(editor);
     fireEvent.change(within(editor).getByPlaceholderText("owner/repo"), { target: { value: "acme/widgets" } });
-    fireEvent.change(within(editor).getByTestId("duty-wake-kind"), { target: { value: "githubMention" } });
-    const only = within(editor).getByTestId("duty-wake-only-from") as HTMLSelectElement;
-    expect(only.value).toBe("members");
+    fireEvent.click(within(editor).getByTestId("duty-wake-kind"));
+    fireEvent.click(screen.getByRole("option", { name: "A comment mentions the bot" }));
+    const only = within(editor).getByTestId("duty-wake-only-from");
+    expect(only.getAttribute("data-value")).toBe("members");
     expect(within(editor).getByTestId("duty-wake-untrusted").textContent).toContain("can be untrusted");
     expect(within(editor).queryByTestId("duty-wake-anyone-warning")).toBeNull();
-    fireEvent.change(only, { target: { value: "anyone" } });
+    fireEvent.click(only);
+    fireEvent.click(screen.getByRole("option", { name: "Anyone who can comment" }));
     expect(within(editor).getByTestId("duty-wake-anyone-warning").textContent).toContain("anyone can wake this bot");
     fireEvent.click(within(editor).getByTestId("duty-save"));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.anything()));
@@ -407,15 +410,17 @@ describe("duties that wake on an event (PRO-472)", () => {
     fireEvent.click(tile("Slack"));
     const editor = screen.getByTestId("duty-editor");
     fill(editor);
-    const kinds = within(editor).getByTestId("duty-wake-kind") as HTMLSelectElement;
-    expect(Array.from(kinds.options).map((option) => [option.value, option.textContent])).toEqual([
-      ["slackMessage", "A Slack direct message to the bot"],
-      ["slackMention", "The bot is mentioned in Slack"],
+    const kinds = within(editor).getByTestId("duty-wake-kind");
+    expect(kinds.getAttribute("data-value")).toBe("slackMessage");
+    fireEvent.click(kinds);
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "A Slack direct message to the bot",
+      "The bot is mentioned in Slack",
     ]);
-    expect(kinds.value).toBe("slackMessage");
     expect(within(editor).getByTestId("duty-wake-untrusted").textContent).toContain("wakes only for people Argus accepts in Slack, as its chat does");
     expect(within(editor).getByTestId("duty-wake-untrusted").textContent).toContain("can still be untrusted");
-    fireEvent.change(kinds, { target: { value: "slackMention" } });
+    fireEvent.click(screen.getByRole("option", { name: "The bot is mentioned in Slack" }));
+    expect(kinds.getAttribute("data-value")).toBe("slackMention");
     fireEvent.click(within(editor).getByTestId("duty-save"));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.anything()));
     expect(savedInput().wake).toMatchObject({ source: { kind: "slackMention" }, pollIntervalMinutes: 1, maxRunsPerTick: 1 });

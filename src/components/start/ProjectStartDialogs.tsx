@@ -4,6 +4,7 @@ import { ghInstallCommand } from "@/lib/ghInstall";
 import type { LucideIcon } from "lucide-react";
 import { Atom, Bot, Check, File, Folder, FolderGit2, GitBranch, Loader2, Lock, Zap } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/tooltip";
 import { bindingText, chordOf } from "@/lib/shortcuts";
@@ -28,7 +29,7 @@ import { relativeTime } from "@/lib/time";
 
 /** Never taller than the window: in a short one the dialog scrolls, so its title and buttons stay reachable. */
 const FIT = "max-h-[calc(100dvh-2rem)] overflow-y-auto scrollbar-thin";
-const FIELD = "h-8 w-full rounded-md bg-well px-2 text-xs outline-none placeholder:text-faint focus:ring-2 focus:ring-ring/40";
+const FIELD = "h-8 w-full rounded-md border border-hairline bg-well px-2.5 text-xs outline-none placeholder:text-faint transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40";
 
 /** Mounted once (AppShell): the dialogs behind "Open GitHub project" and "Quick start" ("Create a project"). */
 export function ProjectStartDialogHost() {
@@ -558,7 +559,7 @@ function QuickStartDialog() {
               Template
             </div>
             {templates ? (
-              <div role="radiogroup" aria-labelledby="start-quick-template-label" className="grid grid-cols-3 gap-2.5">
+              <div role="radiogroup" aria-labelledby="start-quick-template-label" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 {templates.map((candidate) => (
                   <TemplateCard key={candidate.id} template={candidate} selected={candidate.id === template} disabled={busy} home={home} onSelect={() => setTemplate(candidate.id)} />
                 ))}
@@ -579,10 +580,15 @@ function QuickStartDialog() {
             </span>
           </div>
 
-          <label className="flex w-fit cursor-pointer items-center gap-2 text-xs">
-            <input type="checkbox" checked={openSession} disabled={busy} onChange={(event) => setOpenSession(event.target.checked)} className="size-4 cursor-pointer rounded-[4px] accent-accent" />
+          <Checkbox
+            checked={openSession}
+            disabled={busy}
+            onChange={setOpenSession}
+            label="Open a new session in it when it's ready"
+            className="w-fit text-xs text-foreground"
+          >
             Open a new session in it when it's ready
-          </label>
+          </Checkbox>
 
           {failure && <FailureNote failure={failure} />}
         </div>

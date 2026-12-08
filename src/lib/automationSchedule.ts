@@ -215,11 +215,65 @@ export function supportedTimezones(): string[] {
   return cachedTimezones;
 }
 
+export interface IntervalSchedule {
+  unit: "minutes" | "hours";
+  every: number;
+}
+
+export const INTERVAL_PRESETS: { value: string; label: string; interval: IntervalSchedule }[] = [
+  { value: "5m", label: "5 minutes", interval: { unit: "minutes", every: 5 } },
+  { value: "10m", label: "10 minutes", interval: { unit: "minutes", every: 10 } },
+  { value: "15m", label: "15 minutes", interval: { unit: "minutes", every: 15 } },
+  { value: "30m", label: "30 minutes", interval: { unit: "minutes", every: 30 } },
+  { value: "2h", label: "2 hours", interval: { unit: "hours", every: 2 } },
+  { value: "4h", label: "4 hours", interval: { unit: "hours", every: 4 } },
+  { value: "6h", label: "6 hours", interval: { unit: "hours", every: 6 } },
+  { value: "12h", label: "12 hours", interval: { unit: "hours", every: 12 } },
+];
+
+/** Build a standard 5-field cron expression accepted by the Rust scheduler for an interval. */
+export function cronForInterval(interval: IntervalSchedule): string {
+  if (interval.unit === "minutes") {
+    const every = Math.min(59, Math.max(1, Math.round(interval.every)));
+    return `*/${every} * * * *`;
+  }
+  const every = Math.min(23, Math.max(1, Math.round(interval.every)));
+  return every === 1 ? "0 * * * *" : `0 */${every} * * *`;
+}
+
+// Detect an interval cron (every N minutes or every N hours) back into a friendly interval.
+export function parseIntervalCron(expression: string | undefined): IntervalSchedule | null {
+  const trimmed = expression?.trim() ?? "";
+  const minutes = /^\*\/(\d+) \* \* \* \*$/.exec(trimmed);
+  if (minutes) {
+    const every = Number(minutes[1]);
+    if (Number.isInteger(every) && every >= 1 && every <= 59) return { unit: "minutes", every };
+  }
+  const hours = /^0 \*\/(\d+) \* \* \*$/.exec(trimmed);
+  if (hours) {
+    const every = Number(hours[1]);
+    if (Number.isInteger(every) && every >= 2 && every <= 23) return { unit: "hours", every };
+  }
+  return null;
+}
+
 export function describeSchedule(schedule: AutomationSchedule): string {
   if (schedule.kind === "cron") {
     const cron = schedule.cron?.trim() ?? "";
     const everyMinutes = cron.match(/^\*\/(\d+) \* \* \* \*$/);
-    if (everyMinutes) return `Every ${everyMinutes[1]} minutes`;
+    if (everyMinutes) {
+      const n = Number(everyMinutes[1]);
+      return n === 1 ? "Every minute" : `Every ${n} minutes`;
+    }
+    const everyHours = cron.match(/^0 \*\/(\d+) \* \* \*$/);
+    if (everyHours) {
+      const n = Number(everyHours[1]);
+      return n === 1 ? "Hourly" : `Every ${n} hours`;
+    }
+    const everyHoursAt = cron.match(/^(\d{1,2}) \*\/(\d+) \* \* \*$/);
+    if (everyHoursAt) {
+      return `Every ${everyHoursAt[2]} hours at :${everyHoursAt[1].padStart(2, "0")}`;
+    }
     const hourly = cron.match(/^(\d{1,2}) \* \* \* \*$/);
     if (hourly) return `Every hour at :${hourly[1].padStart(2, "0")}`;
     return "Custom schedule";

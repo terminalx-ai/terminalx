@@ -91,9 +91,9 @@ export function IntroScreen() {
 
   const slide = SLIDES[Math.min(step, SLIDES.length - 1)];
   return (
-    <div data-testid="intro-screen" data-step={step} className="relative flex h-full min-h-0 w-full text-xs leading-5">
+    <div data-testid="intro-screen" data-step={step} className="relative flex h-full min-h-0 w-full flex-col overflow-y-auto text-xs leading-5 md:flex-row md:overflow-hidden">
       <div data-tauri-drag-region="deep" className="absolute inset-x-0 top-0 h-(--titlebar-h)" />
-      <section aria-label="Intro" className="flex min-w-0 flex-1 flex-col overflow-y-auto px-[72px] pb-10 pt-[88px]">
+      <section aria-label="Intro" className="flex min-w-0 flex-1 flex-col px-6 pb-10 pt-16 md:overflow-y-auto md:px-10 md:pt-[88px] lg:px-[72px]">
         <div className="w-full max-w-[600px]">
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
             <PrivacyImage src={appMark} alt="" className="size-6 rounded-md" />
@@ -155,7 +155,7 @@ function SignInPanel({ ready }: { ready: boolean }) {
   const identity = account.status.state === "signed-in" ? account.status.identity : null;
   const waiting = account.busy || account.status.state === "signing-in";
   return (
-    <section aria-label="Sign in" className="relative flex w-[46%] min-w-[380px] max-w-[680px] shrink-0 flex-col border-l border-hairline bg-card">
+    <section aria-label="Sign in" className="relative flex w-full shrink-0 flex-col border-t border-hairline bg-card md:w-[46%] md:min-w-[360px] md:max-w-[680px] md:border-l md:border-t-0">
       <div className="flex h-(--titlebar-h) shrink-0 items-center justify-end px-3">
         <Button variant="ghost" size="sm" onClick={() => void openUrl(repoFile("README.md"))}><CircleHelp /> Help</Button>
       </div>
@@ -182,8 +182,8 @@ function SignInPanel({ ready }: { ready: boolean }) {
               </Button>
               <p className="mt-6 text-xs text-muted-foreground">
                 Sign-in finishes in your browser. By continuing you agree to the TerminalX{" "}
-                <button type="button" className="underline-offset-2 hover:underline" onClick={() => void openUrl(`${SITE}/terms`)}>terms</button> and{" "}
-                <button type="button" className="underline-offset-2 hover:underline" onClick={() => void openUrl(`${SITE}/privacy`)}>privacy policy</button>.
+                <button type="button" className="rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openUrl(`${SITE}/terms`)}>terms</button> and{" "}
+                <button type="button" className="rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openUrl(`${SITE}/privacy`)}>privacy policy</button>.
               </p>
             </>
           )}
@@ -194,7 +194,7 @@ function SignInPanel({ ready }: { ready: boolean }) {
           <Keycap>{ready ? <ArrowUp /> : <ArrowDown />}</Keycap> {ready ? "previous slide" : "next slide"}
         </span>
         <span className="flex items-center gap-1.5"><Keycap><CornerDownLeft /></Keycap> continue</span>
-        <button type="button" className="hover:text-foreground" onClick={() => void openUrl(`${SITE}/privacy`)}>Privacy</button>
+        <button type="button" className="rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => void openUrl(`${SITE}/privacy`)}>Privacy</button>
       </footer>
     </section>
   );

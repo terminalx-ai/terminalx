@@ -52,6 +52,9 @@ import {
 } from "@/components/ui/menu";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
+import * as apiModule from "@/lib/api";
+import { mcp as mcpApi, RECOMMENDED as RECOMMENDED_MCP, type McpServerRow } from "@/lib/mcpServers";
+import type { DiscoveredSkill } from "@/types/skills";
 import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import type { PanelTab } from "@/lib/panelTab";
@@ -1045,62 +1048,364 @@ export function RightPanelSideQuestionTab({
   );
 }
 
-/** Right-panel Plugins & Customizations quick-access view. */
-export function RightPanelPluginsTab() {
-  const openCustomizations = () => {
+const SKILL_SOURCE_LABELS: Record<string, string> = {
+  plugin: "Plugin",
+  repo: "Repo",
+  project: "Repo",
+  personal: "Personal",
+  global: "Personal",
+  bundled: "Built In",
+};
+
+function pluginSourceLabel(skill: DiscoveredSkill): string {
+  return SKILL_SOURCE_LABELS[skill.source] ?? (skill.sourceLabel || "Skill");
+}
+
+/** Right-panel inline Plugins, Skills & MCP quick-access view. */
+export function RightPanelPluginsTab({
+  projectPath,
+  onOpenCustomizations,
+}: {
+  projectPath?: string | null;
+  onOpenCustomizations?: () => void;
+} = {}) {
+  const [sessionProjectPath, setSessionProjectPath] = useState<string | null>(null);
+  useEffect(() => {
+    if (projectPath !== undefined) return;
+    let live = true;
+    void import("@/lib/sessions")
+      .then((mod) => {
+        if (!live || typeof mod.getSessionStore !== "function") return;
+        const store = mod.getSessionStore();
+        const found = store?.sessions?.find((s) => s.id === store.selectedSessionId)?.projectPath ?? null;
+        setSessionProjectPath(found);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [projectPath]);
+
+  const resolvedProjectPath = projectPath !== undefined ? projectPath : sessionProjectPath;
+
+  const [installedSkills, setInstalledSkills] = useState<DiscoveredSkill[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerRow[]>([]);
+  const [loadingSkills, setLoadingSkills] = useState(true);
+  const [skillsError, setSkillsError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [showAllAvailable, setShowAllAvailable] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    let listSkills: ((projectPath?: string | null, refresh?: boolean) => Promise<DiscoveredSkill[]>) | null = null;
+    try {
+      const candidate = apiModule.skills?.list;
+      if (typeof candidate === "function") listSkills = candidate;
+    } catch {
+      listSkills = null;
+    }
+    if (!listSkills) {
+      setInstalledSkills([]);
+      setLoadingSkills(false);
+      return;
+    }
+    setLoadingSkills(true);
+    setSkillsError(null);
+    void listSkills(resolvedProjectPath, refreshTick > 0)
+      .then((found) => {
+        if (!live) return;
+        setInstalledSkills(Array.isArray(found) ? found : []);
+        setLoadingSkills(false);
+      })
+      .catch(() => {
+        if (!live) return;
+        setInstalledSkills([]);
+        setSkillsError("Couldn’t load installed skills and plugins.");
+        setLoadingSkills(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [resolvedProjectPath, refreshTick]);
+
+  useEffect(() => {
+    let live = true;
+    if (typeof mcpApi?.list !== "function") return;
+    void mcpApi
+      .list()
+      .then((listing) => {
+        if (!live) return;
+        setMcpServers(Array.isArray(listing?.servers) ? listing.servers : []);
+      })
+      .catch(() => {
+        if (!live) return;
+        setMcpServers([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [refreshTick]);
+
+  const handleOpenCustomizations = () => {
+    if (onOpenCustomizations) {
+      onOpenCustomizations();
+      return;
+    }
     void import("@/lib/sessions").then((m) => m.openSkills?.()).catch(() => {});
   };
+
+  const needle = query.trim().toLowerCase();
+
+  const filteredSkills = useMemo(() => {
+    if (!needle) return installedSkills;
+    return installedSkills.filter(
+      (item) =>
+        item.name.toLowerCase().includes(needle) ||
+        item.description.toLowerCase().includes(needle) ||
+        pluginSourceLabel(item).toLowerCase().includes(needle),
+    );
+  }, [installedSkills, needle]);
+
+  const filteredMcp = useMemo(() => {
+    if (!needle) return mcpServers;
+    return mcpServers.filter(
+      (server) =>
+        server.name.toLowerCase().includes(needle) ||
+        server.target.toLowerCase().includes(needle),
+    );
+  }, [mcpServers, needle]);
+
+  const installedNames = useMemo(
+    () =>
+      new Set([
+        ...installedSkills.map((s) => s.name.toLowerCase()),
+        ...mcpServers.map((m) => m.name.toLowerCase()),
+      ]),
+    [installedSkills, mcpServers],
+  );
+
+  const availableCatalog = useMemo(() => {
+    const remaining = RECOMMENDED_MCP.filter((item) => !installedNames.has(item.name.toLowerCase()));
+    if (!needle) return remaining;
+    return remaining.filter(
+      (item) =>
+        item.title.toLowerCase().includes(needle) ||
+        item.name.toLowerCase().includes(needle) ||
+        item.description.toLowerCase().includes(needle),
+    );
+  }, [installedNames, needle]);
+
+  const displayedAvailable = showAllAvailable || needle ? availableCatalog : availableCatalog.slice(0, 6);
+  const installedCount = filteredSkills.length + filteredMcp.length;
+  const hasAnyMatches = installedCount > 0 || availableCatalog.length > 0;
 
   return (
     <div
       data-testid="panel-hub-plugins"
-      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto bg-background p-4 scrollbar-thin"
+      className="flex h-full min-h-0 flex-col bg-background"
     >
-      <div className="space-y-1">
-        <h3 className="text-sm font-semibold text-foreground">Plugins &amp; Customizations</h3>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Manage installed skills, plugins, and MCP tool servers for this workspace.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-2">
-        <div className="flex flex-col gap-2 rounded-xl border border-hairline bg-card p-3.5 shadow-surface">
-          <div className="flex items-center gap-2">
-            <span className="flex size-7 items-center justify-center rounded-lg border border-hairline bg-well text-accent">
-              <Puzzle aria-hidden className="size-3.5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-foreground">Skills &amp; Plugins</div>
-              <div className="text-2xs text-muted-foreground">
-                Browse installed skills, repo plugins, and Git catalog entries.
-              </div>
-            </div>
-          </div>
+      <div className="shrink-0 space-y-2.5 border-b border-hairline bg-card/70 px-3.5 py-3">
+        <div className="flex items-center gap-2">
+          <Puzzle aria-hidden className="size-4 shrink-0 text-accent" />
+          <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+            Plugins &amp; Skills
+          </h3>
           <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Refresh plugins"
+            title="Refresh plugins and skills"
+            data-testid="hub-plugins-refresh"
+            onClick={() => setRefreshTick((n) => n + 1)}
+          >
+            <RefreshCw aria-hidden className="size-3" />
+          </Button>
+          <Button
+            type="button"
             size="xs"
             variant="accent"
             data-testid="hub-plugins-open-customizations"
-            onClick={openCustomizations}
-            className="self-start"
+            onClick={handleOpenCustomizations}
           >
-            <Puzzle aria-hidden />
-            Open Customizations
+            Customizations
           </Button>
         </div>
 
-        <div className="flex flex-col gap-1.5 rounded-xl border border-hairline bg-card p-3.5 shadow-surface">
-          <div className="flex items-center gap-2">
-            <span className="flex size-7 items-center justify-center rounded-lg border border-hairline bg-well text-muted-foreground">
-              <Plug aria-hidden className="size-3.5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-foreground">MCP Servers</div>
-              <div className="text-2xs text-muted-foreground">
-                Configure Model Context Protocol tools inside Customizations or Settings.
-              </div>
-            </div>
-          </div>
+        <div className="flex h-8 min-w-0 items-center gap-2 rounded-full border border-hairline bg-well px-3 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20">
+          <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
+          <input
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Filter plugins, skills & MCP…"
+            aria-label="Filter plugins and skills"
+            data-testid="hub-plugins-search"
+            className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-faint outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear plugin search"
+              onClick={() => setQuery("")}
+              className="grid size-4 shrink-0 place-items-center rounded-full text-faint hover:bg-veil-strong hover:text-foreground"
+            >
+              <X aria-hidden className="size-3" />
+            </button>
+          )}
         </div>
+      </div>
+
+      <div className="flex-1 space-y-4 overflow-y-auto px-3 py-3 scrollbar-thin">
+        {/* Installed Skills, Plugins & MCP */}
+        <section className="space-y-1.5" data-testid="hub-plugins-installed">
+          <SectionHeader label="Installed" count={installedCount} />
+
+          {skillsError && (
+            <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-2xs text-destructive">
+              {skillsError}
+            </p>
+          )}
+
+          {loadingSkills && installedCount === 0 ? (
+            <div className="space-y-1.5 px-1" role="status" data-testid="hub-plugins-loading">
+              {[0, 1, 2].map((slot) => (
+                <div key={slot} className="rounded-xl border border-hairline bg-card p-2.5 shadow-surface">
+                  <div className="h-3 w-1/2 animate-pulse rounded bg-well" />
+                  <div className="mt-1.5 h-2.5 w-4/5 animate-pulse rounded bg-well" />
+                </div>
+              ))}
+            </div>
+          ) : installedCount > 0 ? (
+            <div className="space-y-1.5">
+              {filteredSkills.map((skill) => {
+                const isPlugin = skill.source === "plugin";
+                return (
+                  <button
+                    key={skill.dirPath || skill.name}
+                    type="button"
+                    data-testid="hub-plugin-item"
+                    onClick={handleOpenCustomizations}
+                    className="group flex w-full items-start gap-2.5 rounded-xl border border-hairline bg-card p-2.5 text-left shadow-surface outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                  >
+                    <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-accent">
+                      {isPlugin ? <Puzzle aria-hidden className="size-3.5" /> : <Sparkles aria-hidden className="size-3.5" />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                          {skill.name}
+                        </span>
+                        <span className="shrink-0 rounded-full border border-hairline bg-well px-1.5 py-px text-3xs font-medium text-muted-foreground">
+                          {pluginSourceLabel(skill)}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-add/15 px-1.5 py-px text-3xs font-medium text-add">
+                          Installed
+                        </span>
+                      </span>
+                      {skill.description && (
+                        <span className="mt-0.5 line-clamp-2 block text-2xs leading-relaxed text-muted-foreground">
+                          {skill.description}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {filteredMcp.map((server) => (
+                <button
+                  key={server.key}
+                  type="button"
+                  data-testid="hub-plugin-mcp-item"
+                  onClick={handleOpenCustomizations}
+                  className="group flex w-full items-start gap-2.5 rounded-xl border border-hairline bg-card p-2.5 text-left shadow-surface outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                >
+                  <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-muted-foreground">
+                    <Plug aria-hidden className="size-3.5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                        {server.name}
+                      </span>
+                      <span className="shrink-0 rounded-full border border-hairline bg-well px-1.5 py-px text-3xs font-medium text-muted-foreground">
+                        MCP
+                      </span>
+                      <span
+                        className={cn(
+                          "shrink-0 rounded-full px-1.5 py-px text-3xs font-medium",
+                          server.off
+                            ? "bg-veil-strong text-faint"
+                            : "bg-add/15 text-add",
+                        )}
+                      >
+                        {server.off ? "Off" : "Active"}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block truncate font-mono text-2xs text-faint">
+                      {server.target}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : !needle ? (
+            <div className="rounded-xl border border-dashed border-hairline bg-card/50 px-3 py-4 text-center text-2xs text-muted-foreground">
+              No workspace skills or plugins installed yet.
+            </div>
+          ) : null}
+        </section>
+
+        {/* Available Integrations Catalog */}
+        {availableCatalog.length > 0 && (
+          <section className="space-y-1.5" data-testid="hub-plugins-available">
+            <SectionHeader label="Available" count={availableCatalog.length} />
+            <div className="space-y-1">
+              {displayedAvailable.map((entry) => (
+                <button
+                  key={entry.name}
+                  type="button"
+                  data-testid={`hub-plugin-available-${entry.name}`}
+                  onClick={handleOpenCustomizations}
+                  className="flex w-full items-center gap-2.5 rounded-xl border border-hairline bg-card/70 px-2.5 py-2 text-left outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                >
+                  <span className="grid size-6 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-muted-foreground">
+                    <Plug aria-hidden className="size-3.5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium text-foreground">{entry.title}</span>
+                    <span className="block truncate text-2xs text-muted-foreground">{entry.description}</span>
+                  </span>
+                  <span className="shrink-0 rounded-full border border-hairline bg-well px-2 py-px text-3xs font-medium text-muted-foreground">
+                    Available
+                  </span>
+                </button>
+              ))}
+            </div>
+            {!needle && availableCatalog.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setShowAllAvailable((prev) => !prev)}
+                className="px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:underline"
+              >
+                {showAllAvailable ? "Show less" : `Show all ${availableCatalog.length}`}
+              </button>
+            )}
+          </section>
+        )}
+
+        {needle && !hasAnyMatches && (
+          <div className="flex flex-col items-center gap-2 px-3 py-6 text-center" data-testid="hub-plugins-no-match">
+            <p className="text-xs text-muted-foreground">
+              No plugins or skills match &ldquo;{query.trim()}&rdquo;.
+            </p>
+            <Button type="button" variant="secondary" size="xs" onClick={() => setQuery("")}>
+              Clear search
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );

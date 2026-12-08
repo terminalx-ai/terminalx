@@ -3,6 +3,7 @@ import { Building2, ExternalLink, FileText, History, Loader2, Lock, Plus, Rotate
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
+import { OnyxSelect } from "@/components/ui/select";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
 import { errorMessage, fs } from "@/lib/api";
@@ -268,13 +269,21 @@ function ReportsTo({ bot, bots, unreadable }: { bot: Bot; bots: Bot[]; unreadabl
   const others = bots.filter((other) => other.id !== bot.id);
   // A lead that is not in the list (removed, or unreadable by this version) is kept and named plainly.
   const known = bot.reportsTo === "owner" || others.some((other) => other.id === bot.reportsTo);
+  const options = [
+    { value: "owner", label: "You" },
+    ...others.map((other) => ({ value: other.id, label: `${other.name} · ${other.roleTitle}` })),
+    ...(!known ? [{ value: bot.reportsTo, label: reportsToLabel(bot.reportsTo, bots, unreadable) }] : []),
+  ];
   return (
     <>
-      <select aria-label="Reports to" className={fieldClass} value={bot.reportsTo} onChange={(event) => { const reportsTo = event.target.value; void write.run(() => updateBot(bot.id, { reportsTo })); }} data-testid="bot-reports-to">
-        <option value="owner">You</option>
-        {others.map((other) => <option key={other.id} value={other.id}>{other.name} · {other.roleTitle}</option>)}
-        {!known && <option value={bot.reportsTo}>{reportsToLabel(bot.reportsTo, bots, unreadable)}</option>}
-      </select>
+      <OnyxSelect
+        aria-label="Reports to"
+        value={bot.reportsTo}
+        onValueChange={(reportsTo) => { void write.run(() => updateBot(bot.id, { reportsTo })); }}
+        options={options}
+        className="h-8 rounded-md px-2.5 text-xs"
+        data-testid="bot-reports-to"
+      />
       {write.alert("mt-1 text-xs")}
     </>
   );

@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { describeCronWeekdays, describeSchedule, isValidFiveFieldCron, isValidTimezone, parseFiveFieldCron, supportedTimezones } from "@/lib/automationSchedule";
+import {
+  cronForInterval,
+  describeCronWeekdays,
+  describeSchedule,
+  INTERVAL_PRESETS,
+  isValidFiveFieldCron,
+  isValidTimezone,
+  parseFiveFieldCron,
+  parseIntervalCron,
+  supportedTimezones,
+} from "@/lib/automationSchedule";
 import cronCases from "@/lib/fixtures/cronExpressions.json";
 import type { AutomationSchedule } from "@/types/automations";
 
@@ -30,6 +40,23 @@ describe("describeSchedule", () => {
 
   it("recognises a five-minute cron schedule", () => {
     expect(describeSchedule(schedule({ kind: "cron", preset: undefined, cron: "*/5 * * * *" }))).toBe("Every 5 minutes");
+  });
+
+  it("recognises every-N-hours cron schedules", () => {
+    expect(describeSchedule(schedule({ kind: "cron", preset: undefined, cron: "0 */4 * * *" }))).toBe("Every 4 hours");
+    expect(describeSchedule(schedule({ kind: "cron", preset: undefined, cron: "15 */2 * * *" }))).toBe("Every 2 hours at :15");
+  });
+
+  it("builds and round-trips every-N-minutes and every-N-hours interval presets as valid 5-field cron", () => {
+    for (const preset of INTERVAL_PRESETS) {
+      const cron = cronForInterval(preset.interval);
+      expect(isValidFiveFieldCron(cron)).toBe(true);
+      expect(parseIntervalCron(cron)).toEqual(preset.interval);
+    }
+    expect(cronForInterval({ unit: "minutes", every: 15 })).toBe("*/15 * * * *");
+    expect(cronForInterval({ unit: "hours", every: 6 })).toBe("0 */6 * * *");
+    expect(cronForInterval({ unit: "hours", every: 1 })).toBe("0 * * * *");
+    expect(parseIntervalCron("0 9 * * 1-5")).toBeNull();
   });
 });
 

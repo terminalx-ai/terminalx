@@ -72,7 +72,7 @@
   --backdrop-bottom: var(--surface-page);
   --shadow-sheet: inset 0 0 0 0.5px var(--card-edge);
   --shadow-hairline: inset 0 0 0 0.5px var(--card-edge);
-  --home-glow: radial-gradient(68% 48% at 50% 0%, color-mix(in oklab, var(--primary) 11%, transparent) 0%, transparent 100%);
+  --home-glow: radial-gradient(68% 48% at 50% 0%, color-mix(in oklab, var(--accent) 12%, transparent) 0%, transparent 100%);
 
   --accent-merge: oklch(0.5 0.16 150);
   --accent-merge-fg: oklch(0.99 0 0);
@@ -134,6 +134,7 @@
   --scrollbar-thumb-hover: rgb(255 255 255 / 0.46);
   --code-bg: oklch(0 0 0 / 22%);
   --selection: oklch(0.75 0.12 250 / 35%);
+  --home-glow: radial-gradient(68% 48% at 50% 0%, color-mix(in oklab, var(--accent) 12%, transparent) 0%, transparent 100%);
   color-scheme: dark;
 }
 
@@ -164,6 +165,7 @@
   --scrollbar-thumb-hover: rgb(0 0 0 / 0.48);
   --code-bg: oklch(0 0 0 / 4%);
   --selection: oklch(0.6 0.15 250 / 25%);
+  --home-glow: radial-gradient(68% 48% at 50% 0%, color-mix(in oklab, var(--accent) 8%, transparent) 0%, transparent 100%);
   color-scheme: light;
 }
 
@@ -259,6 +261,7 @@
   --status-done: #9cdeb6;
   --status-canceled: #b4b9c2;
   --surface-page: oklch(0.2 0.012 255);
+  --surface-frame: oklch(0.215 0.012 255);
   --surface-shell: oklch(0.21 0.012 255);
   --surface-card: oklch(0.24 0.014 255);
   --surface-raised: oklch(0.22 0.013 255);
@@ -291,6 +294,7 @@
   --status-done: #195232;
   --status-canceled: #4a515c;
   --surface-page: oklch(0.975 0.004 255);
+  --surface-frame: oklch(0.955 0.005 255);
   --surface-shell: oklch(0.962 0.004 255);
   --surface-card: oklch(1 0 0);
   --surface-raised: oklch(0.955 0.005 255);
@@ -324,6 +328,7 @@
   --status-done: #9cdeb6;
   --status-canceled: #b4b9c2;
   --surface-page: oklch(0.2 0.012 160);
+  --surface-frame: oklch(0.215 0.012 160);
   --surface-shell: oklch(0.21 0.012 160);
   --surface-card: oklch(0.24 0.014 160);
   --surface-raised: oklch(0.22 0.013 160);
@@ -356,6 +361,7 @@
   --status-done: #195232;
   --status-canceled: #4a515c;
   --surface-page: oklch(0.975 0.006 140);
+  --surface-frame: oklch(0.955 0.008 140);
   --surface-shell: oklch(0.962 0.007 140);
   --surface-card: oklch(1 0 0);
   --surface-raised: oklch(0.955 0.008 140);
@@ -390,6 +396,7 @@
   --status-done: #9cdeb6;
   --status-canceled: #b4b9c2;
   --surface-page: oklch(0.19 0.02 330);
+  --surface-frame: oklch(0.208 0.021 330);
   --surface-shell: oklch(0.202 0.02 330);
   --surface-card: oklch(0.235 0.022 330);
   --surface-raised: oklch(0.215 0.021 330);

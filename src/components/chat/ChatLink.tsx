@@ -21,6 +21,7 @@ import { openFile } from "@/lib/editors";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import type { LocalPathInfo } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
 import { OpenInContextSubmenu } from "@/components/external/OpenInButton";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/menu";
 import { copyText } from "@/lib/clipboard";
@@ -298,10 +299,14 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               {/* Explicit tab stops also work with macOS WebKit's default keyboard navigation. */}
               <Button tabIndex={0} variant="ghost" className="justify-start text-popover-foreground" onClick={() => chooseBrowser("system")}>Open in system browser</Button>
               <Button tabIndex={0} variant="ghost" className="justify-start text-popover-foreground" onClick={() => chooseBrowser("terminalx")}>Open in TerminalX browser</Button>
-              <label className="mt-1 flex cursor-pointer items-center gap-2 border-t border-hairline px-3 py-2 text-xs">
-                <input type="checkbox" tabIndex={0} checked={rememberChoice} onChange={(event) => setRememberChoice(event.target.checked)} className="accent-primary" />
-                Remember my choice
-              </label>
+              <Checkbox
+                checked={rememberChoice}
+                onChange={setRememberChoice}
+                label="Remember my choice"
+                className="mt-1 gap-2 border-t border-hairline px-3 py-2 text-foreground"
+              >
+                <span>Remember my choice</span>
+              </Checkbox>
             </Popover.Content>
           )}
         </Popover.Portal>

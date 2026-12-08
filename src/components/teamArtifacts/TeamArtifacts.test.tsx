@@ -31,6 +31,7 @@ import { TeamPanel, publishedAgo } from "./TeamPanel";
 import { ArtifactsTab, TemplatePicker, matchTemplates } from "./ArtifactsTab";
 import { ArtifactHistory, ArtifactViewer, ARTIFACT_PAGE_POLICY, sandboxedDocument } from "./ArtifactViewer";
 import { PublishDialog } from "./shared";
+import { TeamArtifactsPublishSetting } from "./PublishSetting";
 
 const now = Date.parse("2026-11-27T12:00:00Z");
 const artifact = (over: Partial<TeamArtifact>): TeamArtifact => ({
@@ -275,4 +276,30 @@ it("a slug a teammate took after the dialog looked is refused by the server and 
   // The list is read again, so the clash shows and Publish waits for another slug.
   expect((await screen.findByTestId("team-artifact-slug-taken")).textContent).toContain("@q4-plan is already “Q4 plan”.");
   expect((screen.getByRole("button", { name: "Publish" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("uses Onyx custom checkboxes inside PublishDialog (zero unstyled native checkboxes)", async () => {
+  await publishTemplate("Migration plan");
+  const dialog = screen.getByTestId("team-artifact-publish");
+  const checkboxes = within(dialog).getAllByRole("checkbox");
+  expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+  for (const box of checkboxes) {
+    expect(box.className).toContain("appearance-none");
+  }
+});
+
+it("renders TeamArtifactsPublishSetting and reports declined confirmations cleanly", async () => {
+  const fallback = f.invoke.getMockImplementation()!;
+  f.invoke.mockImplementation(async (command, args) => {
+    if (command === "team_artifacts_publish_setting") return false;
+    if (command === "team_artifacts_publish_set_setting") return { enabled: false, refused: "declined" };
+    return fallback(command, args);
+  });
+
+  render(<TeamArtifactsPublishSetting />);
+  const toggle = screen.getByRole("switch", { name: "Let agents publish team artifacts" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  const reason = await screen.findByTestId("team-artifacts-publish-reason");
+  expect(reason.textContent).toContain("you refused the confirmation");
 });

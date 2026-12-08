@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Right Panel & Workbench Panes AntiMatter parity regression suite in real WebKit (Dark & Light):
+// Right Panel & Workbench Panes Onyx parity regression suite in real WebKit (Dark & Light):
 // - "Changes" tab label (zero duplicate "Review" tab pill beside "Review ▾" menu)
 // - 0px hover shift on FileList/ReviewFileList rows (invisible overlay at rest, click-through scrim)
 // - 0px hover shift on inactive WorkspaceTabStrip tabs
@@ -9,7 +9,9 @@
 // - SplitPaneTree active with slim workspace tab strip keeping sibling tabs 1 click away
 // - Artifacts tab Session | Team segmented toggle when local session + org coexist
 // - First-class multi-tab right-panel Terminals (#1829) launched from + hub
-// - BrowserPanel compact toolbar + artifact:// launch from + hub
+// - FileTreeView 26px density + 0px hover shift quick attach/copy scrim overlay
+// - BrowserPanel StartPage live localhost dev-server chips + artifact:// launch from + hub
+// - RightPanelPluginsTab inline installed skills/plugins/MCP list with status pills
 // - SwarmBoardView at 420px (roving arrow-key tabs, zero horizontal overflow)
 //
 // Usage:
@@ -54,7 +56,7 @@ function setup({ mode, panelWidth }) {
 
   const session = {
     id: "s-rp",
-    title: "Right panel AntiMatter parity",
+    title: "Right panel Onyx parity",
     projectPath: "/repos/terminalx",
     cwd,
     worktreeName: "right-parity",
@@ -191,6 +193,52 @@ function setup({ mode, panelWidth }) {
       phase2Readiness: { "org-1": ["team.artifacts.v1"] },
     },
     team_artifacts_list: () => [],
+    list_dir: ({ rel }) =>
+      rel
+        ? []
+        : [
+            { path: "src", name: "src", isDir: true },
+            { path: "README.md", name: "README.md", isDir: false },
+            { path: "package.json", name: "package.json", isDir: false },
+          ],
+    list_files: () => ({ paths: ["README.md", "package.json", "src/App.tsx"], truncated: false }),
+    port_forwarding_check_local_port: ({ port }) => port === 5173,
+    list_remote_dev_proxies: () => [],
+    list_skills: () => [
+      {
+        name: "onyx-design-audit",
+        description: "Verify semantic type scale and zero-shift hover geometry.",
+        dirPath: "/skills/onyx-design-audit",
+        skillFilePath: "/skills/onyx-design-audit/SKILL.md",
+        source: "plugin",
+        sourceLabel: "Plugin",
+        roots: ["/skills"],
+        agents: ["claude", "codex"],
+        updatedAt: at(20),
+        hasExecutables: false,
+      },
+    ],
+    mcp_servers: () => ({
+      servers: [
+        {
+          key: "local/github",
+          name: "github",
+          target: "https://api.githubcopilot.com/mcp/",
+          auth: "bearer",
+          headerNames: [],
+          agents: { claudeCode: true, codex: true },
+          sharedBy: null,
+          off: false,
+          shadowed: false,
+          offer: null,
+          clash: false,
+          hasSecret: true,
+          clientId: null,
+        },
+      ],
+      callbackUrl: "",
+      problems: [],
+    }),
     swarm_list: () => [{ swarmId: swarmSnapshot.swarmId, title: swarmSnapshot.title, goal: swarmSnapshot.goal, workerCount: 2, activeWorkerCount: 1, updatedAt: swarmSnapshot.updatedAt }],
     swarm_get: () => swarmSnapshot,
     swarm_get_snapshot: () => swarmSnapshot,
@@ -222,7 +270,7 @@ try {
     });
 
     await sidebar(page);
-    await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel AntiMatter parity/ }).first().click();
+    await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel Onyx parity/ }).first().click();
     await page.locator("[data-right-panel]").waitFor();
 
     // 1. Open Changes tab via + Hub (which is open by default on fresh mount per #1827), verify "Changes" label.
@@ -356,14 +404,58 @@ try {
     const terminalTabCount = await page.locator('[data-testid^="panel-terminal-tab-"]:not([data-testid^="panel-terminal-tab-close-"])').count();
     const terminalViewCount = await page.locator('[data-testid^="panel-terminal-view-"]').count();
 
-    // 10. Browser artifact:// launch from + hub.
+    // 10. FileTreeView 26px row density + 0px hover shift + click-through hover quick actions.
+    await page.getByTestId("right-panel-new-tab").click();
+    await page.getByTestId("hub-open-files").click();
+    const treeItem = page.locator('[data-right-panel] [role="treeitem"][data-path="README.md"]');
+    await treeItem.waitFor();
+    const treeRest = await treeItem.evaluate((el) => {
+      const name = el.querySelector("span.truncate");
+      const overlay = el.querySelector("[data-file-tree-row-actions]");
+      return {
+        h: Math.round(el.getBoundingClientRect().height),
+        nameX: name?.getBoundingClientRect().left ?? 0,
+        overlayVis: overlay ? getComputedStyle(overlay).visibility : null,
+        overlayPE: overlay ? getComputedStyle(overlay).pointerEvents : null,
+        actionCount: el.querySelectorAll("button").length,
+      };
+    });
+    await treeItem.hover();
+    await page.waitForTimeout(100);
+    const treeHover = await treeItem.evaluate((el) => {
+      const name = el.querySelector("span.truncate");
+      const overlay = el.querySelector("[data-file-tree-row-actions]");
+      return {
+        h: Math.round(el.getBoundingClientRect().height),
+        nameX: name?.getBoundingClientRect().left ?? 0,
+        overlayVis: overlay ? getComputedStyle(overlay).visibility : null,
+        overlayPE: overlay ? getComputedStyle(overlay).pointerEvents : null,
+      };
+    });
+
+    // 11. BrowserPanel StartPage live localhost port chip + artifact:// launch from + hub.
+    await page.getByTestId("right-panel-new-tab").click();
+    await page.getByTestId("hub-open-browser").click();
+    await page.getByTestId("browser-live-ports").waitFor();
+    const liveViteChip = page.getByTestId("browser-port-chip-5173");
+    const livePortDetected = (await liveViteChip.getAttribute("data-live")) === "true";
+
     await page.getByTestId("right-panel-new-tab").click();
     await page.getByTestId("hub-search-input").fill("artifact://s-rp/demo.html");
     await page.getByTestId("hub-search-input").press("Enter");
-    await page.getByTestId("panel-browser").waitFor();
+    await page.locator('[data-testid="panel-browser"] [role="tab"]').first().waitFor();
     const browserTabCount = await page.locator('[data-testid="panel-browser"] [role="tab"]').count();
 
-    // 11. SwarmBoardView at 420px: activate live swarm via /swarm, then open Swarm tab via + hub (quiet swarm per #1828), verify roving keyboard tabs + zero horizontal overflow.
+    // 12. RightPanelPluginsTab inline installed skills/plugins & MCP servers list with status pills.
+    await page.getByTestId("right-panel-new-tab").click();
+    await page.getByTestId("hub-open-plugins").click();
+    const pluginsInstalled = page.getByTestId("hub-plugins-installed");
+    await pluginsInstalled.waitFor();
+    await page.getByTestId("hub-plugin-item").first().waitFor();
+    const pluginsInstalledText = (await pluginsInstalled.textContent()) ?? "";
+    const hasCustomizationsBtn = (await page.getByTestId("hub-plugins-open-customizations").count()) === 1;
+
+    // 13. SwarmBoardView at 420px: activate live swarm via /swarm, then open Swarm tab via + hub (quiet swarm per #1828), verify roving keyboard tabs + zero horizontal overflow.
     const composer = page.locator("[data-composer-box]").first();
     const composerInput = composer.locator("textarea").first();
     if (await composerInput.isVisible()) {
@@ -411,8 +503,21 @@ try {
         hasSessionTeam,
       "Terminal opens first-class multi-tab right-panel terminals (#1829)":
         terminalTabCount >= 2 && terminalViewCount >= 2,
-      "Hub routes artifact:// URL directly into BrowserPanel":
-        browserTabCount >= 1,
+      "FileTreeView 26px density + 0px hover shift + click-through attach/copy scrim":
+        treeRest.h === 26 &&
+        treeHover.h === 26 &&
+        Math.abs(treeHover.nameX - treeRest.nameX) <= 0.5 &&
+        treeRest.overlayVis === "hidden" &&
+        treeHover.overlayVis === "visible" &&
+        treeHover.overlayPE === "none" &&
+        treeRest.actionCount === 2,
+      "BrowserPanel StartPage surfaces live localhost port chip + routes artifact:// URL":
+        livePortDetected && browserTabCount >= 1,
+      "RightPanelPluginsTab shows inline installed skills/plugins/MCP with status pills":
+        pluginsInstalledText.includes("onyx-design-audit") &&
+        pluginsInstalledText.includes("Installed") &&
+        pluginsInstalledText.includes("github") &&
+        hasCustomizationsBtn,
       "SwarmBoardView at 420px supports roving arrow tabs with 0 overflow":
         swarmNextSelected === "true" && !swarmOverflow,
       "no page errors": errors.length === 0,
@@ -427,7 +532,12 @@ try {
       splitTabsCount,
       terminalTabCount,
       terminalViewCount,
+      treeRest,
+      treeHover,
+      livePortDetected,
       browserTabCount,
+      pluginsInstalledText,
+      hasCustomizationsBtn,
       swarmNextSelected,
       swarmOverflow,
       errors,

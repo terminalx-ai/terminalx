@@ -128,8 +128,8 @@ export function AttachmentPreview({ name, size, thumbnail, text, note, onView, o
     </>
   );
   const frame = cn(
-    "flex w-[220px] max-w-full min-w-0 flex-col rounded-lg border border-hairline bg-raised p-1.5 text-left",
-    onOpen && "hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+    "flex w-[min(220px,100%)] max-w-full min-w-0 flex-col rounded-lg border border-hairline bg-raised p-1.5 text-left transition-colors",
+    onOpen && "hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   );
   return (
     <span className="relative inline-flex min-w-0 max-w-full shrink-0" data-testid="attachment-preview" data-kind={text ? "text" : "file"} title={tip}>

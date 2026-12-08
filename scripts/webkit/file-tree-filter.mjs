@@ -161,7 +161,7 @@ try {
         "header: filter, new file and open-by-name buttons inside the panel": head.buttons.join() === "Filter,New file,Open file by name" && head.inside,
         "header: the open-by-name button reads its keys (⌘P)": /^(⌘P|Ctrl\+P)$/.test(head.quickOpen),
         "filter field hidden until the filter button is on": filterHiddenAtFirst,
-        "rows are 32px with mono names and folder icons": rowLook.length > 0 && rowLook.every((r) => r.height === 32 && /mono/i.test(r.font) && r.folderIcon),
+        "rows are 26px with mono names and folder icons": rowLook.length > 0 && rowLook.every((r) => r.height === 26 && /mono/i.test(r.font) && r.folderIcon),
         "no root row; the tree starts at the top-level entries": before[0] === "docs" && before.includes("src") && before.includes("README.md"),
         "file menu lists the design's items": items.map((i) => i.label).join("|") === expectedMenu.join("|"),
         "every menu item has an icon": items.every((i) => i.icon),

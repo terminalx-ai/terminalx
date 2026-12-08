@@ -163,8 +163,10 @@ export function RunningStepsBox({
   if (!steps.length) return null;
   return (
     <div
+      role="region"
+      aria-label="Running steps"
       className={cn(
-        "mb-2.5 rounded-xl border border-border-subtle/85 bg-transparent px-4 py-3",
+        "mb-2.5 rounded-xl border border-border-subtle bg-surface-subtle/35 px-4 py-3",
         className,
       )}
       data-testid="running-steps-box"
@@ -173,13 +175,13 @@ export function RunningStepsBox({
         {steps.map((step, idx) => (
           <li
             key={`${idx}:${step.title}`}
-            className="flex items-start gap-3 text-sm leading-snug"
+            className="flex min-w-0 items-start gap-3 text-sm leading-snug"
             data-step-status={step.status}
           >
             {step.status === "done" ? (
               <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-faint" aria-label="Done" />
             ) : step.status === "in_progress" ? (
-              <RunningDotsIcon active={active} className="mt-[3px]" />
+              <RunningDotsIcon active={active} className="mt-0.5" />
             ) : step.status === "failed" ? (
               <CircleX className="mt-0.5 size-4 shrink-0 text-destructive/85" aria-label="Failed" />
             ) : step.status === "skipped" ? (
@@ -189,11 +191,11 @@ export function RunningStepsBox({
             )}
             <span
               className={cn(
-                "min-w-0",
+                "min-w-0 break-words [overflow-wrap:anywhere]",
                 step.status === "done"
                   ? "text-faint"
                   : step.status === "in_progress"
-                    ? "text-foreground"
+                    ? "font-medium text-foreground"
                     : step.status === "failed"
                       ? "text-destructive"
                       : step.status === "skipped"

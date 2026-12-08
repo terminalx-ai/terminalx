@@ -356,7 +356,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
 
   return (
     <section className="mt-6" aria-labelledby="ssh-fleet-hosts-heading" data-testid="ssh-fleet-section">
-      <div className="flex items-end gap-3">
+      <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1">
           <h3 id="ssh-fleet-hosts-heading" className="text-sm font-semibold">
             SSH Config Hosts{" "}
@@ -419,11 +419,11 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
             return (
               <li
                 key={host.alias}
-                className="rounded-lg border border-hairline px-3 py-2.5"
+                className="rounded-xl border border-hairline bg-veil-card/40 px-3 py-2.5 transition-colors hover:border-hairline-strong"
                 data-testid="ssh-fleet-host"
                 data-host={host.alias}
               >
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
                   <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted">
                     <Server className="size-[15px] text-muted-foreground" aria-hidden />
                   </span>
@@ -448,7 +448,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                   <SshHostKeyCard
                     mode={state.phase === "hostKeyChanged" ? "changed" : "confirm"}
                     inspection={state.inspection}
-                    className="ml-11"
+                    className="sm:ml-11"
                     onTrust={
                       state.phase === "hostKeyConfirm"
                         ? () =>
@@ -488,7 +488,7 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                   activeTunnel && (
                     <TunnelStatusRow
                       tunnel={activeTunnel}
-                      className="mt-2 pl-11"
+                      className="mt-2 sm:pl-11"
                       onDisconnect={() => void stopTunnel(activeTunnel.tunnelId)}
                     />
                   )
@@ -507,9 +507,9 @@ export function SshFleetSection({ machineId }: { machineId?: string | null }) {
                 key={tunnel.tunnelId}
                 data-testid="ssh-active-tunnel"
                 data-target={tunnel.target}
-                className="rounded-lg border border-hairline px-3 py-2.5"
+                className="rounded-xl border border-hairline bg-veil-card/40 px-3 py-2.5"
               >
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
                   <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted">
                     <Link2 className="size-[15px] text-add" aria-hidden />
                   </span>

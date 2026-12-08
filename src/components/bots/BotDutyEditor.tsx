@@ -4,6 +4,7 @@ import { PrecheckSection, precheckReady } from "@/components/automations/Prechec
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Segmented, Switch } from "@/components/ui/controls";
+import { OnyxSelect, OnyxTimePicker } from "@/components/ui/select";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { describeSchedule } from "@/lib/automationSchedule";
@@ -86,7 +87,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5 scrollbar-thin" data-testid="duty-editor">
+    <div className="@container flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5 scrollbar-thin" data-testid="duty-editor">
       <button type="button" onClick={() => onClose(null)} className="flex w-fit items-center gap-1 rounded-md text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
         <ChevronLeft className="size-3.5" /> {duty ? duty.name : "Duties"}
       </button>
@@ -99,7 +100,7 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
           : <>It runs as {bot.name}: its agent, model, access and home. A quick check runs first; the model runs only when the check finds something.</>}
       </p>
 
-      <div className="mt-5 grid max-w-[720px] grid-cols-2 gap-4">
+      <div className="mt-5 grid max-w-[720px] grid-cols-1 gap-4 @[520px]:grid-cols-2">
         {!builtin && (
           <label className={`${LABEL} col-span-2`}>
             Name
@@ -122,20 +123,50 @@ export function BotDutyEditor({ bot, bots, duty, home, initial, start = "schedul
         </div>
         {input.schedule.kind === "preset" ? (
           <>
-            <label className={LABEL}>
-              Repeats
-              <select value={input.schedule.preset ?? "weekdays"} onChange={(event) => setPreset(event.target.value as SchedulePreset)} className={INPUT}>
-                <option value="hourly">Hourly</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option>
-              </select>
-            </label>
+            <div className={LABEL}>
+              <span>Repeats</span>
+              <OnyxSelect
+                aria-label="Repeats"
+                className="h-8 text-xs"
+                value={input.schedule.preset ?? "weekdays"}
+                onValueChange={(next) => setPreset(next as SchedulePreset)}
+                options={[
+                  { value: "hourly", label: "Hourly" },
+                  { value: "daily", label: "Daily" },
+                  { value: "weekdays", label: "Weekdays" },
+                  { value: "weekly", label: "Weekly" },
+                ]}
+              />
+            </div>
             {input.schedule.preset === "hourly" ? (
               <label className={LABEL}>Minute<input type="number" min={0} max={59} value={input.schedule.minute ?? 0} onChange={(event) => patchSchedule({ minute: Number(event.target.value) })} className={INPUT} /></label>
             ) : (
-              <div className="flex gap-3">
+              <div className="flex flex-wrap gap-3">
                 {input.schedule.preset === "weekly" && (
-                  <label className={`${LABEL} flex-1`}>Day<select value={input.schedule.weekdays[0] ?? "MO"} onChange={(event) => patchSchedule({ weekdays: [event.target.value] })} className={INPUT}>{DAYS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                  <div className={`${LABEL} min-w-28 flex-1`}>
+                    <span>Day</span>
+                    <OnyxSelect
+                      aria-label="Day"
+                      className="h-8 text-xs"
+                      value={input.schedule.weekdays[0] ?? "MO"}
+                      onValueChange={(day) => patchSchedule({ weekdays: [day] })}
+                      options={DAYS.map(([value, label]) => ({ value, label }))}
+                    />
+                  </div>
                 )}
-                <label className={`${LABEL} flex-1`}>Time<input type="time" value={`${String(input.schedule.hour ?? 9).padStart(2, "0")}:${String(input.schedule.minute ?? 0).padStart(2, "0")}`} onChange={(event) => { const [hour, minute] = event.target.value.split(":").map(Number); patchSchedule({ hour, minute }); }} className={INPUT} /></label>
+                <div className={`${LABEL} min-w-28 flex-1`}>
+                  <span>Time</span>
+                  <OnyxTimePicker
+                    aria-label="Time"
+                    variant="field"
+                    className="h-8 text-xs"
+                    value={`${String(input.schedule.hour ?? 9).padStart(2, "0")}:${String(input.schedule.minute ?? 0).padStart(2, "0")}`}
+                    onChange={(next) => {
+                      const [hour, minute] = next.split(":").map(Number);
+                      patchSchedule({ hour, minute });
+                    }}
+                  />
+                </div>
               </div>
             )}
           </>

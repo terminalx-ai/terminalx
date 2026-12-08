@@ -213,7 +213,7 @@ function ThisMac({ machineId }: { machineId: string | null }) {
       </span>
     ) : (
       <form
-        className="mt-1 flex items-center gap-2"
+        className="mt-1 flex flex-wrap items-center gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           if (typed) void save(typed);
@@ -229,7 +229,7 @@ function ThisMac({ machineId }: { machineId: string | null }) {
           onKeyDown={(event) => {
             if (event.key === "Escape") setDraft(null);
           }}
-          className="h-7 w-64 min-w-0 rounded-md border border-hairline bg-background px-2 text-xs outline-none focus:border-border"
+          className="h-7 w-full max-w-64 min-w-0 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-xs outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
         <Button type="submit" size="sm" variant="secondary" disabled={saving || !typed || typed === name?.name}>
           {saving ? <LoaderCircle className="animate-spin" /> : null} Save
@@ -294,7 +294,7 @@ function PairingCode() {
 
   return (
     <div className="grid gap-2">
-      <div className="flex items-center gap-6">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5">
         <p className={cn(soft, "min-w-0 flex-1")}>To add a computer, create a pairing code and paste it in Add a machine there. Allow it here only if both screens show the same fingerprint.</p>
         <Button className="shrink-0" size="sm" variant="outline" disabled={busy || paused || !status} onClick={() => void create()}>
           {busy ? <LoaderCircle className="animate-spin" /> : null} {live ? "Create a new code" : "Create pairing code"}
@@ -337,7 +337,7 @@ function YourMachines({ onOpen }: { onOpen: (machineId: string) => void }) {
 
   return (
     <>
-      <div className="flex items-end gap-3">
+      <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1">
           <h3 className={heading}>Your machines</h3>
           <p className={cn(soft, "mt-0.5")}>Computers {thisComputer} can operate. Each one appears as a section in the sidebar.</p>
@@ -461,7 +461,7 @@ export function MachineCard({ machine, onOpen, onRemove }: { machine: PairedMach
     <li className="group relative" data-testid="paired-machine" data-machine={machine.machineId} data-state={state.state} data-needs-update={needsUpdate || undefined}>
       <button
         type="button"
-        className={cn(card, "w-full text-left outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40", needsUpdate && update.available ? "pr-36" : "pr-12")}
+        className={cn(card, "w-full text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40", needsUpdate && update.available ? "pr-36" : "pr-12")}
         aria-label={`Open ${machine.name}`}
         onClick={() => openCloudWorkspace(machineSectionKey(machine.machineId))}
       >
@@ -540,7 +540,7 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
   const label = keyLabel(computer.keyId);
   const held = computer.disconnectedAt != null;
   return (
-    <li className={cn(card, confirming && "flex-wrap")} data-testid="operating-computer">
+    <li className={cn(card, "flex-wrap sm:flex-nowrap", confirming && "sm:flex-wrap")} data-testid="operating-computer">
       <span className={iconBox}>
         <PlatformIcon platform={computer.platform} className="size-[15px] text-muted-foreground" />
       </span>
@@ -665,7 +665,7 @@ function ActivityLog() {
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
       {entries && entries.length === 0 && !error && <p className="mt-2 text-xs text-faint">Nothing yet.</p>}
       {entries && entries.length > 0 && (
-        <ul className="mt-2 max-h-72 divide-y divide-hairline overflow-y-auto rounded-xl border border-hairline bg-veil-card/40" aria-label={`Activity on ${thisComputer}`}>
+        <ul className="mt-2 max-h-72 divide-y divide-hairline overflow-y-auto scrollbar-thin rounded-xl border border-hairline bg-veil-card/40" aria-label={`Activity on ${thisComputer}`}>
           {entries.map((entry, index) => (
             <li key={`${entry.at}-${index}`} className="flex items-baseline gap-3 px-4 py-2 text-xs" data-kind={entry.kind}>
               <span className="min-w-0 flex-1 truncate">{activityText(entry)}</span>

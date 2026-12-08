@@ -1,0 +1,441 @@
+// WebKit parity & regression check for the TerminalX Onyx Chat Timeline,
+// Pinned Running Steps Box, Secret Request Card, Rich Composer, Model Loadouts,
+// Chat Find, and Voice Mode Bar across Dark & Light themes and narrow viewports.
+
+import { launch, open, report, serve, sidebar } from "./harness.mjs";
+
+const FIXED_NOW = "2026-12-08T10:00:00.000Z";
+
+function setupChatParityFixture(opts) {
+  if (!window.__PW_STUB__) return;
+  const { answers } = window.__PW_STUB__;
+  try {
+    localStorage.setItem("raccoon.mode", opts.mode);
+    localStorage.removeItem("raccoon.theme");
+    localStorage.setItem(
+      "raccoon.prefs",
+      JSON.stringify({
+        sidebarOpen: opts.sidebarOpen ?? true,
+        sidebarWidth: 268,
+        sidebarLayout: "simple",
+        panelOpen: false,
+        panelWidth: 420,
+        lastAgent: "claude",
+        branchSessions: "sidebar",
+        tabStrip: true,
+        animations: false,
+        foldToolCalls: true,
+        richComposer: true,
+        aiEditor: true,
+        screenReaderMode: Boolean(opts.screenReaderMode),
+        contextQuotaIndicator: "inline",
+      }),
+    );
+  } catch {
+    return;
+  }
+
+  const now = Date.now();
+  const at = (minsAgo) => new Date(now - minsAgo * 60_000).toISOString();
+
+  answers.list_harnesses = [
+    { id: "claude", name: "Claude Code", available: true },
+    { id: "codex", name: "Codex", available: true },
+  ];
+  answers.list_models = [
+    {
+      id: "claude-opus-5-5",
+      label: "Opus 5.5",
+      harness: "claude",
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "high",
+      acceptsImages: true,
+      isDefault: true,
+      upgrade: null,
+      description: null,
+    },
+    {
+      id: "claude-sonnet-5-5",
+      label: "Sonnet 5.5",
+      harness: "claude",
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
+      acceptsImages: true,
+      isDefault: false,
+      upgrade: null,
+      description: null,
+    },
+  ];
+  answers.list_projects = {
+    projects: [{ path: "/repos/terminalx", name: "terminalx", kind: "git" }],
+    lastSelected: "/repos/terminalx",
+  };
+
+  const session = {
+    id: "chat-p3",
+    title: "Polish chat composer and pinned running steps box",
+    projectPath: "/repos/terminalx",
+    cwd: "/repos/terminalx/.raccoon/worktrees/chat-p3",
+    worktreeName: "chat-p3",
+    branch: "ui/onyx-workbench-pass3-polish",
+    worktreeRemoved: false,
+    created: at(30),
+    modified: at(1),
+    lastMessageAt: at(1),
+    hasMessages: true,
+    archived: false,
+    pinned: false,
+    manualStatus: "in_progress",
+    activeTab: "chat-p3-tab",
+    tabs: [
+      {
+        id: "chat-p3-tab",
+        title: "Polish chat composer and pinned running steps box",
+        titlePinned: true,
+        harness: "claude",
+        model: "claude-opus-5-5",
+        permissionMode: "default",
+        status: "waiting",
+        created: at(30),
+        modified: at(1),
+      },
+    ],
+  };
+
+  answers.list_sessions = [session];
+  answers.list_workspaces = [
+    {
+      path: session.cwd,
+      name: "chat-p3",
+      branch: session.branch,
+      head: "bb068f9b3" + "a".repeat(31),
+      isMain: false,
+      managed: true,
+      uncommitted: 2,
+      additions: 48,
+      deletions: 12,
+      unpushed: 0,
+      ahead: 0,
+      behind: 0,
+    },
+  ];
+  answers.session_summaries = [];
+  answers.chats_dir = "/Chats";
+  answers.local_sections = { revision: 1, sections: [] };
+  answers.set_active_tab = null;
+  answers.tab_pane = null;
+  answers.pane_agents = [];
+  answers.ensure_tab_started = null;
+  answers.pty_shells = [];
+  answers.pty_detach_all = null;
+  answers.browser_pages = [];
+  answers.search_files = () => [
+    { path: "src/components/chat/Composer.tsx", relative: "src/components/chat/Composer.tsx" },
+    { path: "src/components/chat/RunningStepsBox.tsx", relative: "src/components/chat/RunningStepsBox.tsx" },
+  ];
+  answers.voice_model_status = () => ({
+    vadReady: true,
+    sttReady: true,
+    activeVadModelId: "silero-vad",
+    activeSttModelId: "whisper-tiny",
+  });
+  answers.answer_permission = () => null;
+
+  const ev = (seq, payload, mins) => ({
+    id: `p3-e${seq}`,
+    sessionId: "chat-p3",
+    tabId: "chat-p3-tab",
+    harness: "claude",
+    seq,
+    ts: at(mins),
+    payload,
+  });
+
+  const events = [
+    ev(1, { type: "user_message", text: "Audit the chat timeline, pinned running steps box, secret request card, and rich composer at narrow widths.", queued: false }, 6),
+    ev(2, { type: "turn_started" }, 6),
+    ev(3, {
+      type: "tool_call_started",
+      callId: "tc-steps",
+      name: "update_steps",
+      toolType: "plan",
+      input: {
+        steps: [
+          { title: "Audit TurnBlock spacing and code fences", status: "done" },
+          { title: "Verify pinned running step checklist contrast across themes", status: "in_progress" },
+          { title: "Check rich composer wrapping at 420px and 680px", status: "pending" },
+        ],
+      },
+    }, 5),
+    ev(4, { type: "tool_call_completed", callId: "tc-steps", result: { content: "OK", isError: false } }, 5),
+    ev(5, {
+      type: "tool_call_started",
+      callId: "tc-read",
+      name: "Read",
+      toolType: "read",
+      input: { file_path: "src/components/chat/RunningStepsBox.tsx" },
+    }, 4),
+    ev(6, { type: "tool_call_completed", callId: "tc-read", result: { content: "Read 215 lines", isError: false } }, 4),
+    ev(7, {
+      type: "assistant_text",
+      text: "Reviewed `RunningStepsBox.tsx` and `TurnBlock.tsx`. The pinned checklist sits cleanly above the activity fold:\n\n```tsx\nexport const STEP_DENSITY = \"compact\";\n```\n\nNext I am checking focus rings on the rich composer toolbar and voice bar.",
+    }, 3),
+  ];
+
+  if (opts.withSecretAsk) {
+    events.push(
+      ev(8, {
+        type: "permission_requested",
+        requestId: "req-secret-1",
+        toolUseId: "tu-secret-1",
+        toolName: "terminalx_secrets.secret_request",
+        input: {
+          requestId: "req-secret-1",
+          opUri: "op://Engineering/StagingAPI/credential",
+          envVar: "STAGING_API_TOKEN",
+          command: "pnpm test:integration --env staging",
+          reason: "Run integration verification against staging endpoint.",
+          requestingAgent: "Claude Code",
+        },
+        options: [
+          { id: "allow", label: "Approve & Inject", kind: "allow_once" },
+          { id: "deny", label: "Deny", kind: "deny" },
+        ],
+      }, 2),
+    );
+  }
+
+  answers.load_tab_events = () => events;
+}
+
+async function settle(page, ms = 160) {
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  if (ms > 0) await page.waitForTimeout(ms);
+}
+
+const server = await serve();
+const browser = await launch();
+let failed = 0;
+
+try {
+  // 1. Dark & Light wide verification (1280x820): Timeline + RunningStepsBox + SecretRequestCard + Composer + VoiceMode + Loadouts + ChatFind
+  for (const mode of ["dark", "light"]) {
+    const pageErrors = [];
+    const page = await open(
+      browser,
+      server.url,
+      { cloud: false, localProjects: 1 },
+      { width: 1280, height: 820 },
+      {
+        colorScheme: mode,
+        now: FIXED_NOW,
+        extra: `(${setupChatParityFixture.toString()})(${JSON.stringify({ mode, sidebarOpen: true, withSecretAsk: true, screenReaderMode: mode === "dark" })});`,
+      },
+    );
+    page.on("pageerror", (e) => pageErrors.push(e.message));
+
+    await sidebar(page);
+    await page.locator('[data-testid="conversation-list"]').getByText(/Polish chat composer/).first().click();
+    await page.getByTestId("running-steps-box").waitFor({ timeout: 10000 });
+    await page.getByTestId("secret-request-card").waitFor({ timeout: 10000 });
+    await settle(page, 200);
+
+    // Detach follow-bottom with a real upward wheel event, then align turn-fold at the top of the visible transcript
+    const scrollerBox = await page.locator("[data-chat-scroller]").boundingBox();
+    if (scrollerBox) {
+      await page.mouse.move(scrollerBox.x + 40, scrollerBox.y + 40);
+      await page.mouse.wheel(0, -400);
+      await settle(page, 80);
+    }
+    await page.evaluate(() => {
+      const scroller = document.querySelector("[data-chat-scroller]");
+      const foldEl = document.querySelector('[data-testid="turn-fold"]');
+      if (scroller && foldEl) {
+        const delta = foldEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+      }
+    });
+    await settle(page, 120);
+
+    // Measure 0px hover shift on turn-fold button
+    const fold = page.getByTestId("turn-fold").first();
+    const foldBefore = await fold.boundingBox();
+    await fold.hover();
+    await settle(page, 100);
+    const foldAfter = await fold.boundingBox();
+    const foldShift =
+      foldBefore && foldAfter
+        ? Math.max(
+            Math.abs(foldBefore.x - foldAfter.x),
+            Math.abs(foldBefore.y - foldAfter.y),
+            Math.abs(foldBefore.width - foldAfter.width),
+            Math.abs(foldBefore.height - foldAfter.height),
+          )
+        : 999;
+
+    // Expand and collapse turn-fold
+    await fold.click();
+    await settle(page, 100);
+    const foldExpanded = await page.getByTestId("turn-fold-body").isVisible();
+    await fold.click();
+    await settle(page, 80);
+
+    // Check SecretRequestCard, RunningStepsBox landmark, screen-reader log, and zero native <select>
+    const surfaceMetrics = await page.evaluate(() => {
+      const steps = document.querySelector('[data-testid="running-steps-box"]');
+      const secret = document.querySelector('[data-testid="secret-request-card"]');
+      const composer = document.querySelector("[data-composer-box]");
+      const srAnnouncer = document.querySelector('[data-testid="screen-reader-announcer"]');
+      const nativeSelects = document.querySelectorAll("select").length;
+      return {
+        stepsRegionRole: steps?.getAttribute("role"),
+        stepsOverflowX: steps ? steps.scrollWidth > steps.clientWidth + 1 : true,
+        secretPresent: !!secret,
+        secretOverflowX: secret ? secret.scrollWidth > secret.clientWidth + 1 : true,
+        composerOverflowX: composer ? composer.scrollWidth > composer.clientWidth + 1 : true,
+        docOverflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        hasSrAnnouncer: !!srAnnouncer,
+        nativeSelects,
+      };
+    });
+
+    // Open + popover -> toggle Voice Mode bar -> verify voice bar renders with 0 overflow -> close it
+    await page.getByTestId("composer-options-menu").click();
+    await page.getByTestId("composer-plus-popover").waitFor();
+    await page.getByTestId("composer-option-voice-mode").click();
+    await page.getByTestId("voice-mode-bar").waitFor();
+    await settle(page, 120);
+    const voiceOverflow = await page.evaluate(() => {
+      const bar = document.querySelector('[data-testid="voice-mode-bar"]');
+      return bar ? bar.scrollWidth > bar.clientWidth + 1 : true;
+    });
+    await page.getByTestId("voice-mode-close").click();
+    await settle(page, 80);
+
+    // Open Model picker -> Loadouts submenu -> verify 5 slots render cleanly
+    await page.getByTestId("model-picker").click();
+    await page.getByTestId("model-picker-loadouts").hover();
+    await page.getByTestId("model-loadouts-picker").waitFor({ timeout: 5000 }).catch(async () => {
+      await page.getByTestId("model-picker-loadouts").click();
+      await page.getByTestId("model-loadouts-picker").waitFor();
+    });
+    const loadoutSlots = await page.locator('[data-testid^="loadout-slot-"]').count();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await settle(page, 80);
+
+    // Open ChatFind (Meta+F) and verify Onyx Checkbox toggles cleanly (no native select)
+    await page.locator('[data-find-scope="chat"]').click({ position: { x: 24, y: 24 } });
+    await page.keyboard.press("Meta+f");
+    await page.getByTestId("chat-find").waitFor({ timeout: 5000 });
+    const findCheckboxCheckedBefore = await page
+      .getByTestId("chat-find")
+      .getByRole("checkbox", { name: "Tool output" })
+      .isChecked();
+    await page
+      .getByTestId("chat-find")
+      .getByRole("checkbox", { name: "Tool output" })
+      .click();
+    const findCheckboxCheckedAfter = await page
+      .getByTestId("chat-find")
+      .getByRole("checkbox", { name: "Tool output" })
+      .isChecked();
+    await page.keyboard.press("Escape");
+
+    failed += report(
+      `onyx-chat-composer-parity (${mode} 1280px)`,
+      {
+        "no page errors": pageErrors.length === 0,
+        "zero native <select> elements": surfaceMetrics.nativeSelects === 0,
+        "RunningStepsBox exposes region landmark without overflow":
+          surfaceMetrics.stepsRegionRole === "region" && !surfaceMetrics.stepsOverflowX,
+        "SecretRequestCard renders cleanly without overflow":
+          surfaceMetrics.secretPresent && !surfaceMetrics.secretOverflowX,
+        "composer and document have zero horizontal overflow":
+          !surfaceMetrics.composerOverflowX && !surfaceMetrics.docOverflowX,
+        "turn-fold has 0px hover shift and expands cleanly": foldShift <= 0.5 && foldExpanded,
+        "VoiceModeBar opens with zero overflow": !voiceOverflow,
+        "ModelLoadoutsPicker renders 5 keyboard slots": loadoutSlots >= 5,
+        "ChatFind Onyx checkbox toggles Tool output cleanly":
+          findCheckboxCheckedBefore === true && findCheckboxCheckedAfter === false,
+        "screen reader announcer mounts when enabled": mode !== "dark" || surfaceMetrics.hasSrAnnouncer,
+      },
+      { pageErrors, surfaceMetrics, foldShift, foldExpanded, voiceOverflow, loadoutSlots, findCheckboxCheckedBefore, findCheckboxCheckedAfter },
+    );
+
+    await page.close();
+  }
+
+  // 2. Narrow viewport verification (680px & 420px): Chat Timeline + RunningStepsBox + SecretRequestCard + Composer + VoiceModeBar
+  for (const [label, width, mode] of [
+    ["narrow-680", 680, "light"],
+    ["narrow-420", 420, "dark"],
+  ]) {
+    const pageErrors = [];
+    const page = await open(
+      browser,
+      server.url,
+      { cloud: false, localProjects: 1 },
+      { width, height: 820 },
+      {
+        colorScheme: mode,
+        now: FIXED_NOW,
+        extra: `(${setupChatParityFixture.toString()})(${JSON.stringify({ mode, sidebarOpen: false, withSecretAsk: true })});`,
+      },
+    );
+    page.on("pageerror", (e) => pageErrors.push(e.message));
+
+    // Open session directly via native open_session event when sidebar is closed
+    await page.waitForFunction(() => window.__PW_STUB__.listeners("open_session") > 0, null, { timeout: 10000 });
+    await page.evaluate(() => window.__PW_STUB__.emit("open_session", { sessionId: "chat-p3" }));
+    await page.getByTestId("running-steps-box").waitFor({ timeout: 10000 });
+    await settle(page, 220);
+
+    // Open Voice Mode Bar at narrow width to verify wrap & zero overflow
+    await page.getByTestId("composer-options-menu").click();
+    await page.getByTestId("composer-plus-popover").waitFor();
+    await page.getByTestId("composer-option-voice-mode").click();
+    await page.getByTestId("voice-mode-bar").waitFor();
+    await settle(page, 150);
+
+    const narrowMetrics = await page.evaluate(() => {
+      const steps = document.querySelector('[data-testid="running-steps-box"]');
+      const secret = document.querySelector('[data-testid="secret-request-card"]');
+      const composer = document.querySelector("[data-composer-box]");
+      const toolbar = document.querySelector("[data-composer-toolbar]");
+      const voice = document.querySelector('[data-testid="voice-mode-bar"]');
+      return {
+        docOverflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+        stepsOverflowX: steps ? steps.scrollWidth > steps.clientWidth + 1 : true,
+        secretOverflowX: secret ? secret.scrollWidth > secret.clientWidth + 1 : true,
+        composerOverflowX: composer ? composer.scrollWidth > composer.clientWidth + 1 : true,
+        toolbarOverflowX: toolbar ? toolbar.scrollWidth > toolbar.clientWidth + 1 : true,
+        voiceOverflowX: voice ? voice.scrollWidth > voice.clientWidth + 1 : true,
+        nativeSelects: document.querySelectorAll("select").length,
+      };
+    });
+
+    failed += report(
+      `onyx-chat-composer-parity (${label} ${mode})`,
+      {
+        "no page errors": pageErrors.length === 0,
+        "zero native <select> elements": narrowMetrics.nativeSelects === 0,
+        "zero document horizontal overflow": !narrowMetrics.docOverflowX,
+        "RunningStepsBox and SecretRequestCard fit without overflow":
+          !narrowMetrics.stepsOverflowX && !narrowMetrics.secretOverflowX,
+        "Composer box, toolbar, and VoiceModeBar wrap without overflow":
+          !narrowMetrics.composerOverflowX &&
+          !narrowMetrics.toolbarOverflowX &&
+          !narrowMetrics.voiceOverflowX,
+      },
+      { pageErrors, narrowMetrics },
+    );
+
+    await page.close();
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
+
+process.exit(failed ? 1 : 0);

@@ -72,4 +72,15 @@ describe("ComposerAiEditor", () => {
     expect(screen.queryByText("Late")).toBeNull();
     expect(onApply).not.toHaveBeenCalled();
   });
+
+  it("uses OnyxSelect without native select in Translate mode and passes the chosen language", async () => {
+    const { backend, view } = setup(async () => "Corrige el prompt");
+    fireEvent.click(screen.getByRole("radio", { name: "Translate" }));
+    expect(view.container.querySelector("select")).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "Into" }));
+    fireEvent.click(screen.getByRole("option", { name: "Spanish" }));
+    fireEvent.click(screen.getByTestId("ai-editor-run"));
+    expect(backend.run).toHaveBeenCalledWith({ kind: "translate", language: "Spanish" }, "fix teh prompt", expect.any(String));
+    expect(await screen.findByText("Corrige el prompt")).toBeTruthy();
+  });
 });

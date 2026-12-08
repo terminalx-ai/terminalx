@@ -1,7 +1,5 @@
 /**
  * Unified provider-agnostic model picker with favorites and 5-slot keyboard loadouts (`1..5`) (PRO-611).
- *
- * Adapted from Orca's 5-slot model loadout workflow (MIT License) for TerminalX.
  */
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { Bookmark, Check, Keyboard, Plus, Search, Star, X } from "@/icons";
@@ -130,7 +128,7 @@ export function ModelLoadoutsPicker({
                 className={cn(
                   "group flex items-center gap-1.5 rounded-control px-1.5 py-1 text-xs transition-colors",
                   isActive
-                    ? "bg-accent/12 text-foreground ring-1 ring-accent/30"
+                    ? "bg-accent/12 text-foreground ring-1 ring-inset ring-accent/30"
                     : "hover:bg-surface-hover",
                 )}
               >
@@ -154,7 +152,7 @@ export function ModelLoadoutsPicker({
                       onClick={() => onApplySlot(slot, slotNumber)}
                       data-testid={`loadout-slot-apply-${slotNumber}`}
                       title={`Apply Slot ${slotNumber}: ${formatLoadoutSummary(slot)}`}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:underline disabled:opacity-50"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                     >
                       <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs font-medium text-muted-foreground">
                         {providerDisplayName(slot.provider)}
@@ -175,7 +173,7 @@ export function ModelLoadoutsPicker({
                       aria-label={`Clear slot ${slotNumber}`}
                       data-testid={`loadout-slot-clear-${slotNumber}`}
                       onClick={() => clearModelLoadoutSlot(slotNumber)}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-faint opacity-70 transition-opacity hover:bg-veil-strong hover:text-foreground group-hover:opacity-100 disabled:opacity-40"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-faint opacity-70 transition-opacity outline-none hover:bg-veil-strong hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
                     >
                       <X aria-hidden className="size-2.5" />
                     </button>
@@ -188,7 +186,7 @@ export function ModelLoadoutsPicker({
                     onClick={() => {
                       if (currentAsSlot) setModelLoadoutSlot(slotNumber, currentAsSlot);
                     }}
-                    className="flex min-w-0 flex-1 items-center gap-1 text-left text-muted-foreground hover:text-foreground disabled:opacity-45"
+                    className="flex min-w-0 flex-1 items-center gap-1 rounded text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-45"
                   >
                     <Plus aria-hidden className="size-3 shrink-0" />
                     <span className="truncate">
@@ -220,7 +218,7 @@ export function ModelLoadoutsPicker({
                 placeholder="Search models across providers…"
                 aria-label="Search unified models"
                 data-testid="loadout-picker-search"
-                className="w-full rounded-control border border-border-control bg-surface-subtle/60 py-1 pl-6.5 pr-2 text-xs text-foreground placeholder:text-faint outline-none transition-colors focus:border-ring focus:ring-1 focus:ring-ring/30"
+                className="w-full rounded-control border border-border-control bg-surface-subtle/60 py-1 pl-6.5 pr-2 text-xs text-foreground placeholder:text-faint outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/30"
               />
             </div>
           )}
@@ -246,7 +244,7 @@ export function ModelLoadoutsPicker({
                         label: fav.label ?? prettyModelId(fav.model),
                       })
                     }
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:underline"
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-muted-foreground">
                       {providerDisplayName(fav.provider)}
@@ -258,7 +256,7 @@ export function ModelLoadoutsPicker({
                     aria-label={`Remove ${fav.label ?? fav.model} from favorites`}
                     data-testid={`favorite-toggle-${fav.provider}-${fav.model}`}
                     onClick={() => toggleFavoriteModel(fav)}
-                    className="inline-flex size-5 items-center justify-center rounded text-warning transition-colors hover:bg-veil-strong"
+                    className="inline-flex size-5 items-center justify-center rounded text-warning transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     <Star aria-hidden className="size-3 fill-current" />
                   </button>
@@ -292,7 +290,7 @@ export function ModelLoadoutsPicker({
                         type="button"
                         disabled={disabled}
                         onClick={() => onSelectModel?.(choice)}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:underline"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                       >
                         <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-muted-foreground">
                           {providerDisplayName(choice.provider)}
@@ -316,7 +314,7 @@ export function ModelLoadoutsPicker({
                           })
                         }
                         className={cn(
-                          "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-veil-strong",
+                          "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                           starred ? "text-warning" : "text-faint hover:text-muted-foreground",
                         )}
                       >

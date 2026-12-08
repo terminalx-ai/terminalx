@@ -83,26 +83,30 @@ describe("a project's issue pipeline settings", () => {
     // Part of the orchestrator work: not shown until its switch in Settings → Experimental is on.
     expect(screen.queryByRole("combobox", { name: "Reviewer model" })).toBeNull();
     act(() => noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: true }));
-    const model = () => screen.getByRole("combobox", { name: "Reviewer model" }) as HTMLSelectElement;
-    const effort = () => screen.getByRole("combobox", { name: "Reviewer effort" }) as HTMLSelectElement;
+    const model = () => screen.getByRole("combobox", { name: "Reviewer model" }) as HTMLButtonElement;
+    const effort = () => screen.getByRole("combobox", { name: "Reviewer effort" }) as HTMLButtonElement;
     // Left alone: the reviewer copies the author, and nothing is stored.
-    expect([model().value, effort().value, effort().options[0].textContent]).toEqual(["", "", "The author's effort"]);
-    await waitFor(() => expect([...model().options].map((option) => option.textContent)).toEqual(["The author's model", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "GPT-6.1-Terra"]));
-    fireEvent.change(model(), { target: { value: "sonnet" } });
+    expect([model().getAttribute("data-value"), effort().getAttribute("data-value"), effort().textContent?.trim()]).toEqual(["", "", "The author's effort"]);
+    fireEvent.click(model());
+    await waitFor(() => expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["The author's model", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "GPT-6.1-Terra"]));
+    fireEvent.click(screen.getByRole("option", { name: "Sonnet 5.5" }));
     expect(saved()).toEqual({ ...defaults, reviewerModel: "sonnet", reviewerEffort: null });
     view.rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, reviewerModel: "sonnet" })} open onOpenChange={() => {}} />);
-    await waitFor(() => expect(model().value).toBe("sonnet"));
+    await waitFor(() => expect(model().getAttribute("data-value")).toBe("sonnet"));
     // The efforts are the chosen model's own; none named is its default.
-    expect([...effort().options].map((option) => option.textContent)).toEqual(["Default effort", "Low", "Medium", "High"]);
-    fireEvent.change(effort(), { target: { value: "high" } });
+    fireEvent.click(effort());
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Default effort", "Low", "Medium", "High"]);
+    fireEvent.click(screen.getByRole("option", { name: "High" }));
     expect(saved()).toEqual({ ...defaults, reviewerModel: "sonnet", reviewerEffort: "high" });
     view.rerender(<IssuePipelineSettingsDialog project={project({ ...defaults, reviewerModel: "sonnet", reviewerEffort: "high" })} open onOpenChange={() => {}} />);
-    await waitFor(() => expect(effort().value).toBe("high"));
+    await waitFor(() => expect(effort().getAttribute("data-value")).toBe("high"));
     // A model without that effort drops it rather than sending it an effort it does not have.
-    fireEvent.change(model(), { target: { value: "haiku" } });
+    fireEvent.click(model());
+    fireEvent.click(screen.getByRole("option", { name: "Haiku 5.5" }));
     expect(saved()).toEqual({ ...defaults, reviewerModel: "haiku", reviewerEffort: null });
     // Back to the author's.
-    fireEvent.change(model(), { target: { value: "" } });
+    fireEvent.click(model());
+    fireEvent.click(screen.getByRole("option", { name: "The author's model" }));
     expect(saved()).toMatchObject({ reviewerModel: null });
     // With the pipeline off there is no reviewer to choose for.
     view.unmount();

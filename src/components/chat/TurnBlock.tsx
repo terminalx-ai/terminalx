@@ -493,7 +493,7 @@ function TurnBody({
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
             className={cn(
-              "mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-normal text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              "mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-normal text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
               expanded ? "bg-surface-subtle hover:bg-surface-hover" : "hover:bg-surface-hover hover:text-foreground",
             )}
             data-testid="turn-fold"
@@ -551,7 +551,7 @@ function TurnBody({
             onClick={() => setExpanded((e) => !e)}
             aria-expanded={expanded}
             className={cn(
-              "mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-normal text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+              "mb-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-normal text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
               expanded ? "bg-surface-subtle hover:bg-surface-hover" : "hover:bg-surface-hover hover:text-foreground",
             )}
             data-testid="turn-fold"

@@ -172,11 +172,11 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const pauseOff = unavailable?.pause ?? null;
   const move = (id: string, beforeId: string | null) => { if (!moveOff) void change({ type: "move", id, beforeId }); };
   const count = queue.items.length;
-  const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50";
+  const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50";
   return <>
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
     {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs shadow-sm" data-held-tray="">
-    <div className="flex min-h-6 min-w-0 items-center gap-2">
+    <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="shrink-0 text-xs font-medium text-foreground/90">Queued Messages</span>
         <span
@@ -211,7 +211,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
               <Pause aria-hidden className="size-3" />Pause queue
             </button>}
         <button type="button" aria-expanded={expanded} aria-label={expanded ? "Hide held follow-ups" : "Show held follow-ups"}
-          onClick={() => setExpanded(!expanded)} className="grid size-6 place-items-center rounded-control text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground">
+          onClick={() => setExpanded(!expanded)} className="grid size-6 place-items-center rounded-control text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
           {expanded ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />}
         </button>
       </span>
@@ -257,7 +257,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
             if (e.key === "ArrowUp" && index > 0) move(item.id, queue.items[index - 1].id);
             if (e.key === "ArrowDown" && index < count - 1) move(item.id, queue.items[index + 2]?.id ?? null);
           }}
-          className={cn("group/held flex min-h-9 min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-sm text-foreground transition-colors hover:bg-surface-hover", wentBack && "bg-pill-waiting-bg/40 ring-1 ring-warning/40")}>
+          className={cn("group/held flex min-h-9 min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-sm text-foreground transition-colors hover:bg-surface-hover", wentBack && "bg-pill-waiting-bg/40 ring-1 ring-inset ring-warning/40")}>
           <button type="button" aria-label={`Drag follow-up ${index + 1}`} title={moveOff ?? "Drag to reorder (Alt+Up and Alt+Down from the keyboard)"} disabled={locked || !!moveOff}
             tabIndex={-1} draggable={!locked && !moveOff && !editing} onDragStart={e => { setDragging(item.id); e.dataTransfer.setData("text/plain", item.id); e.dataTransfer.effectAllowed = "move"; }}
             onDragEnd={() => setDragging(null)} className="-ml-1 shrink-0 cursor-grab text-faint opacity-0 transition-opacity group-hover/held:opacity-70 focus-visible:opacity-100 disabled:pointer-events-none"><GripVertical className="size-3.5" /></button>
@@ -291,7 +291,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
 function RowButton({ label, title, editId, danger = false, disabled, onClick, children }: { label: string; title?: string; editId?: string; danger?: boolean; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
   return <button type="button" aria-label={label} title={title ?? label} data-edit-held={editId} disabled={disabled} onClick={onClick}
     className={cn(
-      "grid size-6.5 place-items-center rounded-control transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-3.5",
+      "grid size-6.5 place-items-center rounded-control transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-3.5",
       danger ? "hover:bg-destructive/10 hover:text-destructive" : "hover:bg-surface-hover hover:text-foreground",
     )}>
     {children}

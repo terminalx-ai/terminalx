@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Square,
   Trash2,
   TriangleAlert,
   X,
@@ -45,7 +46,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { OnyxSelect } from "@/components/ui/select";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { signIn, useAccount } from "@/lib/account";
-import { errorMessage } from "@/lib/api";
+import { agent, errorMessage } from "@/lib/api";
 import { describeSchedule, nextWallTime, relativeNext } from "@/lib/automationSchedule";
 import {
   deleteAutomation,
@@ -182,6 +183,15 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
+function needsAttention(automation: Automation, pollState?: { lastPollError?: string | null; notice?: string | null }): boolean {
+  return (
+    automation.lastOutcome === "failed" ||
+    automation.lastOutcome === "timedOut" ||
+    Boolean(pollState?.lastPollError) ||
+    Boolean(pollState?.notice)
+  );
+}
+
 /** One full workspace surface at a time: list, selected automation, or editor. */
 export function AutomationsView({ initialAutomationId = null, organizationId }: { initialAutomationId?: string | null; organizationId?: string }) {
   const store = useAutomationStore();
@@ -199,11 +209,13 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
   const [refreshing, setRefreshing] = useState(false);
   const [listVersion, setListVersion] = useState(0);
   const [runningId, setRunningId] = useState<string | null>(null);
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [triggerFilter, setTriggerFilter] = useState<TriggerFilter>("all");
+  const [attentionOnly, setAttentionOnly] = useState(false);
   const [runFilter, setRunFilter] = useState<RunFilter>("all");
   const [promptOpen, setPromptOpen] = useState(true);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
@@ -218,7 +230,8 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
 
   const selected = automationStore.automations.find((automation) => automation.id === selectedId) ?? null;
   const runs = selected ? (automationStore.runs[selected.id] ?? []) : [];
-  const hasLiveRun = runs.some((entry) => entry.status === "running" || entry.status === "pending");
+  const activeRun = runs.find((entry) => entry.status === "running" || entry.status === "pending") ?? null;
+  const hasLiveRun = activeRun !== null;
 
   // Live-ticking relative/elapsed timers: 1s while viewing an active run, 30s otherwise.
   useEffect(() => {
@@ -244,19 +257,25 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
     return runs.filter((entry) => entry.status === "completed");
   }, [runs, runFilter]);
 
+  const attentionCount = useMemo(
+    () => automationStore.automations.filter((automation) => needsAttention(automation, automationStore.issueStates[automation.id])).length,
+    [automationStore.automations, automationStore.issueStates],
+  );
+
   const filteredAutomations = useMemo(() => {
     const query = search.trim().toLowerCase();
     return automationStore.automations.filter((automation) => {
       if (statusFilter === "active" && !automation.enabled) return false;
       if (statusFilter === "paused" && automation.enabled) return false;
       if (triggerFilter !== "all" && automationTriggerKind(automation) !== triggerFilter) return false;
+      if (attentionOnly && !needsAttention(automation, automationStore.issueStates[automation.id])) return false;
       if (!query) return true;
       const projectName = sessionStore.projects.find((project) => project.path === automation.projectPath)?.name ?? projectBasename(automation.projectPath);
       const triggerText = issueTriggerSentence(automation) ?? describeSchedule(automation.schedule);
       const haystack = `${automation.name} ${automation.prompt} ${triggerText} ${projectName}`.toLowerCase();
       return haystack.includes(query);
     });
-  }, [automationStore.automations, search, statusFilter, triggerFilter, sessionStore.projects]);
+  }, [automationStore.automations, automationStore.issueStates, search, statusFilter, triggerFilter, attentionOnly, sessionStore.projects]);
 
   const groups = useMemo(() => {
     const map = new Map<string, Automation[]>();
@@ -274,7 +293,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
 
   const activeCount = useMemo(() => automationStore.automations.filter((item) => item.enabled).length, [automationStore.automations]);
   const pausedCount = automationStore.automations.length - activeCount;
-  const hasActiveFilters = search.trim().length > 0 || statusFilter !== "all" || triggerFilter !== "all";
+  const hasActiveFilters = search.trim().length > 0 || statusFilter !== "all" || triggerFilter !== "all" || attentionOnly;
 
   useEffect(() => {
     if (selected) void loadAutomationRuns(selected.id).catch((cause) => setError(errorMessage(cause)));
@@ -312,6 +331,29 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
       setError(errorMessage(cause));
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const stopActiveRun = async (run: AutomationRun) => {
+    if (!run.sessionId || stoppingRunId === run.runId) return;
+    const session = sessionStore.sessions.find((entry) => entry.id === run.sessionId);
+    const tabId = run.tabId ?? session?.tabs?.[0]?.id ?? null;
+    if (!tabId) {
+      setError("This run does not have an active tab to stop.");
+      return;
+    }
+    setStoppingRunId(run.runId);
+    setError(null);
+    try {
+      await agent.stop(run.sessionId, tabId);
+      await Promise.all([
+        selected ? loadAutomationRuns(selected.id) : Promise.resolve(),
+        refreshAutomations(),
+      ]);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setStoppingRunId(null);
     }
   };
 
@@ -479,6 +521,18 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                   <Trash2 />
                 </Button>
               </WithTooltip>
+              {activeRun?.sessionId && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  className="rounded-full px-3.5"
+                  data-testid="stop-active-run"
+                  disabled={stoppingRunId === activeRun.runId}
+                  onClick={() => void stopActiveRun(activeRun)}
+                >
+                  {stoppingRunId === activeRun.runId ? <Loader2 className="animate-spin" /> : <Square className="size-3" />} Stop run
+                </Button>
+              )}
               <Button variant="accent" size="sm" className="rounded-full px-3.5" disabled={isRunningNow} onClick={() => void runAutomation(selected)}>
                 {isRunningNow ? <Loader2 className="animate-spin" /> : <Play />} Run now
               </Button>
@@ -596,6 +650,8 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
               nowMs={nowMs}
               loading={!!automationStore.loadingRuns[selected.id]}
               expandedRun={expandedRun}
+              stoppingRunId={stoppingRunId}
+              onStopRun={(run) => void stopActiveRun(run)}
               onExpandedRunChange={setExpandedRun}
               onResetFilter={() => setRunFilter("all")}
             />
@@ -802,6 +858,31 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                       { value: "pullRequests", label: "GitHub PRs" },
                     ]}
                   />
+                  <button
+                    type="button"
+                    aria-pressed={attentionOnly}
+                    data-testid="automations-needs-attention-filter"
+                    onClick={() => setAttentionOnly((current) => !current)}
+                    className={cn(
+                      "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20",
+                      attentionOnly
+                        ? "border-destructive/40 bg-destructive/15 text-destructive"
+                        : attentionCount > 0
+                          ? "border-hairline bg-well text-foreground hover:border-hairline-strong hover:bg-surface-hover"
+                          : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
+                    )}
+                  >
+                    <CircleAlert aria-hidden className={cn("size-3.5", attentionOnly || attentionCount > 0 ? "text-destructive" : "text-faint")} />
+                    <span>Needs attention</span>
+                    {attentionCount > 0 && (
+                      <span
+                        data-testid="automations-needs-attention-count"
+                        className="rounded-full bg-destructive/15 px-1.5 py-0.5 text-2xs font-semibold leading-none tabular-nums text-destructive"
+                      >
+                        {attentionCount}
+                      </span>
+                    )}
+                  </button>
                 </div>
 
                 {groups.length === 0 ? (
@@ -817,6 +898,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                           setSearch("");
                           setStatusFilter("all");
                           setTriggerFilter("all");
+                          setAttentionOnly(false);
                         }}
                       >
                         Clear filters
@@ -1042,6 +1124,8 @@ function RunTable({
   nowMs,
   loading,
   expandedRun,
+  stoppingRunId,
+  onStopRun,
   onExpandedRunChange,
   onResetFilter,
 }: {
@@ -1050,6 +1134,8 @@ function RunTable({
   nowMs: number;
   loading: boolean;
   expandedRun: string | null;
+  stoppingRunId: string | null;
+  onStopRun: (run: AutomationRun) => void;
   onExpandedRunChange: (id: string | null) => void;
   onResetFilter: () => void;
 }) {
@@ -1107,6 +1193,8 @@ function RunTable({
               duration={duration}
               sessionTitle={session?.title ?? null}
               sessionArchived={!!session?.archived}
+              stopping={stoppingRunId === run.runId}
+              onStop={() => onStopRun(run)}
               onToggle={() => onExpandedRunChange(expanded ? null : run.runId)}
             />
           );
@@ -1123,6 +1211,8 @@ function RunTableRows({
   duration,
   sessionTitle,
   sessionArchived,
+  stopping,
+  onStop,
   onToggle,
 }: {
   run: AutomationRun;
@@ -1131,6 +1221,8 @@ function RunTableRows({
   duration: string | null;
   sessionTitle: string | null;
   sessionArchived: boolean;
+  stopping: boolean;
+  onStop: () => void;
   onToggle: () => void;
 }) {
   const repeated = run.repeatCount > 1 ? `${run.repeatCount}× · ${relativeTime(run.lastRepeatAt ?? run.endedAt ?? "")}` : null;
@@ -1244,6 +1336,19 @@ function RunTableRows({
             </button>
           ) : run.finalMessage ? (
             <span className="text-muted-foreground">Output</span>
+          ) : (run.status === "running" || run.status === "pending") && run.sessionId ? (
+            <Button
+              variant="destructive"
+              size="xs"
+              className="rounded-full"
+              disabled={stopping}
+              onClick={(event) => {
+                event.stopPropagation();
+                onStop();
+              }}
+            >
+              {stopping ? <Loader2 className="animate-spin" /> : <Square className="size-2.5" />} Stop
+            </Button>
           ) : (
             <span className="text-faint">—</span>
           )}

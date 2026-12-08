@@ -1445,7 +1445,7 @@ export function NewSessionView({
       onAddMachine={() => setAddingMachine(true)}
     />
   ) : null;
-  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground";
+  const projectButton = "flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const createLabel = projectless ? "Ask" : machine ? `Create on ${machine.name}` : placement.readyHere ? "Create in cloud" : "Create";
   const localGit = !projectless && !remote && isGit && !!project;
   const repoDefaultBase = project?.repositorySettings?.defaultBaseBranch?.trim() || status?.defaultBranch;
@@ -1523,7 +1523,7 @@ export function NewSessionView({
           {/* Two-layer quiet composer card: outer subtle tray (20px) wrapping the inner rounded textarea box (16px). */}
           <div
             className={cn(
-              "relative overflow-hidden rounded-[20px] border-[0.5px] border-hairline bg-frame p-1 shadow-surface",
+              "relative overflow-hidden rounded-[20px] border-[0.5px] border-hairline-strong bg-frame p-1 shadow-surface",
               modal && "border-border shadow-2xl",
               attach.dragging && "ring-2 ring-accent/60",
             )}
@@ -1574,7 +1574,7 @@ export function NewSessionView({
                       <ChevronDown className="size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
+                  <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto scrollbar-thin">
                     {/* A heading only over something: no "Local" above nothing when there are no local projects. */}
                     {store.projects.length > 0 && <DropdownMenuLabel>{cloudChoices.length ? "Local" : "Projects"}</DropdownMenuLabel>}
                     {store.projects.map((p) => (
@@ -1664,7 +1664,7 @@ export function NewSessionView({
                         <Zap className="size-[13px] shrink-0" aria-hidden />
                         Orchestrate
                       </span>
-                      <button type="button" aria-label="Remove Orchestrate" disabled={busy} onClick={() => setOrchestrateAgain(false)} className="flex h-full shrink-0 items-center rounded-r-md pl-1 pr-1.5 hover:bg-info/10">
+                      <button type="button" aria-label="Remove Orchestrate" disabled={busy} onClick={() => setOrchestrateAgain(false)} className="flex h-full shrink-0 items-center rounded-r-md pl-1 pr-1.5 outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
                         <X className="size-3" aria-hidden />
                       </button>
                     </div>
@@ -1683,11 +1683,11 @@ export function NewSessionView({
                     picked={
                       picked ? (
                         <div className="flex h-7 min-w-0 max-w-[17rem] items-center rounded-md bg-info/10 text-xs text-info" data-start-pick data-testid={picked.testId}>
-                          <button type="button" aria-label="Start from" title={picked.text} disabled={busy} onClick={() => openStartFrom("prs")} className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pl-2 pr-1 hover:bg-info/10">
+                          <button type="button" aria-label="Start from" title={picked.text} disabled={busy} onClick={() => openStartFrom("prs")} className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pl-2 pr-1 outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
                             {picked.icon}
                             <span className="min-w-0 truncate">{picked.text}</span>
                           </button>
-                          <button type="button" aria-label={picked.remove} disabled={busy} onClick={picked.clear} className="flex h-full shrink-0 items-center rounded-r-md pl-1 pr-1.5 hover:bg-info/10">
+                          <button type="button" aria-label={picked.remove} disabled={busy} onClick={picked.clear} className="flex h-full shrink-0 items-center rounded-r-md pl-1 pr-1.5 outline-none hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
                             <X className="size-3" aria-hidden />
                           </button>
                         </div>
@@ -1768,7 +1768,7 @@ export function NewSessionView({
               </div>
 
               {/* Clean bottom row: +, Model selector, and Bypass toggle on the left; Mic and circular → submit on the right. */}
-              <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-1" data-testid="new-session-toolbar">
+              <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5 pt-1" data-testid="new-session-toolbar">
                 {!remote && <AttachButton attach={attach} disabled={busy} hideButton />}
                 <Popover.Root open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
                   <WithTooltip label="Add context and options" side="top">
@@ -1806,7 +1806,7 @@ export function NewSessionView({
                               setPlusMenuOpen(false);
                               void attach.chooseFiles();
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                           >
                             <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                             <span className="flex-1">Attach files or images</span>
@@ -1819,7 +1819,7 @@ export function NewSessionView({
                             setPlusMenuOpen(false);
                             slashPicker.startSlash();
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                         >
                           <SlashSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                           <span className="flex-1">Slash commands</span>
@@ -1833,7 +1833,7 @@ export function NewSessionView({
                               setPlusMenuOpen(false);
                               picker.startMention();
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                           >
                             <AtSign className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                             <span className="flex-1">Mention a file</span>
@@ -1851,7 +1851,7 @@ export function NewSessionView({
                               setPlusMenuOpen(false);
                               dictation.toggle();
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                           >
                             <Mic className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                             <span className="flex-1">{dictation.dictating ? "Stop dictating" : "Dictate"}</span>
@@ -1870,7 +1870,7 @@ export function NewSessionView({
                                 setPlusMenuOpen(false);
                                 openStartFrom("prs");
                               }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                             >
                               <GitPullRequestArrow className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                               <span className="flex-1">Start from PR or branch…</span>
@@ -1882,7 +1882,7 @@ export function NewSessionView({
                                 setPlusMenuOpen(false);
                                 openStartFrom("issues");
                               }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                             >
                               <CircleDot className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                               <span className="flex-1">Start from issue…</span>
@@ -1896,7 +1896,7 @@ export function NewSessionView({
                                   setPlusMenuOpen(false);
                                   void create(true);
                                 }}
-                                className="flex w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised disabled:opacity-50"
+                                className="flex w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                               >
                                 <span className="flex items-center gap-2 font-medium">
                                   <Zap className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -1958,7 +1958,7 @@ export function NewSessionView({
                               aria-checked={selected}
                               onClick={() => menuSelection.selectMode(m.id)}
                               className={cn(
-                                "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised",
+                                "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                                 selected && "bg-veil-card",
                               )}
                             >
@@ -1982,7 +1982,7 @@ export function NewSessionView({
                                 setPlusMenuOpen(false);
                                 onOpenSettings("agents");
                               }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                             >
                               <Settings className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                               <span className="flex-1">Manage agents</span>
@@ -1993,7 +1993,7 @@ export function NewSessionView({
                                 setPlusMenuOpen(false);
                                 onOpenSettings("shortcuts");
                               }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-veil-raised"
+                              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                             >
                               <Keyboard className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                               <span className="flex-1">Keyboard shortcuts</span>
@@ -2014,7 +2014,7 @@ export function NewSessionView({
                       data-testid="agent-menu"
                       aria-label={`${modelText}${effortText ? ` ${effortText}` : ""}${menuSelection.account ? ` on ${menuSelection.account.label}` : ""}`}
                       title={`${menuSelection.harness?.name ?? "Agent"}${menuSelection.account ? ` · ${menuSelection.account.label}` : ""} · ${modeText}`}
-                      className="flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-50"
+                      className="flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                     >
                       {menuSelection.harness && <AgentMark id={menuSelection.harness.id} className="size-3.5 shrink-0" decorative brand />}
                       <span className="truncate font-medium text-foreground/90" data-testid="agent-model">{modelText}</span>
@@ -2159,7 +2159,7 @@ export function NewSessionView({
                     data-testid="new-session-create"
                     title={sendKeys ? `${createLabel} (${joinKeycaps(keycaps(sendKeys))})` : createLabel}
                     className={cn(
-                      "flex size-7 shrink-0 items-center justify-center rounded-full transition-colors [&_svg]:size-3.5",
+                      "flex size-7 shrink-0 items-center justify-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 [&_svg]:size-3.5",
                       canSend
                         ? "bg-accent text-accent-foreground shadow-button hover:bg-accent/90"
                         : "bg-veil-strong text-muted-foreground opacity-70",

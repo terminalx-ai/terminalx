@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
+import { OnyxSelect, type OnyxSelectGroup } from "@/components/ui/select";
 import { errorMessage } from "@/lib/api";
 import { cloudPipelineSettings, pipelineSettings, switchChoiceOf, switchDefaultOf, type SwitchDefault } from "@/lib/issuePipeline";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -28,8 +29,8 @@ function SwitchDefaultControl({ choice, onChange, disabled, "aria-label": ariaLa
   return <Segmented<SwitchDefault> aria-label={ariaLabel} disabled={disabled} value={switchDefaultOf(choice)} onChange={(value) => onChange(switchChoiceOf(value))} options={SWITCH_DEFAULTS} />;
 }
 
-const reviewerSelect = "h-7 min-w-0 rounded-md border border-hairline bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 const REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const LOCAL_CMD_INPUT = "h-8 min-w-0 rounded-lg border border-hairline bg-well px-2.5 text-xs text-foreground outline-none transition-colors hover:border-hairline-strong focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-60";
 
 /**
  * The model and effort a project's reviewer runs on. Left alone the
@@ -42,24 +43,54 @@ function ReviewerChoice({ settings, disabled, save }: { settings: IssuePipelineS
   const chosen = [...claude, ...codex].find((model) => model.id === settings.reviewerModel);
   // The efforts the chosen model has; any of them while the author's model decides.
   const efforts = settings.reviewerModel ? chosen?.efforts ?? REVIEWER_EFFORTS : REVIEWER_EFFORTS;
+  const modelGroups: OnyxSelectGroup[] = [
+    {
+      options: [
+        { value: "", label: "The author's model" },
+        ...(settings.reviewerModel && !chosen ? [{ value: settings.reviewerModel, label: settings.reviewerModel }] : []),
+      ],
+    },
+    ...(claude.length > 0 ? [{ label: "Claude Code", options: claude.map((model) => ({ value: model.id, label: model.label })) }] : []),
+    ...(codex.length > 0 ? [{ label: "Codex", options: codex.map((model) => ({ value: model.id, label: model.label })) }] : []),
+  ];
+  const effortOptions = [
+    { value: "", label: settings.reviewerModel ? "Default effort" : "The author's effort" },
+    ...(settings.reviewerEffort && !efforts.includes(settings.reviewerEffort)
+      ? [{ value: settings.reviewerEffort, label: EFFORT_LABEL[settings.reviewerEffort] ?? settings.reviewerEffort }]
+      : []),
+    ...efforts.map((effort) => ({ value: effort, label: EFFORT_LABEL[effort] ?? effort })),
+  ];
   return (
     <span className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-      <select aria-label="Reviewer model" className={reviewerSelect} disabled={disabled} value={settings.reviewerModel ?? ""}
-        onChange={(event) => {
-          const next = [...claude, ...codex].find((model) => model.id === event.target.value);
+      <OnyxSelect
+        aria-label="Reviewer model"
+        variant="pill"
+        align="end"
+        className="h-7 rounded-lg px-2.5 text-xs"
+        disabled={disabled}
+        value={settings.reviewerModel ?? ""}
+        groups={modelGroups}
+        onValueChange={(value) => {
+          const next = [...claude, ...codex].find((model) => model.id === value);
           // An effort the new model does not have goes back to that model's default.
-          save({ reviewerModel: event.target.value || null, reviewerEffort: settings.reviewerEffort && (!next || next.efforts.includes(settings.reviewerEffort)) ? settings.reviewerEffort : null });
-        }}>
-        <option value="">The author's model</option>
-        {settings.reviewerModel && !chosen && <option value={settings.reviewerModel}>{settings.reviewerModel}</option>}
-        {claude.length > 0 && <optgroup label="Claude Code">{claude.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}</optgroup>}
-        {codex.length > 0 && <optgroup label="Codex">{codex.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}</optgroup>}
-      </select>
-      <select aria-label="Reviewer effort" className={reviewerSelect} disabled={disabled} value={settings.reviewerEffort ?? ""} onChange={(event) => save({ reviewerEffort: event.target.value || null })}>
-        <option value="">{settings.reviewerModel ? "Default effort" : "The author's effort"}</option>
-        {settings.reviewerEffort && !efforts.includes(settings.reviewerEffort) && <option value={settings.reviewerEffort}>{EFFORT_LABEL[settings.reviewerEffort] ?? settings.reviewerEffort}</option>}
-        {efforts.map((effort) => <option key={effort} value={effort}>{EFFORT_LABEL[effort] ?? effort}</option>)}
-      </select>
+          save({
+            reviewerModel: value || null,
+            reviewerEffort: settings.reviewerEffort && (!next || next.efforts.includes(settings.reviewerEffort)) ? settings.reviewerEffort : null,
+          });
+        }}
+        data-testid="reviewer-model-select"
+      />
+      <OnyxSelect
+        aria-label="Reviewer effort"
+        variant="pill"
+        align="end"
+        className="h-7 rounded-lg px-2.5 text-xs"
+        disabled={disabled}
+        value={settings.reviewerEffort ?? ""}
+        options={effortOptions}
+        onValueChange={(value) => save({ reviewerEffort: value || null })}
+        data-testid="reviewer-effort-select"
+      />
     </span>
   );
 }
@@ -147,7 +178,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
         });
       }}
     >
-      <DialogContent width="max-w-[36rem]">
+      <DialogContent width="max-w-[36rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">Issue pipeline · {project.name}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
@@ -172,7 +203,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
             control={<SwitchDefaultControl aria-label="Merge automatically by default" disabled={off || settings.requirePerson} choice={settings.requirePerson ? false : settings.autoMerge} onChange={(autoMerge) => void save({ autoMerge })} />}
           />
           <SettingRow disabled={off} label="Local check command" description="TerminalX runs this command on the final reviewed head, with a 30-minute timeout. Leave empty to use hosted checks."
-            control={<input aria-label="Local check command" disabled={off} className="rounded bg-well px-2 py-1 text-xs disabled:opacity-60" value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
+            control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={() => void saveLists()} />} />
           <SettingRow disabled={off || !hasLocalCommand} label="Use local checks instead of optional hosted checks" description="Required GitHub checks and repository rules still apply. Requires a local check command."
             control={<Switch aria-label="Use local checks instead of optional hosted checks" disabled={off || !hasLocalCommand} checked={settings.localChecksOnly ?? false} onCheckedChange={(localChecksOnly) => void save({ localChecksOnly, ...(localCommand.trim() !== (settings.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) })} />} />
           <SettingRow
@@ -324,7 +355,7 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
         onOpenChange(next);
       }}
     >
-      <DialogContent width="max-w-[36rem]">
+      <DialogContent width="max-w-[36rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">Issue pipeline · {project.fullName}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
@@ -342,7 +373,7 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
           <SettingRow disabled={off} label="Conflict resolution limit" description="Stop for a person after this many attempts."
             control={<Segmented aria-label="Conflict resolution limit" disabled={off} value={String(settings.maxResolutions ?? 3)} options={ROUNDS.map((value) => ({ value, label: value }))} onChange={(value) => save({ maxResolutions: Number(value) })} />} />
           <SettingRow disabled={off} label="Local check command" description="The runtime runs this command on the final reviewed head with a 30-minute timeout."
-            control={<input aria-label="Local check command" disabled={off} className="rounded bg-well px-2 py-1 text-xs disabled:opacity-60" value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={saveIgnored} />} />
+            control={<input aria-label="Local check command" disabled={off} className={LOCAL_CMD_INPUT} value={localCommand} onChange={(event) => setLocalCommand(event.target.value)} onBlur={saveIgnored} />} />
           <SettingRow disabled={off || !localCommand.trim()} label="Use local checks instead of optional hosted checks" description="Required hosted checks and repository rules still apply."
             control={<Switch aria-label="Use local checks instead of optional hosted checks" disabled={off || !localCommand.trim()} checked={settings.localChecksOnly ?? false} onCheckedChange={(localChecksOnly) => save({ localChecksOnly, ...(localCommand.trim() !== (settings.localCheckCommand ?? "") ? { localCheckCommand: localCommand.trim() || null } : {}) })} />} />
           <SettingRow

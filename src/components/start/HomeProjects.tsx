@@ -14,7 +14,7 @@ export const FOUND_PROJECT_LIMIT = 5;
 
 const FOUND_AGENTS: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 
-const ROW = "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-xs outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
+const ROW = "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-60";
 
 /**
  * Under the Home composer, quietly: the projects opened or worked in most lately, and, while there are only a few

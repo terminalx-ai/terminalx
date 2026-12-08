@@ -366,8 +366,8 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     const page = await open([bot("b1", "Sentry", { model: "some-model" })], "b1");
     mouseClick(page.getByTestId("bot-menu"));
     fireEvent.click(await screen.findByTestId("bot-menu-agent"));
-    const model = (await screen.findByTestId("bot-agent-model")) as HTMLSelectElement;
-    expect(model.value).toBe("some-model");
+    const model = await screen.findByTestId("bot-agent-model");
+    expect(model.getAttribute("data-value")).toBe("some-model");
     fireEvent.click(screen.getByTestId("bot-agent-save"));
     await waitFor(() => expect(lastPatch()).toEqual({ model: "some-model" }));
   });
