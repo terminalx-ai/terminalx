@@ -1,17 +1,18 @@
 /**
- * Onyx Side Panel New Tab Launcher & Auxiliary Views.
+ * Onyx Side Panel Overview / New Tab Hub & Auxiliary Views.
  *
  * Provides:
- * - `RightPanelNewTabHub`: compact `+` launcher with search/URL pill, single-row
- *   horizontal section icon strip (`Changes`, `Files`, `Terminal`, `Browser`,
- *   `Side Q`, `Swarm`, `More ▾`), and immediately visible live contextual
- *   sections (Modified Files, Pull Requests, Subagents, Background Tasks, Open Files).
+ * - `RightPanelNewTabHub`: calm vertical Overview launcher with search/URL pill,
+ *   stacked borderless navigation rows (Changes, Files, Terminal, Browser,
+ *   Side Question, Swarm, Plugins), and hairline-separated collapsible sections
+ *   for Pull Requests, Subagents, Background Tasks, Goals, Artifacts, Uploads,
+ *   Modified Files, and Open Files.
  * - `RightPanelSideQuestionTab`: lightweight ephemeral side-question scratchpad
  *   scoped to the current session without interrupting the active turn.
  * - `RightPanelPluginsTab`: quick-access Customizations (Skills, Plugins, MCP)
  *   launcher.
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -23,12 +24,14 @@ import {
   Circle,
   CircleDot,
   Copy,
-  Ellipsis,
+  EllipsisVertical,
   FileCode2,
   FileDiff,
   FileText,
+  GitMerge,
   GitPullRequest,
   Globe,
+  Image,
   Loader2,
   MessageCircleQuestion,
   Monitor,
@@ -40,6 +43,7 @@ import {
   Send,
   Sparkles,
   SquareTerminal,
+  Terminal,
   Trash2,
   X,
 } from "@/icons";
@@ -51,7 +55,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
-import { WithTooltip } from "@/components/ui/tooltip";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -94,12 +97,44 @@ export interface RightPanelPullRequestSummary {
   number: number;
   title?: string;
   url?: string;
+  state?: "open" | "merged" | "closed" | "draft";
+}
+
+export interface RightPanelSubagentSummary {
+  id: string;
+  name: string;
+  role?: string;
+  state: "working" | "waiting" | "done" | "blocked" | string;
+  worker?: SwarmWorker;
 }
 
 export interface RightPanelBackgroundTask {
   id: string;
   label: string;
   status: "running" | "done" | "error";
+}
+
+export interface RightPanelGoalSummary {
+  id: string;
+  title: string;
+  status: "in_progress" | "done" | "pending" | "failed" | "skipped";
+}
+
+export interface RightPanelArtifactSummary {
+  id: string;
+  title: string;
+  kind: "markdown" | "html" | "image" | "pdf" | "text" | "file";
+  slug?: string;
+  version?: number;
+  path?: string;
+}
+
+export interface RightPanelUploadSummary {
+  id: string;
+  label: string;
+  rawName: string;
+  kind: "image" | "file";
+  path?: string;
 }
 
 /** Normalize a search input that looks like a web or localhost URL. */
@@ -199,13 +234,18 @@ export interface RightPanelNewTabHubProps {
   openFiles: readonly RightPanelOpenFileSummary[];
   modifiedFiles?: readonly RightPanelModifiedFile[];
   pullRequests?: readonly RightPanelPullRequestSummary[];
-  subagents?: readonly SwarmWorker[];
+  subagents?: readonly (SwarmWorker | RightPanelSubagentSummary)[];
   backgroundTasks?: readonly RightPanelBackgroundTask[];
+  goals?: readonly RightPanelGoalSummary[];
+  artifacts?: readonly RightPanelArtifactSummary[];
+  uploads?: readonly RightPanelUploadSummary[];
   onOpenCoreTab: (tab: PanelTab) => void;
   onOpenHubTab: (tab: Exclude<RightPanelHubTabId, "hub">) => void;
   onOpenTerminal?: () => void;
   onFocusBackgroundTask?: (paneId: string) => void;
   onOpenSubagent?: (worker: SwarmWorker) => void;
+  onOpenArtifact?: (artifact: RightPanelArtifactSummary) => void;
+  onOpenUpload?: (upload: RightPanelUploadSummary) => void;
   onOpenUrl?: (url: string) => void;
   onFocusFile?: (fileId: string) => void;
   onOpenModifiedFile?: (path: string) => void;
@@ -215,7 +255,6 @@ interface LauncherActionRow {
   id: string;
   testId: string;
   label: string;
-  shortLabel?: string;
   keywords: string;
   icon: typeof FileDiff;
   shortcut?: ShortcutId;
@@ -230,9 +269,6 @@ interface LauncherActionRow {
 const ACTION_ROW_CLASS =
   "flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
 
-const STRIP_TILE_CLASS =
-  "group relative flex h-9 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-transparent px-1 text-muted-foreground outline-none transition-colors hover:border-hairline hover:bg-veil-raised hover:text-foreground active:bg-selected/70 focus-visible:border-ring/50 focus-visible:bg-veil-raised focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-40 @[250px]:h-10 @[360px]:h-14 @[360px]:px-1.5";
-
 const ITEM_ROW_CLASS =
   "flex h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left text-xs text-foreground/85 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
 
@@ -240,11 +276,48 @@ function SectionHeader({ label, count }: { label: string; count: number }) {
   return (
     <div className="flex min-w-0 items-center gap-1.5 px-2.5 pb-0.5 text-2xs font-medium text-muted-foreground">
       <span className="truncate">{label}</span>
-      <span className="shrink-0 rounded bg-veil-raised px-1.5 py-px font-mono text-3xs tabular-nums text-faint">
+      <span className="shrink-0 rounded-full bg-veil-raised px-1.5 py-px font-mono text-3xs tabular-nums text-faint">
         {count}
       </span>
     </div>
   );
+}
+
+function OverviewSectionHeader({
+  label,
+  count,
+  collapsed,
+  onToggle,
+}: {
+  label: string;
+  count: number;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={!collapsed}
+      onClick={onToggle}
+      className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2.5 text-left text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+    >
+      <span className="truncate">{label}</span>
+      <span className="shrink-0 rounded-full bg-veil-raised px-1.5 py-px font-mono text-3xs tabular-nums text-faint">
+        {count}
+      </span>
+    </button>
+  );
+}
+
+function isSwarmWorker(item: SwarmWorker | RightPanelSubagentSummary): item is SwarmWorker {
+  return !("worker" in item) && "machineTarget" in item;
+}
+
+function normalizeSubagent(item: SwarmWorker | RightPanelSubagentSummary): RightPanelSubagentSummary {
+  if (isSwarmWorker(item)) {
+    return { id: item.id || item.name, name: item.name, role: item.role, state: item.state, worker: item };
+  }
+  return item;
 }
 
 export function RightPanelNewTabHub({
@@ -267,88 +340,111 @@ export function RightPanelNewTabHub({
   pullRequests = [],
   subagents = [],
   backgroundTasks = [],
+  goals = [],
+  artifacts = [],
+  uploads = [],
   onOpenCoreTab,
   onOpenHubTab,
   onOpenTerminal,
   onFocusBackgroundTask,
   onOpenSubagent,
+  onOpenArtifact,
+  onOpenUpload,
   onOpenUrl,
   onFocusFile,
   onOpenModifiedFile,
 }: RightPanelNewTabHubProps) {
   const [query, setQuery] = useState("");
   const [showAllPrs, setShowAllPrs] = useState(false);
+  const [showAllSubagents, setShowAllSubagents] = useState(false);
   const [showAllTasks, setShowAllTasks] = useState(false);
+  const [showAllGoals, setShowAllGoals] = useState(false);
+  const [showAllArtifacts, setShowAllArtifacts] = useState(false);
+  const [showAllUploads, setShowAllUploads] = useState(false);
   const [showAllModified, setShowAllModified] = useState(false);
-  const [focusedStripIdx, setFocusedStripIdx] = useState<number>(0);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+
+  const toggleSection = (key: string) =>
+    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const normalizedQuery = query.trim().toLowerCase();
   const launchUrl = useMemo(() => normalizeLaunchUrl(query), [query]);
 
+  const normalizedSubagents = useMemo(
+    () => subagents.map(normalizeSubagent),
+    [subagents],
+  );
+
   const primaryActions = useMemo<LauncherActionRow[]>(
-    () => [
-      {
-        id: "changes",
-        testId: "hub-open-changes",
-        label: "Changes",
-        shortLabel: "Changes",
-        keywords: "changes review diff git uncommitted",
-        icon: FileDiff,
-        shortcut: "panel.changes",
-        disabled: !isGit,
-        badge: isGit && changesCount != null && changesCount > 0 ? changesCount : null,
-        onSelect: () => onOpenCoreTab("changes"),
-      },
-      {
-        id: "open-file",
-        testId: "hub-open-files",
-        label: "Open File",
-        shortLabel: "Files",
-        keywords: "open file files tree explorer browse",
-        icon: FileText,
-        shortcut: "panel.files",
-        onSelect: () => onOpenCoreTab("files"),
-      },
-      {
-        id: "terminal",
-        testId: "hub-open-terminal",
-        label: "Terminal",
-        shortLabel: "Terminal",
-        keywords: "terminal shell console command bash zsh",
-        icon: SquareTerminal,
-        disabled: !canOpenLocalShell || !onOpenTerminal,
-        onSelect: () => onOpenTerminal?.(),
-      },
-      {
-        id: "browser",
-        testId: "hub-open-browser",
-        label: "Browser",
-        shortLabel: "Browser",
-        keywords: "browser preview web url localhost",
-        icon: Globe,
-        disabled: !hasBrowser,
-        onSelect: () => onOpenCoreTab("browser"),
-      },
-      {
-        id: "side-question",
-        testId: "hub-open-side-question",
-        label: "Side Question",
-        shortLabel: "Side Q",
-        keywords: "side question scratchpad note ask",
-        icon: MessageCircleQuestion,
-        onSelect: () => onOpenHubTab("side-question"),
-      },
-      {
-        id: "swarm",
-        testId: "hub-open-swarm",
-        label: "Swarm",
-        shortLabel: "Swarm",
-        keywords: "swarm hive workers agents board",
-        icon: Network,
-        dot: activeSwarmId ? "accent" : undefined,
-        onSelect: () => onOpenCoreTab("swarm"),
-      },
-    ],
+    () => {
+      const items: LauncherActionRow[] = [
+        {
+          id: "changes",
+          testId: "hub-open-changes",
+          label: "Changes",
+          keywords: "changes review diff git uncommitted",
+          icon: FileDiff,
+          shortcut: "panel.changes",
+          disabled: !isGit,
+          badge: isGit && changesCount != null && changesCount > 0 ? changesCount : null,
+          onSelect: () => onOpenCoreTab("changes"),
+        },
+        {
+          id: "open-file",
+          testId: "hub-open-files",
+          label: "Files",
+          keywords: "open file files tree explorer browse",
+          icon: FileText,
+          shortcut: "panel.files",
+          onSelect: () => onOpenCoreTab("files"),
+        },
+        {
+          id: "terminal",
+          testId: "hub-open-terminal",
+          label: "Terminal",
+          keywords: "terminal shell console command bash zsh",
+          icon: SquareTerminal,
+          disabled: !canOpenLocalShell || !onOpenTerminal,
+          onSelect: () => onOpenTerminal?.(),
+        },
+        {
+          id: "browser",
+          testId: "hub-open-browser",
+          label: "Browser",
+          keywords: "browser preview web url localhost",
+          icon: Globe,
+          disabled: !hasBrowser,
+          onSelect: () => onOpenCoreTab("browser"),
+        },
+        {
+          id: "side-question",
+          testId: "hub-open-side-question",
+          label: "Side Question",
+          keywords: "side question scratchpad note ask",
+          icon: MessageCircleQuestion,
+          onSelect: () => onOpenHubTab("side-question"),
+        },
+        {
+          id: "swarm",
+          testId: "hub-open-swarm",
+          label: "Swarm",
+          keywords: "swarm hive workers agents board",
+          icon: Network,
+          dot: activeSwarmId ? "accent" : undefined,
+          onSelect: () => onOpenCoreTab("swarm"),
+        },
+        {
+          id: "plugins",
+          testId: "hub-open-plugins",
+          label: "Plugins",
+          keywords: "plugins skills mcp customizations extensions",
+          icon: Puzzle,
+          trailingChevron: true,
+          onSelect: () => onOpenHubTab("plugins"),
+        },
+      ];
+      return items;
+    },
     [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, activeSwarmId, onOpenCoreTab, onOpenHubTab],
   );
 
@@ -417,11 +513,15 @@ export function RightPanelNewTabHub({
 
   const visibleActions = useMemo(() => {
     if (!normalizedQuery) return primaryActions;
-    return [...primaryActions, ...secondaryActions].filter(
-      (item) =>
+    const seen = new Set<string>();
+    return [...primaryActions, ...secondaryActions].filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return (
         item.label.toLowerCase().includes(normalizedQuery) ||
-        item.keywords.includes(normalizedQuery),
-    );
+        item.keywords.includes(normalizedQuery)
+      );
+    });
   }, [normalizedQuery, primaryActions, secondaryActions]);
 
   const filteredPrs = useMemo(() => {
@@ -435,18 +535,41 @@ export function RightPanelNewTabHub({
   }, [normalizedQuery, pullRequests]);
 
   const filteredSubagents = useMemo(() => {
-    if (!normalizedQuery) return subagents;
-    return subagents.filter(
+    if (!normalizedQuery) return normalizedSubagents;
+    return normalizedSubagents.filter(
       (worker) =>
         worker.name.toLowerCase().includes(normalizedQuery) ||
         (worker.role?.toLowerCase().includes(normalizedQuery) ?? false),
     );
-  }, [normalizedQuery, subagents]);
+  }, [normalizedQuery, normalizedSubagents]);
 
   const filteredTasks = useMemo(() => {
     if (!normalizedQuery) return backgroundTasks;
     return backgroundTasks.filter((task) => task.label.toLowerCase().includes(normalizedQuery));
   }, [normalizedQuery, backgroundTasks]);
+
+  const filteredGoals = useMemo(() => {
+    if (!normalizedQuery) return goals;
+    return goals.filter((goal) => goal.title.toLowerCase().includes(normalizedQuery));
+  }, [normalizedQuery, goals]);
+
+  const filteredArtifacts = useMemo(() => {
+    if (!normalizedQuery) return artifacts;
+    return artifacts.filter(
+      (artifact) =>
+        artifact.title.toLowerCase().includes(normalizedQuery) ||
+        (artifact.slug?.toLowerCase().includes(normalizedQuery) ?? false),
+    );
+  }, [normalizedQuery, artifacts]);
+
+  const filteredUploads = useMemo(() => {
+    if (!normalizedQuery) return uploads;
+    return uploads.filter(
+      (upload) =>
+        upload.label.toLowerCase().includes(normalizedQuery) ||
+        upload.rawName.toLowerCase().includes(normalizedQuery),
+    );
+  }, [normalizedQuery, uploads]);
 
   const filteredModifiedFiles = useMemo(() => {
     if (!normalizedQuery) return modifiedFiles;
@@ -488,53 +611,12 @@ export function RightPanelNewTabHub({
     }
   };
 
-  const handleStripKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.key !== "ArrowRight" &&
-      event.key !== "ArrowLeft" &&
-      event.key !== "Home" &&
-      event.key !== "End"
-    ) {
-      return;
-    }
-    const buttons = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-    );
-    if (buttons.length === 0) return;
-    const currentIndex = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    let nextIndex: number;
-    if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = buttons.length - 1;
-    } else if (event.key === "ArrowRight") {
-      nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % buttons.length;
-    } else {
-      nextIndex = currentIndex <= 0 ? buttons.length - 1 : currentIndex - 1;
-    }
-    event.preventDefault();
-    const target = buttons[nextIndex];
-    const stripIndexAttr = target.dataset.stripIndex;
-    if (stripIndexAttr !== undefined) {
-      setFocusedStripIdx(Number(stripIndexAttr));
-    }
-    target.focus();
-  }, []);
-
-  const firstEnabledStripIdx = useMemo(() => {
-    const idx = primaryActions.findIndex((item) => !item.disabled);
-    return idx === -1 ? primaryActions.length : idx;
-  }, [primaryActions]);
-
-  const activeStripIdx =
-    focusedStripIdx >= 0 &&
-    focusedStripIdx <= primaryActions.length &&
-    (focusedStripIdx === primaryActions.length || !primaryActions[focusedStripIdx]?.disabled)
-      ? focusedStripIdx
-      : firstEnabledStripIdx;
-
   const displayedPrs = showAllPrs || normalizedQuery ? filteredPrs : filteredPrs.slice(0, 4);
+  const displayedSubagents = showAllSubagents || normalizedQuery ? filteredSubagents : filteredSubagents.slice(0, 4);
   const displayedTasks = showAllTasks || normalizedQuery ? filteredTasks : filteredTasks.slice(0, 4);
+  const displayedGoals = showAllGoals || normalizedQuery ? filteredGoals : filteredGoals.slice(0, 4);
+  const displayedArtifacts = showAllArtifacts || normalizedQuery ? filteredArtifacts : filteredArtifacts.slice(0, 4);
+  const displayedUploads = showAllUploads || normalizedQuery ? filteredUploads : filteredUploads.slice(0, 4);
   const displayedModified =
     showAllModified || normalizedQuery ? filteredModifiedFiles : filteredModifiedFiles.slice(0, 5);
 
@@ -544,18 +626,82 @@ export function RightPanelNewTabHub({
     filteredPrs.length > 0 ||
     filteredSubagents.length > 0 ||
     filteredTasks.length > 0 ||
+    filteredGoals.length > 0 ||
+    filteredArtifacts.length > 0 ||
+    filteredUploads.length > 0 ||
     filteredModifiedFiles.length > 0 ||
     filteredOpenFiles.length > 0;
 
   return (
     <div
       data-testid="right-panel-new-tab-hub"
-      className="flex h-full min-h-0 flex-col gap-3 overflow-x-hidden overflow-y-auto bg-background px-2.5 py-2.5 scrollbar-thin @[300px]:px-3 @[300px]:py-3"
+      className="flex h-full min-h-0 flex-col gap-2 overflow-x-hidden overflow-y-auto bg-background px-2.5 py-2.5 scrollbar-thin"
     >
-      {/* Top rounded search / URL pill */}
-      <form onSubmit={handleSubmit} className="flex items-center">
-        <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-hairline-strong bg-well/70 px-3 transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/20">
-          <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      {/* Overview header + overflow menu */}
+      <div className="flex items-center justify-between gap-2 px-2">
+        <span className="text-xs font-medium text-muted-foreground">Overview</span>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              data-testid="hub-overflow-menu"
+              aria-label="More side panel options"
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <EllipsisVertical className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-48">
+            {secondaryActions.map((item) => {
+              const Icon = item.icon;
+              return (
+                <DropdownMenuItem
+                  key={`menu-${item.id}`}
+                  data-testid={`hub-menu-${item.id}`}
+                  onSelect={item.onSelect}
+                >
+                  <Icon className="size-3.5 text-muted-foreground" />
+                  <span className="flex-1">{item.label}</span>
+                  {item.dot === "destructive" && (
+                    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
+                  )}
+                  {item.badge != null && (
+                    <span className="font-mono text-3xs tabular-nums text-faint">{item.badge}</span>
+                  )}
+                </DropdownMenuItem>
+              );
+            })}
+            {onRefresh && (
+              <>
+                {secondaryActions.length > 0 && <DropdownMenuSeparator />}
+                <DropdownMenuItem data-testid="hub-menu-refresh" onSelect={onRefresh}>
+                  <RefreshCw className="size-3.5 text-muted-foreground" />
+                  Refresh panel
+                </DropdownMenuItem>
+              </>
+            )}
+            {hasTerminals && onToggleLegacyBottomDock && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  data-testid="hub-toggle-legacy-dock"
+                  onSelect={onToggleLegacyBottomDock}
+                >
+                  <SquareTerminal className="size-3.5 text-muted-foreground" />
+                  {showLegacyBottomDock ? "Hide bottom terminal dock" : "Show bottom terminal dock"}
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {/* Compact search / URL pill */}
+      <form onSubmit={handleSubmit} className="flex items-center px-0.5">
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full border border-hairline bg-well/60 px-2.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15">
+          <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
           <input
             type="text"
             value={query}
@@ -596,308 +742,390 @@ export function RightPanelNewTabHub({
         </button>
       )}
 
-      {/* Compact horizontal section icon strip (default) or filtered search results */}
-      {!normalizedQuery ? (
-        <div
-          role="toolbar"
-          aria-label="Panel quick actions"
-          data-testid="hub-action-strip"
-          onKeyDown={handleStripKeyDown}
-          className="grid w-full grid-cols-4 gap-1 p-0.5 @[250px]:grid-cols-7 @[250px]:gap-0.5 @[360px]:gap-1"
-        >
-          {primaryActions.map((item, idx) => {
+      {/* Calm stacked vertical navigation rows */}
+      {visibleActions.length > 0 && (
+        <nav aria-label="Side panel actions" data-testid="hub-action-list" className="flex flex-col gap-0.5">
+          {visibleActions.map((item) => {
             const Icon = item.icon;
-            const accessibleLabel = item.badge != null ? `${item.label} (${item.badge})` : item.label;
-            return (
-              <WithTooltip key={item.id} label={item.label} shortcut={item.shortcut}>
-                <button
-                  type="button"
-                  data-testid={item.testId}
-                  data-strip-index={idx}
-                  aria-label={accessibleLabel}
-                  title={item.disabled ? item.label : undefined}
-                  disabled={item.disabled}
-                  tabIndex={activeStripIdx === idx ? 0 : -1}
-                  onFocus={() => setFocusedStripIdx(idx)}
-                  onClick={item.onSelect}
-                  className={STRIP_TILE_CLASS}
-                >
-                  <span className="relative flex size-5 items-center justify-center">
-                    <Icon aria-hidden className="size-4 shrink-0" />
-                    {item.dot === "accent" && (
-                      <span
-                        aria-hidden
-                        data-testid={`hub-dot-${item.id}`}
-                        className="absolute -right-1 -top-0.5 size-1.5 rounded-full bg-accent ring-2 ring-background"
-                      />
-                    )}
-                    {item.dot === "destructive" && (
-                      <span
-                        aria-hidden
-                        className="absolute -right-1 -top-0.5 size-1.5 rounded-full bg-destructive ring-2 ring-background"
-                      />
-                    )}
-                    {item.badge != null && (
-                      <span
-                        data-testid={`hub-badge-${item.id}`}
-                        className="absolute -right-2.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-selected px-1 font-mono text-3xs leading-none tabular-nums text-foreground shadow-hairline"
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </span>
-                  <span className="sr-only max-w-full truncate text-3xs leading-none font-medium @[360px]:not-sr-only">
-                    {item.shortLabel ?? item.label}
-                  </span>
-                </button>
-              </WithTooltip>
-            );
-          })}
-
-          <DropdownMenu>
-            <WithTooltip label="More side panel options">
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  data-testid="hub-overflow-menu"
-                  data-strip-index={primaryActions.length}
-                  aria-label="More side panel options"
-                  tabIndex={activeStripIdx === primaryActions.length ? 0 : -1}
-                  onFocus={() => setFocusedStripIdx(primaryActions.length)}
-                  className={STRIP_TILE_CLASS}
-                >
-                  <span className="relative flex size-5 items-center justify-center">
-                    <Ellipsis aria-hidden className="size-4 shrink-0" />
-                  </span>
-                  <span className="sr-only max-w-full items-center gap-0.5 truncate text-3xs leading-none font-medium @[360px]:not-sr-only @[360px]:inline-flex">
-                    <span>More</span>
-                    <ChevronDown aria-hidden className="size-2.5 shrink-0 opacity-75" />
-                  </span>
-                </button>
-              </DropdownMenuTrigger>
-            </WithTooltip>
-            <DropdownMenuContent align="end" className="min-w-48">
-              {secondaryActions.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <DropdownMenuItem
-                    key={`menu-${item.id}`}
-                    data-testid={`hub-menu-${item.id}`}
-                    onSelect={item.onSelect}
-                  >
-                    <Icon className="size-3.5 text-muted-foreground" />
-                    <span className="flex-1">{item.label}</span>
-                    {item.dot === "destructive" && (
-                      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
-                    )}
-                    {item.badge != null && (
-                      <span className="font-mono text-3xs tabular-nums text-faint">{item.badge}</span>
-                    )}
-                  </DropdownMenuItem>
-                );
-              })}
-              {onRefresh && (
-                <>
-                  {secondaryActions.length > 0 && <DropdownMenuSeparator />}
-                  <DropdownMenuItem data-testid="hub-menu-refresh" onSelect={onRefresh}>
-                    <RefreshCw className="size-3.5 text-muted-foreground" />
-                    Refresh panel
-                  </DropdownMenuItem>
-                </>
-              )}
-              {hasTerminals && onToggleLegacyBottomDock && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    data-testid="hub-toggle-legacy-dock"
-                    onSelect={onToggleLegacyBottomDock}
-                  >
-                    <SquareTerminal className="size-3.5 text-muted-foreground" />
-                    {showLegacyBottomDock ? "Hide bottom terminal dock" : "Show bottom terminal dock"}
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ) : (
-        visibleActions.length > 0 && (
-          <nav aria-label="Side panel actions" className="flex flex-col gap-0.5">
-            {visibleActions.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={item.testId}
-                  disabled={item.disabled}
-                  onClick={item.onSelect}
-                  className={ACTION_ROW_CLASS}
-                >
-                  <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  {item.dot === "accent" && (
-                    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />
-                  )}
-                  {item.dot === "destructive" && (
-                    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
-                  )}
-                  {item.badge != null && (
-                    <span className="font-mono text-3xs tabular-nums text-faint">{item.badge}</span>
-                  )}
-                  {item.trailingChevron && (
-                    <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        )
-      )}
-
-      {/* Modified Files — immediately visible above the fold below the horizontal icon strip */}
-      {filteredModifiedFiles.length > 0 && (
-        <section className="flex flex-col gap-0.5" data-testid="hub-section-modified-files">
-          <SectionHeader
-            label="Modified Files"
-            count={normalizedQuery ? filteredModifiedFiles.length : (changesCount ?? filteredModifiedFiles.length)}
-          />
-          {displayedModified.map((file) => {
-            const { name, dir } = splitFilePath(file.path);
             return (
               <button
-                key={`mod-${file.path}`}
+                key={item.id}
                 type="button"
-                title={file.path}
-                onClick={() =>
-                  onOpenModifiedFile ? onOpenModifiedFile(file.path) : onOpenCoreTab("changes")
-                }
-                className={ITEM_ROW_CLASS}
+                data-testid={item.testId}
+                disabled={item.disabled}
+                onClick={item.onSelect}
+                className={ACTION_ROW_CLASS}
               >
-                <FileCode2 aria-hidden className="size-3.5 shrink-0 text-info" />
-                <span className="shrink-0 truncate font-medium text-foreground">{name}</span>
-                {dir && <span className="min-w-0 flex-1 truncate text-2xs text-faint">{dir}</span>}
+                <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                {item.dot === "accent" && (
+                  <span
+                    aria-hidden
+                    data-testid={`hub-dot-${item.id}`}
+                    className="size-1.5 shrink-0 rounded-full bg-accent"
+                  />
+                )}
+                {item.dot === "destructive" && (
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
+                )}
+                {item.badge != null && (
+                  <span
+                    data-testid={`hub-badge-${item.id}`}
+                    className="rounded-full bg-veil-raised px-1.5 py-px font-mono text-3xs tabular-nums text-faint"
+                  >
+                    {item.badge}
+                  </span>
+                )}
+                {item.trailingChevron && (
+                  <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
+                )}
               </button>
             );
           })}
-          {!normalizedQuery && filteredModifiedFiles.length > 5 && (
-            <button
-              type="button"
-              onClick={() => setShowAllModified((prev) => !prev)}
-              className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
-            >
-              {showAllModified ? "Show less" : "See all"}
-            </button>
-          )}
-        </section>
+        </nav>
       )}
 
       {/* Pull Requests */}
-      {filteredPrs.length > 0 && (
-        <section className="flex flex-col gap-0.5" data-testid="hub-section-prs">
-          <SectionHeader label="Pull Requests" count={filteredPrs.length} />
-          {displayedPrs.map((pr) => (
-            <button
-              key={`pr-${pr.number}`}
-              type="button"
-              onClick={() => onOpenCoreTab("branch")}
-              title={pr.title ?? `#${pr.number}`}
-              className={ITEM_ROW_CLASS}
-            >
-              <GitPullRequest aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="shrink-0 font-mono text-2xs text-foreground">#{pr.number}</span>
-              {pr.title && <span className="min-w-0 flex-1 truncate text-muted-foreground">{pr.title}</span>}
-            </button>
-          ))}
-          {!normalizedQuery && filteredPrs.length > 4 && (
-            <button
-              type="button"
-              onClick={() => setShowAllPrs((prev) => !prev)}
-              className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
-            >
-              {showAllPrs ? "Show less" : "See all"}
-            </button>
+      {(!normalizedQuery || filteredPrs.length > 0) && (
+        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-prs">
+          <OverviewSectionHeader
+            label="Pull Requests"
+            count={filteredPrs.length}
+            collapsed={Boolean(collapsedSections.prs) && !normalizedQuery}
+            onToggle={() => (filteredPrs.length > 0 ? toggleSection("prs") : onOpenCoreTab("branch"))}
+          />
+          {(!collapsedSections.prs || Boolean(normalizedQuery)) && displayedPrs.length > 0 && (
+            <>
+              {displayedPrs.map((pr) => (
+                <button
+                  key={`pr-${pr.number}-${pr.url ?? ""}`}
+                  type="button"
+                  onClick={() => onOpenCoreTab("branch")}
+                  title={pr.title ? `#${pr.number} ${pr.title}` : `#${pr.number}`}
+                  className={ITEM_ROW_CLASS}
+                >
+                  {pr.state === "merged" ? (
+                    <GitMerge aria-hidden className="size-3.5 shrink-0 text-merge" />
+                  ) : (
+                    <GitPullRequest aria-hidden className="size-3.5 shrink-0 text-add" />
+                  )}
+                  <span className="shrink-0 font-mono text-2xs text-foreground">#{pr.number}</span>
+                  {pr.title && <span className="min-w-0 flex-1 truncate text-muted-foreground">{pr.title}</span>}
+                </button>
+              ))}
+              {!normalizedQuery && filteredPrs.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllPrs((prev) => !prev)}
+                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {showAllPrs ? "Show less" : "See all"}
+                </button>
+              )}
+            </>
           )}
         </section>
       )}
 
       {/* Subagents */}
-      {filteredSubagents.length > 0 && (
-        <section className="flex flex-col gap-0.5" data-testid="hub-section-subagents">
-          <SectionHeader label="Subagents" count={filteredSubagents.length} />
-          {filteredSubagents.map((worker) => (
-            <button
-              key={`subagent-${worker.name}`}
-              type="button"
-              onClick={() => (onOpenSubagent ? onOpenSubagent(worker) : onOpenCoreTab("swarm"))}
-              className={ITEM_ROW_CLASS}
-            >
-              {worker.state === "working" ? (
-                <CircleDot aria-hidden className="size-3.5 shrink-0 text-accent" />
-              ) : worker.state === "blocked" ? (
-                <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
-              ) : worker.state === "done" ? (
-                <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              ) : (
-                <Circle aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      {(!normalizedQuery || filteredSubagents.length > 0) && (
+        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-subagents">
+          <OverviewSectionHeader
+            label="Subagents"
+            count={filteredSubagents.length}
+            collapsed={Boolean(collapsedSections.subagents) && !normalizedQuery}
+            onToggle={() => (filteredSubagents.length > 0 ? toggleSection("subagents") : onOpenCoreTab("swarm"))}
+          />
+          {(!collapsedSections.subagents || Boolean(normalizedQuery)) && displayedSubagents.length > 0 && (
+            <>
+              {displayedSubagents.map((item) => (
+                <button
+                  key={`subagent-${item.id}`}
+                  type="button"
+                  onClick={() => (item.worker && onOpenSubagent ? onOpenSubagent(item.worker) : onOpenCoreTab("swarm"))}
+                  title={item.role ? `${item.name} · ${item.role}` : item.name}
+                  className={ITEM_ROW_CLASS}
+                >
+                  {item.state === "working" ? (
+                    <CircleDot aria-hidden className="size-3.5 shrink-0 text-accent" />
+                  ) : item.state === "blocked" ? (
+                    <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
+                  ) : item.state === "done" ? (
+                    <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <Circle aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                  {item.role && item.role !== item.name && (
+                    <span className="shrink-0 truncate text-2xs text-faint">{item.role}</span>
+                  )}
+                </button>
+              ))}
+              {!normalizedQuery && filteredSubagents.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllSubagents((prev) => !prev)}
+                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {showAllSubagents ? "Show less" : "See all"}
+                </button>
               )}
-              <span className="min-w-0 flex-1 truncate">{worker.name}</span>
-            </button>
-          ))}
-        </section>
-      )}
-
-      {/* Background Tasks */}
-      {filteredTasks.length > 0 && (
-        <section className="flex flex-col gap-0.5" data-testid="hub-section-tasks">
-          <SectionHeader label="Background Tasks" count={filteredTasks.length} />
-          {displayedTasks.map((task) => (
-            <button
-              key={task.id}
-              type="button"
-              onClick={() => (onFocusBackgroundTask ? onFocusBackgroundTask(task.id) : onOpenTerminal?.())}
-              title={task.label}
-              className={ITEM_ROW_CLASS}
-            >
-              {task.status === "running" ? (
-                <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-              ) : task.status === "error" ? (
-                <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
-              ) : (
-                <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              )}
-              <span className="min-w-0 flex-1 truncate font-mono text-2xs">{task.label}</span>
-            </button>
-          ))}
-          {!normalizedQuery && filteredTasks.length > 4 && (
-            <button
-              type="button"
-              onClick={() => setShowAllTasks((prev) => !prev)}
-              className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
-            >
-              {showAllTasks ? "Show less" : "See all"}
-            </button>
+            </>
           )}
         </section>
       )}
 
-      {/* Open Code Files Quick Access */}
+      {/* Background Tasks */}
+      {(!normalizedQuery || filteredTasks.length > 0) && (
+        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-tasks">
+          <OverviewSectionHeader
+            label="Background Tasks"
+            count={filteredTasks.length}
+            collapsed={Boolean(collapsedSections.tasks) && !normalizedQuery}
+            onToggle={() => (filteredTasks.length > 0 ? toggleSection("tasks") : onOpenTerminal?.())}
+          />
+          {(!collapsedSections.tasks || Boolean(normalizedQuery)) && displayedTasks.length > 0 && (
+            <>
+              {displayedTasks.map((task) => (
+                <button
+                  key={task.id}
+                  type="button"
+                  onClick={() => (onFocusBackgroundTask ? onFocusBackgroundTask(task.id) : onOpenTerminal?.())}
+                  title={task.label}
+                  className={ITEM_ROW_CLASS}
+                >
+                  {task.status === "running" ? (
+                    <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : task.status === "error" ? (
+                    <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
+                  ) : (
+                    <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{task.label}</span>
+                </button>
+              ))}
+              {!normalizedQuery && filteredTasks.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllTasks((prev) => !prev)}
+                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {showAllTasks ? "Show less" : "See all"}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Goals */}
+      {(!normalizedQuery || filteredGoals.length > 0) && (
+        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-goals">
+          <OverviewSectionHeader
+            label="Goals"
+            count={filteredGoals.length}
+            collapsed={Boolean(collapsedSections.goals) && !normalizedQuery}
+            onToggle={() => toggleSection("goals")}
+          />
+          {(!collapsedSections.goals || Boolean(normalizedQuery)) && displayedGoals.length > 0 && (
+            <>
+              {displayedGoals.map((goal) => (
+                <div
+                  key={goal.id}
+                  title={goal.title}
+                  className={cn(ITEM_ROW_CLASS, "cursor-default hover:bg-transparent")}
+                >
+                  {goal.status === "in_progress" ? (
+                    <CircleDot aria-hidden className="size-3.5 shrink-0 text-accent" />
+                  ) : goal.status === "done" ? (
+                    <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-add" />
+                  ) : goal.status === "failed" ? (
+                    <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
+                  ) : (
+                    <Circle aria-hidden className="size-3.5 shrink-0 text-faint" />
+                  )}
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate",
+                      goal.status === "done" && "text-muted-foreground",
+                    )}
+                  >
+                    {goal.title}
+                  </span>
+                </div>
+              ))}
+              {!normalizedQuery && filteredGoals.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllGoals((prev) => !prev)}
+                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {showAllGoals ? "Show less" : "See all"}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Artifacts */}
+      {(!normalizedQuery || filteredArtifacts.length > 0) && (
+        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-artifacts">
+          <OverviewSectionHeader
+            label="Artifacts"
+            count={filteredArtifacts.length}
+            collapsed={Boolean(collapsedSections.artifacts) && !normalizedQuery}
+            onToggle={() =>
+              filteredArtifacts.length > 0
+                ? toggleSection("artifacts")
+                : hasArtifacts && onOpenCoreTab("artifacts")
+            }
+          />
+          {(!collapsedSections.artifacts || Boolean(normalizedQuery)) && displayedArtifacts.length > 0 && (
+            <>
+              {displayedArtifacts.map((artifact) => (
+                <button
+                  key={artifact.id}
+                  type="button"
+                  title={artifact.path ?? artifact.title}
+                  onClick={() =>
+                    onOpenArtifact
+                      ? onOpenArtifact(artifact)
+                      : hasArtifacts && onOpenCoreTab("artifacts")
+                  }
+                  className={ITEM_ROW_CLASS}
+                >
+                  {artifact.kind === "image" ? (
+                    <Image aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : artifact.kind === "html" ? (
+                    <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <FileText aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{artifact.title}</span>
+                </button>
+              ))}
+              {!normalizedQuery && filteredArtifacts.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllArtifacts((prev) => !prev)}
+                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {showAllArtifacts ? "Show less" : "See all"}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Uploads */}
+      {(!normalizedQuery || filteredUploads.length > 0) && (
+        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-uploads">
+          <OverviewSectionHeader
+            label="Uploads"
+            count={filteredUploads.length}
+            collapsed={Boolean(collapsedSections.uploads) && !normalizedQuery}
+            onToggle={() => toggleSection("uploads")}
+          />
+          {(!collapsedSections.uploads || Boolean(normalizedQuery)) && displayedUploads.length > 0 && (
+            <>
+              {displayedUploads.map((upload) => (
+                <button
+                  key={upload.id}
+                  type="button"
+                  title={upload.rawName}
+                  onClick={() => onOpenUpload?.(upload)}
+                  className={ITEM_ROW_CLASS}
+                >
+                  {upload.kind === "image" ? (
+                    <Image aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <FileText aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{upload.label}</span>
+                </button>
+              ))}
+              {!normalizedQuery && filteredUploads.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllUploads((prev) => !prev)}
+                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {showAllUploads ? "Show less" : "See all"}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Modified Files */}
+      {filteredModifiedFiles.length > 0 && (
+        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-modified-files">
+          <OverviewSectionHeader
+            label="Modified Files"
+            count={normalizedQuery ? filteredModifiedFiles.length : (changesCount ?? filteredModifiedFiles.length)}
+            collapsed={Boolean(collapsedSections.modified) && !normalizedQuery}
+            onToggle={() => toggleSection("modified")}
+          />
+          {(!collapsedSections.modified || Boolean(normalizedQuery)) && (
+            <>
+              {displayedModified.map((file) => {
+                const { name, dir } = splitFilePath(file.path);
+                return (
+                  <button
+                    key={`mod-${file.path}`}
+                    type="button"
+                    title={file.path}
+                    onClick={() =>
+                      onOpenModifiedFile ? onOpenModifiedFile(file.path) : onOpenCoreTab("changes")
+                    }
+                    className={ITEM_ROW_CLASS}
+                  >
+                    <FileCode2 aria-hidden className="size-3.5 shrink-0 text-info" />
+                    <span className="shrink-0 truncate font-medium text-foreground">{name}</span>
+                    {dir && <span className="min-w-0 flex-1 truncate text-2xs text-faint">{dir}</span>}
+                  </button>
+                );
+              })}
+              {!normalizedQuery && filteredModifiedFiles.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllModified((prev) => !prev)}
+                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {showAllModified ? "Show less" : "See all"}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Open Code Files */}
       {filteredOpenFiles.length > 0 && (
-        <section className="flex flex-col gap-0.5" data-testid="hub-open-files-section">
-          <SectionHeader label="Open Files" count={filteredOpenFiles.length} />
-          {filteredOpenFiles.map((file) => (
-            <button
-              key={file.id}
-              type="button"
-              onClick={() => onFocusFile?.(file.id)}
-              title={file.rel}
-              className={ITEM_ROW_CLASS}
-            >
-              <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate font-medium text-foreground">{file.name}</span>
-              <span className="ml-auto truncate font-mono text-2xs text-faint">{file.rel}</span>
-            </button>
-          ))}
+        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-open-files-section">
+          <OverviewSectionHeader
+            label="Open Files"
+            count={filteredOpenFiles.length}
+            collapsed={Boolean(collapsedSections.openFiles) && !normalizedQuery}
+            onToggle={() => toggleSection("openFiles")}
+          />
+          {(!collapsedSections.openFiles || Boolean(normalizedQuery)) &&
+            filteredOpenFiles.map((file) => (
+              <button
+                key={file.id}
+                type="button"
+                onClick={() => onFocusFile?.(file.id)}
+                title={file.rel}
+                className={ITEM_ROW_CLASS}
+              >
+                <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate font-medium text-foreground">{file.name}</span>
+                <span className="ml-auto truncate font-mono text-2xs text-faint">{file.rel}</span>
+              </button>
+            ))}
         </section>
       )}
 

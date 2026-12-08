@@ -273,21 +273,21 @@ try {
     await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel Onyx parity/ }).first().click();
     await page.locator("[data-right-panel]").waitFor();
 
-    // 1. Verify compact horizontal Hub icon strip + default collapsed 40px bottom terminal dock, then open Changes tab.
+    // 1. Verify vertical Overview Hub action list + default collapsed 40px bottom terminal dock, then open Changes tab.
     if ((await page.getByTestId("hub-open-changes").count()) === 0) {
       await page.getByTestId("right-panel-new-tab").click();
     }
     const hubStripMetrics = await page.evaluate(() => {
-      const strip = document.querySelector('[data-testid="hub-action-strip"]');
+      const list = document.querySelector('[data-testid="hub-action-list"]');
       const hub = document.querySelector('[data-testid="right-panel-new-tab-hub"]');
       const dock = document.querySelector('[data-testid="panel-terminal"]');
       const dockToggle = dock?.querySelector('button[aria-expanded]');
       const dockHide = dock?.querySelector('[data-testid="terminal-dock-hide"]');
-      const stripRect = strip?.getBoundingClientRect();
+      const listRect = list?.getBoundingClientRect();
       const dockRect = dock?.getBoundingClientRect();
       return {
-        stripH: Math.round(stripRect?.height ?? 0),
-        stripOverflow: strip ? strip.scrollWidth > strip.clientWidth + 1 : true,
+        listH: Math.round(listRect?.height ?? 0),
+        listOverflow: list ? list.scrollWidth > list.clientWidth + 1 : true,
         hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
         dockVisible: !!dock && (dockRect?.height ?? 0) > 0,
         dockCollapsed: dockToggle?.getAttribute("aria-expanded") === "false" && (dockRect?.height ?? 999) <= 44,
@@ -504,10 +504,9 @@ try {
     });
 
     failed += report(`right-panel-parity (${mode})`, {
-      "Compact horizontal Hub icon strip (~56px) + default collapsed bottom terminal dock with Hide button":
-        hubStripMetrics.stripH > 0 &&
-        hubStripMetrics.stripH <= 64 &&
-        !hubStripMetrics.stripOverflow &&
+      "Vertical Overview Hub action list + default collapsed bottom terminal dock with Hide button":
+        hubStripMetrics.listH > 0 &&
+        !hubStripMetrics.listOverflow &&
         !hubStripMetrics.hubOverflow &&
         hubStripMetrics.dockVisible &&
         hubStripMetrics.dockCollapsed &&

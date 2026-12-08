@@ -72,15 +72,15 @@ describe("RightPanelNewTabHub", () => {
       </TooltipProvider>,
     );
 
-    const strip = screen.getByTestId("hub-action-strip");
-    expect(strip.className).toContain("grid-cols-4");
-    expect(strip.className).toContain("@[250px]:grid-cols-7");
+    const list = screen.getByTestId("hub-action-list");
+    expect(list.className).toContain("flex-col");
 
     const changesBtn = screen.getByTestId("hub-open-changes");
     expect(changesBtn.textContent).toContain("Changes");
     expect(changesBtn.textContent).not.toContain("Review");
     expect(screen.getByTestId("hub-badge-changes").textContent).toBe("4");
     expect(screen.getByTestId("hub-dot-swarm")).toBeTruthy();
+    expect(screen.getByTestId("hub-open-plugins").textContent).toContain("Plugins");
     expect(screen.getByTestId("hub-overflow-menu")).toBeTruthy();
     fireEvent.click(changesBtn);
     expect(onOpenCoreTab).toHaveBeenCalledWith("changes");
@@ -150,7 +150,10 @@ describe("RightPanelNewTabHub", () => {
     expect(onOpenHubTab).toHaveBeenCalledTimes(2);
   });
 
-  it("supports roving ArrowRight/ArrowLeft/Home/End keyboard navigation across enabled toolbar tiles", () => {
+  it("renders all Overview sections (Pull Requests, Subagents, Background Tasks, Goals, Artifacts, Uploads) with collapsible headers and click routing", () => {
+    const onOpenCoreTab = vi.fn();
+    const onOpenArtifact = vi.fn();
+    const onOpenUpload = vi.fn();
     render(
       <TooltipProvider>
         <RightPanelNewTabHub
@@ -164,46 +167,47 @@ describe("RightPanelNewTabHub", () => {
           portsCount={0}
           hasComputer={false}
           hasTerminals
-          canOpenLocalShell={false}
+          canOpenLocalShell
           openFiles={[]}
-          onOpenCoreTab={() => {}}
+          pullRequests={[
+            { number: 419, title: "Auto-unlink GitHub", state: "open" },
+            { number: 1810, title: "Polish live SSH", state: "merged" },
+          ]}
+          subagents={[{ id: "s1", name: "Codebase Researcher", state: "working" }]}
+          backgroundTasks={[{ id: "t1", label: "Start Vite dev server", status: "running" }]}
+          goals={[
+            { id: "g1", title: "Implement overview sections", status: "in_progress" },
+            { id: "g2", title: "Run tests", status: "done" },
+          ]}
+          artifacts={[{ id: "a1", title: "Architecture Simplification Plan", kind: "markdown", slug: "plan" }]}
+          uploads={[{ id: "u1", label: "Media 1796741545827 E3513cbd", rawName: "media_1796741545827_e3513cbd.png", kind: "image" }]}
+          onOpenCoreTab={onOpenCoreTab}
           onOpenHubTab={() => {}}
+          onOpenArtifact={onOpenArtifact}
+          onOpenUpload={onOpenUpload}
         />
       </TooltipProvider>,
     );
 
-    const toolbar = screen.getByRole("toolbar", { name: "Panel quick actions" });
-    const changes = screen.getByTestId("hub-open-changes");
-    const files = screen.getByTestId("hub-open-files");
-    const browser = screen.getByTestId("hub-open-browser");
-    const more = screen.getByTestId("hub-overflow-menu");
+    expect(screen.getByTestId("hub-section-prs").textContent).toContain("#419");
+    expect(screen.getByTestId("hub-section-subagents").textContent).toContain("Codebase Researcher");
+    expect(screen.getByTestId("hub-section-tasks").textContent).toContain("Start Vite dev server");
+    expect(screen.getByTestId("hub-section-goals").textContent).toContain("Implement overview sections");
+    expect(screen.getByTestId("hub-section-artifacts").textContent).toContain("Architecture Simplification Plan");
+    expect(screen.getByTestId("hub-section-uploads").textContent).toContain("Media 1796741545827 E3513cbd");
 
-    expect(changes.tabIndex).toBe(0);
-    expect(files.tabIndex).toBe(-1);
+    fireEvent.click(screen.getByText("Architecture Simplification Plan"));
+    expect(onOpenArtifact).toHaveBeenCalledWith(expect.objectContaining({ slug: "plan" }));
 
-    changes.focus();
-    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(files);
-    expect(files.tabIndex).toBe(0);
-    expect(changes.tabIndex).toBe(-1);
+    fireEvent.click(screen.getByText("Media 1796741545827 E3513cbd"));
+    expect(onOpenUpload).toHaveBeenCalledWith(expect.objectContaining({ rawName: "media_1796741545827_e3513cbd.png" }));
 
-    // Disabled Terminal tile is skipped cleanly when pressing ArrowRight.
-    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(browser);
-
-    // End jumps to More overflow trigger; Home jumps back to Changes.
-    fireEvent.keyDown(toolbar, { key: "End" });
-    expect(document.activeElement).toBe(more);
-    expect(more.tabIndex).toBe(0);
-
-    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(changes);
-
-    fireEvent.keyDown(toolbar, { key: "ArrowLeft" });
-    expect(document.activeElement).toBe(more);
-
-    fireEvent.keyDown(toolbar, { key: "Home" });
-    expect(document.activeElement).toBe(changes);
+    // Collapsing Goals hides its rows; clicking again expands.
+    const goalsHeader = screen.getByRole("button", { name: /Goals/i });
+    fireEvent.click(goalsHeader);
+    expect(screen.queryByText("Implement overview sections")).toBeNull();
+    fireEvent.click(goalsHeader);
+    expect(screen.getByText("Implement overview sections")).toBeTruthy();
   });
 });
 

@@ -1,0 +1,154 @@
+import { describe, expect, it } from "vitest";
+import type { AgentEvent } from "@/types/events";
+import {
+  extractOverviewArtifacts,
+  extractOverviewBackgroundTasks,
+  extractOverviewGoals,
+  extractOverviewPullRequests,
+  extractOverviewSubagents,
+  extractOverviewUploads,
+  humanizeLabel,
+} from "./rightPanelOverview";
+
+describe("rightPanelOverview extractors", () => {
+  it("humanizes filenames and slugs cleanly", () => {
+    expect(humanizeLabel("media_1796741545827_e3513cbd.png")).toBe("Media 1796741545827 E3513cbd");
+    expect(humanizeLabel("/tmp/artifacts/architecture_simplification_plan.md")).toBe("Architecture Simplification Plan");
+  });
+
+  it("extracts Pull Requests, Subagents, Background Tasks, Goals, Artifacts, and Uploads from session events", () => {
+    const events: AgentEvent[] = [
+      {
+        id: "u1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 1,
+        ts: "2026-12-08T10:00:00Z",
+        payload: {
+          type: "user_message",
+          text: "/goal Ship browser login import cleanly",
+          queued: false,
+          images: [{ url: "file:///tmp/media_1796741545827_e3513cbd.png", name: "media_1796741545827_e3513cbd.png" }],
+          files: [{ path: "/tmp/spec.pdf", name: "spec.pdf", mediaType: "application/pdf", size: 120 }],
+        },
+      },
+      {
+        id: "c1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 2,
+        ts: "2026-12-08T10:00:05Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "steps-1",
+          name: "update_steps",
+          toolType: "other",
+          input: {
+            steps: [
+              { title: "Build backend", status: "done" },
+              { title: "Verify UI", status: "in_progress" },
+            ],
+          },
+        },
+      },
+      {
+        id: "c2",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 3,
+        ts: "2026-12-08T10:00:10Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "sub-1",
+          name: "invoke_subagent",
+          toolType: "other",
+          input: { Role: "Codebase Researcher", TypeName: "research", Prompt: "Inspect files" },
+        },
+      },
+      {
+        id: "c3",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 4,
+        ts: "2026-12-08T10:00:12Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "bg-1",
+          name: "run_command",
+          toolType: "shell",
+          input: { CommandLine: "pnpm dev", toolSummary: "Start Vite dev server on port 1420", IsDaemon: true },
+        },
+      },
+      {
+        id: "c4",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 5,
+        ts: "2026-12-08T10:00:15Z",
+        payload: {
+          type: "tool_call_started",
+          callId: "art-1",
+          name: "write_file",
+          toolType: "other",
+          input: {
+            Path: "/tmp/brain/architecture_simplification_plan.md",
+            ArtifactMetadata: { Summary: "Plan", UserFacing: true, RequestFeedback: false },
+          },
+        },
+      },
+      {
+        id: "a1",
+        sessionId: "s1",
+        tabId: "t1",
+        harness: "claude",
+        seq: 6,
+        ts: "2026-12-08T10:00:20Z",
+        payload: {
+          type: "assistant_text",
+          text: "Opened https://github.com/terminalx-ai/terminalx/pull/1854 and merged #1845 (https://github.com/terminalx-ai/terminalx/pull/1845).",
+        },
+      },
+    ];
+
+    const prs = extractOverviewPullRequests(events, [{ number: 419, title: "Auto-unlink GitHub", state: "open" }]);
+    expect(prs.map((p) => p.number)).toEqual([419, 1854, 1845]);
+
+    const subagents = extractOverviewSubagents(events, []);
+    expect(subagents).toHaveLength(1);
+    expect(subagents[0].name).toBe("Codebase Researcher");
+
+    const tasks = extractOverviewBackgroundTasks(events, []);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].label).toBe("Start Vite dev server on port 1420");
+
+    const goals = extractOverviewGoals(events);
+    expect(goals.map((g) => g.title)).toEqual([
+      "Ship browser login import cleanly",
+      "Build backend",
+      "Verify UI",
+    ]);
+
+    const artifacts = extractOverviewArtifacts(events, [
+      {
+        id: "a-local-1",
+        sessionId: "s1",
+        slug: "ui-audit-report",
+        title: "UI Audit Report",
+        kind: "markdown",
+        contentType: "text/markdown",
+        latestVersion: 1,
+        versions: [],
+        updatedAt: "2026-12-08T00:00:00Z",
+      },
+    ]);
+    expect(artifacts.map((a) => a.title)).toEqual(["UI Audit Report", "Architecture Simplification Plan"]);
+
+    const uploads = extractOverviewUploads(events);
+    expect(uploads.map((u) => u.label)).toEqual(["Media 1796741545827 E3513cbd", "Spec"]);
+  });
+});
