@@ -39,6 +39,26 @@ export interface UnifiedModelChoice {
   description?: string | null;
 }
 
+export interface UnifiedModelSource {
+  id: string;
+  harness?: string | null;
+  label?: string | null;
+  efforts?: readonly string[];
+  defaultEffort?: string | null;
+  description?: string | null;
+}
+
+export interface BuildUnifiedModelChoicesOptions {
+  /** Optional allowlist of available provider/harness IDs (`currentHarness` is always retained). */
+  availableHarnesses?: readonly string[] | null;
+  /** Currently active harness/provider ID; its models are placed first. */
+  currentHarness?: string | null;
+  /** Currently active model ID; synthesized if absent from the catalog. */
+  currentModel?: string | null;
+  /** Display label fallback when synthesizing `currentModel`. */
+  currentModelLabel?: string | null;
+}
+
 export interface LoadoutApplyCallbacks {
   onSelectProvider?: (provider: string) => void;
   onSelectModel: (model: string) => void;
@@ -359,6 +379,70 @@ export function formatLoadoutSummary(slot: ModelLoadoutSlot): string {
   const parts = [providerDisplayName(slot.provider), slot.label || prettyModelId(slot.model)];
   if (slot.effort) parts.push(EFFORT_LABEL[slot.effort] ?? slot.effort);
   return parts.join(" · ");
+}
+
+/**
+ * Aggregate cross-provider `ModelInfo` entries into deduplicated `UnifiedModelChoice[]`
+ * suitable for `ModelLoadoutsPicker`, ordering the current provider's models first while
+ * keeping other available providers selectable for cross-provider loadouts.
+ */
+export function buildUnifiedModelChoices(
+  models: readonly UnifiedModelSource[],
+  options: BuildUnifiedModelChoicesOptions = {},
+): UnifiedModelChoice[] {
+  const currentProvider = normalizeProvider(options.currentHarness);
+  const allowedProviders =
+    options.availableHarnesses && options.availableHarnesses.length > 0
+      ? new Set(
+          options.availableHarnesses
+            .map((harness) => normalizeProvider(harness))
+            .filter((harness): harness is string => harness !== null),
+        )
+      : null;
+
+  const seen = new Set<string>();
+  const currentGroup: UnifiedModelChoice[] = [];
+  const otherGroup: UnifiedModelChoice[] = [];
+
+  for (const model of models) {
+    const provider = normalizeProvider(model.harness) ?? currentProvider;
+    const modelId = typeof model.id === "string" ? model.id.trim() : "";
+    if (!provider || !modelId) continue;
+    if (allowedProviders && !allowedProviders.has(provider) && provider !== currentProvider) {
+      continue;
+    }
+    const key = favoriteKey(provider, modelId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const choice: UnifiedModelChoice = {
+      provider,
+      model: modelId,
+      label: model.label?.trim() || prettyModelId(modelId),
+      efforts: model.efforts,
+      defaultEffort: model.defaultEffort ?? null,
+      description: model.description ?? null,
+    };
+    if (currentProvider && provider === currentProvider) {
+      currentGroup.push(choice);
+    } else {
+      otherGroup.push(choice);
+    }
+  }
+
+  const currentModelId = options.currentModel?.trim() ?? "";
+  if (currentProvider && currentModelId) {
+    const key = favoriteKey(currentProvider, currentModelId);
+    if (!seen.has(key)) {
+      currentGroup.unshift({
+        provider: currentProvider,
+        model: currentModelId,
+        label: options.currentModelLabel?.trim() || prettyModelId(currentModelId),
+      });
+    }
+  }
+
+  return [...currentGroup, ...otherGroup];
 }
 
 /**

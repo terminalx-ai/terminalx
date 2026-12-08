@@ -41,6 +41,13 @@ import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
+import {
+  buildUnifiedModelChoices,
+  getModelLoadoutSlot,
+  providerDisplayName,
+  type LoadoutSlotIndex,
+  type ModelLoadoutSlot,
+} from "@/lib/modelLoadouts";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
@@ -286,6 +293,7 @@ export function TabView({
   useEffect(() => {
     if (!terminalMode) setTerminalCommand(null);
   }, [terminalMode]);
+  const allLocalModels = useModels();
   const { models, refresh: refreshPickerModels } = usePickerModels(useModels(tab.harness), !local, backend.modelClient, tab.harness);
   // The tab's log holds every conversation it has held; the chat is one of them.
   const conversation = viewing ? (viewing.id ?? null) : (tab.conversation ?? null);
@@ -317,7 +325,22 @@ export function TabView({
   const counterpart = local && mayHandOff ? otherAgent(tab.harness, harnesses) : undefined;
   // A remote session hands off on its runtime (#1327), to an agent installed there: the other one, named
   // even when the handoff is off so the composer can say why, and offered once the runtime lists it.
-  const runtimeAgents = useRuntimeModels(local ? null : backend.modelClient)?.agents ?? null;
+  const runtimeModels = useRuntimeModels(local ? null : backend.modelClient);
+  const runtimeAgents = runtimeModels?.agents ?? null;
+  const unifiedModels = useMemo(() => {
+    const availableHarnesses = local
+      ? harnesses.filter((h) => h.available).map((h) => h.id)
+      : runtimeAgents?.map((agent) => agent.id);
+    const sourceModels = local
+      ? [...models, ...allLocalModels]
+      : (runtimeModels?.models ?? models);
+    return buildUnifiedModelChoices(sourceModels, {
+      availableHarnesses: availableHarnesses && availableHarnesses.length > 0 ? availableHarnesses : undefined,
+      currentHarness: tab.harness,
+      currentModel: tab.model,
+      currentModelLabel: tab.model ? modelLabel(tab.harness, tab.model) : null,
+    });
+  }, [allLocalModels, harnesses, local, models, runtimeAgents, runtimeModels, tab.harness, tab.model]);
   const remoteOther = !local && !readOnly ? otherAgent(tab.harness, harnesses.map((harness) => ({ ...harness, available: true }))) : undefined;
   const handoff = !local && mayHandOff ? backend.handoff : undefined;
   const remoteCounterpart = handoff && remoteOther && runtimeAgents?.some((agent) => agent.id === remoteOther.id) ? remoteOther : undefined;
@@ -1029,12 +1052,59 @@ export function TabView({
     }
   }, [backend, gate, local, openRemoteAgentTab, optimistic, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
 
+  // Apply a cross-provider 5-slot model loadout (PRO-611): switches model + effort live on the
+  // active provider, or opens a new agent tab when targeting another provider.
+  const applyModelLoadout = useCallback(async (slot: ModelLoadoutSlot, _slotNumber: LoadoutSlotIndex) => {
+    if (blockedRef.current || optimistic || readOnly) return;
+    if (!local && !backend.caps.write) return;
+    if (gate && !gate.mayConfigure) return;
+    const provider = slot.provider.trim().toLowerCase();
+    if (!provider || !slot.model) return;
+    if (provider === tab.harness.trim().toLowerCase()) {
+      try {
+        if (slot.model !== tab.model) {
+          await backend.setModel(tab.id, slot.model);
+        }
+        if ((slot.effort ?? null) !== (tab.effort ?? null)) {
+          await backend.setEffort(tab.id, slot.effort ?? null);
+        }
+      } catch (e) {
+        setError(local ? safeError(e) : commandError(e));
+      }
+      return;
+    }
+    const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
+    try {
+      if (local) {
+        await addTab(session.id, provider, slot.model, slot.effort ?? null, mode);
+      } else {
+        const opened = await openRemoteAgentTab({
+          agent: provider,
+          model: slot.model,
+          effort: slot.effort ?? null,
+          mode,
+        });
+        if (!opened) {
+          setError(`Cannot switch to ${providerDisplayName(provider)} in this remote workspace.`);
+        }
+      }
+    } catch (e) {
+      setError(local ? safeError(e) : commandError(e));
+    }
+  }, [backend, gate, local, openRemoteAgentTab, optimistic, readOnly, session.id, tab.effort, tab.harness, tab.id, tab.model, tab.permissionMode]);
+
   const applyFavouriteByIndex = useCallback((index: number) => {
     const slot = getFavouriteSlots()[index];
-    if (!slot) return false;
-    void applyFavouriteSlot(slot);
+    if (slot) {
+      void applyFavouriteSlot(slot);
+      return true;
+    }
+    const slotNumber = (index + 1) as LoadoutSlotIndex;
+    const loadout = getModelLoadoutSlot(slotNumber);
+    if (!loadout) return false;
+    void applyModelLoadout(loadout, slotNumber);
     return true;
-  }, [applyFavouriteSlot]);
+  }, [applyFavouriteSlot, applyModelLoadout]);
 
   const canConfigureTab = !optimistic && !readOnly && !gate?.blocked && (!gate || gate.mayConfigure) && (backend.caps.write || !!backend.sendHeldReason);
   const canAppSlashCommands = (local && ptyFirst) || (!local && canConfigureTab);
@@ -1671,6 +1741,8 @@ export function TabView({
               void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(local ? safeError(e) : commandError(e)));
             } : undefined,
             onApplyFavouriteSlot: local || canConfigureTab ? (slot) => { void applyFavouriteSlot(slot); } : undefined,
+            onApplyModelLoadout: local || canConfigureTab ? (slot, slotNumber) => { void applyModelLoadout(slot, slotNumber); } : undefined,
+            unifiedModels,
             reportedModel: transcript.model,
             turns: transcript.turns,
             compacting: transcript.compacting,

@@ -534,7 +534,7 @@ export function Composer({
   useEffect(() => onDraftInjected(tab.id, () => {
     requestAnimationFrame(() => {
       const el = ref.current;
-      if (!el || !(el instanceof HTMLTextAreaElement) || el.disabled) return;
+      if (!el || ("disabled" in el && el.disabled)) return;
       el.focus({ preventScroll: true });
       const end = el.value.length;
       el.setSelectionRange(end, end);

@@ -340,7 +340,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
             <div className="px-2 py-4 text-xs text-muted-foreground">No commits yet.</div>
           ) : null}
           {(commits ?? []).map((c) => (
-            <CommitRow key={c.sha} source={source} commit={c} onReview={onReviewCommit} open={openCommit === c.sha} onToggle={() => setOpenCommit((o) => (o === c.sha ? null : c.sha))} />
+            <CommitRow key={c.sha} source={source} commit={c} onReview={onReviewCommit} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} open={openCommit === c.sha} onToggle={() => setOpenCommit((o) => (o === c.sha ? null : c.sha))} />
           ))}
         </div>
       )}
@@ -348,7 +348,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
   );
 }
 
-function CommitRow({ source, commit, open, onToggle, onReview }: { source: GitSource; commit: CommitInfo; open: boolean; onToggle: () => void; onReview?: (sha: string) => void }) {
+function CommitRow({ source, commit, open, onToggle, onReview, reviewTabId, onSendImageAnnotationsToChat }: { source: GitSource; commit: CommitInfo; open: boolean; onToggle: () => void; onReview?: (sha: string) => void; reviewTabId?: string | null; onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void }) {
   const { hideWhitespace } = useDiffOptions();
   const [files, setFiles] = useState<ChangedFile[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -397,7 +397,7 @@ function CommitRow({ source, commit, open, onToggle, onReview }: { source: GitSo
           <ReviewFileList workspace={source.key} base={base ?? undefined} files={files} selected={selected} onSelect={setSelected} empty="No files." />
           {error && <p role="alert" className="p-2 text-xs text-destructive">Couldn’t read this commit. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</Button></p>}
           {current && base && <div className="h-96 border-t border-hairline">
-            <FileDiff source={source} path={current.path} oldPath={current.oldPath} base={base} head={commit.tree} />
+            <FileDiff source={source} path={current.path} oldPath={current.oldPath} base={base} head={commit.tree} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} />
           </div>}
         </div>
       )}

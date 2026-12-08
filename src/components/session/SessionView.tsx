@@ -24,7 +24,8 @@ import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { useShortcut } from "@/lib/hotkeys";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { checkoutLabel, rootCheckout, worktreeCheckout } from "@/lib/checkout";
-import { openAutomation, openHome, renameWorkspace, selectSession, useSessionStore } from "@/lib/sessions";
+import { openAutomation, openHome, renameWorkspace, selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
+import { appendToDraftAndFocus } from "@/lib/drafts";
 import { cn } from "@/lib/cn";
 import type { SessionEntry } from "@/types/session";
 import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/lib/tabLayouts";
@@ -165,12 +166,29 @@ function managedWorkspaceFor(session: SessionEntry) {
   return { projectPath: session.projectPath, name: session.worktreeName };
 }
 
+/** Resolve the best chat/agent tab id in `session` to receive composer draft injections from review panels. */
+function activeChatTabIdForSession(session: SessionEntry): string | null {
+  const active = session.tabs.find((t) => t.id === session.activeTab);
+  if (active && !isTerminalTab(active)) return active.id;
+  return session.tabs.find((t) => !isTerminalTab(t))?.id ?? session.activeTab ?? session.tabs[0]?.id ?? null;
+}
+
 /** The right panel reads the active tab's committed events for the changes range (ignoring 60fps stream deltas). */
 function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: TabEntry; checkFix: ReturnType<typeof useFixCheckErrors> }) {
   const isGit = useSessionIsGit(session);
   const log = useTabLogEvents(session.id, tab.id);
   const live = tab.status === "in_progress" || tab.status === "waiting";
   const workspace = managedWorkspaceFor(session);
+  const chatTabId = activeChatTabIdForSession(session);
+  const sendToChat = chatTabId
+    ? (prompt: string) => {
+        if (session.activeTab !== chatTabId) {
+          selectSessionTab(session.id, { kind: "agent", id: chatTabId });
+          void setActiveTab(session.id, chatTabId);
+        }
+        appendToDraftAndFocus(chatTabId, prompt);
+      }
+    : undefined;
   return (
     <Suspense fallback={null}>
       <RightPanel
@@ -184,7 +202,9 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
         version={log.version}
         live={live}
         sessionId={session.id}
-        mentionTabId={session.activeTab ?? session.tabs[0]?.id ?? null}
+        mentionTabId={chatTabId}
+        onSendCommentsToChat={sendToChat}
+        onSendImageAnnotationsToChat={sendToChat}
         computerTab={{ tabId: tab.id, conversation: tab.conversation ?? null }}
         onFixErrors={!isTerminalTab(tab) ? checkFix.fix : undefined}
         fixBusy={checkFix.busy}
@@ -391,6 +411,15 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
       </CloudPanelPlaceholder>
     );
   }
+  const chatTabId = activeChatTabIdForSession(session);
+  const sendToCloudChat = cloud.manage && chatTabId
+    ? (prompt: string) => {
+        if (session.activeTab !== chatTabId) {
+          selectSessionTab(session.id, { kind: "agent", id: chatTabId });
+        }
+        appendToDraftAndFocus(chatTabId, prompt);
+      }
+    : undefined;
   return (
     <Suspense fallback={null}>
       <RightPanel
@@ -403,7 +432,9 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
       live={live}
       workingTree={!tab}
       sessionId={session.id}
-      mentionTabId={session.activeTab ?? session.tabs[0]?.id ?? null}
+      mentionTabId={chatTabId}
+      onSendCommentsToChat={sendToCloudChat}
+      onSendImageAnnotationsToChat={sendToCloudChat}
       statusKey={session.tabs.map((item) => item.status).join(",")}
       rootName={cloud.workspaceName}
       gitSource={cloud.gitSource}
@@ -1619,6 +1650,18 @@ export const SessionView = memo(function SessionView({
         (panelTab ? (
           <PanelHost session={session} tab={panelTab} checkFix={checkFix} />
         ) : (
+          (() => {
+            const fallbackChatTabId = activeChatTabIdForSession(session);
+            const sendToFallbackChat = fallbackChatTabId
+              ? (prompt: string) => {
+                  if (session.activeTab !== fallbackChatTabId) {
+                    selectSessionTab(session.id, { kind: "agent", id: fallbackChatTabId });
+                    void setActiveTab(session.id, fallbackChatTabId);
+                  }
+                  appendToDraftAndFocus(fallbackChatTabId, prompt);
+                }
+              : undefined;
+            return (
           <Suspense fallback={null}>
             <RightPanel
               cwd={session.cwd}
@@ -1628,6 +1671,9 @@ export const SessionView = memo(function SessionView({
               from={session.worktreeBase?.from}
               workingTree
               sessionId={session.id}
+              mentionTabId={fallbackChatTabId}
+              onSendCommentsToChat={sendToFallbackChat}
+              onSendImageAnnotationsToChat={sendToFallbackChat}
               statusKey={statusKey}
               rootName={quick ? quickChatPlace(session) : (project?.name ?? "project")}
               settleSessionId={workspace ? session.id : undefined}
@@ -1637,6 +1683,8 @@ export const SessionView = memo(function SessionView({
               browser
             />
           </Suspense>
+            );
+          })()
         ))}
       </PanelPresence>
       {cloud ? (

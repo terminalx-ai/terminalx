@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangesPanel } from "./ChangesPanel";
 import { FileDiff } from "./FileDiff";
-import { getDraft, onDraftInjected, setDraft, useDraft } from "@/lib/drafts";
+import { appendToDraftAndFocus, getDraft, onDraftInjected, setDraft, useDraft } from "@/lib/drafts";
 import type { GitSource } from "@/lib/gitSource";
 import type { ChangedFile } from "@/types/session";
 
@@ -207,6 +207,86 @@ describe("InlineDiffComments & ImageRegionAnnotator → Active Session Composer 
         }) as HTMLTextAreaElement;
         expect(composer.value).toContain("assets/mockup.png");
         expect(composer.value).toContain("Tighten hero padding.");
+      });
+      expect(injectedSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      off();
+    }
+  });
+
+  it("routes ImageRegionAnnotator annotations from ChangesPanel through onSendImageAnnotationsToChat into the active composer draft", async () => {
+    const imageFiles: ChangedFile[] = [
+      {
+        path: "assets/hero.png",
+        status: "modified",
+        additions: 0,
+        deletions: 0,
+        blobHash: "blob-hero-1",
+      },
+    ];
+    const source = {
+      ...makeMockGitSource(),
+      key: "cloud:org:ws:/repo/wired",
+      cloud: true,
+      changesBetween: vi.fn(async () => imageFiles),
+    } as unknown as GitSource;
+    const injectedSpy = vi.fn();
+    const off = onDraftInjected("tab-active-chat", injectedSpy);
+    setDraft("tab-active-chat", "Check the header alignment");
+
+    try {
+      render(
+        <div>
+          <ChangesPanel
+            sessionId="sess-review-wire"
+            source={source}
+            events={[]}
+            version={1}
+            active
+            live={false}
+            reviewTabId="tab-active-chat"
+            onSendImageAnnotationsToChat={(prompt) => {
+              appendToDraftAndFocus("tab-active-chat", prompt);
+            }}
+          />
+          <LiveComposerDraftMirror tabId="tab-active-chat" />
+        </div>,
+      );
+
+      const fileRow = await screen.findByText("hero.png");
+      fireEvent.click(fileRow);
+
+      const annotateBtn = await screen.findByRole("button", { name: "Annotate" });
+      fireEvent.click(annotateBtn);
+
+      const overlay = await screen.findByTestId("image-region-overlay");
+      vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 200,
+        bottom: 100,
+        width: 200,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.mouseDown(overlay, { button: 0, clientX: 30, clientY: 20 });
+      fireEvent.mouseMove(overlay, { clientX: 150, clientY: 80 });
+      fireEvent.mouseUp(overlay, { clientX: 150, clientY: 80 });
+
+      const noteInput = await screen.findByRole("textbox", { name: "Note for region #1" });
+      fireEvent.change(noteInput, { target: { value: "Increase badge contrast." } });
+      fireEvent.click(screen.getByRole("button", { name: "Send 1 annotation to Chat" }));
+
+      await waitFor(() => {
+        const composer = screen.getByRole("textbox", {
+          name: "Active session composer",
+        }) as HTMLTextAreaElement;
+        expect(composer.value).toContain("Check the header alignment");
+        expect(composer.value).toContain("assets/hero.png");
+        expect(composer.value).toContain("Increase badge contrast.");
       });
       expect(injectedSpy).toHaveBeenCalledTimes(1);
     } finally {

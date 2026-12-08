@@ -38,7 +38,9 @@ import {
 } from "@/icons";
 import type { TabEntry } from "@/types/session";
 import { localRemovableWorkspace } from "@/lib/workspaceRemoval";
-import { openTerminal, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
+import { openTerminal, selectSessionTab, useTerminals, type SelectedSessionTab } from "@/lib/terminal";
+import { setActiveTab } from "@/lib/sessions";
+import { appendToDraftAndFocus } from "@/lib/drafts";
 import { openBrowserPage, pagesFor, useBrowser } from "@/lib/browser";
 import { useActiveSwarmId } from "@/lib/swarmCommand";
 import { useReducedMotion } from "@/lib/reducedMotion";
@@ -345,12 +347,25 @@ function SplitDiffPaneBody({
     activeAgentTab?.id ?? "",
   );
   const live = activeAgentTab?.status === "in_progress" || activeAgentTab?.status === "waiting";
+  const targetTabId = activeAgentTab?.id ?? session.tabs.find((t) => !isTerminalTab(t))?.id ?? null;
+  const readOnly = remote ? !remote.cloud.manage : false;
+  const sendToChat = !readOnly && targetTabId
+    ? (prompt: string) => {
+        if (session.activeTab !== targetTabId) {
+          selectSessionTab(session.id, { kind: "agent", id: targetTabId });
+          if (!remote) void setActiveTab(session.id, targetTabId);
+        }
+        appendToDraftAndFocus(targetTabId, prompt);
+      }
+    : undefined;
   return (
     <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading diff…</div>}>
       <ChangesPanel
         sessionId={session.id}
         cwd={remote ? remote.cloud.root : session.cwd}
-        reviewTabId={activeAgentTab?.id ?? null}
+        reviewTabId={readOnly ? null : targetTabId}
+        onSendCommentsToChat={sendToChat}
+        onSendImageAnnotationsToChat={sendToChat}
         source={remote?.cloud.gitSource}
         events={log.events}
         version={log.version}
