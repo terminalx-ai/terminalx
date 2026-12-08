@@ -23,7 +23,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -1648,6 +1650,512 @@ fn parse_scope_set(scopes: &[String]) -> Result<BTreeSet<String>, EnterpriseSecr
 }
 
 // ---------------------------------------------------------------------------
+// Live 1Password CLI Provider & Isolated Child-Env Handle Store
+// ---------------------------------------------------------------------------
+
+/// Default time-to-live (5 minutes) for an approved in-memory child-process secret handle.
+pub const DEFAULT_SECRET_HANDLE_TTL_MS: u64 = 5 * 60 * 1_000;
+
+/// Current wall-clock timestamp in milliseconds since Unix epoch.
+pub fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Availability status of the local 1Password resolution backend (Connect Server or `op` CLI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretProviderStatus {
+    pub available: bool,
+    pub provider: String,
+    pub message: String,
+}
+
+/// Checks whether a live 1Password backend (`OP_CONNECT_HOST`+`OP_CONNECT_TOKEN` or `op` CLI)
+/// is available in the current environment without reading or returning any secret material.
+pub fn check_environment_secret_provider() -> SecretProviderStatus {
+    let connect_host = std::env::var("OP_CONNECT_HOST").ok().filter(|v| !v.trim().is_empty());
+    let connect_token_set = std::env::var("OP_CONNECT_TOKEN")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if let (Some(host), true) = (connect_host, connect_token_set) {
+        return SecretProviderStatus {
+            available: true,
+            provider: "1password-connect".into(),
+            message: format!("1Password Connect configured ({host})"),
+        };
+    }
+    if which::which("op").is_ok() {
+        return SecretProviderStatus {
+            available: true,
+            provider: "1password-cli".into(),
+            message: "1Password CLI (`op`) detected on PATH".into(),
+        };
+    }
+    SecretProviderStatus {
+        available: false,
+        provider: "none".into(),
+        message: "1Password CLI (`op`) was not found on PATH and OP_CONNECT_HOST/OP_CONNECT_TOKEN are not configured.".into(),
+    }
+}
+
+/// Resolves validated `op://` references via the local 1Password CLI (`op read --no-newline`).
+#[derive(Debug, Clone, Default)]
+pub struct OnePasswordCliProvider {
+    binary_override: Option<PathBuf>,
+}
+
+impl OnePasswordCliProvider {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_binary(binary: impl Into<PathBuf>) -> Self {
+        Self {
+            binary_override: Some(binary.into()),
+        }
+    }
+
+    fn resolve_binary(&self) -> Result<PathBuf, EnterpriseSecretsError> {
+        if let Some(path) = &self.binary_override {
+            return Ok(path.clone());
+        }
+        which::which("op").map_err(|_| EnterpriseSecretsError::ProviderFailure {
+            provider: self.provider_name().into(),
+            reason: "1Password CLI (`op`) is not installed or not on PATH. Install `op` and sign in, or configure 1Password Connect.".into(),
+        })
+    }
+}
+
+impl SecretProvider for OnePasswordCliProvider {
+    fn provider_name(&self) -> &'static str {
+        "1password-cli"
+    }
+
+    fn resolve(&self, secret_ref: &OpSecretRef) -> Result<RedactedSecret, EnterpriseSecretsError> {
+        let bin = self.resolve_binary()?;
+        let args = OnePasswordConnectClient::build_service_account_cli_args(secret_ref);
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut output = cmd.output().map_err(|err| {
+            let reason = if err.kind() == std::io::ErrorKind::NotFound {
+                "1Password CLI (`op`) was not found. Install `op` and sign in before approving secret injection.".to_string()
+            } else {
+                format!("failed to launch 1Password CLI (`op`): {err}")
+            };
+            EnterpriseSecretsError::ProviderFailure {
+                provider: self.provider_name().into(),
+                reason,
+            }
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            output.stdout.zeroize();
+            let detail = if stderr.is_empty() {
+                format!("`op read` exited with status {}", output.status)
+            } else if stderr.to_ascii_lowercase().contains("sign in")
+                || stderr.to_ascii_lowercase().contains("not signed in")
+                || stderr.to_ascii_lowercase().contains("account is not signed in")
+            {
+                format!("1Password CLI is signed out or locked: {stderr}")
+            } else {
+                stderr
+            };
+            return Err(EnterpriseSecretsError::ProviderFailure {
+                provider: self.provider_name().into(),
+                reason: detail,
+            });
+        }
+
+        let mut raw = String::from_utf8(std::mem::take(&mut output.stdout)).map_err(|_| {
+            EnterpriseSecretsError::ProviderFailure {
+                provider: self.provider_name().into(),
+                reason: "1Password CLI returned non-UTF-8 secret output".into(),
+            }
+        })?;
+        // Trim trailing CR/LF emitted by Windows wrappers without touching inner whitespace.
+        while raw.ends_with('\n') || raw.ends_with('\r') {
+            raw.pop();
+        }
+        if raw.is_empty() {
+            raw.zeroize();
+            return Err(EnterpriseSecretsError::SecretNotFound {
+                uri: secret_ref.to_uri(),
+            });
+        }
+        let secret = RedactedSecret::new(raw.as_str());
+        raw.zeroize();
+        Ok(secret)
+    }
+}
+
+/// Resolves a secret using Connect Server when `OP_CONNECT_HOST` + `OP_CONNECT_TOKEN` are set,
+/// otherwise falling back to the local `op` CLI.
+pub fn resolve_with_environment_provider(
+    secret_ref: &OpSecretRef,
+) -> Result<(RedactedSecret, &'static str), EnterpriseSecretsError> {
+    if let (Ok(host), Ok(mut token)) = (
+        std::env::var("OP_CONNECT_HOST"),
+        std::env::var("OP_CONNECT_TOKEN"),
+    ) {
+        if !host.trim().is_empty() && !token.trim().is_empty() {
+            let redacted_token = RedactedSecret::new(token.as_str());
+            token.zeroize();
+            let client = OnePasswordConnectClient::new(host, redacted_token)?;
+            let secret = client.resolve(secret_ref)?;
+            return Ok((secret, client.provider_name()));
+        }
+        token.zeroize();
+    }
+
+    let cli = OnePasswordCliProvider::new();
+    let secret = cli.resolve(secret_ref)?;
+    Ok((secret, cli.provider_name()))
+}
+
+/// Safe, display/IPC-only metadata returned after resolving an approved secret into an
+/// isolated child-process environment handle. Never contains raw secret values, lengths, or hashes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedSecretHandleMetadata {
+    pub handle_id: String,
+    pub request_id: String,
+    pub env_var: String,
+    pub op_uri: String,
+    pub provider: String,
+    pub expires_at_ms: u64,
+    pub injected_into_child_env: bool,
+}
+
+/// Result of scrubbing text against one or all active secret handles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubbedSecretOutput {
+    pub scrubbed_text: String,
+    pub redactions_applied: bool,
+}
+
+/// Result of executing a child process with an isolated secret handle applied.
+/// Both `stdout` and `stderr` are guaranteed to be scrubbed against the injected secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubbedCommandExecution {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub redactions_applied: bool,
+}
+
+struct StoredSecretHandle {
+    metadata: ResolvedSecretHandleMetadata,
+    injection: ChildEnvInjection,
+}
+
+impl fmt::Debug for StoredSecretHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredSecretHandle")
+            .field("metadata", &self.metadata)
+            .field("injection", &self.injection)
+            .finish()
+    }
+}
+
+/// Thread-safe, zeroizing in-memory store holding isolated [`ChildEnvInjection`] handles
+/// for approved 1Password secret requests. Secret values never leave Rust memory over IPC.
+#[derive(Default)]
+pub struct ApprovedSecretHandleStore {
+    handles: Mutex<HashMap<String, StoredSecretHandle>>,
+}
+
+impl fmt::Debug for ApprovedSecretHandleStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.handles.lock().len();
+        f.debug_struct("ApprovedSecretHandleStore")
+            .field("active_handles", &count)
+            .field("values", &REDACTED_PLACEHOLDER)
+            .finish()
+    }
+}
+
+impl ApprovedSecretHandleStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Evicts expired handles, dropping and zeroizing their underlying [`RedactedSecret`] buffers.
+    pub fn evict_expired(&self, now_ms: u64) -> usize {
+        let mut map = self.handles.lock();
+        let before = map.len();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        before.saturating_sub(map.len())
+    }
+
+    /// Stores a resolved [`ChildEnvInjection`] under a fresh opaque handle ID and returns
+    /// strictly secret-free [`ResolvedSecretHandleMetadata`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_injection(
+        &self,
+        request_id: impl Into<String>,
+        op_uri: impl Into<String>,
+        env_var: impl Into<String>,
+        provider: impl Into<String>,
+        injection: ChildEnvInjection,
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> ResolvedSecretHandleMetadata {
+        let handle_id = format!("sec-handle-{}", uuid::Uuid::new_v4());
+        let metadata = ResolvedSecretHandleMetadata {
+            handle_id: handle_id.clone(),
+            request_id: request_id.into(),
+            env_var: env_var.into(),
+            op_uri: op_uri.into(),
+            provider: provider.into(),
+            expires_at_ms: now_ms.saturating_add(ttl_ms.max(1_000)),
+            injected_into_child_env: true,
+        };
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        map.insert(
+            handle_id,
+            StoredSecretHandle {
+                metadata: metadata.clone(),
+                injection,
+            },
+        );
+        metadata
+    }
+
+    /// Validates, approves, resolves, and stores an approved secret request into an isolated
+    /// child-env handle without ever exposing the raw secret to callers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_and_store_approved_request(
+        &self,
+        provider: &dyn SecretProvider,
+        request_id: &str,
+        op_uri: &str,
+        env_var: &str,
+        command: &str,
+        reason: &str,
+        parent_scopes: Option<&[String]>,
+        requested_scopes: Option<&[String]>,
+        now_ms: u64,
+    ) -> Result<ResolvedSecretHandleMetadata, EnterpriseSecretsError> {
+        if let (Some(parent), Some(requested)) = (parent_scopes, requested_scopes) {
+            if !parent.is_empty() || !requested.is_empty() {
+                let decision = ScopedTokenPolicy::default().evaluate_narrowing(parent, requested);
+                if !decision.escalated_scopes.is_empty() {
+                    return Err(EnterpriseSecretsError::ScopeEscalation {
+                        escalated_scopes: decision.escalated_scopes,
+                    });
+                }
+                if !decision.allowed {
+                    return Err(EnterpriseSecretsError::InvalidScopePolicy {
+                        reason: decision
+                            .reason
+                            .unwrap_or_else(|| "requested scopes violate monotonic narrowing".into()),
+                    });
+                }
+            }
+        }
+
+        let mut req = SecretRequest::new(
+            request_id,
+            op_uri,
+            env_var,
+            command,
+            reason,
+            now_ms,
+            now_ms.saturating_add(DEFAULT_SECRET_HANDLE_TTL_MS),
+        )?;
+        req.approve("desktop-operator", now_ms)?;
+        let canonical_uri = req.secret_ref.to_uri();
+        let injection = req.resolve_into_child_env(provider, now_ms)?;
+        Ok(self.store_injection(
+            req.request_id,
+            canonical_uri,
+            req.env_var,
+            provider.provider_name(),
+            injection,
+            now_ms,
+            DEFAULT_SECRET_HANDLE_TTL_MS,
+        ))
+    }
+
+    /// Injects an active handle's secrets directly into a `std::process::Command`.
+    pub fn apply_handle_to_command(
+        &self,
+        handle_id: &str,
+        cmd: &mut std::process::Command,
+        now_ms: u64,
+    ) -> Result<Vec<String>, EnterpriseSecretsError> {
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        let Some(entry) = map.get(handle_id) else {
+            return Err(EnterpriseSecretsError::RequestExpired {
+                request_id: handle_id.to_string(),
+            });
+        };
+        entry.injection.apply_to_command(cmd);
+        Ok(entry
+            .injection
+            .env_names()
+            .into_iter()
+            .map(String::from)
+            .collect())
+    }
+
+    /// Injects an active handle's secrets directly into a `tokio::process::Command`.
+    pub fn apply_handle_to_tokio_command(
+        &self,
+        handle_id: &str,
+        cmd: &mut tokio::process::Command,
+        now_ms: u64,
+    ) -> Result<Vec<String>, EnterpriseSecretsError> {
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        let Some(entry) = map.get(handle_id) else {
+            return Err(EnterpriseSecretsError::RequestExpired {
+                request_id: handle_id.to_string(),
+            });
+        };
+        entry.injection.apply_to_tokio_command(cmd);
+        Ok(entry
+            .injection
+            .env_names()
+            .into_iter()
+            .map(String::from)
+            .collect())
+    }
+
+    /// Runs a child command with the handle's secret injected directly into its isolated env,
+    /// scrubbing both stdout and stderr before returning so accidental echoes are always redacted.
+    pub fn execute_with_handle(
+        &self,
+        handle_id: &str,
+        program: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        now_ms: u64,
+    ) -> Result<ScrubbedCommandExecution, EnterpriseSecretsError> {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        self.apply_handle_to_command(handle_id, &mut cmd, now_ms)?;
+        let output = cmd.output().map_err(|err| EnterpriseSecretsError::ProviderFailure {
+            provider: "child-exec".into(),
+            reason: format!("failed to execute `{program}`: {err}"),
+        })?;
+        let raw_stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let raw_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let scrubbed_stdout = self.scrub_text_for_handle(Some(handle_id), &raw_stdout, now_ms);
+        let scrubbed_stderr = self.scrub_text_for_handle(Some(handle_id), &raw_stderr, now_ms);
+        Ok(ScrubbedCommandExecution {
+            exit_code: output.status.code(),
+            stdout: scrubbed_stdout.scrubbed_text,
+            stderr: scrubbed_stderr.scrubbed_text,
+            redactions_applied: scrubbed_stdout.redactions_applied
+                || scrubbed_stderr.redactions_applied,
+        })
+    }
+
+    /// Scrubs accidental secret echoes (raw + base64 variants) from `text` using either
+    /// a specific handle or all active handles in the store.
+    pub fn scrub_text_for_handle(
+        &self,
+        handle_id: Option<&str>,
+        text: &str,
+        now_ms: u64,
+    ) -> ScrubbedSecretOutput {
+        if text.is_empty() {
+            return ScrubbedSecretOutput {
+                scrubbed_text: String::new(),
+                redactions_applied: false,
+            };
+        }
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+
+        let mut scrubbed = text.to_string();
+        if let Some(id) = handle_id {
+            if let Some(entry) = map.get(id) {
+                scrubbed = entry.injection.scrub_text(&scrubbed);
+            }
+        } else {
+            for entry in map.values() {
+                scrubbed = entry.injection.scrub_text(&scrubbed);
+            }
+        }
+        let redactions_applied = scrubbed != text;
+        ScrubbedSecretOutput {
+            scrubbed_text: scrubbed,
+            redactions_applied,
+        }
+    }
+
+    /// Immediately revokes and zeroizes a secret handle.
+    pub fn revoke_handle(&self, handle_id: &str) -> bool {
+        self.handles.lock().remove(handle_id).is_some()
+    }
+
+    /// Lists secret-free metadata for all non-expired handles.
+    pub fn active_handles(&self, now_ms: u64) -> Vec<ResolvedSecretHandleMetadata> {
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        map.values().map(|entry| entry.metadata.clone()).collect()
+    }
+}
+
+/// Environment-backed [`SecretProvider`] delegating to Connect Server when configured,
+/// or local `op` CLI otherwise.
+struct EnvironmentSecretProvider;
+
+impl SecretProvider for EnvironmentSecretProvider {
+    fn provider_name(&self) -> &'static str {
+        let connect_ready = std::env::var("OP_CONNECT_HOST")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+            && std::env::var("OP_CONNECT_TOKEN")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty());
+        if connect_ready {
+            "1password-connect"
+        } else {
+            "1password-cli"
+        }
+    }
+
+    fn resolve(&self, secret_ref: &OpSecretRef) -> Result<RedactedSecret, EnterpriseSecretsError> {
+        let (secret, _) = resolve_with_environment_provider(secret_ref)?;
+        Ok(secret)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Desktop Tauri Commands
 // ---------------------------------------------------------------------------
 
@@ -1664,6 +2172,69 @@ pub fn evaluate_dpop_scope_narrowing(
     requested_scopes: Vec<String>,
 ) -> ScopeNarrowingDecision {
     ScopedTokenPolicy::default().evaluate_narrowing(&parent_scopes, &requested_scopes)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn check_secret_provider_status() -> SecretProviderStatus {
+    check_environment_secret_provider()
+}
+
+/// Resolves an approved `op://` secret on demand via 1Password Connect or `op` CLI and stores
+/// it strictly inside an isolated child-process environment handle. Never returns raw secret bytes.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_approved_secret_env(
+    store: tauri::State<'_, std::sync::Arc<ApprovedSecretHandleStore>>,
+    request_id: String,
+    op_uri: String,
+    env_var: String,
+    command: String,
+    reason: String,
+    parent_scopes: Option<Vec<String>>,
+    requested_scopes: Option<Vec<String>>,
+) -> Result<ResolvedSecretHandleMetadata, String> {
+    let store = std::sync::Arc::clone(store.inner());
+    tokio::task::spawn_blocking(move || {
+        let provider = EnvironmentSecretProvider;
+        store
+            .resolve_and_store_approved_request(
+                &provider,
+                &request_id,
+                &op_uri,
+                &env_var,
+                &command,
+                &reason,
+                parent_scopes.as_deref(),
+                requested_scopes.as_deref(),
+                current_unix_ms(),
+            )
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("secret resolution task failed: {err}"))?
+}
+
+/// Scrubs any active (or handle-specific) resolved secrets and base64 variants from text.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn scrub_secret_output(
+    store: tauri::State<'_, std::sync::Arc<ApprovedSecretHandleStore>>,
+    text: String,
+    handle_id: Option<String>,
+) -> ScrubbedSecretOutput {
+    store.scrub_text_for_handle(handle_id.as_deref(), &text, current_unix_ms())
+}
+
+/// Immediately revokes and zeroizes an active isolated secret handle.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn revoke_secret_handle(
+    store: tauri::State<'_, std::sync::Arc<ApprovedSecretHandleStore>>,
+    handle_id: String,
+) -> bool {
+    store.revoke_handle(&handle_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -2237,5 +2808,132 @@ mod tests {
             &["sessions:*".into()],
         );
         assert!(!wildcard.allowed);
+    }
+
+    // --- Live 1Password CLI provider & ApprovedSecretHandleStore tests ---
+
+    #[test]
+    fn op_cli_provider_reports_clean_error_when_binary_is_missing() {
+        let provider = OnePasswordCliProvider::with_binary("terminalx-nonexistent-op-binary-999");
+        let parsed = OpSecretRef::parse("op://Engineering/Deploy/token").unwrap();
+        let err = provider.resolve(&parsed).unwrap_err();
+        match err {
+            EnterpriseSecretsError::ProviderFailure { provider: name, reason } => {
+                assert_eq!(name, "1password-cli");
+                assert!(
+                    reason.contains("not found") || reason.contains("failed to launch"),
+                    "unexpected reason: {reason}"
+                );
+            }
+            other => panic!("expected ProviderFailure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn approved_secret_handle_store_isolates_secrets_scrubs_output_and_enforces_scopes() {
+        let sentinel = "sk_live_ISOLATED_HANDLE_SENTINEL_991122";
+        let mut provider = InMemorySecretProvider::new();
+        provider
+            .insert("op://Engineering/Release/api_key", RedactedSecret::new(sentinel))
+            .unwrap();
+
+        let store = ApprovedSecretHandleStore::new();
+
+        // Escalated scopes are rejected before resolution.
+        let escalated = store.resolve_and_store_approved_request(
+            &provider,
+            "req-esc",
+            "op://Engineering/Release/api_key",
+            "RELEASE_API_KEY",
+            "pnpm release",
+            "Publish signed bundle",
+            Some(&["secrets:read".into()]),
+            Some(&["secrets:read".into(), "secrets:admin".into()]),
+            10_000,
+        );
+        assert!(matches!(
+            escalated,
+            Err(EnterpriseSecretsError::ScopeEscalation { .. })
+        ));
+        assert!(store.active_handles(10_000).is_empty());
+
+        // Forbidden env vars are rejected.
+        let forbidden = store.resolve_and_store_approved_request(
+            &provider,
+            "req-bad-env",
+            "op://Engineering/Release/api_key",
+            "LD_PRELOAD",
+            "pnpm release",
+            "Publish signed bundle",
+            None,
+            None,
+            10_000,
+        );
+        assert!(matches!(
+            forbidden,
+            Err(EnterpriseSecretsError::InvalidEnvVar { .. })
+        ));
+
+        // Valid narrowed request resolves into an isolated handle and never exposes raw secret bytes.
+        let meta = store
+            .resolve_and_store_approved_request(
+                &provider,
+                "req-ok",
+                "op://Engineering/Release/api_key",
+                "RELEASE_API_KEY",
+                "pnpm release",
+                "Publish signed bundle",
+                Some(&["secrets:read".into(), "releases:write".into()]),
+                Some(&["secrets:read".into()]),
+                10_000,
+            )
+            .unwrap();
+        assert!(meta.handle_id.starts_with("sec-handle-"));
+        assert_eq!(meta.env_var, "RELEASE_API_KEY");
+        assert_eq!(meta.op_uri, "op://Engineering/Release/api_key");
+        assert!(meta.injected_into_child_env);
+
+        let serialized_meta = serde_json::to_string(&meta).unwrap();
+        assert!(!serialized_meta.contains(sentinel));
+        assert!(!format!("{store:?}").contains(sentinel));
+
+        // Output scrubbing redacts both raw secret and base64-encoded echoes.
+        let b64 = STANDARD.encode(sentinel.as_bytes());
+        let leaked = format!("token={sentinel} encoded={b64}");
+        let scrubbed = store.scrub_text_for_handle(Some(&meta.handle_id), &leaked, 10_100);
+        assert!(scrubbed.redactions_applied);
+        assert_eq!(scrubbed.scrubbed_text, "token=[REDACTED] encoded=[REDACTED]");
+
+        // Child process execution receives the secret in its isolated env, while echoed stdout is scrubbed.
+        #[cfg(windows)]
+        let exec = store
+            .execute_with_handle(
+                &meta.handle_id,
+                "cmd",
+                &["/C".into(), "echo injected=%RELEASE_API_KEY%".into()],
+                None,
+                10_200,
+            )
+            .unwrap();
+        #[cfg(not(windows))]
+        let exec = store
+            .execute_with_handle(
+                &meta.handle_id,
+                "sh",
+                &["-c".into(), "printf 'injected=%s' \"$RELEASE_API_KEY\"".into()],
+                None,
+                10_200,
+            )
+            .unwrap();
+
+        assert_eq!(exec.exit_code, Some(0));
+        assert!(exec.redactions_applied);
+        assert!(exec.stdout.contains("injected=[REDACTED]"));
+        assert!(!exec.stdout.contains(sentinel));
+
+        // Revocation removes the handle cleanly.
+        assert!(store.revoke_handle(&meta.handle_id));
+        assert!(!store.revoke_handle(&meta.handle_id));
+        assert!(store.active_handles(10_300).is_empty());
     }
 }

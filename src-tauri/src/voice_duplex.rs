@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -1578,6 +1578,684 @@ fn split_long_sentence(sentence: &str, max_chunk_chars: usize) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// 3b. Local ONNX Model Setup, Verified Asset Download & Audio Bridge
+// ---------------------------------------------------------------------------
+
+/// Tauri event channel emitted during local ONNX model asset downloads.
+pub const VOICE_DOWNLOAD_PROGRESS_EVENT: &str = "voice:model-download-progress";
+
+/// Maximum accepted raw audio payload per utterance bridge call (20 MiB).
+pub const MAX_VOICE_AUDIO_BYTES: usize = 20 * 1024 * 1024;
+
+/// Result of preparing the local ONNX voice models root and manifest file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceModelSetupResult {
+    pub models_root: String,
+    pub created_dirs: Vec<String>,
+    pub manifest_path: String,
+    pub readiness: VoiceRuntimeReadiness,
+}
+
+/// Progress update emitted while downloading and verifying a local ONNX model file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceModelDownloadProgress {
+    pub model_id: String,
+    pub file_path: String,
+    pub received_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    pub done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Result of processing a PCM16/WAV utterance through local VAD and optional local ONNX STT.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceUtteranceBridgeResult {
+    pub engine: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    pub fallback_to_browser: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+    pub speech_detected: bool,
+    pub barge_in_detected: bool,
+    pub rms_level: f32,
+    pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_stt_model_id: Option<String>,
+    pub vad_events: Vec<VadEvent>,
+}
+
+/// Ensures `models_root`, each catalog model's subdirectory, and an initial `manifest.json`
+/// exist on disk, returning the freshly inspected [`VoiceRuntimeReadiness`].
+pub fn prepare_voice_models_dir(
+    models_root: &Path,
+    catalog: &[VoiceModelCatalogEntry],
+) -> Result<VoiceModelSetupResult, String> {
+    std::fs::create_dir_all(models_root).map_err(|err| {
+        format!(
+            "failed to create local voice models directory `{}`: {err}",
+            models_root.display()
+        )
+    })?;
+
+    let mut created_dirs = Vec::new();
+    for entry in catalog {
+        let model_dir = resolve_safe_model_path(models_root, &entry.extracted_dir)
+            .map_err(|err| err.to_string())?;
+        if !model_dir.exists() {
+            std::fs::create_dir_all(&model_dir).map_err(|err| {
+                format!(
+                    "failed to create model directory `{}`: {err}",
+                    model_dir.display()
+                )
+            })?;
+            created_dirs.push(model_dir.display().to_string());
+        }
+    }
+
+    let manifest_path = models_root.join(VOICE_MANIFEST_FILENAME);
+    if !manifest_path.exists() {
+        let manifest = VoiceModelManifest {
+            version: 1,
+            checksums: BTreeMap::new(),
+        };
+        let encoded = serde_json::to_string_pretty(&manifest)
+            .map_err(|err| format!("failed to serialize voice manifest: {err}"))?;
+        std::fs::write(&manifest_path, encoded).map_err(|err| {
+            format!(
+                "failed to write voice manifest `{}`: {err}",
+                manifest_path.display()
+            )
+        })?;
+    }
+
+    let readiness = inspect_voice_models(models_root, catalog, None);
+    Ok(VoiceModelSetupResult {
+        models_root: models_root.display().to_string(),
+        created_dirs,
+        manifest_path: manifest_path.display().to_string(),
+        readiness,
+    })
+}
+
+fn validate_model_download_url(raw_url: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw_url.trim())
+        .map_err(|err| format!("invalid model download URL: {err}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "model download URL must include a host".to_string())?;
+    let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if is_loopback => Ok(parsed),
+        other => Err(format!(
+            "model download URL scheme `{other}` is disallowed for non-loopback host `{host}`; use `https`"
+        )),
+    }
+}
+
+/// Downloads a catalog model asset into a `.part` file, verifies minimum size and optional
+/// SHA-256 checksum, atomically renames it into place, updates `manifest.json`, and returns
+/// the re-verified [`VoiceModelStatus`].
+#[allow(clippy::too_many_arguments)]
+pub fn download_and_verify_model_asset<F>(
+    models_root: &Path,
+    catalog: &[VoiceModelCatalogEntry],
+    model_id: &str,
+    relative_path: &str,
+    raw_url: &str,
+    expected_sha256: Option<&str>,
+    mut on_progress: F,
+) -> Result<VoiceModelStatus, String>
+where
+    F: FnMut(VoiceModelDownloadProgress),
+{
+    let entry = catalog
+        .iter()
+        .find(|item| item.id == model_id)
+        .ok_or_else(|| format!("unknown local voice model `{model_id}`"))?;
+    let spec = entry
+        .files
+        .iter()
+        .find(|file| file.relative_path == relative_path)
+        .ok_or_else(|| {
+            format!("model `{model_id}` does not declare asset `{relative_path}`")
+        })?;
+
+    let parsed_url = validate_model_download_url(raw_url)?;
+    let pinned_sha = expected_sha256
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .or_else(|| spec.expected_sha256.as_ref().map(|s| s.trim().to_ascii_lowercase()));
+    if let Some(ref digest) = pinned_sha {
+        if !is_valid_sha256_hex(digest) {
+            return Err("expectedSha256 must be a valid 64-character hex digest".into());
+        }
+    }
+
+    std::fs::create_dir_all(models_root)
+        .map_err(|err| format!("failed to create models root: {err}"))?;
+    let model_dir = resolve_safe_model_path(models_root, &entry.extracted_dir)
+        .map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&model_dir)
+        .map_err(|err| format!("failed to create model directory: {err}"))?;
+    let target_path = resolve_safe_model_path(&model_dir, &spec.relative_path)
+        .map_err(|err| err.to_string())?;
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create parent directory: {err}"))?;
+    }
+
+    let part_path = target_path.with_extension("part");
+    let response = ureq::get(parsed_url.as_str()).call().map_err(|err| {
+        let msg = format!("download failed for `{relative_path}`: {err}");
+        on_progress(VoiceModelDownloadProgress {
+            model_id: model_id.to_string(),
+            file_path: relative_path.to_string(),
+            received_bytes: 0,
+            total_bytes: None,
+            done: true,
+            error: Some(msg.clone()),
+        });
+        msg
+    })?;
+
+    let total_bytes = response
+        .header("content-length")
+        .and_then(|v| v.parse::<u64>().ok());
+
+    let mut reader = response.into_reader();
+    let mut part_file = File::create(&part_path)
+        .map_err(|err| format!("failed to create staging file `{}`: {err}", part_path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut received: u64 = 0;
+
+    loop {
+        let n = reader.read(&mut buf).map_err(|err| {
+            let _ = std::fs::remove_file(&part_path);
+            format!("stream read error for `{relative_path}`: {err}")
+        })?;
+        if n == 0 {
+            break;
+        }
+        part_file.write_all(&buf[..n]).map_err(|err| {
+            let _ = std::fs::remove_file(&part_path);
+            format!("disk write error for `{relative_path}`: {err}")
+        })?;
+        hasher.update(&buf[..n]);
+        received = received.saturating_add(n as u64);
+        on_progress(VoiceModelDownloadProgress {
+            model_id: model_id.to_string(),
+            file_path: relative_path.to_string(),
+            received_bytes: received,
+            total_bytes,
+            done: false,
+            error: None,
+        });
+    }
+    part_file.flush().map_err(|err| {
+        let _ = std::fs::remove_file(&part_path);
+        format!("flush error for `{relative_path}`: {err}")
+    })?;
+    drop(part_file);
+
+    if received < spec.min_size_bytes {
+        let _ = std::fs::remove_file(&part_path);
+        let msg = format!(
+            "downloaded file `{relative_path}` is too small ({received} bytes < minimum {} bytes)",
+            spec.min_size_bytes
+        );
+        on_progress(VoiceModelDownloadProgress {
+            model_id: model_id.to_string(),
+            file_path: relative_path.to_string(),
+            received_bytes: received,
+            total_bytes,
+            done: true,
+            error: Some(msg.clone()),
+        });
+        return Err(msg);
+    }
+
+    let actual_sha = encode_hex_lower(&hasher.finalize());
+    if let Some(expected) = pinned_sha {
+        if actual_sha != expected {
+            let _ = std::fs::remove_file(&part_path);
+            let msg = format!(
+                "SHA-256 mismatch for `{relative_path}`: expected {expected}, got {actual_sha}"
+            );
+            on_progress(VoiceModelDownloadProgress {
+                model_id: model_id.to_string(),
+                file_path: relative_path.to_string(),
+                received_bytes: received,
+                total_bytes,
+                done: true,
+                error: Some(msg.clone()),
+            });
+            return Err(msg);
+        }
+    }
+
+    if target_path.exists() {
+        let _ = std::fs::remove_file(&target_path);
+    }
+    std::fs::rename(&part_path, &target_path).map_err(|err| {
+        let _ = std::fs::remove_file(&part_path);
+        format!("failed to move verified asset into place: {err}")
+    })?;
+
+    // Record the verified digest in manifest.json so future readiness checks verify integrity.
+    let mut manifest = load_voice_manifest(models_root).unwrap_or(VoiceModelManifest {
+        version: 1,
+        checksums: BTreeMap::new(),
+    });
+    if manifest.version == 0 {
+        manifest.version = 1;
+    }
+    manifest
+        .checksums
+        .entry(entry.id.clone())
+        .or_default()
+        .insert(spec.relative_path.clone(), actual_sha);
+    if let Ok(serialized) = serde_json::to_string_pretty(&manifest) {
+        let _ = std::fs::write(models_root.join(VOICE_MANIFEST_FILENAME), serialized);
+    }
+
+    on_progress(VoiceModelDownloadProgress {
+        model_id: model_id.to_string(),
+        file_path: relative_path.to_string(),
+        received_bytes: received,
+        total_bytes,
+        done: true,
+        error: None,
+    });
+
+    let overrides = manifest.checksums.get(&entry.id);
+    Ok(verify_model_manifest(models_root, entry, overrides))
+}
+
+/// Decodes either a RIFF/WAVE PCM16 buffer or raw little-endian PCM16 mono bytes into `i16`
+/// samples and the effective sample rate in Hz.
+pub fn decode_pcm16_or_wav(
+    bytes: &[u8],
+    fallback_sample_rate_hz: u32,
+) -> Result<(Vec<i16>, u32), String> {
+    if bytes.is_empty() {
+        return Err("audio payload cannot be empty".into());
+    }
+    if bytes.len() > MAX_VOICE_AUDIO_BYTES {
+        return Err(format!(
+            "audio payload exceeds maximum size of {MAX_VOICE_AUDIO_BYTES} bytes"
+        ));
+    }
+
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        let mut pos = 12usize;
+        let mut channels: u16 = 1;
+        let mut sample_rate: u32 = fallback_sample_rate_hz.max(8_000);
+        let mut bits_per_sample: u16 = 16;
+        let mut audio_format: u16 = 1;
+        let mut data_slice: Option<&[u8]> = None;
+
+        while pos + 8 <= bytes.len() {
+            let chunk_id = &bytes[pos..pos + 4];
+            let chunk_size = u32::from_le_bytes([
+                bytes[pos + 4],
+                bytes[pos + 5],
+                bytes[pos + 6],
+                bytes[pos + 7],
+            ]) as usize;
+            let chunk_start = pos + 8;
+            let chunk_end = chunk_start.saturating_add(chunk_size).min(bytes.len());
+
+            if chunk_id == b"fmt " && chunk_end.saturating_sub(chunk_start) >= 16 {
+                audio_format = u16::from_le_bytes([bytes[chunk_start], bytes[chunk_start + 1]]);
+                channels = u16::from_le_bytes([bytes[chunk_start + 2], bytes[chunk_start + 3]]);
+                sample_rate = u32::from_le_bytes([
+                    bytes[chunk_start + 4],
+                    bytes[chunk_start + 5],
+                    bytes[chunk_start + 6],
+                    bytes[chunk_start + 7],
+                ]);
+                bits_per_sample =
+                    u16::from_le_bytes([bytes[chunk_start + 14], bytes[chunk_start + 15]]);
+            } else if chunk_id == b"data" {
+                data_slice = Some(&bytes[chunk_start..chunk_end]);
+                break;
+            }
+
+            // RIFF chunks are 2-byte aligned.
+            let padded = chunk_size + (chunk_size & 1);
+            pos = chunk_start.saturating_add(padded);
+        }
+
+        if audio_format != 1 || bits_per_sample != 16 {
+            return Err(format!(
+                "unsupported WAV encoding (format={audio_format}, bits={bits_per_sample}); expected 16-bit PCM"
+            ));
+        }
+        let pcm_bytes = data_slice.ok_or_else(|| "WAV file missing `data` chunk".to_string())?;
+        let raw_samples: Vec<i16> = pcm_bytes
+            .chunks_exact(2)
+            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        let mono = if channels <= 1 {
+            raw_samples
+        } else {
+            let ch = channels as usize;
+            raw_samples
+                .chunks(ch)
+                .map(|frame| {
+                    let sum: i32 = frame.iter().map(|&s| i32::from(s)).sum();
+                    (sum / frame.len() as i32) as i16
+                })
+                .collect()
+        };
+        return Ok((mono, sample_rate.max(8_000)));
+    }
+
+    if bytes.len() % 2 != 0 {
+        return Err("raw PCM16 audio payload must have an even byte length".into());
+    }
+    let samples = bytes
+        .chunks_exact(2)
+        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect();
+    Ok((samples, fallback_sample_rate_hz.max(8_000)))
+}
+
+/// Encodes mono 16-bit PCM samples as a standard 44-byte header RIFF/WAVE buffer.
+pub fn encode_wav_pcm16_mono(samples: &[i16], sample_rate_hz: u32) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let byte_rate = sample_rate_hz.saturating_mul(2);
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36u32.saturating_add(data_bytes)).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate_hz.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &sample in samples {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+/// Builds safe argv flags for running a local `sherpa-onnx-offline` binary against a verified
+/// STT catalog entry and temporary WAV utterance file.
+pub fn build_sherpa_onnx_cli_args(
+    entry: &VoiceModelCatalogEntry,
+    model_dir: &Path,
+    wav_path: &Path,
+) -> Result<Vec<String>, String> {
+    let wav_str = wav_path.display().to_string();
+    match entry.family {
+        VoiceEngineFamily::Transducer => {
+            let encoder = resolve_safe_model_path(model_dir, "encoder.int8.onnx")
+                .map_err(|e| e.to_string())?;
+            let decoder = resolve_safe_model_path(model_dir, "decoder.int8.onnx")
+                .map_err(|e| e.to_string())?;
+            let joiner = resolve_safe_model_path(model_dir, "joiner.int8.onnx")
+                .map_err(|e| e.to_string())?;
+            let tokens =
+                resolve_safe_model_path(model_dir, "tokens.txt").map_err(|e| e.to_string())?;
+            Ok(vec![
+                format!("--tokens={}", tokens.display()),
+                format!("--encoder={}", encoder.display()),
+                format!("--decoder={}", decoder.display()),
+                format!("--joiner={}", joiner.display()),
+                wav_str,
+            ])
+        }
+        VoiceEngineFamily::Whisper => {
+            let encoder = resolve_safe_model_path(model_dir, "base-encoder.int8.onnx")
+                .map_err(|e| e.to_string())?;
+            let decoder = resolve_safe_model_path(model_dir, "base-decoder.int8.onnx")
+                .map_err(|e| e.to_string())?;
+            let tokens = resolve_safe_model_path(model_dir, "base-tokens.txt")
+                .map_err(|e| e.to_string())?;
+            Ok(vec![
+                format!("--tokens={}", tokens.display()),
+                format!("--whisper-encoder={}", encoder.display()),
+                format!("--whisper-decoder={}", decoder.display()),
+                wav_str,
+            ])
+        }
+        other => Err(format!(
+            "model family `{other:?}` is not an offline STT model"
+        )),
+    }
+}
+
+fn resolve_sherpa_onnx_runner(runner_override: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = runner_override {
+        return Some(path.to_path_buf());
+    }
+    if let Ok(env_bin) = std::env::var("TERMINALX_SHERPA_ONNX_BIN") {
+        let trimmed = env_bin.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    which::which("sherpa-onnx-offline").ok()
+}
+
+fn parse_sherpa_runner_transcript(stdout: &str) -> Option<String> {
+    // sherpa-onnx-offline outputs lines like `{"text": "..."}` or plain transcript lines.
+    for line in stdout.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(text) = value.get("text").and_then(|v| v.as_str()) {
+                let cleaned = text.trim();
+                if !cleaned.is_empty() {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+/// Processes a PCM16 or WAV utterance chunk through the Rust VAD endpoint detector and, when
+/// verified local ONNX STT models and runtime binary are present, runs local transcription.
+/// Otherwise returns an honest fallback directive for browser `SpeechRecognition`.
+pub fn process_voice_utterance_audio(
+    models_root: &Path,
+    catalog: &[VoiceModelCatalogEntry],
+    audio_bytes: &[u8],
+    sample_rate_hz: u32,
+    agent_speaking: bool,
+    runner_override: Option<&Path>,
+) -> Result<VoiceUtteranceBridgeResult, String> {
+    let (samples, effective_rate) = decode_pcm16_or_wav(audio_bytes, sample_rate_hz)?;
+    let rms_level = pcm16_rms(&samples).clamp(0.0, 1.0);
+    let duration_ms = if effective_rate == 0 {
+        0
+    } else {
+        (samples.len() as u64).saturating_mul(1_000) / effective_rate as u64
+    };
+
+    let mut config = VadConfig::default();
+    config.sample_rate_hz = effective_rate;
+    let mut detector = VadEndpointDetector::new(config);
+    detector.set_agent_speaking(agent_speaking);
+    let mut vad_events = detector.process_pcm16(&samples, None);
+    vad_events.extend(detector.flush());
+
+    let speech_detected = vad_events.iter().any(|ev| {
+        matches!(
+            ev,
+            VadEvent::SpeechStarted { .. }
+                | VadEvent::BargeInDetected { .. }
+                | VadEvent::UtteranceEnded { accepted: true, .. }
+        )
+    });
+    let barge_in_detected = vad_events
+        .iter()
+        .any(|ev| matches!(ev, VadEvent::BargeInDetected { .. }));
+
+    let readiness = inspect_voice_models(models_root, catalog, None);
+    let active_stt_id = readiness.active_stt_model_id.clone();
+
+    if !readiness.stt_ready {
+        return Ok(VoiceUtteranceBridgeResult {
+            engine: "os-speech".into(),
+            transcript: None,
+            fallback_to_browser: true,
+            fallback_reason: Some(format!(
+                "Local ONNX STT models are not installed in {}; using browser speech recognition fallback.",
+                readiness.models_root
+            )),
+            speech_detected,
+            barge_in_detected,
+            rms_level,
+            duration_ms,
+            active_stt_model_id: active_stt_id,
+            vad_events,
+        });
+    }
+
+    let Some(runner_bin) = resolve_sherpa_onnx_runner(runner_override) else {
+        return Ok(VoiceUtteranceBridgeResult {
+            engine: "os-speech".into(),
+            transcript: None,
+            fallback_to_browser: true,
+            fallback_reason: Some(
+                "Local ONNX STT weights are verified, but `sherpa-onnx-offline` runtime binary was not found on PATH; using browser speech recognition fallback.".into(),
+            ),
+            speech_detected,
+            barge_in_detected,
+            rms_level,
+            duration_ms,
+            active_stt_model_id: active_stt_id,
+            vad_events,
+        });
+    };
+
+    let Some(stt_id) = active_stt_id.as_deref() else {
+        return Ok(VoiceUtteranceBridgeResult {
+            engine: "os-speech".into(),
+            transcript: None,
+            fallback_to_browser: true,
+            fallback_reason: Some("No active local ONNX STT model selected.".into()),
+            speech_detected,
+            barge_in_detected,
+            rms_level,
+            duration_ms,
+            active_stt_model_id: None,
+            vad_events,
+        });
+    };
+
+    let entry = catalog
+        .iter()
+        .find(|item| item.id == stt_id)
+        .ok_or_else(|| format!("active STT model `{stt_id}` missing from catalog"))?;
+    let model_dir = resolve_safe_model_path(models_root, &entry.extracted_dir)
+        .map_err(|err| err.to_string())?;
+
+    let mut temp_wav = tempfile::Builder::new()
+        .prefix("terminalx-voice-")
+        .suffix(".wav")
+        .tempfile()
+        .map_err(|err| format!("failed to create temporary WAV buffer: {err}"))?;
+    let wav_bytes = encode_wav_pcm16_mono(&samples, effective_rate);
+    temp_wav
+        .write_all(&wav_bytes)
+        .and_then(|_| temp_wav.flush())
+        .map_err(|err| format!("failed to write temporary WAV buffer: {err}"))?;
+
+    let cli_args = build_sherpa_onnx_cli_args(entry, &model_dir, temp_wav.path())?;
+    let mut cmd = std::process::Command::new(&runner_bin);
+    cmd.args(&cli_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = match cmd.output() {
+        Ok(out) => out,
+        Err(err) => {
+            return Ok(VoiceUtteranceBridgeResult {
+                engine: "os-speech".into(),
+                transcript: None,
+                fallback_to_browser: true,
+                fallback_reason: Some(format!(
+                    "Failed to launch local ONNX runner `{}` ({err}); falling back to browser speech recognition.",
+                    runner_bin.display()
+                )),
+                speech_detected,
+                barge_in_detected,
+                rms_level,
+                duration_ms,
+                active_stt_model_id: active_stt_id,
+                vad_events,
+            });
+        }
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Ok(VoiceUtteranceBridgeResult {
+            engine: "os-speech".into(),
+            transcript: None,
+            fallback_to_browser: true,
+            fallback_reason: Some(if stderr.is_empty() {
+                format!(
+                    "Local ONNX runner exited with status {}; falling back to browser speech recognition.",
+                    output.status
+                )
+            } else {
+                format!("Local ONNX runner failed: {stderr}")
+            }),
+            speech_detected,
+            barge_in_detected,
+            rms_level,
+            duration_ms,
+            active_stt_model_id: active_stt_id,
+            vad_events,
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let transcript = parse_sherpa_runner_transcript(&stdout);
+    Ok(VoiceUtteranceBridgeResult {
+        engine: "local-onnx".into(),
+        transcript,
+        fallback_to_browser: false,
+        fallback_reason: None,
+        speech_detected,
+        barge_in_detected,
+        rms_level,
+        duration_ms,
+        active_stt_model_id: active_stt_id,
+        vad_events,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // 4. Desktop Tauri IPC Commands (`#[cfg(feature = "desktop")]`)
 // ---------------------------------------------------------------------------
 
@@ -1585,20 +2263,101 @@ fn split_long_sentence(sentence: &str, max_chunk_chars: usize) -> Vec<String> {
 pub mod commands {
     use std::path::PathBuf;
 
+    use base64::Engine as _;
+    use tauri::Emitter;
+
     use super::{
-        default_voice_model_catalog, default_voice_models_root, format_for_speech,
-        inspect_voice_models, FormattedSpeechOutput, SpeechFormatOptions, VoiceRuntimeReadiness,
+        default_voice_model_catalog, default_voice_models_root, download_and_verify_model_asset,
+        format_for_speech, inspect_voice_models, prepare_voice_models_dir,
+        process_voice_utterance_audio, FormattedSpeechOutput, SpeechFormatOptions,
+        VoiceModelCatalogEntry, VoiceModelSetupResult, VoiceModelStatus, VoiceRuntimeReadiness,
+        VoiceUtteranceBridgeResult, DEFAULT_VOICE_SAMPLE_RATE_HZ, VOICE_DOWNLOAD_PROGRESS_EVENT,
     };
+
+    fn resolve_models_root(models_dir: Option<String>) -> PathBuf {
+        match models_dir {
+            Some(raw) if !raw.trim().is_empty() => PathBuf::from(raw.trim()),
+            _ => default_voice_models_root(),
+        }
+    }
+
+    /// Returns the built-in catalog of supported local ONNX VAD, STT, and TTS model bundles.
+    #[tauri::command]
+    pub fn voice_model_catalog() -> Vec<VoiceModelCatalogEntry> {
+        default_voice_model_catalog()
+    }
 
     /// Inspects local ONNX VAD/STT/TTS model installation and SHA-256 verification status.
     #[tauri::command]
     pub fn voice_model_status(models_dir: Option<String>) -> Result<VoiceRuntimeReadiness, String> {
-        let root = match models_dir {
-            Some(raw) if !raw.trim().is_empty() => PathBuf::from(raw.trim()),
-            _ => default_voice_models_root(),
-        };
+        let root = resolve_models_root(models_dir);
         let catalog = default_voice_model_catalog();
         Ok(inspect_voice_models(&root, &catalog, None))
+    }
+
+    /// Creates the local ONNX models root, per-model folders, and initial `manifest.json`,
+    /// returning the updated runtime readiness snapshot.
+    #[tauri::command]
+    pub fn prepare_voice_models_directory(
+        models_dir: Option<String>,
+    ) -> Result<VoiceModelSetupResult, String> {
+        let root = resolve_models_root(models_dir);
+        let catalog = default_voice_model_catalog();
+        prepare_voice_models_dir(&root, &catalog)
+    }
+
+    /// Downloads and SHA-256 verifies a single local ONNX model asset, emitting progress
+    /// updates on `voice:model-download-progress`.
+    #[tauri::command]
+    pub async fn download_voice_model_asset(
+        app: tauri::AppHandle,
+        model_id: String,
+        relative_path: String,
+        url: String,
+        expected_sha256: Option<String>,
+        models_dir: Option<String>,
+    ) -> Result<VoiceModelStatus, String> {
+        let root = resolve_models_root(models_dir);
+        tokio::task::spawn_blocking(move || {
+            let catalog = default_voice_model_catalog();
+            download_and_verify_model_asset(
+                &root,
+                &catalog,
+                &model_id,
+                &relative_path,
+                &url,
+                expected_sha256.as_deref(),
+                |progress| {
+                    let _ = app.emit(VOICE_DOWNLOAD_PROGRESS_EVENT, &progress);
+                },
+            )
+        })
+        .await
+        .map_err(|err| format!("voice model download task failed: {err}"))?
+    }
+
+    /// Processes a base64-encoded PCM16 or WAV utterance through local VAD and optional
+    /// local ONNX STT, returning an honest fallback directive when local weights/runtime
+    /// are unavailable.
+    #[tauri::command]
+    pub async fn transcribe_voice_utterance(
+        audio_base64: String,
+        sample_rate_hz: Option<u32>,
+        agent_speaking: Option<bool>,
+        models_dir: Option<String>,
+    ) -> Result<VoiceUtteranceBridgeResult, String> {
+        let root = resolve_models_root(models_dir);
+        let rate = sample_rate_hz.unwrap_or(DEFAULT_VOICE_SAMPLE_RATE_HZ);
+        let speaking = agent_speaking.unwrap_or(false);
+        tokio::task::spawn_blocking(move || {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(audio_base64.trim())
+                .map_err(|err| format!("invalid base64 audio payload: {err}"))?;
+            let catalog = default_voice_model_catalog();
+            process_voice_utterance_audio(&root, &catalog, &decoded, rate, speaking, None)
+        })
+        .await
+        .map_err(|err| format!("voice utterance bridge task failed: {err}"))?
     }
 
     /// Sanitizes raw agent reply text into natural spoken summaries and TTS-ready chunks.
@@ -1890,5 +2649,164 @@ See details at [the release notes](https://example.com/docs/release) or https://
         assert!(state_json.contains("\"expectedSha256\":\"aaa\""));
         assert!(state_json.contains("\"actualSha256\":\"bbb\""));
         assert!(state_json.contains("\"sizeBytes\":42"));
+    }
+
+    #[test]
+    fn prepare_voice_models_dir_initializes_folders_and_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = default_voice_model_catalog();
+        let setup = prepare_voice_models_dir(tmp.path(), &catalog).unwrap();
+        assert!(Path::new(&setup.manifest_path).exists());
+        assert_eq!(setup.created_dirs.len(), catalog.len());
+        assert!(!setup.readiness.local_onnx_ready);
+        assert!(setup
+            .readiness
+            .models
+            .iter()
+            .all(|m| m.readiness == VoiceModelReadiness::NotInstalled));
+    }
+
+    #[test]
+    fn download_and_verify_model_asset_streams_verifies_sha256_and_updates_manifest() {
+        use std::net::TcpListener;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = default_voice_model_catalog();
+        let payload = vec![0x42u8; 4096];
+        let expected_sha = sha256_bytes(&payload);
+
+        // Reject insecure non-loopback HTTP URLs.
+        let insecure = download_and_verify_model_asset(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            "http://example.com/silero_vad.onnx",
+            Some(&expected_sha),
+            |_| {},
+        );
+        assert!(insecure.is_err());
+
+        // Serve the payload over a local loopback HTTP listener.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = payload.clone();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let url = format!("http://{addr}/silero_vad.onnx");
+
+        // Mismatched SHA-256 is rejected and staging file is cleaned up.
+        let wrong_sha = "0".repeat(64);
+        let mismatch = download_and_verify_model_asset(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            &url,
+            Some(&wrong_sha),
+            |_| {},
+        );
+        assert!(mismatch.is_err());
+
+        // Matching SHA-256 succeeds, marks silero-vad-v5 Ready, and persists checksum in manifest.json.
+        let mut progress_events = Vec::new();
+        let status = download_and_verify_model_asset(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            &url,
+            Some(&expected_sha),
+            |ev| progress_events.push(ev),
+        )
+        .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(status.readiness, VoiceModelReadiness::Ready);
+        assert!(progress_events.iter().any(|ev| ev.done && ev.error.is_none()));
+        let manifest = load_voice_manifest(tmp.path()).unwrap();
+        assert_eq!(
+            manifest
+                .checksums
+                .get("silero-vad-v5")
+                .and_then(|m| m.get("silero_vad.onnx"))
+                .map(String::as_str),
+            Some(expected_sha.as_str())
+        );
+    }
+
+    #[test]
+    fn wav_roundtrip_and_utterance_bridge_barge_in_and_honest_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = default_voice_model_catalog();
+
+        // Synthesize 400ms of strong 16 kHz speech tone followed by silence.
+        let mut samples = Vec::with_capacity(16_000);
+        for i in 0..6_400 {
+            let angle = 2.0 * std::f32::consts::PI * 300.0 * (i as f32) / 16_000.0;
+            samples.push((angle.sin() * 14_000.0) as i16);
+        }
+        samples.extend(std::iter::repeat(0i16).take(4_800));
+
+        let wav = encode_wav_pcm16_mono(&samples, 16_000);
+        let (decoded, rate) = decode_pcm16_or_wav(&wav, 16_000).unwrap();
+        assert_eq!(rate, 16_000);
+        assert_eq!(decoded, samples);
+
+        // When ONNX models are not installed, VAD still detects speech + barge-in and returns
+        // an honest browser SpeechRecognition fallback directive.
+        let result =
+            process_voice_utterance_audio(tmp.path(), &catalog, &wav, 16_000, true, None).unwrap();
+        assert_eq!(result.engine, "os-speech");
+        assert!(result.fallback_to_browser);
+        assert!(result.transcript.is_none());
+        assert!(result.speech_detected);
+        assert!(result.barge_in_detected);
+        assert!(result.rms_level > 0.05);
+        assert!(result
+            .fallback_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("not installed"));
+    }
+
+    #[test]
+    fn sherpa_onnx_cli_args_match_transducer_and_whisper_families() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = default_voice_model_catalog();
+        let wav = tmp.path().join("utt.wav");
+
+        let transducer = catalog
+            .iter()
+            .find(|c| c.family == VoiceEngineFamily::Transducer)
+            .unwrap();
+        let t_args = build_sherpa_onnx_cli_args(transducer, tmp.path(), &wav).unwrap();
+        assert!(t_args.iter().any(|a| a.starts_with("--encoder=")));
+        assert!(t_args.iter().any(|a| a.starts_with("--decoder=")));
+        assert!(t_args.iter().any(|a| a.starts_with("--joiner=")));
+        assert!(t_args.iter().any(|a| a.starts_with("--tokens=")));
+
+        let whisper = catalog
+            .iter()
+            .find(|c| c.family == VoiceEngineFamily::Whisper)
+            .unwrap();
+        let w_args = build_sherpa_onnx_cli_args(whisper, tmp.path(), &wav).unwrap();
+        assert!(w_args.iter().any(|a| a.starts_with("--whisper-encoder=")));
+        assert!(w_args.iter().any(|a| a.starts_with("--whisper-decoder=")));
+        assert!(w_args.iter().any(|a| a.starts_with("--tokens=")));
     }
 }

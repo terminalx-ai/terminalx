@@ -549,6 +549,7 @@ pub fn run() {
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
         .manage(Arc::new(remote_dev_proxy::RemoteDevProxyRegistry::new()))
         .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
+        .manage(Arc::new(enterprise_secrets::ApprovedSecretHandleStore::new()))
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
             let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
             artifact_preview::handle_tauri_request(&registry, &request)
@@ -1751,10 +1752,18 @@ pub fn run() {
             swarm_board::commands::swarm_publish_overview,
             swarm_board::commands::swarm_get_overview,
             swarm_board::commands::swarm_host_stats,
+            voice_duplex::commands::voice_model_catalog,
             voice_duplex::commands::voice_model_status,
+            voice_duplex::commands::prepare_voice_models_directory,
+            voice_duplex::commands::download_voice_model_asset,
+            voice_duplex::commands::transcribe_voice_utterance,
             voice_duplex::commands::format_voice_speak_output,
             enterprise_secrets::parse_op_secret_ref,
             enterprise_secrets::evaluate_dpop_scope_narrowing,
+            enterprise_secrets::check_secret_provider_status,
+            enterprise_secrets::resolve_approved_secret_env,
+            enterprise_secrets::scrub_secret_output,
+            enterprise_secrets::revoke_secret_handle,
             release_hardening::commands::evaluate_release_rollout,
             release_hardening::commands::plan_remote_update,
             transfer::commands::transfer_pack_local,

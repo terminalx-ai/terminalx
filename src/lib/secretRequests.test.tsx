@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingAsk, Transcript } from "@/lib/transcript";
 import {
   extractSecretRequestData,
+  invokeCheckSecretProviderStatus,
+  invokeRevokeSecretHandle,
+  invokeScrubSecretOutput,
   isSecretRequestAsk,
   validateSecretApproval,
 } from "./secretRequests";
@@ -217,5 +220,139 @@ describe("PRO-619 secretRequests helper & live Chat approval wiring", () => {
       requestedScopes: ["secrets:read"],
     });
     expect(okResult.ok).toBe(true);
+  });
+
+  it("binds approved secrets via resolve_approved_secret_env without leaking raw values and exposes handle metadata", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "parse_op_secret_ref") {
+        return { vault: "Engineering", item: "StripeProd", field: "api_key" };
+      }
+      if (cmd === "resolve_approved_secret_env") {
+        return {
+          handleId: "sec-handle-abc123",
+          requestId: "sec-req-1",
+          envVar: "STRIPE_API_KEY",
+          opUri: "op://Engineering/StripeProd/api_key",
+          provider: "1password-cli",
+          expiresAtMs: Date.now() + 300_000,
+          injectedIntoChildEnv: true,
+          // Deliberately attach forbidden raw secret property to prove frontend allowlisting strips it.
+          secret: RAW_SECRET_SENTINEL,
+        };
+      }
+      return undefined;
+    });
+
+    const onAnswerPermission = vi.fn();
+    const ask = makeSecretAsk();
+    const { container } = render(
+      <Chat
+        sessionId="sess-1"
+        tabId="tab-1"
+        transcript={makeTranscript([ask])}
+        active
+        live
+        progressing={false}
+        answering={false}
+        stream={[]}
+        onAnswerPermission={onAnswerPermission}
+        onAnswerQuestions={vi.fn()}
+        footer={null}
+      />,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve & Inject" }));
+    });
+
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("resolve_approved_secret_env", {
+        requestId: "sec-req-1",
+        opUri: "op://Engineering/StripeProd/api_key",
+        envVar: "STRIPE_API_KEY",
+        command: "pnpm deploy:prod",
+        reason: "Authenticate release upload",
+        parentScopes: null,
+        requestedScopes: null,
+      });
+      expect(onAnswerPermission).toHaveBeenCalledWith("sec-req-1", "allow_once");
+      expect(screen.getByTestId("secret-request-handle-status").textContent).toContain(
+        "sec-handle-abc123",
+      );
+    });
+    expect(container.innerHTML).not.toContain(RAW_SECRET_SENTINEL);
+    expect(container.textContent).not.toContain(RAW_SECRET_SENTINEL);
+  });
+
+  it("blocks approval with an honest error when 1Password CLI is unavailable or signed out", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "parse_op_secret_ref") {
+        return { vault: "Engineering", item: "StripeProd", field: "api_key" };
+      }
+      if (cmd === "resolve_approved_secret_env") {
+        throw "secret provider `1password-cli` failed: 1Password CLI (`op`) is not installed or not on PATH.";
+      }
+      return undefined;
+    });
+
+    const onAnswerPermission = vi.fn();
+    render(
+      <Chat
+        sessionId="sess-1"
+        tabId="tab-1"
+        transcript={makeTranscript([makeSecretAsk()])}
+        active
+        live
+        progressing={false}
+        answering={false}
+        stream={[]}
+        onAnswerPermission={onAnswerPermission}
+        onAnswerQuestions={vi.fn()}
+        footer={null}
+      />,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve & Inject" }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("secret-request-validation-error").textContent).toContain(
+        "1Password CLI (`op`) is not installed",
+      );
+    });
+    expect(onAnswerPermission).not.toHaveBeenCalled();
+  });
+
+  it("exposes typed IPC helpers for provider status, output scrubbing, and handle revocation", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "check_secret_provider_status") {
+        return { available: true, provider: "1password-cli", message: "op detected" };
+      }
+      if (cmd === "scrub_secret_output") {
+        return { scrubbedText: "token=[REDACTED]", redactionsApplied: true };
+      }
+      if (cmd === "revoke_secret_handle") {
+        return true;
+      }
+      return undefined;
+    });
+
+    const status = await invokeCheckSecretProviderStatus();
+    expect(status.available).toBe(true);
+    expect(mocks.invoke).toHaveBeenCalledWith("check_secret_provider_status");
+
+    const scrubbed = await invokeScrubSecretOutput(`token=${RAW_SECRET_SENTINEL}`, "sec-handle-1");
+    expect(scrubbed).toEqual({ scrubbedText: "token=[REDACTED]", redactionsApplied: true });
+    expect(mocks.invoke).toHaveBeenCalledWith("scrub_secret_output", {
+      text: `token=${RAW_SECRET_SENTINEL}`,
+      handleId: "sec-handle-1",
+    });
+
+    const revoked = await invokeRevokeSecretHandle("sec-handle-1");
+    expect(revoked).toBe(true);
+    expect(mocks.invoke).toHaveBeenCalledWith("revoke_secret_handle", {
+      handleId: "sec-handle-1",
+    });
   });
 });

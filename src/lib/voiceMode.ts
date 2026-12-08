@@ -30,6 +30,9 @@ export interface VoiceModelReadinessSummary {
   activeVadModelId?: string | null;
   activeSttModelId?: string | null;
   activeTtsModelId?: string | null;
+  modelsRoot?: string | null;
+  installedModelCount?: number;
+  totalModelCount?: number;
 }
 
 export interface VoiceModeState {
@@ -770,17 +773,37 @@ export function createVoiceModeController(
 }
 
 // ---------------------------------------------------------------------------
-// Desktop Tauri IPC Bridges (`voice_model_status`, `format_voice_speak_output`)
+// Desktop Tauri IPC Bridges (Local ONNX Models, Audio Bridge & Speech Format)
 // ---------------------------------------------------------------------------
 
 export interface VoiceModelStatusEntry {
   id: string;
-  role: string;
-  relativePath: string;
-  installed: boolean;
-  verified: boolean;
-  byteLength: number | null;
-  error: string | null;
+  label?: string;
+  kind?: "vad" | "stt-offline" | "tts";
+  family?: string;
+  readiness?: "ready" | "notInstalled" | "incomplete" | "corrupted" | "invalidPath";
+  modelDir?: string;
+  missingFiles?: string[];
+  corruptedFiles?: string[];
+  // Legacy optional fields preserved for existing mocks
+  role?: string;
+  relativePath?: string;
+  installed?: boolean;
+  verified?: boolean;
+  byteLength?: number | null;
+  error?: string | null;
+}
+
+export interface VoiceModelCatalogEntry {
+  id: string;
+  label: string;
+  description: string;
+  kind: "vad" | "stt-offline" | "tts";
+  family: string;
+  languages: string[];
+  downloadSizeBytes: number;
+  extractedDir: string;
+  defaultForRole: boolean;
 }
 
 export interface VoiceRuntimeReadiness {
@@ -795,6 +818,25 @@ export interface VoiceRuntimeReadiness {
   models: VoiceModelStatusEntry[];
 }
 
+export interface VoiceModelSetupResult {
+  modelsRoot: string;
+  createdDirs: string[];
+  manifestPath: string;
+  readiness: VoiceRuntimeReadiness;
+}
+
+export interface VoiceUtteranceBridgeResult {
+  engine: VoiceEngineKind | string;
+  transcript?: string | null;
+  fallbackToBrowser: boolean;
+  fallbackReason?: string | null;
+  speechDetected: boolean;
+  bargeInDetected: boolean;
+  rmsLevel: number;
+  durationMs: number;
+  activeSttModelId?: string | null;
+}
+
 export interface FormattedSpeechOutput {
   spokenText: string;
   chunks: string[];
@@ -807,6 +849,10 @@ export interface FormattedSpeechOutput {
 export function toVoiceModelReadinessSummary(
   status: VoiceRuntimeReadiness,
 ): VoiceModelReadinessSummary {
+  const models = Array.isArray(status.models) ? status.models : [];
+  const installedModelCount = models.filter(
+    (model) => model.readiness === "ready" || model.installed === true,
+  ).length;
   return {
     localOnnxReady: Boolean(status.localOnnxReady),
     vadReady: Boolean(status.vadReady),
@@ -815,7 +861,14 @@ export function toVoiceModelReadinessSummary(
     activeVadModelId: status.activeVadModelId ?? null,
     activeSttModelId: status.activeSttModelId ?? null,
     activeTtsModelId: status.activeTtsModelId ?? null,
+    modelsRoot: status.modelsRoot ?? null,
+    installedModelCount,
+    totalModelCount: models.length,
   };
+}
+
+export async function invokeVoiceModelCatalog(): Promise<VoiceModelCatalogEntry[]> {
+  return invoke<VoiceModelCatalogEntry[]>("voice_model_catalog");
 }
 
 export async function invokeVoiceModelStatus(
@@ -823,6 +876,44 @@ export async function invokeVoiceModelStatus(
 ): Promise<VoiceRuntimeReadiness> {
   return invoke<VoiceRuntimeReadiness>("voice_model_status", {
     modelsDir: modelsDir ?? null,
+  });
+}
+
+export async function invokePrepareVoiceModelsDirectory(
+  modelsDir?: string | null,
+): Promise<VoiceModelSetupResult> {
+  return invoke<VoiceModelSetupResult>("prepare_voice_models_directory", {
+    modelsDir: modelsDir ?? null,
+  });
+}
+
+export async function invokeDownloadVoiceModelAsset(input: {
+  modelId: string;
+  relativePath: string;
+  url: string;
+  expectedSha256?: string | null;
+  modelsDir?: string | null;
+}): Promise<VoiceModelStatusEntry> {
+  return invoke<VoiceModelStatusEntry>("download_voice_model_asset", {
+    modelId: input.modelId,
+    relativePath: input.relativePath,
+    url: input.url,
+    expectedSha256: input.expectedSha256 ?? null,
+    modelsDir: input.modelsDir ?? null,
+  });
+}
+
+export async function invokeTranscribeVoiceUtterance(input: {
+  audioBase64: string;
+  sampleRateHz?: number | null;
+  agentSpeaking?: boolean;
+  modelsDir?: string | null;
+}): Promise<VoiceUtteranceBridgeResult> {
+  return invoke<VoiceUtteranceBridgeResult>("transcribe_voice_utterance", {
+    audioBase64: input.audioBase64,
+    sampleRateHz: input.sampleRateHz ?? null,
+    agentSpeaking: input.agentSpeaking ?? false,
+    modelsDir: input.modelsDir ?? null,
   });
 }
 
