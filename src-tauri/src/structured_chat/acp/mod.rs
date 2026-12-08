@@ -1775,4 +1775,94 @@ mod tests {
             other => panic!("expected normalized execute ToolUse, got {other:?}"),
         }
     }
+
+    #[test]
+    fn acp_rebuilds_session_once_on_session_not_found_and_recovers_retry_after_cleared_session() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.provider_session_id = Some("stale-sid-1".into());
+        let mut proto = AcpProtocol::new(&cfg);
+        let init_req = proto.build_initialize();
+        let init_id = init_req["id"].as_u64().unwrap();
+        let init_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init_id,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true },
+                    "authMethods": []
+                }
+            }),
+            1,
+        );
+        let load_id = init_out.outbound_frames[0]["id"].as_u64().unwrap();
+        let open_out = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": load_id, "result": { "sessionId": "stale-sid-1" } }),
+            2,
+        );
+        for frame in &open_out.outbound_frames {
+            if let Some(cid) = frame["id"].as_u64() {
+                let _ = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 3);
+            }
+        }
+
+        // Sending a prompt hits `Session not found:` -> auto-opens `session/new` without TurnFailed.
+        let prompt_req = proto.build_prompt("analyse the codebase").unwrap();
+        let prompt_id = prompt_req["id"].as_u64().unwrap();
+        let err_out = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt_id,
+                "error": { "code": -32603, "message": "Session not found: stale-sid-1" }
+            }),
+            4,
+        );
+        assert!(
+            !err_out.events.iter().any(|e| matches!(e, StructuredEvent::TurnFailed { .. })),
+            "first Session not found should auto-rebuild rather than fail the turn"
+        );
+        assert_eq!(err_out.outbound_frames.len(), 1);
+        assert_eq!(err_out.outbound_frames[0]["method"], "session/new");
+
+        // Once `session/new` responds, the queued prompt flushes on the new session ID.
+        let new_id = err_out.outbound_frames[0]["id"].as_u64().unwrap();
+        let mut new_out = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": new_id, "result": { "sessionId": "fresh-sid-2" } }),
+            5,
+        );
+        let mut flushed_prompt = new_out
+            .outbound_frames
+            .iter()
+            .find(|f| f["method"] == "session/prompt")
+            .cloned();
+        for frame in new_out.outbound_frames.drain(..) {
+            if frame["method"] != "session/prompt" {
+                if let Some(cid) = frame["id"].as_u64() {
+                    let cfg_out = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 6);
+                    if let Some(p) = cfg_out.outbound_frames.into_iter().find(|f| f["method"] == "session/prompt") {
+                        flushed_prompt = Some(p);
+                    }
+                }
+            }
+        }
+        let flushed = flushed_prompt.expect("prompt should auto-retry on fresh session");
+        assert_eq!(flushed["params"]["sessionId"], "fresh-sid-2");
+
+        // Second consecutive `Session not found:` stops cleanly with TurnFailed (no infinite loop).
+        let second_id = flushed["id"].as_u64().unwrap();
+        let err2 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": second_id,
+                "error": { "code": -32603, "message": "Session not found: fresh-sid-2" }
+            }),
+            7,
+        );
+        assert!(err2.events.iter().any(|e| matches!(e, StructuredEvent::TurnFailed { .. })));
+        assert!(proto.session_id().is_none());
+
+        // Manual retry after cleared session_id sends `session/new` instead of hanging forever.
+        let retry_frame = proto.build_prompt("analyse the codebase").expect("retry must open a new session");
+        assert_eq!(retry_frame["method"], "session/new");
+    }
 }
