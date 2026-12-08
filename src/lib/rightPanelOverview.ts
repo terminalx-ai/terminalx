@@ -1,7 +1,7 @@
 import { extractStepsFromToolCall } from "@/components/chat/RunningStepsBox";
 import type { LocalArtifactRecord } from "@/lib/localArtifacts";
 import type { SwarmWorker } from "@/lib/swarmBoard";
-import { buildTranscript, type Transcript } from "@/lib/transcript";
+import { buildTranscript, type ToolCall, type Transcript, type WorkItem } from "@/lib/transcript";
 import type { AgentEvent } from "@/types/events";
 import type {
   RightPanelArtifactSummary,
@@ -17,11 +17,28 @@ const SUBAGENT_TOOL_NAMES = new Set(["invoke_subagent", "Agent", "Task", "spawn_
 const SHELL_TOOL_NAMES = new Set(["execute", "run_command", "Bash", "bash", "execute_command", "shell"]);
 const ARTIFACT_WRITE_TOOLS = new Set(["write_file", "Write"]);
 const TASK_ID_RE = /task id:\s*([^\s"'`]+)/i;
+const NON_ZERO_EXIT_RE = /Command exited with code ([1-9]\d*)/i;
 
 function normalizeToolName(name: string): string {
   const trimmed = name.trim();
   const idx = trimmed.lastIndexOf("__");
-  return idx >= 0 ? trimmed.slice(idx + 2) : trimmed;
+  const base = idx >= 0 ? trimmed.slice(idx + 2) : trimmed;
+  return base.replace(/^Run\s+/i, "");
+}
+
+function* iterWorkToolCalls(work: readonly WorkItem[]): Iterable<ToolCall> {
+  for (const item of work) {
+    if (item.kind === "tool") {
+      yield item.call;
+    } else if (item.kind === "tool_group") {
+      for (const call of item.calls) yield call;
+    }
+  }
+}
+
+function hasNonZeroExit(result: ToolCall["result"], resultText: string): boolean {
+  if (result?.exitCode != null && result.exitCode !== 0) return true;
+  return NON_ZERO_EXIT_RE.test(resultText);
 }
 
 /** Turn a filename or slug (`media_1796741545827_e3513cbd.png` or `ui-audit.md`) into a readable title. */
@@ -231,12 +248,11 @@ export function extractOverviewSubagents(
   if (events.length > 0) {
     const transcript = buildTranscript(events as AgentEvent[], false);
     for (const turn of transcript.turns) {
-      for (const item of turn.work) {
-        if (item.kind !== "tool") continue;
-        const tool = normalizeToolName(item.call.name);
+      for (const call of iterWorkToolCalls(turn.work)) {
+        const tool = normalizeToolName(call.name);
         if (!SUBAGENT_TOOL_NAMES.has(tool)) continue;
-        const input = (item.call.input && typeof item.call.input === "object"
-          ? item.call.input
+        const input = (call.input && typeof call.input === "object"
+          ? call.input
           : {}) as Record<string, unknown>;
         const role =
           (typeof input.Role === "string" && input.Role.trim()) ||
@@ -244,13 +260,13 @@ export function extractOverviewSubagents(
           (typeof input.subagent_type === "string" && input.subagent_type.trim()) ||
           (typeof input.TypeName === "string" && input.TypeName.trim()) ||
           "Subagent";
-        const id = `call:${item.call.callId}`;
+        const id = `call:${call.callId}`;
         if (seen.has(id)) continue;
         seen.add(id);
-        const isRunning = !item.call.result && !item.call.abandoned;
+        const isRunning = !call.result && !call.abandoned;
         const state: RightPanelSubagentSummary["state"] = isRunning
           ? "working"
-          : item.call.result?.isError
+          : call.result?.isError
             ? "blocked"
             : "done";
         list.push({ id, name: role, state });
@@ -298,29 +314,49 @@ export function extractBackgroundTasksFromTranscript(
   }));
   const seen = new Set(list.map((t) => t.id));
   const killedTaskIds = new Set<string>();
+  const shellMeta = new Map<string, { labelKey: string; commandKey: string | null; fromTranscript: boolean }>();
+  const liveTranscriptTaskLabels = new Set<string>();
 
   if (Array.isArray(transcript.tasks)) {
     for (const task of transcript.tasks) {
       if (!task.id || seen.has(task.id)) continue;
       seen.add(task.id);
+      const label = task.label?.trim() || task.kind?.trim() || task.id;
+      const kind =
+        task.kind?.toLowerCase().includes("schedule") || task.kind?.toLowerCase().includes("cron")
+          ? "schedule"
+          : "shell";
       list.push({
         id: task.id,
-        label: task.label?.trim() || task.kind?.trim() || task.id,
+        label,
         status: "running",
-        kind: task.kind?.toLowerCase().includes("schedule") || task.kind?.toLowerCase().includes("cron")
-          ? "schedule"
-          : "shell",
+        kind,
       });
+      if (kind === "shell") {
+        liveTranscriptTaskLabels.add(label.toLowerCase());
+      }
     }
   }
 
+  const supersedeFailedShellAttempts = (labelKey: string, commandKey: string | null) => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const entry = list[i];
+      if (entry.kind !== "shell" || entry.status !== "error") continue;
+      const meta = shellMeta.get(entry.id);
+      if (!meta?.fromTranscript) continue;
+      if (meta.labelKey === labelKey || (commandKey !== null && meta.commandKey === commandKey)) {
+        list.splice(i, 1);
+        shellMeta.delete(entry.id);
+      }
+    }
+  };
+
   // First pass: collect task/job IDs explicitly stopped via manage_task(kill) or CronDelete.
   for (const turn of transcript.turns) {
-    for (const item of turn.work) {
-      if (item.kind !== "tool") continue;
-      const toolLower = normalizeToolName(item.call.name).toLowerCase();
-      const input = (item.call.input && typeof item.call.input === "object"
-        ? item.call.input
+    for (const call of iterWorkToolCalls(turn.work)) {
+      const toolLower = normalizeToolName(call.name).toLowerCase();
+      const input = (call.input && typeof call.input === "object"
+        ? call.input
         : {}) as Record<string, unknown>;
       if (toolLower.includes("manage_task")) {
         const action = String(input.Action ?? input.action ?? "").toLowerCase();
@@ -334,19 +370,19 @@ export function extractBackgroundTasksFromTranscript(
   }
 
   for (const turn of transcript.turns) {
-    for (const item of turn.work) {
-      if (item.kind !== "tool") continue;
-      const tool = normalizeToolName(item.call.name);
+    for (const call of iterWorkToolCalls(turn.work)) {
+      const tool = normalizeToolName(call.name);
       const toolLower = tool.toLowerCase();
-      const input = (item.call.input && typeof item.call.input === "object"
-        ? item.call.input
+      const input = (call.input && typeof call.input === "object"
+        ? call.input
         : {}) as Record<string, unknown>;
-      const resultText = item.call.result?.text ?? "";
+      const resultText = call.result?.text ?? "";
       const taskIdMatch = resultText.match(TASK_ID_RE);
       const matchedTaskId = taskIdMatch?.[1]?.trim() ?? null;
       const isKilled = Boolean(matchedTaskId && killedTaskIds.has(matchedTaskId));
       const isDaemon = input.IsDaemon === true || input.isDaemon === true;
-      const isRunningCall = !item.call.result && !item.call.abandoned;
+      const isRunningCall = !call.result && !call.abandoned;
+      const isFailed = Boolean(call.result?.isError || hasNonZeroExit(call.result, resultText));
 
       const cronExpr =
         (typeof input.CronExpression === "string" && input.CronExpression.trim()) ||
@@ -362,16 +398,15 @@ export function extractBackgroundTasksFromTranscript(
 
       const isScheduleTool =
         toolLower === "schedule" ||
-        toolLower === "run schedule" ||
         toolLower === "croncreate" ||
         Boolean(cronExpr) ||
         durationSecs != null;
 
       if (isScheduleTool) {
-        const id = matchedTaskId ?? `sched:${item.call.callId}`;
+        const id = matchedTaskId ?? `sched:${call.callId}`;
         if (seen.has(id)) continue;
         seen.add(id);
-        const status: RightPanelBackgroundTask["status"] = item.call.result?.isError
+        const status: RightPanelBackgroundTask["status"] = isFailed
           ? "error"
           : isKilled
             ? "done"
@@ -396,24 +431,44 @@ export function extractBackgroundTasksFromTranscript(
         spawnedBg;
       if (!isBg) continue;
 
-      const id = matchedTaskId ?? `cmd:${item.call.callId}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
+      const id = matchedTaskId ?? `cmd:${call.callId}`;
+      const commandRaw =
+        (typeof input.CommandLine === "string" && input.CommandLine.trim()) ||
+        (typeof input.command === "string" && input.command.trim()) ||
+        "";
       const label =
         (typeof input.toolSummary === "string" && input.toolSummary.trim()) ||
         (typeof input.description === "string" && input.description.trim()) ||
-        (typeof input.CommandLine === "string" && input.CommandLine.trim()) ||
-        (typeof input.command === "string" && input.command.trim()) ||
+        commandRaw ||
         "Background command";
-      const status: RightPanelBackgroundTask["status"] = item.call.result?.isError
+      const labelKey = label.toLowerCase();
+      const commandKey = commandRaw ? commandRaw.toLowerCase() : null;
+      const status: RightPanelBackgroundTask["status"] = isFailed
         ? "error"
         : isKilled
           ? "done"
           : isDaemon || spawnedBg || isRunningCall
             ? "running"
             : "done";
+
+      if (seen.has(id)) {
+        const existing = list.find((entry) => entry.id === id);
+        if (existing?.status === "running" || status === "running") {
+          supersedeFailedShellAttempts(labelKey, commandKey);
+        }
+        continue;
+      }
+      seen.add(id);
+      if (status === "running") {
+        supersedeFailedShellAttempts(labelKey, commandKey);
+      }
       list.push({ id, label, status, kind: "shell" });
+      shellMeta.set(id, { labelKey, commandKey, fromTranscript: true });
     }
+  }
+
+  for (const labelKey of liveTranscriptTaskLabels) {
+    supersedeFailedShellAttempts(labelKey, null);
   }
 
   // Running tasks first, preserving recency within each status group.
@@ -478,9 +533,8 @@ export function extractOverviewGoals(events: readonly AgentEvent[]): RightPanelG
   const transcript = buildTranscript(events as AgentEvent[], false);
   let latestSteps: ReturnType<typeof extractStepsFromToolCall> = null;
   for (const turn of transcript.turns) {
-    for (const item of turn.work) {
-      if (item.kind !== "tool") continue;
-      const steps = extractStepsFromToolCall(item.call);
+    for (const call of iterWorkToolCalls(turn.work)) {
+      const steps = extractStepsFromToolCall(call);
       if (steps && steps.length > 0) latestSteps = steps;
     }
   }
@@ -528,12 +582,11 @@ export function extractOverviewArtifacts(
   if (events.length > 0) {
     const transcript = buildTranscript(events as AgentEvent[], false);
     for (const turn of transcript.turns) {
-      for (const item of turn.work) {
-        if (item.kind !== "tool") continue;
-        const tool = normalizeToolName(item.call.name);
+      for (const call of iterWorkToolCalls(turn.work)) {
+        const tool = normalizeToolName(call.name);
         if (!ARTIFACT_WRITE_TOOLS.has(tool)) continue;
-        const input = (item.call.input && typeof item.call.input === "object"
-          ? item.call.input
+        const input = (call.input && typeof call.input === "object"
+          ? call.input
           : {}) as Record<string, unknown>;
         const path =
           (typeof input.Path === "string" && input.Path.trim()) ||

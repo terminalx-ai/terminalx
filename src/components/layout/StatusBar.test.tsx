@@ -4,8 +4,9 @@ import { statusBar } from "@/lib/api";
 import type { ResourceSnapshot, UsageSnapshot } from "@/lib/api";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-const { openStats, resetCodexUsage, sessionState, statusState } = vi.hoisted(() => ({
+const { openStats, refreshUsage, resetCodexUsage, sessionState, statusState } = vi.hoisted(() => ({
   openStats: vi.fn(),
+  refreshUsage: vi.fn(),
   resetCodexUsage: vi.fn(async () => {}),
   sessionState: {
     harnesses: [
@@ -29,7 +30,7 @@ const { openStats, resetCodexUsage, sessionState, statusState } = vi.hoisted(() 
 vi.mock("@/lib/status", () => ({
   resourceGenerationIsCurrent: (generation: number) => statusState.resourcesAvailable && statusState.resourceGeneration === generation,
   refreshResourceSample: vi.fn(),
-  refreshUsage: vi.fn(),
+  refreshUsage,
   removeResourceOptimistically: vi.fn(),
   resetCodexUsage,
   setStatusSettings: vi.fn(),
@@ -780,6 +781,88 @@ describe("status bar usage", () => {
       expect(infoNotice.textContent).toBe("Antigravity was refreshed 2m agoNext refresh available in 3m");
       await act(async () => vi.advanceTimersByTimeAsync(3 * 60_000 + 1));
       expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("does not display a stale '5h expired' badge on a freshly refreshed Antigravity window with a past resetsAt", () => {
+      const now = Date.now();
+      sessionState.harnesses = [
+        { id: "claude", available: false },
+        { id: "codex", available: false },
+        { id: "antigravity", available: true },
+      ];
+      statusState.usage = {
+        windows: [
+          {
+            agent: "antigravity",
+            key: "gemini-5h",
+            label: "Gemini · 5h",
+            usedPercent: 14,
+            resetsAt: now - 5 * 60_000,
+            windowMinutes: 300,
+            updatedAt: now,
+            stale: false,
+            source: "agy_cli",
+          },
+        ],
+      };
+
+      const { container } = render(<StatusBar />);
+      const agyBar = container.querySelector('[data-usage-agent="antigravity"]') as HTMLElement;
+      expect(agyBar.textContent).toBe("14% usedGemini · 5h");
+      expect(agyBar.textContent).not.toContain("expired");
+      expect(within(agyBar).queryByLabelText("Stale usage data")).toBeNull();
+
+      const trigger = screen.getByRole("button", { name: "Antigravity Gemini · 5h 14% used" });
+      fireEvent.click(trigger);
+      const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+      const agyRow = within(popover).getByRole("button", { name: "Antigravity" });
+      expect(agyRow.textContent).not.toContain("Last known");
+      expect(agyRow.textContent).not.toContain("expired");
+
+      fireEvent.click(agyRow);
+      const detail = document.querySelector('[data-usage-detail="antigravity"]') as HTMLElement;
+      expect(detail.textContent).toContain("14% used");
+      expect(detail.textContent).not.toContain("Window expired");
+      expect(detail.textContent).not.toContain("Resets in now");
+      expect(refreshUsage).not.toHaveBeenCalled();
+    });
+
+    it("automatically triggers refreshUsage once when an active Antigravity window crosses its reset deadline", async () => {
+      const now = Date.now();
+      sessionState.harnesses = [
+        { id: "claude", available: false },
+        { id: "codex", available: false },
+        { id: "antigravity", available: true },
+      ];
+      const gemini = {
+        agent: "antigravity" as const,
+        key: "gemini-5h",
+        label: "Gemini · 5h",
+        usedPercent: 14,
+        resetsAt: now + 1_000,
+        windowMinutes: 300,
+        updatedAt: now - 5 * 60_000,
+        stale: false,
+        source: "agy_cli",
+      };
+      statusState.usage = { windows: [gemini] };
+
+      const view = render(<StatusBar />);
+      expect(refreshUsage).not.toHaveBeenCalled();
+
+      await act(async () => vi.advanceTimersByTimeAsync(1_001));
+      expect(refreshUsage).toHaveBeenCalledTimes(1);
+
+      // Re-rendering without a new snapshot does not spam refreshUsage.
+      view.rerender(<StatusBar />);
+      expect(refreshUsage).toHaveBeenCalledTimes(1);
+
+      // Once the fresh snapshot lands, the bar clears the expired state cleanly.
+      gemini.updatedAt = Date.now();
+      view.rerender(<StatusBar />);
+      const agyBar = view.container.querySelector('[data-usage-agent="antigravity"]') as HTMLElement;
+      expect(agyBar.textContent).toBe("14% usedGemini · 5h");
+      expect(agyBar.textContent).not.toContain("expired");
     });
   });
 });

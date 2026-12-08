@@ -31,6 +31,8 @@ import {
   FileText,
   GitMerge,
   GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
   Globe,
   Image,
   Loader2,
@@ -248,6 +250,7 @@ export interface RightPanelNewTabHubProps {
   onOpenSubagent?: (worker: SwarmWorker) => void;
   onOpenArtifact?: (artifact: RightPanelArtifactSummary) => void;
   onOpenUpload?: (upload: RightPanelUploadSummary) => void;
+  onOpenPullRequest?: (pr: RightPanelPullRequestSummary) => void;
   onOpenUrl?: (url: string) => void;
   onFocusFile?: (fileId: string) => void;
   onOpenModifiedFile?: (path: string) => void;
@@ -352,6 +355,7 @@ export function RightPanelNewTabHub({
   onOpenSubagent,
   onOpenArtifact,
   onOpenUpload,
+  onOpenPullRequest,
   onOpenUrl,
   onFocusFile,
   onOpenModifiedFile,
@@ -802,12 +806,25 @@ export function RightPanelNewTabHub({
                 <button
                   key={`pr-${pr.number}-${pr.url ?? ""}`}
                   type="button"
-                  onClick={() => onOpenCoreTab("branch")}
+                  data-pr-state={pr.state ?? "open"}
+                  onClick={() => {
+                    if (onOpenPullRequest) {
+                      onOpenPullRequest(pr);
+                    } else if (pr.url && onOpenUrl) {
+                      onOpenUrl(pr.url);
+                    } else {
+                      onOpenCoreTab("branch");
+                    }
+                  }}
                   title={pr.title ? `#${pr.number} ${pr.title}` : `#${pr.number}`}
                   className={ITEM_ROW_CLASS}
                 >
                   {pr.state === "merged" ? (
                     <GitMerge aria-hidden className="size-3.5 shrink-0 text-merge" />
+                  ) : pr.state === "draft" ? (
+                    <GitPullRequestDraft aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : pr.state === "closed" ? (
+                    <GitPullRequestClosed aria-hidden className="size-3.5 shrink-0 text-destructive" />
                   ) : (
                     <GitPullRequest aria-hidden className="size-3.5 shrink-0 text-add" />
                   )}
@@ -1162,6 +1179,7 @@ export function RightPanelSideQuestionTab({
   sessionId,
   cwd,
   events = [],
+  version = 0,
   live = false,
   mentionTabId,
   onAsk = defaultSideQuestionResponder,
@@ -1169,12 +1187,13 @@ export function RightPanelSideQuestionTab({
   sessionId?: string;
   cwd: string;
   events?: AgentEvent[];
+  version?: number;
   live?: boolean;
   mentionTabId?: string | null;
   onAsk?: SideQuestionResponder;
 }) {
   const scopeId = sessionId || `side-question:${cwd}`;
-  const turns = useMemo(() => buildTranscript(events, live).turns, [events, live]);
+  const turns = useMemo(() => buildTranscript(events, live).turns, [events, live, version]);
   const thread = useSideQuestionThread(scopeId);
   const [draft, setDraft] = useState("");
   const [showSnapshot, setShowSnapshot] = useState(false);
