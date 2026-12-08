@@ -507,6 +507,13 @@ pub enum StructuredEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         block_id: Option<String>,
     },
+    /// Committed assistant text block (e.g. mid-turn narration flushed before a
+    /// tool call or a finalized answer segment).
+    AssistantMessage {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block_id: Option<String>,
+    },
     /// Real-time reasoning / thinking delta.
     ThinkingDelta {
         text: String,
