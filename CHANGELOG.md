@@ -1,5 +1,29 @@
 # TerminalX changelog
 
+## 0.2.58
+
+- Compact sidebars: Home and Search moved into the sidebar title bar,
+  archived sessions moved out of every project tree into one **Archived**
+  sub-view (filter, unarchive, delete), an idle status bar collapses and a
+  live usage chip appears only when quota data is live. The right panel's
+  **+** hub is a single row of section buttons with a **More** menu and
+  arrow-key navigation, and the collapsed bottom terminal dock is on by
+  default with a one-click hide button (#1850).
+- Automations: local runs can have a **Run timeout (minutes)** (1–1440) and
+  fail cleanly when they exceed it; a new **Once** schedule fires a single
+  time on a chosen date and time. Skills, Automations and other workbench
+  pages share one column width without scrollbar flicker (#1851).
+- Settings search is now one input in the navigation rail; results show in
+  the sidebar with live controls while the open settings page stays visible
+  on the right (#1853).
+- Cloud workspace Files, Git, Agents, Ports and Terminal traffic now goes
+  through the unified workspace RPC client with cached diff summaries
+  (PRO-614). Self-hosted fixes: the Docker Compose runtime gets writable
+  `HOME`/`TMPDIR` under a read-only root and a POSIX-shell relay healthcheck,
+  the NixOS module takes secret files as runtime paths so they never land in
+  the Nix store, and the serve image points at the right source repository.
+  `ssh_fleet` path and bootstrap tests pass on Windows (#1852).
+
 ## 0.2.57
 
 - Image attachments now reach structured agents: images sent to ACP, Claude,
