@@ -2044,4 +2044,309 @@ mod tests {
             .collect();
         assert_eq!(completed, vec![Some("Created draft PR #420.")]);
     }
+
+    #[test]
+    fn acp_commits_mid_turn_narration_before_tools_and_keeps_final_text_post_tool_only() {
+        let mut cfg = sample_cfg(ProviderKind::Antigravity);
+        cfg.model = None;
+        cfg.effort = None;
+        let mut proto = AcpProtocol::new(&cfg);
+        let init = proto.build_initialize();
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": { "protocolVersion": 2, "agentCapabilities": {}, "authMethods": [] }
+            }),
+            1,
+        );
+        let open_out = proto.parse_frame(
+            &json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "agy-interleave" } }),
+            2,
+        );
+        for frame in open_out.outbound_frames {
+            if let Some(cid) = frame["id"].as_u64() {
+                let _ = proto.parse_frame(&json!({ "jsonrpc": "2.0", "id": cid, "result": {} }), 2);
+            }
+        }
+
+        let p1 = proto.build_prompt("Inspect repo and summarize").expect("prompt 1");
+
+        // 1. Pre-tool narration chunks share one block_id.
+        let c1 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Inspected package.json. " }
+                    }
+                }
+            }),
+            3,
+        );
+        let c2 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Next, checking git status." }
+                    }
+                }
+            }),
+            4,
+        );
+        let block1 = match (&c1.events[0], &c2.events[0]) {
+            (
+                StructuredEvent::TokenDelta { block_id: Some(b1), .. },
+                StructuredEvent::TokenDelta { block_id: Some(b2), .. },
+            ) => {
+                assert_eq!(b1, b2, "contiguous chunks before tool call share a block_id");
+                b1.clone()
+            }
+            other => panic!("expected TokenDelta pair, got {other:?}"),
+        };
+
+        // Filtered relayed subagent tool_call must NOT prematurely split main narration.
+        let relayed = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "11111111-2222-3333-4444-555555555555:call_sub",
+                        "kind": "execute",
+                        "rawInput": { "CommandLine": "ls" }
+                    }
+                }
+            }),
+            5,
+        );
+        assert!(relayed.events.is_empty());
+
+        // 2. First real tool_call commits the pre-tool narration as AssistantMessage BEFORE ToolUse.
+        let t1 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-1",
+                        "kind": "execute",
+                        "rawInput": { "CommandLine": "git status -sb" }
+                    }
+                }
+            }),
+            6,
+        );
+        assert_eq!(t1.events.len(), 2);
+        assert_eq!(
+            t1.events[0],
+            StructuredEvent::AssistantMessage {
+                text: "Inspected package.json. Next, checking git status.".into(),
+                block_id: Some(block1.clone()),
+            }
+        );
+        assert!(matches!(
+            &t1.events[1],
+            StructuredEvent::ToolUse { call_id, name, .. } if call_id == "call-1" && name == "execute"
+        ));
+
+        // 3. Second interim narration gets a fresh block_id and flushes before tool 2.
+        let c3 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Git status is clean. Running tests next." }
+                    }
+                }
+            }),
+            7,
+        );
+        let block2 = match &c3.events[0] {
+            StructuredEvent::TokenDelta { block_id: Some(b2), .. } => {
+                assert_ne!(b2, &block1, "post-tool narration must start a fresh block_id");
+                b2.clone()
+            }
+            other => panic!("expected TokenDelta, got {other:?}"),
+        };
+        let t2 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-2",
+                        "kind": "execute",
+                        "rawInput": { "CommandLine": "cargo test" }
+                    }
+                }
+            }),
+            8,
+        );
+        assert_eq!(t2.events.len(), 2);
+        assert_eq!(
+            t2.events[0],
+            StructuredEvent::AssistantMessage {
+                text: "Git status is clean. Running tests next.".into(),
+                block_id: Some(block2.clone()),
+            }
+        );
+        assert!(matches!(
+            &t2.events[1],
+            StructuredEvent::ToolUse { call_id, .. } if call_id == "call-2"
+        ));
+
+        // 4. Final post-tool reply streams with a third block_id.
+        let c4 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "- Repo is clean\n- Tests pass" }
+                    }
+                }
+            }),
+            9,
+        );
+        let block3 = match &c4.events[0] {
+            StructuredEvent::TokenDelta { block_id: Some(b3), .. } => {
+                assert_ne!(b3, &block2);
+                b3.clone()
+            }
+            other => panic!("expected TokenDelta, got {other:?}"),
+        };
+
+        // 5. Turn completes: commits post-tool answer as AssistantMessage AND sets
+        // TurnCompleted.final_text to ONLY the post-tool reply (zero smashed interim text).
+        let done = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": p1["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+            10,
+        );
+        assert_eq!(done.events.len(), 2);
+        assert_eq!(
+            done.events[0],
+            StructuredEvent::AssistantMessage {
+                text: "- Repo is clean\n- Tests pass".into(),
+                block_id: Some(block3),
+            }
+        );
+        assert!(matches!(
+            &done.events[1],
+            StructuredEvent::TurnCompleted {
+                final_text: Some(text),
+                ..
+            } if text == "- Repo is clean\n- Tests pass"
+        ));
+
+        // 6. Follow-up turn where narration precedes a tool and NO post-tool text arrives:
+        // TurnCompleted.final_text must be None (no duplicate re-emission of pre-tool text).
+        let p2 = proto.build_prompt("Run cleanup").expect("prompt 2");
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Running cleanup now." }
+                    }
+                }
+            }),
+            11,
+        );
+        let t3 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-3",
+                        "kind": "execute",
+                        "rawInput": { "CommandLine": "rm -rf tmp" }
+                    }
+                }
+            }),
+            12,
+        );
+        assert!(matches!(&t3.events[0], StructuredEvent::AssistantMessage { text, .. } if text == "Running cleanup now."));
+        let done2 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": p2["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+            13,
+        );
+        assert_eq!(done2.events.len(), 1);
+        assert!(matches!(
+            &done2.events[0],
+            StructuredEvent::TurnCompleted { final_text: None, .. }
+        ));
+
+        // 7. Tool-then-answer turn (no pre-tool narration) emits no extra AssistantMessage.
+        let p3 = proto.build_prompt("Just check version").expect("prompt 3");
+        let t4 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-4",
+                        "kind": "execute",
+                        "rawInput": { "CommandLine": "rustc --version" }
+                    }
+                }
+            }),
+            14,
+        );
+        assert_eq!(t4.events.len(), 1);
+        assert!(matches!(&t4.events[0], StructuredEvent::ToolUse { call_id, .. } if call_id == "call-4"));
+        let _ = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "rustc 1.85.0" }
+                    }
+                }
+            }),
+            15,
+        );
+        let done3 = proto.parse_frame(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": p3["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+            16,
+        );
+        assert_eq!(done3.events.len(), 1);
+        assert!(matches!(
+            &done3.events[0],
+            StructuredEvent::TurnCompleted {
+                final_text: Some(text),
+                ..
+            } if text == "rustc 1.85.0"
+        ));
+    }
 }

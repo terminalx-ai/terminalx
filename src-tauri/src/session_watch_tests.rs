@@ -5111,3 +5111,152 @@ fn assistant_text_and_tool_events_clear_active_timeout_recovery() {
         assert_eq!(rig.status(), TabStatus::InProgress);
     }
 }
+
+#[test]
+fn structured_stdio_assistant_message_clears_streamed_text_and_persists_before_tool() {
+    use crate::structured_chat::provider::{
+        ProviderKind, StructuredEvent, StructuredTurnStatus, ToolCallStatus,
+    };
+    use crate::structured_chat::TabStructuredState;
+
+    let rig = Rig::new();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(TabStructuredState {
+            session_key: format!("{SESSION}:{TAB}"),
+            provider: ProviderKind::Antigravity,
+            provider_session_id: Some("psid-interleave".into()),
+        });
+        rt.open_turn();
+        rt.status = TabStatus::InProgress;
+    }
+
+    let streamed = Mutex::new(String::new());
+    for ev in [
+        StructuredEvent::TokenDelta {
+            text: "Checking package.json...".into(),
+            block_id: Some("acp-m1".into()),
+        },
+        StructuredEvent::AssistantMessage {
+            text: "Checking package.json...".into(),
+            block_id: Some("acp-m1".into()),
+        },
+        StructuredEvent::ToolUse {
+            call_id: "tc-interleave-1".into(),
+            name: "execute".into(),
+            input: json!({ "command": "git status" }),
+            status: ToolCallStatus::Running,
+        },
+        StructuredEvent::ToolResult {
+            call_id: "tc-interleave-1".into(),
+            output: "clean".into(),
+            is_error: false,
+            exit_code: Some(0),
+        },
+        StructuredEvent::TurnCompleted {
+            turn_id: None,
+            status: StructuredTurnStatus::Completed,
+            final_text: None,
+            usage: None,
+        },
+    ] {
+        rig.manager
+            .handle_structured_stdio_event(&rig.rt, SESSION, TAB, &ev, &streamed);
+    }
+
+    let persisted = rig.events();
+    let assistant_pos = persisted
+        .iter()
+        .position(|e| matches!(&e.payload, Payload::AssistantText { text, .. } if text == "Checking package.json..."))
+        .expect("pre-tool AssistantText must be persisted");
+    let tool_pos = persisted
+        .iter()
+        .position(|e| matches!(&e.payload, Payload::ToolCallStarted { call_id, .. } if call_id == "tc-interleave-1"))
+        .expect("ToolCallStarted must be persisted");
+    assert!(
+        assistant_pos < tool_pos,
+        "pre-tool AssistantText must appear before ToolCallStarted in persisted log"
+    );
+    let completed = persisted
+        .iter()
+        .find_map(|e| match &e.payload {
+            Payload::TurnCompleted { final_text, .. } => Some(final_text.clone()),
+            _ => None,
+        })
+        .expect("TurnCompleted must be persisted");
+    assert_eq!(
+        completed, None,
+        "already-committed pre-tool text must not leak back into TurnCompleted.final_text"
+    );
+}
+
+#[test]
+fn send_structured_stdio_broadcasts_in_progress_immediately_before_spawn_and_rolls_back_on_error() {
+    let rig = Rig::new();
+    let entry: index::SessionEntry = serde_json::from_value(json!({
+        "id": SESSION,
+        "projectPath": rig._dir.path(),
+        "cwd": rig._dir.path(),
+        "title": "Hello World",
+        "created": index::now(),
+        "modified": index::now(),
+        "tabs": [{
+            "id": TAB,
+            "harness": "nonexistent-acp-test-binary-xyz",
+            "transport": "structuredStdio",
+            "created": index::now()
+        }]
+    }))
+    .unwrap();
+    let tab = entry.tab(TAB).unwrap().clone();
+    index::save(std::slice::from_ref(&entry)).unwrap();
+
+    let statuses = Arc::new(Mutex::new(Vec::<String>::new()));
+    let statuses_cb = Arc::clone(&statuses);
+    rig.manager.sink.listen(
+        "tab_status",
+        Box::new(move |payload| {
+            if let Ok(ev) = serde_json::from_str::<serde_json::Value>(payload) {
+                if ev["sessionId"].as_str() == Some(SESSION) && ev["tabId"].as_str() == Some(TAB) {
+                    if let Some(status) = ev["status"].as_str() {
+                        statuses_cb.lock().unwrap().push(status.to_string());
+                    }
+                }
+            }
+        }),
+    );
+
+    let rt = rig.rt.lock().unwrap();
+    let prompt = PromptText {
+        request_id: None,
+        collaboration: None,
+        hold_if_busy: None,
+        mobile: None,
+        shared_connection: None,
+        author: None,
+        bot: None,
+        agent: "hello".into(),
+        display: "hello".into(),
+        files: Vec::new(),
+    };
+    let result = rig.manager.send_structured_stdio(
+        rt,
+        &rig.rt,
+        &entry,
+        &tab,
+        prompt,
+        Vec::new(),
+        Vec::new(),
+        None,
+    );
+    assert!(result.is_err(), "spawning nonexistent binary should fail");
+
+    let observed = statuses.lock().unwrap().clone();
+    assert_eq!(
+        observed,
+        vec!["in_progress".to_string(), "idle".to_string()],
+        "must broadcast InProgress immediately before spawn and roll back to Idle on failure"
+    );
+    assert_eq!(rig.status(), TabStatus::Idle);
+    assert!(!rig.rt.lock().unwrap().turn_open);
+}
