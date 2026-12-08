@@ -1422,10 +1422,23 @@ export function TabView({
   );
 
   // Memoize derived transcript and TurnBlock/Chat callbacks so memo(TurnBlock) hits on streaming frames.
-  const chatTranscript = useMemo(
-    () => (asksInChat || transcript.pendingAsks.length === 0 ? transcript : { ...transcript, pendingAsks: NO_ASKS }),
-    [asksInChat, transcript],
-  );
+  const firstTurnStartedAt = log.firstTurnStartedAt;
+  const chatTranscript = useMemo(() => {
+    const needsAskStrip = !asksInChat && transcript.pendingAsks.length > 0;
+    const continuousWorkingSince =
+      firstTurnStartedAt != null &&
+      transcript.turns.length === 1 &&
+      transcript.workingSince != null &&
+      firstTurnStartedAt < transcript.workingSince
+        ? firstTurnStartedAt
+        : undefined;
+    if (!needsAskStrip && continuousWorkingSince == null) return transcript;
+    return {
+      ...transcript,
+      ...(needsAskStrip ? { pendingAsks: NO_ASKS } : {}),
+      ...(continuousWorkingSince != null ? { workingSince: continuousWorkingSince } : {}),
+    };
+  }, [asksInChat, firstTurnStartedAt, transcript]);
   const handleReset = useCallback((endSeq: number, target: ResetTarget) => {
     setResetTarget({ endSeq, target });
   }, []);

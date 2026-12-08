@@ -604,6 +604,7 @@ function TurnBody({
       {showWorkingLine ? (
         <div role="status" className="mb-3.5 inline-flex items-center gap-1.5 text-sm font-normal text-muted-foreground" data-testid="working-line">
           <span className="text-shimmer">Working</span>
+          <CompactElapsed since={workingSince} active={isActivelyProgressing} immediate />
         </div>
       ) : working && !liveFoldable && hasActiveToolSpinner ? (
         <span role="status" className="sr-only" data-testid="working-live-status">Working</span>
@@ -639,8 +640,8 @@ function StreamingMarkdownBlock({
   );
 }
 
-/** Quiet "8s" elapsed timer shown beside a live running step header once at least 1s has passed. */
-function CompactElapsed({ since, active = true }: { since?: number; active?: boolean }) {
+/** Quiet "8s" elapsed timer shown beside a live running step header or Working status. */
+function CompactElapsed({ since, active = true, immediate = false }: { since?: number; active?: boolean; immediate?: boolean }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active || since == null || !Number.isFinite(since)) return;
@@ -650,8 +651,9 @@ function CompactElapsed({ since, active = true }: { since?: number; active?: boo
   }, [active, since]);
   if (since == null || !Number.isFinite(since)) return null;
   const elapsed = Math.max(0, now - since);
-  if (elapsed < 1000) return null;
-  return <span className="shrink-0 pl-0.5 tabular-nums text-faint"> {formatDuration(elapsed)}</span>;
+  if (!immediate && elapsed < 1000) return null;
+  const displayMs = immediate ? Math.floor(elapsed / 1000) * 1000 : elapsed;
+  return <span className="shrink-0 pl-0.5 tabular-nums text-faint"> {formatDuration(displayMs)}</span>;
 }
 
 /** " for 1s" after Thinking, counting up each second while active from when this thinking block started. */
@@ -1255,20 +1257,37 @@ function MentionedMedia({ text, linkContext }: { text: string; linkContext: { se
 /** The reader's own words: a turn's prompt, or a message the agent took while the turn ran. */
 /**
  * A message the reader has just sent, before the runtime has it (#727): it is
- * in the chat at once, said to be sending, and is replaced by the message the
- * runtime records. Not a turn yet: nothing is measured or folded here.
+ * in the chat at once with the live Working status and elapsed timer, and is
+ * seamlessly replaced by the turn the runtime records.
  */
-export function SendingMessage({ message, cwd, failed = false, onCancel }: { message: { text: string; images: { url: string; name?: string }[]; files?: { name: string; size?: number }[] }; cwd?: string; failed?: boolean; onCancel?: () => void }) {
-  const layout = usePrefs().transcriptLayout;
+export function SendingMessage({
+  message,
+  cwd,
+  failed = false,
+  onCancel,
+}: {
+  message: {
+    text: string;
+    images: { url: string; name?: string }[];
+    files?: { name: string; size?: number }[];
+    startedAt?: number;
+    pressedAt?: number;
+  };
+  cwd?: string;
+  failed?: boolean;
+  onCancel?: () => void;
+}) {
+  const [mountedAt] = useState(() => Date.now());
+  const since = message.startedAt ?? message.pressedAt ?? mountedAt;
   return (
     <div className="transcript-turn flow-root" data-testid="sending-message" aria-busy={!failed}>
-      <ReaderMessage message={message} cwd={cwd} className="mb-1.5 opacity-75" />
+      <ReaderMessage message={message} cwd={cwd} className="mb-5" />
       {!failed && (
-        <div role="status" className={cn("mb-4 flex items-center gap-2 px-1 text-xs text-muted-foreground", layout === "chat" && "justify-end")}>
-          <span className="inline-flex items-center gap-1.5">
-            <span aria-hidden className="size-1.5 rounded-full bg-info animate-pulse-soft" />
-            <span>Sending…</span>
-          </span>
+        <div className="mb-3.5 flex items-center gap-2">
+          <div role="status" className="inline-flex items-center gap-1.5 text-sm font-normal text-muted-foreground" data-testid="working-line">
+            <span className="text-shimmer">Working</span>
+            <CompactElapsed since={since} immediate />
+          </div>
           {onCancel && (
             <button
               type="button"
