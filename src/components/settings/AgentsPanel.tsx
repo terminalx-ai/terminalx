@@ -113,19 +113,42 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
   const syncScrollEdge = useCallback(() => {
     const el = tabListRef.current;
     if (!el) return;
-    const left = el.scrollLeft > 4;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
     setScrollEdge((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
 
   useEffect(() => {
     syncScrollEdge();
+    const frame = requestAnimationFrame(syncScrollEdge);
     const el = tabListRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el || typeof ResizeObserver === "undefined") {
+      return () => cancelAnimationFrame(frame);
+    }
     const observer = new ResizeObserver(syncScrollEdge);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [syncScrollEdge, harnesses.length]);
+
+  useEffect(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const canLeft = el.scrollLeft > 0;
+      const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      if ((event.deltaY > 0 && canRight) || (event.deltaY < 0 && canLeft)) {
+        event.preventDefault();
+        el.scrollLeft += event.deltaY;
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [harnesses.length]);
 
   const scrollTabsBy = useCallback((delta: number) => {
     const el = tabListRef.current;
@@ -142,24 +165,33 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
   }, []);
 
   if (!current) return <p className="text-xs text-faint">Looking for agents…</p>;
+  const hasOverflow = scrollEdge.left || scrollEdge.right;
   const maskStyle = scrollEdge.left && scrollEdge.right
-    ? { maskImage: "linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent)", WebkitMaskImage: "linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent)" }
+    ? { maskImage: "linear-gradient(to right, transparent, black 20px, black calc(100% - 20px), transparent)", WebkitMaskImage: "linear-gradient(to right, transparent, black 20px, black calc(100% - 20px), transparent)" }
     : scrollEdge.right
-      ? { maskImage: "linear-gradient(to right, black calc(100% - 28px), transparent)", WebkitMaskImage: "linear-gradient(to right, black calc(100% - 28px), transparent)" }
+      ? { maskImage: "linear-gradient(to right, black calc(100% - 24px), transparent)", WebkitMaskImage: "linear-gradient(to right, black calc(100% - 24px), transparent)" }
       : scrollEdge.left
-        ? { maskImage: "linear-gradient(to right, transparent, black 24px)", WebkitMaskImage: "linear-gradient(to right, transparent, black 24px)" }
+        ? { maskImage: "linear-gradient(to right, transparent, black 20px)", WebkitMaskImage: "linear-gradient(to right, transparent, black 20px)" }
         : undefined;
 
   return <div>
     {harnesses.map((harness) => <Probe key={`${harness.id}:${checkRun}`} id={harness.id} onChange={heard} />)}
-    <div className="mt-3 flex items-center border-b border-hairline">
-      {scrollEdge.left && (
+    <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
+      <AcpRegistryButton onSelectBuiltIn={selectHarness} />
+      {customOn && <AddAcpAgentButton onAdded={selectHarness} />}
+      <Button size="xs" variant="ghost" className="text-xs" disabled={busy} onClick={onRecheck}>
+        {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Re-check
+      </Button>
+    </div>
+    <div className="mt-1 flex items-start gap-1 border-b border-hairline">
+      {hasOverflow && (
         <Button
-          size="xs"
+          size="icon-xs"
           variant="ghost"
           aria-label="Scroll agents left"
-          className="mr-1 h-7 w-6 shrink-0 px-0 text-muted-foreground"
-          onClick={() => scrollTabsBy(-220)}
+          disabled={!scrollEdge.left}
+          className="mt-1.5 shrink-0 text-muted-foreground disabled:opacity-30"
+          onClick={() => scrollTabsBy(-240)}
         >
           <ChevronLeft className="size-3.5" />
         </Button>
@@ -170,29 +202,26 @@ export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
         aria-label="Agents"
         onScroll={syncScrollEdge}
         style={maskStyle}
-        className="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-5 overflow-x-auto overflow-y-hidden scrollbar-thin",
+          hasOverflow && "pb-1.5",
+        )}
       >
         {harnesses.map((harness) => <AgentTabButton key={harness.id} harness={harness} selected={harness.id === current.id}
           readiness={readiness[harness.id]} login={logins[harness.id] ?? null} onSelect={() => selectHarness(harness.id)} />)}
       </div>
-      {scrollEdge.right && (
+      {hasOverflow && (
         <Button
-          size="xs"
+          size="icon-xs"
           variant="ghost"
           aria-label="Scroll agents right"
-          className="ml-1 h-7 w-6 shrink-0 px-0 text-muted-foreground"
-          onClick={() => scrollTabsBy(220)}
+          disabled={!scrollEdge.right}
+          className="mt-1.5 shrink-0 text-muted-foreground disabled:opacity-30"
+          onClick={() => scrollTabsBy(240)}
         >
           <ChevronRight className="size-3.5" />
         </Button>
       )}
-      <div className="ml-2 flex shrink-0 items-center gap-1 border-l border-hairline pb-1 pl-2.5">
-        <AcpRegistryButton onSelectBuiltIn={selectHarness} />
-        {customOn && <AddAcpAgentButton onAdded={selectHarness} />}
-        <Button size="xs" variant="ghost" className="text-xs" disabled={busy} onClick={onRecheck}>
-          {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />} Re-check
-        </Button>
-      </div>
     </div>
     <div role="tabpanel" aria-label={current.name} key={current.id}>
       <AgentTab harness={current} checkRun={checkRun} readiness={readiness[current.id]} onLogin={loginHeard} />
@@ -221,7 +250,7 @@ function AgentTabButton({ harness, selected, readiness, login, onSelect }: {
   const busy = readiness?.checking || run?.phase === "running" || run?.phase === "checking";
   const state = run ? runBadge(run) : busy ? "Checking…" : usingKey ? "Using an API key" : (isCustomAgent(harness.id) ? CUSTOM_BADGES : BADGES)[readiness?.value?.state ?? "unknown"];
   return <button type="button" role="tab" data-harness-tab={harness.id} aria-selected={selected} aria-label={`${harness.name}: ${state}`} title={state} onClick={onSelect}
-    className={cn("mr-5 flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+    className={cn("flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
       selected ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
     <AgentMark id={harness.id} className="size-3.5" decorative />
     {harness.name}

@@ -122,7 +122,7 @@ function defineSetting<const T extends SettingDefinition>(definition: T): T & Se
       && (control.props.children === undefined || control.type === "select")
       ? cloneElement(control, { "aria-labelledby": labelId })
       : control;
-    return <div {...anchor} className="group/setting min-w-0 outline-none">
+    return <div {...anchor} data-setting-layout="row" className="group/setting min-w-0 outline-none">
       <div className={cn(SETTING_ROW_CLASS, "gap-2 py-4", disabled && "opacity-60")}>
         <div className={cn("flex gap-4", stacked ? "flex-col" : "items-center justify-between")}>
           <div className="min-w-0">

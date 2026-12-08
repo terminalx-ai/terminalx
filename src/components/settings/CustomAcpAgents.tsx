@@ -305,7 +305,7 @@ export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: s
               />
             </div>
           </div>
-          <div className="mt-3 max-h-[24rem] overflow-y-auto border-t border-hairline px-5 py-2">
+          <div className="mt-3 max-h-[24rem] overflow-y-auto scrollbar-thin border-t border-hairline px-5 py-2">
             {loading && (
               <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
                 <Loader2 className="size-3.5 animate-spin" /> Loading ACP Registry…
