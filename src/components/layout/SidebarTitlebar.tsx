@@ -3,7 +3,7 @@ import { useRef, useState, useSyncExternalStore, type PointerEvent } from "react
 import { useCloudProjectChoices } from "@/components/session/CloudNewSession";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { canonicalProject, sidebarProjectOf } from "@/lib/sidebarView";
-import { Check, ChevronDown, Cloud, Info, ListFilter, Monitor, PanelLeft, SlidersHorizontal, X } from "@/icons";
+import { Check, ChevronDown, Cloud, Home, Info, ListFilter, Monitor, PanelLeft, Search, SlidersHorizontal, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import {
@@ -36,13 +36,27 @@ import type { Prefs } from "@/lib/prefs";
 import type { SessionEntry } from "@/types/session";
 import { TITLEBAR_INSET } from "./AppShell";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
+import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
 import { AppMenu } from "./AppMenu";
 
 /**
- * The sidebar's titlebar, the same in every layout: after the window's own controls, Hide sidebar. New session and
- * Search are destinations under it, and the View menu heads the session list (02.01).
+ * The sidebar's titlebar, the same in every layout: AppMenu (Win/Linux) and Hide sidebar on the left,
+ * with compact right-aligned Home and Search icon buttons to keep top chrome to a single 38px row.
  */
-export function SidebarTitlebar({ onHide }: { onHide: () => void }) {
+export function SidebarTitlebar({
+  onHide,
+  onOpenHome,
+  onSearch,
+  homeActive = false,
+}: {
+  onHide: () => void;
+  onOpenHome?: () => void;
+  onSearch?: () => void;
+  homeActive?: boolean;
+}) {
+  const keymap = useKeymap();
+  const homeKeyShortcuts = keymap["app.home"].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined;
+  const searchKeyShortcuts = keymap["app.commandPalette"].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined;
   return (
     <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 pr-2" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }} data-testid="sidebar-titlebar">
       <AppMenu />
@@ -60,6 +74,51 @@ export function SidebarTitlebar({ onHide }: { onHide: () => void }) {
           <PanelLeft />
         </Button>
       </WithTooltip>
+      <div className="min-w-0 flex-1" />
+      {(onOpenHome || onSearch) && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {onOpenHome && (
+            <WithTooltip label="Home" shortcut="app.home">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Home"
+                aria-pressed={homeActive}
+                aria-keyshortcuts={homeKeyShortcuts}
+                data-testid="sidebar-titlebar-home"
+                onClick={(event) => {
+                  if (event.detail > 0) event.currentTarget.blur();
+                  onOpenHome();
+                }}
+                className={cn(
+                  "rounded-lg focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+                  homeActive ? "bg-selected text-foreground" : "text-faint hover:text-foreground",
+                )}
+              >
+                <Home />
+              </Button>
+            </WithTooltip>
+          )}
+          {onSearch && (
+            <WithTooltip label="Search" shortcut="app.commandPalette">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Search"
+                aria-keyshortcuts={searchKeyShortcuts}
+                data-testid="sidebar-titlebar-search"
+                onClick={(event) => {
+                  if (event.detail > 0) event.currentTarget.blur();
+                  onSearch();
+                }}
+                className="rounded-lg text-faint hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+              >
+                <Search />
+              </Button>
+            </WithTooltip>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -177,10 +177,22 @@ export function ProjectRail(props: RailProps) {
   return <SessionRowData>{sidebarLayout !== "simple" ? <ChatListSidebar {...props} /> : <SessionSidebar {...props} />}</SessionRowData>;
 }
 
+/** Live running/failure status for Automations, shared with the compact sidebar footer icon strip. */
+export function useAutomationNavStatus(): { running: boolean; failures: number; label: string | undefined; dot: Dot } {
+  const automationStore = useAutomationStore();
+  const botStore = useBotStore();
+  const owned = automationStore.automations.filter((automation) => shownOnAutomations(automation, botStore));
+  const running = owned.some((automation) => automation.lastOutcome === "pending" || automation.lastOutcome === "running");
+  const failures = owned.filter((automation) => automation.lastOutcome === "failed").length;
+  const dot: Dot = failures > 0 ? { tone: "warning", label: `${failures} failed` } : running ? { tone: "info", label: "Running" } : null;
+  return { running, failures, label: dot?.label, dot };
+}
+
 /**
- * Top destinations in the left sidebar: New session (primary top action), Home, Search, Automations, and
- * Customizations by default. Overview, Issues, and Bots stay wired and hidden behind `SidebarVisibilityConfig`
- * so every underlying feature remains intact and restorable.
+ * Top destinations in the left sidebar: New session (primary bordered pill), Automations, and
+ * Customizations by default. Home & Search live in the compact 38px SidebarTitlebar. Overview,
+ * Issues, and Bots stay wired and hidden behind `SidebarVisibilityConfig` so every underlying
+ * feature remains intact and restorable.
  */
 export function AppDestinations({
   onOpenHome,
@@ -201,7 +213,6 @@ export function AppDestinations({
     ? LEGACY_DESTINATION_VISIBILITY
     : resolved;
   const store = useSessionStore();
-  const automationStore = useAutomationStore();
   // The overview's totals count cloud sessions too (PRO-23 CS-19), like the overview itself.
   const cloudSessions = useCloudDashboard();
   const cloud = useOrganizationVisibility();
@@ -210,10 +221,7 @@ export function AppDestinations({
     ...store.sessions.map((session) => ({ ...session, rowStatus: localFacts[session.id] ?? session.rowStatus })),
     ...visibleDashboardSessions(cloudSessions, cloud.visibleIds),
   ]), [store.sessions, localFacts, cloudSessions, cloud.visibleIds]);
-  const botStore = useBotStore();
-  const owned = automationStore.automations.filter((automation) => shownOnAutomations(automation, botStore));
-  const automationRunning = owned.some((automation) => automation.lastOutcome === "pending" || automation.lastOutcome === "running");
-  const automationFailures = owned.filter((automation) => automation.lastOutcome === "failed").length;
+  const automationStatus = useAutomationNavStatus();
   // A destination looks active only while it is what the main slot shows: no session and no cloud workspace selected.
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
   const active = onNavView ? store.view : null;
@@ -228,8 +236,8 @@ export function AppDestinations({
     shortcut: "app.automations",
     icon: <CalendarClock />,
     onOpen: onOpenAutomations,
-    dot: automationFailures > 0 ? { tone: "warning", label: `${automationFailures} failed` } : automationRunning ? { tone: "info", label: "Running" } : null,
-    count: automationFailures || undefined,
+    dot: automationStatus.dot,
+    count: automationStatus.failures || undefined,
   };
   const customizations = onOpenSkills
     ? ({ id: "skills", label: "Customizations", shortcut: "app.skills", icon: <Sliders />, onOpen: onOpenSkills } satisfies Destination)
@@ -241,16 +249,25 @@ export function AppDestinations({
   const botsWaiting = needsYouCount(botsNeeds, null);
   const botsTrouble = needsYouTrouble(botsNeeds, useNeedsYouError(), null);
   const bots = { id: "bots", label: "Bots", shortcut: "app.bots", icon: <BotIcon />, onOpen: () => runShortcut("app.bots"), count: botsOn && active !== "bots" && botsWaiting > 0 ? botsWaiting : undefined, dot: botsOn && active !== "bots" && botsTrouble ? { tone: "warning" as const, label: "Couldn't read what needs you" } : null } satisfies Destination;
-  const destinations: Destination[] = [
-    newSession,
-    home,
-    ...(visibility.showOverview ? [overview] : []),
-    search,
-    ...(visibility.showBots && botsOn ? [bots] : []),
-    automations,
-    ...(visibility.showCustomizations && customizations ? [customizations] : []),
-    ...(visibility.showIssues ? [issues] : []),
-  ];
+  const destinations: Destination[] = legacyCall
+    ? [
+        newSession,
+        home,
+        ...(visibility.showOverview ? [overview] : []),
+        search,
+        ...(visibility.showBots && botsOn ? [bots] : []),
+        automations,
+        ...(visibility.showCustomizations && customizations ? [customizations] : []),
+        ...(visibility.showIssues ? [issues] : []),
+      ]
+    : [
+        newSession,
+        ...(visibility.showOverview ? [overview] : []),
+        ...(visibility.showBots && botsOn ? [bots] : []),
+        automations,
+        ...(visibility.showCustomizations && customizations ? [customizations] : []),
+        ...(visibility.showIssues ? [issues] : []),
+      ];
   return <DestinationList active={active} destinations={destinations} showKeycaps={visibility.showNavKeycaps} />;
 }
 
@@ -301,7 +318,8 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
               "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
                 ? cn(
-                    "mb-1 h-[34px] border border-border bg-raised/60 font-medium text-foreground/95 hover:bg-surface-hover hover:text-foreground",
+                    "h-[34px] border border-border bg-raised/60 font-medium text-foreground/95 hover:bg-surface-hover hover:text-foreground",
+                    destinations.length > 1 && "mb-1",
                     pressed && "bg-selected text-foreground",
                   )
                 : cn(

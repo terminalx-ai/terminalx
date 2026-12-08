@@ -201,23 +201,26 @@ describe("the archive in the chat list (#718)", () => {
     selection.clearPicked();
   });
 
-  it("lists the archived chats at the end under Show archived, and Unarchive puts one back", async () => {
+  it("opens archived chats in the dedicated Archived sub-view via View or footer disclosure, and Unarchive puts one back", async () => {
     await boot([session("live", chatsPath, at(3)), session("old", chatsPath, at(5), { archived: true }), session("older", "/repos/web", at(1), { archived: true })]);
     mount();
     expect(rows().map(titleOf)).toEqual(["Talk live"]);
+    expect(within(screen.getByTestId("sidebar-archived-entry")).getByTestId("sidebar-archived-count").textContent).toBe("2");
 
     fireEvent.click(screen.getByRole("button", { name: "View" }));
     fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Archived Only" }));
-    const fold = screen.getByTestId("archived-sessions");
-    expect(within(fold).getByRole("button", { name: "Archived (2)" }).getAttribute("aria-expanded")).toBe("true");
-    // Newest first, after the live ones, however new.
-    expect(rowTitles()).toEqual(["Talk live", "Talk old", "Talk older"]);
-    expect(within(fold).getAllByTitle("web · Talk older")).toHaveLength(1);
+    const archivedView = screen.getByTestId("sidebar-archived-view");
+    expect(within(archivedView).getByText("Archived (2)")).toBeTruthy();
+    expect(rowTitles()).toEqual(["Talk older", "Talk old"]);
+    expect(within(archivedView).getAllByTitle("web · Talk older")).toHaveLength(1);
 
-    await act(async () => { fireEvent.click(within(fold).getByRole("button", { name: "Unarchive Talk old" })); });
+    await act(async () => { fireEvent.click(within(archivedView).getByRole("button", { name: "Unarchive Talk old" })); });
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_session_archived").map(([, args]) => args)).toEqual([{ sessionId: "old", archived: false }]);
-    expect(within(screen.getByTestId("archived-sessions")).getByRole("button", { name: "Archived (1)" })).toBeTruthy();
-    expect(rowTitles()).toEqual(["Talk old", "Talk live", "Talk older"]);
+    expect(within(screen.getByTestId("sidebar-archived-view")).getByText("Archived (1)")).toBeTruthy();
+    expect(rowTitles()).toEqual(["Talk older"]);
+
+    fireEvent.click(screen.getByTestId("sidebar-archived-back"));
+    expect(rowTitles()).toEqual(["Talk old", "Talk live"]);
   });
 
   it("picks chats for the bulk bar as the project view does", async () => {

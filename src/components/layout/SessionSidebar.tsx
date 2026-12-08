@@ -6,7 +6,7 @@ import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from "react";
-import { Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Settings, Share2, SquarePen, SquareTerminal, Trash2 } from "@/icons";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, Ellipsis, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Link, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X } from "@/icons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -83,6 +83,8 @@ import { rowMeta, StatusMarkIcon } from "@/components/ui/SessionStatus";
 import { statusText, statusTooltip, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { useSessionRowStatus } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
+import { SidebarUsageButton } from "./StatusBar";
+import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { MachinesSection } from "@/components/machines/MachinesSection";
 import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
 import { CloudOrganizations, useHasCloudOrganizations } from "./CloudOrganizations";
@@ -97,7 +99,7 @@ import { conversationTime } from "@/lib/messageActivity";
 import { helperActivity, legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 
 import { bySavedOrder, customSessionOrder, useSidebarOrder, type SidebarOrder } from "@/lib/sidebarOrder";
-import { SidebarSortList, SidebarSortGroup, SidebarOrderError, useSidebarSortable } from "./SidebarSort";
+import { SidebarSortList, SidebarSortGroup, SidebarOrderError, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
 
 const canon = (path: string) => path.replace(/\/+$/, "");
 
@@ -559,8 +561,25 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       ),
     [filter, store.sessions, store.selectedSessionId, reviewers, bots, visibility.showWorkerSessions, prefs],
   );
-  // Archived conversations never pass a filter, so Show archived shows nothing more while one is on.
+  // Dedicated Archived Sub-View: when Show archived is active (and no live filter overrides it), swap the list cleanly.
   const showArchived = store.showArchived && filter.filter === "all";
+  const archivedList = useMemo(
+    () =>
+      archivedConversations(
+        store.sessions.filter(
+          (session) =>
+            !reviewers.has(session.id) &&
+            !listedUnderBot(session, bots) &&
+            (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
+            (filter.filter !== "all" || !filter.active || filter.shows(session.id)),
+        ),
+        sidebarSort,
+        order,
+      ),
+    [store.sessions, reviewers, bots, visibility.showWorkerSessions, filter, sidebarSort, order],
+  );
+  const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
+  const activeNavView = onNavView ? store.view : null;
   const { sections: localSections } = useLocalSections();
   // Pinned sessions leave their project or section for the Pinned group at the top (02.04).
   const pinned = useMemo(() => listed.filter((session) => session.pinned && !session.archived), [listed]);
@@ -568,9 +587,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const sectionedSessions = useMemo(() => groupLocalSessions(unpinned, localSections), [unpinned, localSections]);
   // Where a project nests the sessions others started (orchestration), a quick chat goes to its parent's project too.
   const nestChildren = useExperimentalSettings()?.orchestratorRuns === true;
-  const { groups: rawGroups, chats, archivedChats } = useMemo(
-    () => groupConversations(sectionedSessions.ungrouped, store.projects, chatsPath, store.workspaces, store.selectedSessionId, !filter.active && !hasViewFilter, showArchived, sidebarSort, order, nestChildren),
-    [sectionedSessions, store.projects, chatsPath, store.workspaces, store.selectedSessionId, filter.active, hasViewFilter, showArchived, sidebarSort, order, nestChildren],
+  const { groups: rawGroups, chats } = useMemo(
+    () => groupConversations(sectionedSessions.ungrouped, store.projects, chatsPath, store.workspaces, store.selectedSessionId, !filter.active && !hasViewFilter, false, sidebarSort, order, nestChildren),
+    [sectionedSessions, store.projects, chatsPath, store.workspaces, store.selectedSessionId, filter.active, hasViewFilter, sidebarSort, order, nestChildren],
   );
 
   // Repo grouping merges checkouts sharing the same repository name when Group By → Repo is chosen.
@@ -654,17 +673,26 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const sectionedGroups = useMemo(
     () => sectionedSessions.sections.map(({ section, items }) => ({
       section,
-      items: [...orderConversations(items, store.selectedSessionId, showArchived, sidebarSort, order), ...(showArchived ? archivedConversations(items, sidebarSort, order) : [])],
+      items: orderConversations(items, store.selectedSessionId, false, sidebarSort, order),
     })),
-    [sectionedSessions.sections, store.selectedSessionId, showArchived, sidebarSort, order],
+    [sectionedSessions.sections, store.selectedSessionId, sidebarSort, order],
   );
   const addProjectMenu = <AddProjectMenu run={(action) => run(async () => action.run())()} onConnectSsh={() => setSshHostOpen(true)} />;
   const navRef = useRef<HTMLElement | null>(null);
   const scrollRestore = useSidebarScrollRestore(navRef);
+  const openArchivedSubView = () => {
+    if (filter.filter !== "all") setSidebarFilter("all");
+    setShowArchived(true);
+  };
 
   return (
     <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden" data-testid="sidebar-rail">
-      <SidebarTitlebar onHide={onHide} />
+      <SidebarTitlebar
+        onHide={onHide}
+        onOpenHome={onOpenHome}
+        onSearch={onSearch}
+        homeActive={activeNavView === "home"}
+      />
 
       <div className="shrink-0 px-2">
         <AppDestinations
@@ -689,10 +717,23 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         ref={navRef}
         onScroll={scrollRestore.onScroll}
         onKeyDown={handleSidebarListKeyDown}
-        className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-thin scrollbar-gutter-stable px-2 pb-2"
+        className="mt-2 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-thin scrollbar-gutter-stable px-2 pb-2"
         aria-label="Conversations"
         data-testid="conversation-list"
       >
+        {showArchived ? (
+          <ArchivedSidebarView
+            sessions={showLocal ? archivedList : []}
+            projects={store.projects}
+            chatsPath={chatsPath}
+            workspaces={store.workspaces}
+            selectedId={store.selectedSessionId}
+            showRemote={showRemote}
+            onOpenOrganizations={() => onOpenSettings("organizations")}
+            onBack={() => setShowArchived(false)}
+          />
+        ) : (
+        <>
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
         {visibility.showBots && showLocal && <BotsSidebarSection />}
         <ListHeading
@@ -701,7 +742,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         />
         {showLocal && (
           <>
-            <PinnedGroup sessions={pinned} selectedId={store.selectedSessionId} showArchived={showArchived}>{(session) => sectionRow(session, true)}</PinnedGroup>
+            <PinnedGroup sessions={pinned} selectedId={store.selectedSessionId} showArchived={false}>{(session) => sectionRow(session, true)}</PinnedGroup>
             <LocalSidebarSections
               groups={sectionedGroups}
               filtered={filter.active}
@@ -710,7 +751,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
             {groups.length === 0 && chats.length === 0 && filter.active ? (
               // Nothing local passed; the organizations below may still hold something that did.
               filter.count === 0 && pinned.length === 0 ? <FilteredEmpty text={filter.empty} /> : null
-            ) : groups.length === 0 && hiddenProjects.length === 0 && chats.length === 0 && archivedChats.length === 0 && !hasSections && pinned.length === 0 ? (
+            ) : groups.length === 0 && hiddenProjects.length === 0 && chats.length === 0 && !hasSections && pinned.length === 0 ? (
               <button
                 type="button"
                 onClick={newChat}
@@ -749,15 +790,10 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
                     <HiddenProjects projects={hiddenProjects} />
                   </ListSection>
                 )}
-                {(chats.length > 0 || archivedChats.length > 0) && (
+                {chats.length > 0 && (
                   <ListSection id="chats" label="Chats">
                     <ul className="flex flex-col">
                       <SidebarSortList items={chats.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{chats.map(chatRow)}</SidebarSortList>
-                      {archivedChats.length > 0 && (
-                        <ArchivedSessions id="chats" count={archivedChats.length} opened={archivedChats.some((session) => session.id === store.selectedSessionId)}>
-                          <SidebarSortList items={archivedChats.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{archivedChats.map(chatRow)}</SidebarSortList>
-                        </ArchivedSessions>
-                      )}
                     </ul>
                   </ListSection>
                 )}
@@ -770,6 +806,8 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
             <MachinesSection />
             <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
           </>
+        )}
+        </>
         )}
       </nav>
       </ShowAgents.Provider>
@@ -788,6 +826,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
 
       <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} />
+      {!showArchived && showLocal && (
+        <ArchivedFooterEntry count={archivedList.length} onOpen={openArchivedSubView} />
+      )}
       <SidebarFooter
         showAccountFooter={visibility.showAccountFooter}
         onOpenAccount={onOpenAccount}
@@ -797,7 +838,248 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   );
 });
 
-/** Quiet bottom-left Settings footer with the account as one icon by default; the full account bar stays behind `showAccountFooter`. */
+/** Pinned footer disclosure row opening the dedicated Archived sub-view (hidden when count === 0). */
+export function ArchivedFooterEntry({ count, onOpen }: { count: number; onOpen: () => void }) {
+  if (count <= 0) return null;
+  return (
+    <button
+      type="button"
+      data-testid="sidebar-archived-entry"
+      onClick={(event) => {
+        if (event.detail > 0) event.currentTarget.blur();
+        onOpen();
+      }}
+      className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-sm text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+    >
+      <Archive aria-hidden className="size-4 shrink-0 text-faint" />
+      <span className="min-w-0 flex-1 truncate text-left">Archived</span>
+      <span
+        data-testid="sidebar-archived-count"
+        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-veil-raised px-1.5 font-mono text-xs tabular-nums text-muted-foreground"
+      >
+        {count}
+      </span>
+      <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
+    </button>
+  );
+}
+
+/** Dedicated Archived sub-view inside the sidebar scroller: searchable, preserves custom section membership & project grouping, with sortable order and 1-click Unarchive & Delete. */
+export function ArchivedSidebarView({
+  sessions,
+  projects,
+  chatsPath,
+  workspaces,
+  selectedId,
+  showRemote,
+  groupByStatus = false,
+  onOpenOrganizations,
+  onBack,
+}: {
+  sessions: SessionEntry[];
+  projects: Project[];
+  chatsPath: string | null;
+  workspaces: Record<string, Workspace[]>;
+  selectedId: string | null;
+  showRemote: boolean;
+  groupByStatus?: boolean;
+  onOpenOrganizations: () => void;
+  onBack: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const { sections: localSections } = useLocalSections();
+  const needle = query.trim().toLocaleLowerCase();
+  const grouped = useMemo(() => {
+    const matching = needle
+      ? sessions.filter((session) => {
+          const link = conversationLink(session, projects, chatsPath, workspaces);
+          const haystack = [conversationTitle(session), link?.name, link?.branch, session.branch, session.cwd]
+            .filter(Boolean)
+            .join(" ")
+            .toLocaleLowerCase();
+          return haystack.includes(needle);
+        })
+      : sessions;
+    const bySection = groupLocalSessions(matching, localSections);
+    const sections = bySection.sections.filter(({ items }) => items.length > 0);
+    const projectGroups = new Map<string, { path: string; name: string; project: Project | null; sessions: SessionEntry[]; branches: Record<string, string | null> }>();
+    const chats: SessionEntry[] = [];
+    for (const session of bySection.ungrouped) {
+      const link = conversationLink(session, projects, chatsPath, workspaces);
+      if (!link) {
+        chats.push(session);
+        continue;
+      }
+      const key = canon(link.path);
+      const group = projectGroups.get(key) ?? { path: link.path, name: link.name, project: link.project, sessions: [], branches: {} };
+      group.sessions.push(session);
+      group.branches[session.id] = link.branch;
+      projectGroups.set(key, group);
+    }
+    return { sections, groups: [...projectGroups.values()], chats };
+  }, [sessions, localSections, projects, chatsPath, workspaces, needle]);
+  const shownCount =
+    grouped.sections.reduce((sum, entry) => sum + entry.items.length, 0) +
+    grouped.groups.reduce((sum, g) => sum + g.sessions.length, 0) +
+    grouped.chats.length;
+
+  const archivedRow = (session: SessionEntry, explicitBranch?: string | null, explicitLocation?: string) => {
+    const link = explicitBranch !== undefined ? null : conversationLink(session, projects, chatsPath, workspaces);
+    return (
+      <ConversationRow
+        key={session.id}
+        session={session}
+        selected={session.id === selectedId}
+        branch={explicitBranch !== undefined ? explicitBranch : (link?.branch ?? null)}
+        locationLabel={explicitLocation ?? (link ? locationOf(link) : undefined)}
+        linkTo={null}
+        inArchive
+      />
+    );
+  };
+
+  return (
+    <div data-testid="sidebar-archived-view" className="flex flex-col">
+      <div className="sticky top-0 z-10 bg-(--surface-shell,var(--surface-chrome)) pb-2">
+        <div className="flex h-8 items-center gap-1">
+          <Button
+            variant="ghost"
+            size="xs"
+            data-testid="sidebar-archived-back"
+            aria-label="Back to active sessions"
+            onClick={(event) => {
+              if (event.detail > 0) event.currentTarget.blur();
+              onBack();
+            }}
+            className="gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+          >
+            <ArrowLeft className="size-3.5" />
+            <span>Active</span>
+          </Button>
+          <span className="ml-auto truncate text-xs font-medium tabular-nums text-muted-foreground">
+            Archived ({sessions.length})
+          </span>
+          <ViewMenu />
+        </div>
+        <div className="relative mt-1">
+          <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.stopPropagation();
+              if (query) setQuery("");
+              else onBack();
+            }}
+            placeholder="Filter archived sessions…"
+            aria-label="Filter archived sessions"
+            data-testid="sidebar-archived-search"
+            className="h-8 w-full rounded-lg border border-border-subtle bg-well pl-8 pr-7 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors focus:border-ring/60 focus:ring-2 focus:ring-ring/30"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear filter"
+              onClick={() => setQuery("")}
+              className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-faint hover:text-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {sessions.length === 0 ? (
+        <div className="px-3 py-6 text-center text-xs text-faint" data-testid="sidebar-archived-empty">
+          No archived sessions.{" "}
+          <button type="button" onClick={onBack} className="underline underline-offset-2 outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+            Back to active
+          </button>
+        </div>
+      ) : shownCount === 0 ? (
+        <div className="px-3 py-6 text-center text-xs text-faint" data-testid="sidebar-archived-no-matches">
+          No matching archived sessions.{" "}
+          <button type="button" onClick={() => setQuery("")} className="underline underline-offset-2 outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
+            Clear filter
+          </button>
+        </div>
+      ) : (
+        <>
+          {grouped.sections.map(({ section, items }) => (
+            <section key={section.id} aria-label={`${section.name} section`} data-local-section={section.id} className="mb-2.5 last:mb-0">
+              <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-muted-foreground">
+                {section.emoji ? <span aria-hidden className="max-w-6 truncate text-xs leading-none">{section.emoji}</span> : <Layers aria-hidden className="size-3.5 shrink-0 text-accent" />}
+                <span className="min-w-0 flex-1 truncate">{section.name}</span>
+                <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">{items.length}</span>
+              </div>
+              <ul className="flex flex-col [--indent:10px]">
+                {groupByStatus ? (
+                  <SortableStatusGroups sessions={items} scope={`local-section:${section.id}:archived`}>
+                    {(session) => archivedRow(session)}
+                  </SortableStatusGroups>
+                ) : (
+                  <SidebarSortList items={items.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>
+                    {items.map((session) => archivedRow(session))}
+                  </SidebarSortList>
+                )}
+              </ul>
+            </section>
+          ))}
+          {grouped.groups.map((group) => (
+            <div key={group.path} role="group" aria-label={group.name} className="mb-2.5 last:mb-0">
+              <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-muted-foreground" title={group.path}>
+                {group.project ? <ProjectGlyph project={group.project} size={14} /> : <Folder className="size-3.5 shrink-0 text-faint" />}
+                <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">{group.sessions.length}</span>
+              </div>
+              <ul className="flex flex-col [--indent:10px]">
+                {groupByStatus ? (
+                  <SortableStatusGroups sessions={group.sessions} scope={`local:archived:${canon(group.path)}`}>
+                    {(session) => archivedRow(session, group.branches[session.id] || null, group.branches[session.id] ? `${group.name} · ${group.branches[session.id]}` : group.name)}
+                  </SortableStatusGroups>
+                ) : (
+                  <SidebarSortList items={group.sessions.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>
+                    {group.sessions.map((session) => archivedRow(session, group.branches[session.id] || null, group.branches[session.id] ? `${group.name} · ${group.branches[session.id]}` : group.name))}
+                  </SidebarSortList>
+                )}
+              </ul>
+            </div>
+          ))}
+          {grouped.chats.length > 0 && (
+            <section aria-label="Chats" className="mb-2.5 last:mb-0">
+              <div className="flex h-7 items-center gap-2 px-2.5 text-xs font-medium text-faint">
+                <span className="min-w-0 flex-1 truncate">Chats</span>
+                <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">{grouped.chats.length}</span>
+              </div>
+              <ul className="flex flex-col">
+                {groupByStatus ? (
+                  <SortableStatusGroups sessions={grouped.chats} scope="local:archived:chats">
+                    {(session) => archivedRow(session, null)}
+                  </SortableStatusGroups>
+                ) : (
+                  <SidebarSortList items={grouped.chats.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>
+                    {grouped.chats.map((session) => archivedRow(session, null))}
+                  </SidebarSortList>
+                )}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+
+      {showRemote && (
+        <>
+          <MachinesSection />
+          <CloudOrganizations onOpenOrganizations={onOpenOrganizations} />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Quiet bottom-left Settings footer with compact Usage popover trigger and account icon; the full account bar stays behind `showAccountFooter`. */
 export function SidebarFooter({
   showAccountFooter,
   onOpenAccount,
@@ -805,7 +1087,7 @@ export function SidebarFooter({
 }: {
   showAccountFooter: boolean;
   onOpenAccount: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
 }) {
   if (showAccountFooter) {
     return (
@@ -824,12 +1106,13 @@ export function SidebarFooter({
     );
   }
   return (
-    <div className="flex shrink-0 items-center gap-1 px-2 pb-2 pt-1" data-testid="sidebar-footer">
+    <div className="flex shrink-0 items-center gap-1 border-t border-hairline px-2 pb-2 pt-1.5" data-testid="sidebar-footer">
       <WithTooltip label="Settings" shortcut="app.settings" side="top">
         <Button
           variant="ghost"
           className="h-8 min-w-0 justify-start gap-2 rounded-lg px-2.5 text-sm font-normal text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
           aria-label="Settings"
+          data-testid="sidebar-footer-settings"
           onClick={(event) => {
             if (event.detail > 0) event.currentTarget.blur();
             onOpenSettings();
@@ -839,7 +1122,11 @@ export function SidebarFooter({
           <span className="truncate">Settings</span>
         </Button>
       </WithTooltip>
-      <div className="flex-1" />
+      <div className="min-w-0 flex-1" />
+      <SidebarUsageButton
+        onOpenAgentSettings={() => onOpenSettings("agents")}
+        onOpenUsageDetails={() => onOpenSettings("stats")}
+      />
       <UpdateButton />
       {/* The account menu (who is signed in, Log out), or Sign in, kept to one quiet icon beside Settings. */}
       <AccountSidebarEntry onOpenAccount={onOpenAccount} compact />
@@ -1037,9 +1324,6 @@ function ProjectGroup({
   const mainBranch = workspaces.find((workspace) => workspace.isMain)?.branch ?? null;
   const newSessionKeys = useShortcutKeys("app.newSession");
   const startFromKeys = useShortcutKeys("app.startFrom");
-  // Its archived chats while Show archived is off: a project with only those has chats, out of the list.
-  const allSessions = useSessionStore().sessions;
-  const hiddenArchived = useMemo(() => (group.archived.length ? 0 : allSessions.filter((session) => session.archived && canon(session.projectPath) === canon(group.path)).length), [allSessions, group.archived.length, group.path]);
   // Told from the branch's name alone, so a row is drawn by its final name from the first paint, not once the checkouts load.
   const placeholders = useMemo(
     () => new Set(Object.values(group.branches).filter((branch) => branch && branch !== mainBranch && isPlaceholderBranch(branch) && !group.project?.branchLabels?.[branch])),
@@ -1363,21 +1647,9 @@ function ProjectGroup({
             </button>
           </li>
         )}
-        {branches.length === 0 && group.archived.length === 0 && (hiddenArchived > 0 ? (
-          // Only archived chats (PRO-386): it has chats, they are out of the list. The line shows them.
-          <li>
-            <button
-              type="button"
-              onClick={() => setShowArchived(true)}
-              title="Show archived"
-              data-testid="only-archived"
-              className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-            >
-              <Archive className="size-3.5 shrink-0" />
-              <span className="min-w-0 truncate">{hiddenArchived === 1 ? "1 archived chat" : `${hiddenArchived} archived chats`}</span>
-            </button>
-          </li>
-        ) : <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint">{hasSections ? "No chats in the main list" : "No chats yet"}</li>)}
+        {branches.length === 0 && (
+          <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint">{hasSections ? "No chats in the main list" : "No chats yet"}</li>
+        )}
         {removed.length > 0 && (
           <RemovedWorkspaces
             id={canon(group.path)}
@@ -1386,15 +1658,6 @@ function ProjectGroup({
           >
             <SidebarSortList items={removed.map(sortBranch)}>{removed.map(row)}</SidebarSortList>
           </RemovedWorkspaces>
-        )}
-        {group.archived.length > 0 && (
-          <ArchivedSessions id={canon(group.path)} count={group.archived.length} opened={group.archived.some((session) => session.id === selectedId)}>
-            <SidebarSortList items={group.archived.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>
-            {group.archived.map((session) => (
-              <ConversationRow key={session.id} session={session} selected={session.id === selectedId} branch={group.branches[session.id] || null} linkTo={null} inArchive />
-            ))}
-            </SidebarSortList>
-          </ArchivedSessions>
         )}
       </ul>
       </RunFamiliesContext.Provider>
@@ -1471,6 +1734,23 @@ export function UnarchiveButton({ session, title }: { session: SessionEntry; tit
     <WithTooltip label="Unarchive">
       <Button variant="ghost" size="icon-xs" aria-label={`Unarchive ${title}`} onClick={() => void archiveSession(session.id, false).catch(reportError(`Couldn't unarchive “${title}”`))}>
         <ArchiveRestore />
+      </Button>
+    </WithTooltip>
+  );
+}
+
+/** A row's Delete, one click away on an archived conversation inside the Archived sub-view. */
+function DeleteArchivedButton({ session, title }: { session: SessionEntry; title: string }) {
+  return (
+    <WithTooltip label="Delete">
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label={`Delete ${title}`}
+        className="hover:text-destructive"
+        onClick={() => void confirmDeleteSession(session)}
+      >
+        <Trash2 />
       </Button>
     </WithTooltip>
   );
@@ -2273,6 +2553,7 @@ export function ConversationRow({
           <RowActions open={menu.open}>
             <ArchiveRowButton session={session} title={title} />
             {session.archived && <UnarchiveButton session={session} title={title} />}
+            {inArchive && session.archived && <DeleteArchivedButton session={session} title={title} />}
             <DropdownMenuTrigger asChild {...menu.trigger}>
               <Button variant="ghost" size="icon-xs" aria-label={`Menu for ${title}`}>
                 <EllipsisVertical />

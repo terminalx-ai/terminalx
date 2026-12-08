@@ -35,6 +35,7 @@ function setup({ layout }) {
     session("s20", "Session overview table", "/repos/terminalx", "raccoon/session-overview", 5, { manualStatus: "backlog" }),
     session("s19", "Push org events to the desktop", "/repos/server", "raccoon/org-event-channel", 6, { manualStatus: "in_review", pinned: true }),
     session("s18", "Seat-based Teams billing", "/repos/server", "raccoon/teams-billing", 7, { manualStatus: "backlog" }),
+    session("s17", "Legacy archived migration notes", "/repos/terminalx", "raccoon/archived-notes", 20, { archived: true }),
   ];
   answers.list_workspaces = ({ projectPath }) => answers.list_sessions.filter((s) => s.projectPath === projectPath).map((s) => ({ path: s.cwd, name: s.worktreeName, branch: s.branch, head: "abc", isMain: false, managed: true, uncommitted: 0, additions: 0, deletions: 0, unpushed: 0, ahead: 0, behind: 0 }));
   answers.session_summaries = [];
@@ -123,16 +124,36 @@ try {
       };
     }, layout === "simple");
 
-    // The destinations, then Home selected: an inset, rounded pill.
+    // Compact top chrome: primary New session pill in destination-list, Home + Search in titlebar, utility icon strip in footer.
     const destinations = rail.getByTestId("destination-list");
     const names = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.querySelector("[data-destination-label]")?.textContent ?? [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("")));
     const chips = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.querySelector("kbd")?.textContent ?? null));
-    await destinations.getByRole("button", { name: /^Home/ }).click();
-    const selected = await destinations.locator('[aria-pressed="true"]').evaluate((button) => {
-      const rail = button.closest('[data-testid="sidebar-rail"]').getBoundingClientRect();
-      const r = button.getBoundingClientRect();
-      return { left: r.left - rail.left, right: rail.right - r.right, radius: getComputedStyle(button).borderTopLeftRadius, label: button.getAttribute("aria-label") };
+    const titlebar = rail.getByTestId("sidebar-titlebar");
+    const titlebarButtons = await titlebar.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
+    const footer = rail.getByTestId("sidebar-footer");
+    const footerButtons = await footer.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
+    const topChromeHeight = await rail.evaluate((node) => {
+      const railRect = node.getBoundingClientRect();
+      const navRect = node.querySelector('[data-testid="conversation-list"]')?.getBoundingClientRect();
+      return navRect ? Math.round(navRect.top - railRect.top) : 999;
     });
+    await titlebar.getByTestId("sidebar-titlebar-home").click();
+    const selected = await titlebar.locator('[aria-pressed="true"]').evaluate((button) => {
+      const r = button.getBoundingClientRect();
+      return { width: Math.round(r.width), height: Math.round(r.height), radius: getComputedStyle(button).borderTopLeftRadius, label: button.getAttribute("aria-label") };
+    });
+    // Pinned Archived footer disclosure row opens the dedicated Archived sub-view and returns cleanly.
+    const archivedEntry = rail.getByTestId("sidebar-archived-entry");
+    const archivedEntryVisible = await archivedEntry.isVisible();
+    const archivedEntryCount = archivedEntryVisible ? (await archivedEntry.getByTestId("sidebar-archived-count").textContent())?.trim() : null;
+    await archivedEntry.click();
+    await rail.getByTestId("sidebar-archived-view").waitFor();
+    const archivedViewOk = await rail.evaluate(() => {
+      const view = document.querySelector('[data-testid="sidebar-archived-view"]');
+      return !!view && !!view.querySelector('[data-testid="sidebar-archived-search"]') && view.textContent.includes("Legacy archived migration notes");
+    });
+    await rail.getByTestId("sidebar-archived-back").click();
+    await list.locator('[data-row-sessions~="s24"]').waitFor();
     if (shots) {
       const box = await rail.boundingBox();
       await page.screenshot({ path: join(shots, `sidebar-design-${layout}-${colorScheme}.png`), clip: { x: box.x, y: box.y, width: box.width, height: box.height } });
@@ -186,9 +207,15 @@ try {
         "status headers lead with their chevron": facts.statusChevronFirst && facts.statusCount >= 3,
         "a status header's + shows on hover": statusAdd,
       }),
-      "destinations are New session, Home, Search, Automations and Customizations": JSON.stringify(names) === JSON.stringify(["New session", "Home", "Search", "Automations", "Customizations"]),
-      "destinations hide shortcut keycaps by default": chips.length === 5 && chips.every((chip) => chip === null),
-      "the selected destination is inset and rounded": selected.left >= 8 && selected.right >= 8 && px(selected.radius) > 0,
+      "top destination list keeps New session, Automations, and Customizations without boxed keycaps":
+        JSON.stringify(names) === JSON.stringify(["New session", "Automations", "Customizations"]) && chips.length === 3 && chips.every((chip) => chip === null),
+      "titlebar exposes compact Home and Search icon buttons with active rounded state":
+        titlebarButtons.includes("Home") && titlebarButtons.includes("Search") && selected.label === "Home" && px(selected.radius) > 0,
+      "top chrome height is compacted (<= 160px before conversation list)": topChromeHeight <= 160,
+      "footer renders labeled Settings button and omits idle Usage mystery icon":
+        footerButtons.includes("Settings") && !footerButtons.some((btn) => btn?.startsWith("Usage")),
+      "pinned Archived disclosure row opens dedicated searchable Archived sub-view":
+        archivedEntryVisible && archivedEntryCount === "1" && archivedViewOk,
       "list headings are 12px and medium-weight": facts.headingsStyled,
       "row meta is at least 12px": facts.metaSizes.length > 0 && facts.metaSizes.every((size) => size >= 12),
       "the organization is one row: its mark, name and cloud note": facts.orgMark && /cloud/.test(facts.orgNote ?? ""),
@@ -205,7 +232,7 @@ try {
         JSON.stringify(expandedRows.slice(4)) === JSON.stringify(["Filters", "Subtitle", "Decorations", "Auto Pin", "Mark All as Read"]),
       "the sidebar does not scroll sideways": !facts.sideways,
       "no browser errors": errors.length === 0,
-    }, { facts, names, chips, selected, viewLabel, collapsedRows, groupChoices, sortChoices, expandedRows, errors });
+    }, { facts, names, chips, titlebarButtons, footerButtons, topChromeHeight, selected, archivedEntryVisible, archivedEntryCount, archivedViewOk, viewLabel, collapsedRows, groupChoices, sortChoices, expandedRows, errors });
     await page.close();
   }
 } finally {

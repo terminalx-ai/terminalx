@@ -2,9 +2,10 @@
  * Onyx Side Panel New Tab Launcher & Auxiliary Views.
  *
  * Provides:
- * - `RightPanelNewTabHub`: calm vertical `+` launcher matching the side-panel
- *   search/URL pill, flat borderless action rows, and compact live contextual
- *   sections (Pull Requests, Subagents, Background Tasks, Modified Files).
+ * - `RightPanelNewTabHub`: compact `+` launcher with search/URL pill, single-row
+ *   horizontal section icon strip (`Changes`, `Files`, `Terminal`, `Browser`,
+ *   `Side Q`, `Swarm`, `More ▾`), and immediately visible live contextual
+ *   sections (Modified Files, Pull Requests, Subagents, Background Tasks, Open Files).
  * - `RightPanelSideQuestionTab`: lightweight ephemeral side-question scratchpad
  *   scoped to the current session without interrupting the active turn.
  * - `RightPanelPluginsTab`: quick-access Customizations (Skills, Plugins, MCP)
@@ -22,7 +23,7 @@ import {
   Circle,
   CircleDot,
   Copy,
-  EllipsisVertical,
+  Ellipsis,
   FileCode2,
   FileDiff,
   FileText,
@@ -50,6 +51,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
+import { WithTooltip } from "@/components/ui/tooltip";
+import type { ShortcutId } from "@/lib/shortcuts";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import * as apiModule from "@/lib/api";
@@ -212,8 +215,10 @@ interface LauncherActionRow {
   id: string;
   testId: string;
   label: string;
+  shortLabel?: string;
   keywords: string;
   icon: typeof FileDiff;
+  shortcut?: ShortcutId;
   disabled?: boolean;
   trailingChevron?: boolean;
   badge?: string | number | null;
@@ -224,6 +229,9 @@ interface LauncherActionRow {
 
 const ACTION_ROW_CLASS =
   "flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium text-foreground/90 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40";
+
+const STRIP_TILE_CLASS =
+  "group relative flex h-9 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-transparent px-1 text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40 @[250px]:h-10 @[360px]:h-14 @[360px]:px-1.5";
 
 const ITEM_ROW_CLASS =
   "flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs text-foreground/85 transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
@@ -282,8 +290,10 @@ export function RightPanelNewTabHub({
         id: "changes",
         testId: "hub-open-changes",
         label: "Changes",
+        shortLabel: "Changes",
         keywords: "changes review diff git uncommitted",
         icon: FileDiff,
+        shortcut: "panel.changes",
         disabled: !isGit,
         badge: isGit && changesCount != null && changesCount > 0 ? changesCount : null,
         onSelect: () => onOpenCoreTab("changes"),
@@ -292,14 +302,17 @@ export function RightPanelNewTabHub({
         id: "open-file",
         testId: "hub-open-files",
         label: "Open File",
+        shortLabel: "Files",
         keywords: "open file files tree explorer browse",
         icon: FileText,
+        shortcut: "panel.files",
         onSelect: () => onOpenCoreTab("files"),
       },
       {
         id: "terminal",
         testId: "hub-open-terminal",
         label: "Terminal",
+        shortLabel: "Terminal",
         keywords: "terminal shell console command bash zsh",
         icon: SquareTerminal,
         disabled: !canOpenLocalShell || !onOpenTerminal,
@@ -309,6 +322,7 @@ export function RightPanelNewTabHub({
         id: "browser",
         testId: "hub-open-browser",
         label: "Browser",
+        shortLabel: "Browser",
         keywords: "browser preview web url localhost",
         icon: Globe,
         disabled: !hasBrowser,
@@ -318,6 +332,7 @@ export function RightPanelNewTabHub({
         id: "side-question",
         testId: "hub-open-side-question",
         label: "Side Question",
+        shortLabel: "Side Q",
         keywords: "side question scratchpad note ask",
         icon: MessageCircleQuestion,
         onSelect: () => onOpenHubTab("side-question"),
@@ -326,11 +341,18 @@ export function RightPanelNewTabHub({
         id: "swarm",
         testId: "hub-open-swarm",
         label: "Swarm",
+        shortLabel: "Swarm",
         keywords: "swarm hive workers agents board",
         icon: Network,
         dot: activeSwarmId ? "accent" : undefined,
         onSelect: () => onOpenCoreTab("swarm"),
       },
+    ],
+    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, activeSwarmId, onOpenCoreTab, onOpenHubTab],
+  );
+
+  const secondaryActions = useMemo<LauncherActionRow[]>(() => {
+    const items: LauncherActionRow[] = [
       {
         id: "plugins",
         testId: "hub-open-plugins",
@@ -338,14 +360,10 @@ export function RightPanelNewTabHub({
         keywords: "plugins skills mcp customizations extensions",
         icon: Puzzle,
         trailingChevron: true,
+        secondary: true,
         onSelect: () => onOpenHubTab("plugins"),
       },
-    ],
-    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, activeSwarmId, onOpenCoreTab, onOpenHubTab],
-  );
-
-  const secondaryActions = useMemo<LauncherActionRow[]>(() => {
-    const items: LauncherActionRow[] = [];
+    ];
     if (isGit) {
       items.push({
         id: "branch",
@@ -353,6 +371,7 @@ export function RightPanelNewTabHub({
         label: "Checks & Pull Request",
         keywords: "checks pull request pr branch ci",
         icon: GitPullRequest,
+        shortcut: "panel.repository",
         dot: checksFailing ? "destructive" : undefined,
         secondary: true,
         onSelect: () => onOpenCoreTab("branch"),
@@ -393,7 +412,7 @@ export function RightPanelNewTabHub({
       });
     }
     return items;
-  }, [isGit, checksFailing, hasArtifacts, hasPorts, portsCount, hasComputer, onOpenCoreTab]);
+  }, [isGit, checksFailing, hasArtifacts, hasPorts, portsCount, hasComputer, onOpenCoreTab, onOpenHubTab]);
 
   const visibleActions = useMemo(() => {
     if (!normalizedQuery) return primaryActions;
@@ -485,10 +504,10 @@ export function RightPanelNewTabHub({
   return (
     <div
       data-testid="right-panel-new-tab-hub"
-      className="flex h-full min-h-0 flex-col gap-3.5 overflow-y-auto bg-background px-3 py-3 scrollbar-thin"
+      className="flex h-full min-h-0 flex-col gap-3 overflow-x-hidden overflow-y-auto bg-background px-2.5 py-2.5 scrollbar-thin @[300px]:px-3 @[300px]:py-3"
     >
-      {/* Top rounded search / URL pill + subtle overflow menu */}
-      <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
+      {/* Top rounded search / URL pill */}
+      <form onSubmit={handleSubmit} className="flex items-center">
         <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-hairline-strong bg-well/70 px-3 transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/20">
           <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <input
@@ -511,55 +530,6 @@ export function RightPanelNewTabHub({
             </button>
           )}
         </div>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              data-testid="hub-overflow-menu"
-              aria-label="More side panel options"
-              className="shrink-0 text-muted-foreground hover:text-foreground"
-            >
-              <EllipsisVertical className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-48">
-            {onRefresh && (
-              <DropdownMenuItem onSelect={onRefresh}>
-                <RefreshCw className="size-3.5 text-muted-foreground" />
-                Refresh panel
-              </DropdownMenuItem>
-            )}
-            {secondaryActions.length > 0 && onRefresh && <DropdownMenuSeparator />}
-            {secondaryActions.map((item) => {
-              const Icon = item.icon;
-              return (
-                <DropdownMenuItem
-                  key={`menu-${item.id}`}
-                  data-testid={`hub-menu-${item.id}`}
-                  onSelect={item.onSelect}
-                >
-                  <Icon className="size-3.5 text-muted-foreground" />
-                  <span className="flex-1">{item.label}</span>
-                </DropdownMenuItem>
-              );
-            })}
-            {hasTerminals && onToggleLegacyBottomDock && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  data-testid="hub-toggle-legacy-dock"
-                  onSelect={onToggleLegacyBottomDock}
-                >
-                  <SquareTerminal className="size-3.5 text-muted-foreground" />
-                  {showLegacyBottomDock ? "Hide bottom terminal dock" : "Show bottom terminal dock"}
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
       </form>
 
       {/* Quick URL open row when typing a URL */}
@@ -580,38 +550,192 @@ export function RightPanelNewTabHub({
         </button>
       )}
 
-      {/* Flat vertical borderless action list */}
-      {visibleActions.length > 0 && (
-        <nav aria-label="Side panel actions" className="flex flex-col gap-0.5">
-          {visibleActions.map((item) => {
+      {/* Compact horizontal section icon strip (default) or filtered search results */}
+      {!normalizedQuery ? (
+        <nav
+          aria-label="Side panel actions"
+          data-testid="hub-action-strip"
+          className="grid w-full grid-cols-4 gap-1 @[250px]:grid-cols-7 @[250px]:gap-0.5 @[360px]:gap-1"
+        >
+          {primaryActions.map((item) => {
             const Icon = item.icon;
+            const accessibleLabel = item.badge != null ? `${item.label} (${item.badge})` : item.label;
+            return (
+              <WithTooltip key={item.id} label={item.label} shortcut={item.shortcut}>
+                <button
+                  type="button"
+                  data-testid={item.testId}
+                  aria-label={accessibleLabel}
+                  title={item.disabled ? item.label : undefined}
+                  disabled={item.disabled}
+                  onClick={item.onSelect}
+                  className={STRIP_TILE_CLASS}
+                >
+                  <span className="relative flex size-5 items-center justify-center">
+                    <Icon aria-hidden className="size-4 shrink-0" />
+                    {item.dot === "accent" && (
+                      <span
+                        aria-hidden
+                        data-testid={`hub-dot-${item.id}`}
+                        className="absolute -right-1 -top-0.5 size-1.5 rounded-full bg-accent ring-2 ring-background"
+                      />
+                    )}
+                    {item.dot === "destructive" && (
+                      <span
+                        aria-hidden
+                        className="absolute -right-1 -top-0.5 size-1.5 rounded-full bg-destructive ring-2 ring-background"
+                      />
+                    )}
+                    {item.badge != null && (
+                      <span
+                        data-testid={`hub-badge-${item.id}`}
+                        className="absolute -right-2.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-selected px-1 font-mono text-3xs leading-none tabular-nums text-foreground shadow-hairline"
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span className="sr-only max-w-full truncate text-3xs leading-none font-medium @[360px]:not-sr-only">
+                    {item.shortLabel ?? item.label}
+                  </span>
+                </button>
+              </WithTooltip>
+            );
+          })}
+
+          <DropdownMenu>
+            <WithTooltip label="More side panel options">
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="hub-overflow-menu"
+                  aria-label="More side panel options"
+                  className={STRIP_TILE_CLASS}
+                >
+                  <span className="relative flex size-5 items-center justify-center">
+                    <Ellipsis aria-hidden className="size-4 shrink-0" />
+                  </span>
+                  <span className="sr-only max-w-full items-center gap-0.5 truncate text-3xs leading-none font-medium @[360px]:not-sr-only @[360px]:inline-flex">
+                    <span>More</span>
+                    <ChevronDown aria-hidden className="size-2.5 shrink-0 opacity-75" />
+                  </span>
+                </button>
+              </DropdownMenuTrigger>
+            </WithTooltip>
+            <DropdownMenuContent align="end" className="min-w-48">
+              {secondaryActions.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <DropdownMenuItem
+                    key={`menu-${item.id}`}
+                    data-testid={`hub-menu-${item.id}`}
+                    onSelect={item.onSelect}
+                  >
+                    <Icon className="size-3.5 text-muted-foreground" />
+                    <span className="flex-1">{item.label}</span>
+                    {item.dot === "destructive" && (
+                      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
+                    )}
+                    {item.badge != null && (
+                      <span className="font-mono text-3xs tabular-nums text-faint">{item.badge}</span>
+                    )}
+                  </DropdownMenuItem>
+                );
+              })}
+              {onRefresh && (
+                <>
+                  {secondaryActions.length > 0 && <DropdownMenuSeparator />}
+                  <DropdownMenuItem data-testid="hub-menu-refresh" onSelect={onRefresh}>
+                    <RefreshCw className="size-3.5 text-muted-foreground" />
+                    Refresh panel
+                  </DropdownMenuItem>
+                </>
+              )}
+              {hasTerminals && onToggleLegacyBottomDock && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    data-testid="hub-toggle-legacy-dock"
+                    onSelect={onToggleLegacyBottomDock}
+                  >
+                    <SquareTerminal className="size-3.5 text-muted-foreground" />
+                    {showLegacyBottomDock ? "Hide bottom terminal dock" : "Show bottom terminal dock"}
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </nav>
+      ) : (
+        visibleActions.length > 0 && (
+          <nav aria-label="Side panel actions" className="flex flex-col gap-0.5">
+            {visibleActions.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={item.testId}
+                  disabled={item.disabled}
+                  onClick={item.onSelect}
+                  className={ACTION_ROW_CLASS}
+                >
+                  <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {item.dot === "accent" && (
+                    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />
+                  )}
+                  {item.dot === "destructive" && (
+                    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
+                  )}
+                  {item.badge != null && (
+                    <span className="font-mono text-3xs tabular-nums text-faint">{item.badge}</span>
+                  )}
+                  {item.trailingChevron && (
+                    <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )
+      )}
+
+      {/* Modified Files — immediately visible above the fold below the horizontal icon strip */}
+      {filteredModifiedFiles.length > 0 && (
+        <section className="flex flex-col gap-0.5" data-testid="hub-section-modified-files">
+          <SectionHeader
+            label="Modified Files"
+            count={normalizedQuery ? filteredModifiedFiles.length : (changesCount ?? filteredModifiedFiles.length)}
+          />
+          {displayedModified.map((file) => {
+            const { name, dir } = splitFilePath(file.path);
             return (
               <button
-                key={item.id}
+                key={`mod-${file.path}`}
                 type="button"
-                data-testid={item.testId}
-                disabled={item.disabled}
-                onClick={item.onSelect}
-                className={ACTION_ROW_CLASS}
+                title={file.path}
+                onClick={() =>
+                  onOpenModifiedFile ? onOpenModifiedFile(file.path) : onOpenCoreTab("changes")
+                }
+                className={ITEM_ROW_CLASS}
               >
-                <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                {item.dot === "accent" && (
-                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />
-                )}
-                {item.dot === "destructive" && (
-                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
-                )}
-                {item.badge != null && (
-                  <span className="font-mono text-3xs tabular-nums text-faint">{item.badge}</span>
-                )}
-                {item.trailingChevron && (
-                  <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
-                )}
+                <FileCode2 aria-hidden className="size-3.5 shrink-0 text-info" />
+                <span className="truncate font-medium text-foreground">{name}</span>
+                {dir && <span className="truncate text-2xs text-faint">{dir}</span>}
               </button>
             );
           })}
-        </nav>
+          {!normalizedQuery && filteredModifiedFiles.length > 5 && (
+            <button
+              type="button"
+              onClick={() => setShowAllModified((prev) => !prev)}
+              className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {showAllModified ? "Show less" : "See all"}
+            </button>
+          )}
+        </section>
       )}
 
       {/* Pull Requests */}
@@ -698,43 +822,6 @@ export function RightPanelNewTabHub({
               className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
             >
               {showAllTasks ? "Show less" : "See all"}
-            </button>
-          )}
-        </section>
-      )}
-
-      {/* Modified Files */}
-      {filteredModifiedFiles.length > 0 && (
-        <section className="flex flex-col gap-0.5" data-testid="hub-section-modified-files">
-          <SectionHeader
-            label="Modified Files"
-            count={normalizedQuery ? filteredModifiedFiles.length : (changesCount ?? filteredModifiedFiles.length)}
-          />
-          {displayedModified.map((file) => {
-            const { name, dir } = splitFilePath(file.path);
-            return (
-              <button
-                key={`mod-${file.path}`}
-                type="button"
-                title={file.path}
-                onClick={() =>
-                  onOpenModifiedFile ? onOpenModifiedFile(file.path) : onOpenCoreTab("changes")
-                }
-                className={ITEM_ROW_CLASS}
-              >
-                <FileCode2 aria-hidden className="size-3.5 shrink-0 text-info" />
-                <span className="truncate font-medium text-foreground">{name}</span>
-                {dir && <span className="truncate text-2xs text-faint">{dir}</span>}
-              </button>
-            );
-          })}
-          {!normalizedQuery && filteredModifiedFiles.length > 5 && (
-            <button
-              type="button"
-              onClick={() => setShowAllModified((prev) => !prev)}
-              className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
-            >
-              {showAllModified ? "Show less" : "See all"}
             </button>
           )}
         </section>

@@ -56,7 +56,7 @@ vi.mock("@/lib/localRuntime", async (importOriginal) => {
   };
 });
 
-const { StatusBar } = await import("./StatusBar");
+const { SidebarUsageButton, StatusBar } = await import("./StatusBar");
 
 let statusBarWidth = 1_000;
 
@@ -1018,4 +1018,50 @@ it("uses calm chrome styling, elevated opaque popovers, and a success pill for k
   const resourcePopover = screen.getByText("App resources").closest("[data-status-context-exempt]")!;
   expect(resourcePopover.className).toContain("bg-popover");
   expect(resourcePopover.className).toContain("shadow-elevated");
+});
+
+it("omits both the idle bottom status bar and SidebarUsageButton when no usage or runtime metrics are active", () => {
+  statusState.usage = { windows: [] };
+  statusState.settings.resources = true;
+  statusState.resources = { agentCount: 0, orphanCount: 0, rssBytes: null, pressure: null };
+  statusState.resourcesAvailable = false;
+  keepAwakeState.holding = false;
+  runtimeSwitch.current = null;
+
+  const { container } = render(
+    <TooltipProvider>
+      <StatusBar />
+      <SidebarUsageButton onOpenUsageDetails={openStats} />
+    </TooltipProvider>,
+  );
+  expect(container.querySelector("[data-status-bar]")).toBeNull();
+  expect(screen.queryByTestId("sidebar-footer-usage")).toBeNull();
+});
+
+it("renders a self-explanatory compact quota chip in SidebarUsageButton when live usage windows exist and opens the Usage popover", () => {
+  const { rerender } = render(
+    <TooltipProvider>
+      <SidebarUsageButton onOpenUsageDetails={openStats} />
+    </TooltipProvider>,
+  );
+  // Highest active window in beforeEach fixture is 82% -> error tone.
+  const chip = screen.getByTestId("sidebar-footer-usage");
+  expect(chip.textContent).toBe("82%");
+  expect(chip.getAttribute("data-usage-tone")).toBe("error");
+  fireEvent.click(chip);
+  expect(document.querySelector("[data-usage-popover]")).not.toBeNull();
+
+  // Normal usage (<= 59%) uses calm neutral tone.
+  statusState.usage = {
+    windows: [
+      { agent: "claude", key: "five_hour", label: "5h", usedPercent: 34, resetsAt: Date.now() + 3_600_000, windowMinutes: 300, updatedAt: Date.now(), stale: false },
+    ],
+  };
+  rerender(
+    <TooltipProvider>
+      <SidebarUsageButton onOpenUsageDetails={openStats} />
+    </TooltipProvider>,
+  );
+  expect(screen.getByTestId("sidebar-footer-usage").textContent).toBe("34%");
+  expect(screen.getByTestId("sidebar-footer-usage").getAttribute("data-usage-tone")).toBe("normal");
 });

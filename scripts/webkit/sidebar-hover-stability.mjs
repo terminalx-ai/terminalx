@@ -191,11 +191,13 @@ try {
     await settle(page);
     const projHov = await measureProject(page, "terminalx");
 
-    // 3. Resize handle unclipped & destination labels truncate without overflow
+    // 3. Resize handle unclipped & titlebar/destinations/footer fit without horizontal overflow
     const chrome = await page.evaluate(() => {
       const aside = document.querySelector("[data-sidebar]");
       const handle = document.querySelector('[data-testid="sidebar-resize"]');
+      const titlebar = document.querySelector('[data-testid="sidebar-titlebar"]');
       const destList = document.querySelector('[data-testid="destination-list"]');
+      const footer = document.querySelector('[data-testid="sidebar-footer"]');
       const destButtons = [...(destList?.querySelectorAll("button") ?? [])];
       const asideRect = aside?.getBoundingClientRect();
       const handleRect = handle?.getBoundingClientRect();
@@ -203,6 +205,8 @@ try {
         asideOverflow: aside ? getComputedStyle(aside).overflow : null,
         handleExtendsPastEdge: !!asideRect && !!handleRect && handleRect.right > asideRect.right,
         destNoOverflow: destButtons.every((b) => b.scrollWidth <= b.clientWidth + 1),
+        titlebarNoOverflow: !titlebar || titlebar.scrollWidth <= titlebar.clientWidth + 1,
+        footerNoOverflow: !footer || footer.scrollWidth <= footer.clientWidth + 1,
       };
     });
 
@@ -277,7 +281,8 @@ try {
           projRest.firstSession.top === projHov.firstSession.top &&
           projRest.label.width === projHov.label.width,
         "sidebar resize handle is not clipped": chrome.asideOverflow === "visible" && chrome.handleExtendsPastEdge,
-        "no horizontal overflow in nav or destinations": !rest.navOverflowX && !hov.navOverflowX && chrome.destNoOverflow,
+        "no horizontal overflow in nav, titlebar, destinations, or footer":
+          !rest.navOverflowX && !hov.navOverflowX && chrome.destNoOverflow && chrome.titlebarNoOverflow && chrome.footerNoOverflow,
         "row menu opens cleanly on click": menuOpenVisible,
         "ArrowDown moves focus between session rows": movedToS2,
         "keyboard focus ring renders on outer row above RowActions":

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { useShortcutKeys } from "@/lib/hotkeys";
-import { ChevronDown, ChevronUp, Columns2, Eraser, Plus, Smartphone, X } from "@/icons";
+import { ChevronDown, ChevronUp, Columns2, Eraser, PanelBottomClose, Plus, Smartphone, X } from "@/icons";
 import { ConnectedDevices, useConnectedDevices } from "@/components/pairing/ConnectedDevices";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -25,10 +25,10 @@ const clampHeight = (h: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h))
 /** Where the project's run actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
+export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-1.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[380px]:px-2", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
 
 export function DockDot({ label, className }: { label: string; className: string }) {
-  return <span role="img" aria-label={label} title={label} className={cn("ml-1.5 inline-block size-1.5 shrink-0 rounded-full", className)} />;
+  return <span role="img" aria-label={label} title={label} className={cn("ml-1 inline-block size-1.5 shrink-0 rounded-full", className)} />;
 }
 
 export function setupDot(setup: Pick<WorkspaceSetup, "status" | "exitCode"> | undefined) {
@@ -51,7 +51,15 @@ export function runDot(runs: ActionRun[]) {
  * tab row stays. They are the session's, so each window lists the same ones
  * and they close with the session.
  */
-export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: string }) {
+export function TerminalDock({
+  sessionId,
+  cwd,
+  onHideDock,
+}: {
+  sessionId: string;
+  cwd: string;
+  onHideDock?: () => void;
+}) {
   const prefs = usePrefs();
   const open = prefs.panelTerminalOpen;
   const connected = useConnectedDevices();
@@ -206,7 +214,7 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
           className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
       )}
-      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-hairline bg-card px-2">
+      <div className={cn("flex h-10 shrink-0 items-center gap-1 bg-card px-1.5", open && "border-b border-hairline")}>
         <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} title={showConnectedDevices ? toggleLabel : undefined} aria-expanded={open} onClick={toggle} className="relative shrink-0 text-muted-foreground">
           {open ? <ChevronDown /> : <ChevronUp />}
           {showConnectedDevices && (
@@ -215,7 +223,7 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
             </span>
           )}
         </Button>
-        <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5 scrollbar-thin">
+        <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">
           <button type="button" role="tab" aria-selected={open && showingSetup} title={setup ? setupStatus(setup) : "Setup"} onClick={() => show("setup")} className={dockTabClass(open && showingSetup)}>
             Setup<DockDot {...setupMark} />
           </button>
@@ -278,25 +286,27 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
             {deviceCount > 0 ? `Device · ${deviceCount}` : "Device"}
           </button>
         </div>
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center">
           <WithTooltip label="New terminal">
             <Button variant="ghost" size="icon-xs" aria-label="New terminal" disabled={starting} onClick={() => void add()} className="text-muted-foreground">
               <Plus />
             </Button>
           </WithTooltip>
-          <WithTooltip label={secondary ? "Unsplit terminals" : "Split terminal"}>
-            <Button
-              variant={secondary ? "secondary" : "ghost"}
-              size="icon-xs"
-              aria-label="Split terminal"
-              aria-pressed={!!secondary}
-              disabled={starting}
-              onClick={() => void splitTerminal()}
-              className="text-muted-foreground"
-            >
-              <Columns2 />
-            </Button>
-          </WithTooltip>
+          {open && (
+            <WithTooltip label={secondary ? "Unsplit terminals" : "Split terminal"}>
+              <Button
+                variant={secondary ? "secondary" : "ghost"}
+                size="icon-xs"
+                aria-label="Split terminal"
+                aria-pressed={!!secondary}
+                disabled={starting}
+                onClick={() => void splitTerminal()}
+                className="text-muted-foreground"
+              >
+                <Columns2 />
+              </Button>
+            </WithTooltip>
+          )}
           {open && view === "terminal" && current && (
             <>
               <WithTooltip label="Clear terminal">
@@ -311,6 +321,20 @@ export function TerminalDock({ sessionId, cwd }: { sessionId: string; cwd: strin
               </WithTooltip>
             </>
           )}
+          <WithTooltip label="Hide bottom terminal dock">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              data-testid="terminal-dock-hide"
+              aria-label="Hide bottom terminal dock"
+              onClick={() =>
+                onHideDock ? onHideDock() : setPrefs({ panelTerminalDock: false, panelTerminalOpen: false })
+              }
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <PanelBottomClose className="size-3.5" />
+            </Button>
+          </WithTooltip>
         </div>
       </div>
       {open && (

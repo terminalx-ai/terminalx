@@ -7,13 +7,13 @@ import { AnnouncementCard } from "./AnnouncementCard";
 import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTitlebar";
 import { errorMessage } from "@/lib/api";
 import { usePrefs } from "@/lib/prefs";
-import { conversationTitle, startChat, useSessionStore } from "@/lib/sessions";
+import { conversationTitle, setShowArchived, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedSessions, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useSidebarScrollRestore } from "./SessionSidebar";
+import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useSidebarScrollRestore } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
-import { useSidebarFilter } from "@/lib/sidebarFilter";
+import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
 import { CloudOrganizations } from "./CloudOrganizations";
 import { useSidebarOrder } from "@/lib/sidebarOrder";
@@ -63,20 +63,29 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   );
   const selectedRow = store.selectedSessionId ? (folded.get(store.selectedSessionId) ?? store.selectedSessionId) : null;
   const conversations = useMemo(
-    () => orderConversations(filter.active ? rows.filter((session) => filter.shows(session.id)) : rows, selectedRow, showArchived, sidebarSort, order),
-    [filter, rows, selectedRow, showArchived, sidebarSort, order],
+    () => orderConversations(filter.active ? rows.filter((session) => filter.shows(session.id)) : rows, selectedRow, false, sidebarSort, order),
+    [filter, rows, selectedRow, sidebarSort, order],
   );
-  // Show archived (#718): the archived ones, under a fold of their own at the end.
-  const archived = useMemo(() => (showArchived ? archivedConversations(rows.filter((session) => filter.shows(session.id)), sidebarSort, order) : []), [showArchived, rows, filter, sidebarSort, order]);
+  // Dedicated Archived sub-view: keeps archived sessions cleanly out of the active list.
+  const archived = useMemo(
+    () =>
+      archivedConversations(
+        rows.filter((session) => filter.filter !== "all" || !filter.active || filter.shows(session.id)),
+        sidebarSort,
+        order,
+      ),
+    [rows, filter, sidebarSort, order],
+  );
+  const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
+  const activeNavView = onNavView ? store.view : null;
   // Grouped by sections, pinned sessions leave their section for the Pinned group (02.19); by status, they keep their status.
   const pinned = byStatus ? [] : conversations.filter((session) => session.pinned);
   const pinnedIds = new Set(pinned.map((session) => session.id));
-  const listed = [...conversations.filter((session) => !pinnedIds.has(session.id)), ...archived];
+  const listed = conversations.filter((session) => !pinnedIds.has(session.id));
   // A removed workspace's conversations are kept, but set apart from the live ones under a fold (#696).
   const { sections: localSections } = useLocalSections();
   const sectioned = groupLocalSessions(listed, localSections);
   const ungrouped = new Set(sectioned.ungrouped.map((session) => session.id));
-  const ungroupedArchived = archived.filter((session) => ungrouped.has(session.id));
   const ungroupedConversations = conversations.filter((session) => ungrouped.has(session.id));
   const live = ungroupedConversations.filter((session) => !session.worktreeRemoved);
   const removed = ungroupedConversations.filter((session) => session.worktreeRemoved);
@@ -117,9 +126,19 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     return { held: metaHeld, slots };
   }, [showLocal, metaHeld, pinned, sectioned.sections, byStatus, ungroupedConversations, live]);
 
+  const openArchivedSubView = () => {
+    if (filter.filter !== "all") setSidebarFilter("all");
+    setShowArchived(true);
+  };
+
   return (
     <div className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden" data-testid="sidebar-rail">
-      <SidebarTitlebar onHide={onHide} />
+      <SidebarTitlebar
+        onHide={onHide}
+        onOpenHome={onOpenHome}
+        onSearch={onSearch}
+        homeActive={activeNavView === "home"}
+      />
 
       <div className="shrink-0 px-2">
         <AppDestinations
@@ -143,22 +162,36 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         ref={navRef}
         onScroll={scrollRestore.onScroll}
         onKeyDown={handleSidebarListKeyDown}
-        className="mt-3 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-thin scrollbar-gutter-stable px-2 pb-2"
+        className="mt-2 min-h-0 flex-1 basis-0 overflow-y-auto overscroll-contain scrollbar-thin scrollbar-gutter-stable px-2 pb-2"
         aria-label="Conversations"
         data-testid="conversation-list"
       >
+        {showArchived ? (
+          <ArchivedSidebarView
+            sessions={showLocal ? archived : []}
+            projects={store.projects}
+            chatsPath={chatsPath}
+            workspaces={store.workspaces}
+            selectedId={selectedRow}
+            showRemote={showRemote}
+            groupByStatus={byStatus}
+            onOpenOrganizations={() => onOpenSettings("organizations")}
+            onBack={() => setShowArchived(false)}
+          />
+        ) : (
+        <>
         {/* Bots (PRO-467) stay hidden from the default sidebar; intact behind visibility + experimental flag. */}
         {visibility.showBots && showLocal && <BotsSidebarSection />}
         <ListHeading label="Sessions" note={byStatus ? "by status" : hasSections ? "sections" : undefined} actions={<ViewMenu />} />
         {/* One drag scope: sessions move between the sections and the main list (PRO-174). */}
         {showLocal && (
           <SidebarDragScope>
-          <PinnedGroup sessions={pinned} selectedId={selectedRow} showArchived={showArchived}>{(session) => row(session, false, true)}</PinnedGroup>
+          <PinnedGroup sessions={pinned} selectedId={selectedRow} showArchived={false}>{(session) => row(session, false, true)}</PinnedGroup>
           <LocalSidebarSections groups={sectioned.sections} filtered={filter.active} groupByStatus={byStatus} renderSession={(session) => row(session)} />
-          {conversations.length === 0 && archived.length === 0 && filter.active ? (
+          {conversations.length === 0 && filter.active ? (
             // Nothing local passed; the organizations below may still hold something that did.
             filter.count === 0 ? <FilteredEmpty text={filter.empty} /> : null
-          ) : conversations.length === 0 && archived.length === 0 && !hasSections ? (
+          ) : conversations.length === 0 && !hasSections ? (
             <button
               type="button"
               onClick={newChat}
@@ -181,11 +214,6 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
                     <SidebarSortList items={removed.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{removed.map((session) => row(session))}</SidebarSortList>
                   </RemovedWorkspaces>
                 )}
-                {ungroupedArchived.length > 0 && (
-                  <ArchivedSessions id="list" count={ungroupedArchived.length} opened={ungroupedArchived.some((session) => session.id === store.selectedSessionId)}>
-                    {byStatus ? <SortableStatusGroups sessions={ungroupedArchived} scope="local:archived">{(session) => row(session, true)}</SortableStatusGroups> : <SidebarSortList items={ungroupedArchived.map((s) => ({ id: s.id, name: conversationTitle(s) }))}>{ungroupedArchived.map((session) => row(session, true))}</SidebarSortList>}
-                  </ArchivedSessions>
-                )}
               </ul>
             </>
           )}
@@ -197,12 +225,17 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
           </>
         )}
+        </>
+        )}
       </nav>
       </QuickJumpContext.Provider>
       </SidebarVisibilityContext.Provider>
 
       <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} />
+      {!showArchived && showLocal && (
+        <ArchivedFooterEntry count={archived.length} onOpen={openArchivedSubView} />
+      )}
       <SidebarFooter
         showAccountFooter={visibility.showAccountFooter}
         onOpenAccount={onOpenAccount}

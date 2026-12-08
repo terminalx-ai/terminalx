@@ -22,10 +22,10 @@ vi.mock("./TerminalView", () => ({
 
 import { TerminalDock as Dock } from "./TerminalDock";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { setPrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs } from "@/lib/prefs";
 import { dropSessionTerminals, openTerminal, moveTerminal } from "@/lib/terminal";
 
-const TerminalDock = (props: { sessionId: string; cwd: string }) => (
+const TerminalDock = (props: { sessionId: string; cwd: string; onHideDock?: () => void }) => (
   <TooltipProvider>
     <Dock {...props} />
   </TooltipProvider>
@@ -174,4 +174,20 @@ it("supports Onyx split terminal toggle and renders visible scrollbar-thin on th
 
   fireEvent.click(screen.getByRole("button", { name: "Split terminal" }));
   expect(shown()).toHaveLength(1);
+});
+
+it("exposes a direct Hide bottom terminal dock button calling onHideDock or updating prefs", () => {
+  const onHideDock = vi.fn();
+  const view = render(<TerminalDock sessionId="s1" cwd="/repo" onHideDock={onHideDock} />);
+  const hideBtn = screen.getByTestId("terminal-dock-hide");
+  expect(hideBtn.getAttribute("aria-label")).toBe("Hide bottom terminal dock");
+  fireEvent.click(hideBtn);
+  expect(onHideDock).toHaveBeenCalledTimes(1);
+
+  view.unmount();
+  setPrefs({ panelTerminalDock: true, panelTerminalOpen: true });
+  render(<TerminalDock sessionId="s1" cwd="/repo" />);
+  fireEvent.click(screen.getByTestId("terminal-dock-hide"));
+  expect(getPrefs().panelTerminalDock).toBe(false);
+  expect(getPrefs().panelTerminalOpen).toBe(false);
 });

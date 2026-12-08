@@ -90,9 +90,10 @@ export interface Prefs {
   diffWrapFiles: Record<string, boolean>;
   /**
    * The right panel's terminal dock below its tabs: whether it is shown at all
-   * (`panelTerminalDock`), whether it is unfolded (`panelTerminalOpen`), and its
-   * height. Unfolding it from anywhere ("Move to dock", "Show setup log", a run)
-   * also shows it, and it stays shown until hidden from the panel's + menu.
+   * (`panelTerminalDock`, on by default as a collapsed bar), whether it is
+   * unfolded (`panelTerminalOpen`), and its height. Unfolding it from anywhere
+   * ("Move to dock", "Show setup log", a run) also shows it, and it stays shown
+   * until hidden from the dock's header button or the panel's + More menu.
    */
   panelTerminalDock: boolean;
   panelTerminalOpen: boolean;
@@ -334,7 +335,7 @@ const DEFAULTS: Prefs = {
   diffHideWhitespace: false,
   diffWrap: true,
   diffWrapFiles: {},
-  panelTerminalDock: false,
+  panelTerminalDock: true,
   panelTerminalOpen: false,
   panelTerminalHeight: 260,
   editorPaneWidth: 520,
@@ -551,7 +552,8 @@ function load(legacyOnly = false): Prefs {
     prefs.sidebarDecorationsPr = prefs.sidebarDecorationsPr !== false;
     prefs.sidebarAutoPin = prefs.sidebarAutoPin === true;
     prefs.zenMode = prefs.zenMode === true;
-    prefs.panelTerminalDock = prefs.panelTerminalDock === true;
+    prefs.panelTerminalDock = prefs.panelTerminalDock !== false;
+    prefs.panelTerminalOpen = prefs.panelTerminalOpen === true;
     for (const key of ["sidebarFilters", "sidebarSections"] as const) {
       if (!prefs[key] || typeof prefs[key] !== "object" || Array.isArray(prefs[key])) prefs[key] = {};
     }

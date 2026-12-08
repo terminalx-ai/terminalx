@@ -14,7 +14,7 @@ vi.mock("@/lib/organizationVisibility", () => ({ useOrganizationVisibility: () =
 beforeEach(() => setPrefs({ shortcuts: {} }));
 afterEach(cleanup);
 
-it("shows streamlined default destinations (New session, Home, Search, Automations, Customizations) and hides Overview, Issues, and Bots", () => {
+it("keeps streamlined default destinations (New session, Automations, Customizations) and hides Overview, Issues, and Bots", () => {
   const onOpenSkills = vi.fn();
   render(
     <AppDestinations
@@ -29,8 +29,8 @@ it("shows streamlined default destinations (New session, Home, Search, Automatio
   );
   const buttons = screen.getAllByRole("button");
   const labels = buttons.map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", "Home", "Search", "Automations", "Customizations"]);
-  // Default top nav rows hide noisy boxed keycaps while keeping aria-keyshortcuts intact.
+  expect(labels).toEqual(["New session", "Automations", "Customizations"]);
+  // Default top nav hides noisy boxed keycaps while keeping aria-keyshortcuts intact.
   expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
   expect(screen.getByRole("button", { name: "New session" }).className).toContain("border-border");
   expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
@@ -82,7 +82,7 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   );
   const toolbar = screen.getByRole("toolbar", { name: "Destinations" });
   const buttons = toolbar.querySelectorAll<HTMLButtonElement>("button");
-  expect(buttons).toHaveLength(5);
+  expect(buttons).toHaveLength(3);
   for (const button of buttons) {
     const label = button.querySelector("[data-destination-label]");
     expect(label).toBeTruthy();
@@ -95,9 +95,9 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
   expect(document.activeElement).toBe(buttons[1]);
   fireEvent.keyDown(buttons[1], { key: "End" });
-  expect(document.activeElement).toBe(buttons[4]);
-  fireEvent.keyDown(buttons[4], { key: "Home" });
+  expect(document.activeElement).toBe(buttons[2]);
+  fireEvent.keyDown(buttons[2], { key: "Home" });
   expect(document.activeElement).toBe(buttons[0]);
   fireEvent.keyDown(buttons[0], { key: "ArrowUp" });
-  expect(document.activeElement).toBe(buttons[4]);
+  expect(document.activeElement).toBe(buttons[2]);
 });
