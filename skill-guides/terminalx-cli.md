@@ -2375,6 +2375,46 @@ Common recoveries:
   reader to check TerminalX → Settings → General → Built-in browser.
 - `browser_timeout`: retry once, then `tab list` to confirm the page is still open.
 
+## iOS & Android Simulator
+
+TerminalX embeds a native iOS (`xcrun simctl`) and Android (`adb` + headless `emulator`) simulator
+viewport in the bottom-right floating dock (with optional side-by-side Duo mode) and in the Right
+Panel's `Simulator` tab. Agents can launch, inspect, and drive simulators directly from the CLI or
+the built-in TerminalX MCP server (`simulator_*` tools):
+
+```bash
+terminalx simulator status --json
+terminalx simulator list --json
+terminalx simulator open --platform ios --json
+terminalx simulator open --platform android --slot secondary --json
+terminalx simulator boot --platform ios --device <udid> --json
+terminalx simulator shutdown --platform android --device <serial> --json
+terminalx simulator screenshot --platform ios --path /tmp/sim.jpg --json
+terminalx simulator tap --platform android --x 0.5 --y 0.5 --json
+terminalx simulator swipe --platform android --from-x 0.5 --from-y 0.8 --to-x 0.5 --to-y 0.2 --json
+terminalx simulator type --platform android --text "hello" --json
+terminalx simulator button --platform android --button home --json
+terminalx simulator rotate --platform ios --orientation landscape --json
+terminalx simulator open-url --platform ios --url "https://example.com" --json
+terminalx simulator install --platform ios --path /path/to/App.app --json
+terminalx simulator launch --platform ios --app com.example.app --json
+terminalx simulator terminate --platform ios --app com.example.app --json
+terminalx simulator appearance --platform ios --mode dark --json
+terminalx simulator logs --platform android --lines 80 --json
+```
+
+Simulator rules:
+
+- Omit `--device` to target the currently booted device for `--platform ios|android`, or the first
+  available device when calling `open` / `boot`.
+- `x` and `y` coordinates in `0.0..=1.0` are normalized screen fractions (portable across screen
+  densities); values `> 1.0` are treated as physical pixels.
+- `open` defaults to `--presentation floating --slot primary`, surfacing the bottom-right live
+  simulator viewport automatically. Pass `--slot secondary` to open a second device side-by-side
+  (Duo mode), or `--presentation docked` to open inside the Right Panel.
+- When a simulator is already streaming in the UI, `screenshot` reuses the latest cached frame
+  immediately with zero extra capture overhead.
+
 ## Typed errors and recovery
 
 JSON failures have this shape:

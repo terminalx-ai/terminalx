@@ -88,6 +88,19 @@ impl ControlService {
             "mcp.post_message" => self.mcp_post_message(params),
             "mcp.read_board" => self.mcp_read_board(params),
             "mcp.swarm_wait" => self.mcp_swarm_wait(params),
+            "mcp.browser_tabs" => self.mcp_browser_tabs(params, request_id),
+            "mcp.browser_navigate" => self.mcp_browser_navigate(params, request_id),
+            "mcp.browser_snapshot" => self.mcp_browser_snapshot(params, request_id),
+            "mcp.browser_interact" => self.mcp_browser_interact(params, request_id),
+            "mcp.browser_screenshot" => self.mcp_browser_screenshot(params, request_id),
+            "mcp.browser_eval" => self.mcp_browser_eval(params, request_id),
+            "mcp.browser_inspect" => self.mcp_browser_inspect(params, request_id),
+            "mcp.simulator_list" => self.mcp_simulator_forward("simulator.list", params, request_id),
+            "mcp.simulator_open" => self.mcp_simulator_forward("simulator.open", params, request_id),
+            "mcp.simulator_shutdown" => self.mcp_simulator_forward("simulator.shutdown", params, request_id),
+            "mcp.simulator_screenshot" => self.mcp_simulator_forward("simulator.screenshot", params, request_id),
+            "mcp.simulator_interact" => self.mcp_simulator_interact(params, request_id),
+            "mcp.simulator_app" => self.mcp_simulator_app(params, request_id),
             other => Err(ControlError::invalid(format!("Unknown MCP tool command {other}."))),
         }
     }
@@ -359,7 +372,240 @@ impl ControlService {
                 obj.entry("title".to_string()).or_insert_with(|| json!(title));
             }
         }
+        self.sink.emit(
+            "browser_ui_focus",
+            &json!({
+                "sessionId": caller_field(&params, "session"),
+                "pageId": result.get("page").and_then(Value::as_str),
+                "url": url,
+            }),
+        );
         Ok(result)
+    }
+
+    fn browser_base_params(&self, params: &Value) -> serde_json::Map<String, Value> {
+        let mut out = serde_json::Map::new();
+        if let Some(s) = caller_field(params, "session") {
+            out.insert("callerSession".into(), json!(s));
+        }
+        if let Some(c) = caller_field(params, "cwd") {
+            out.insert("callerCwd".into(), json!(c));
+        }
+        if let Some(p) = params.get("page").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert("page".into(), json!(p));
+        }
+        out
+    }
+
+    fn mcp_browser_tabs(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let action = params.get("action").and_then(Value::as_str).unwrap_or("");
+        let mut out = self.browser_base_params(&params);
+        if let Some(idx) = params.get("index").and_then(Value::as_u64) {
+            out.insert("index".into(), json!(idx));
+        }
+        if let Some(focus) = params.get("focus").and_then(Value::as_bool) {
+            out.insert("focus".into(), json!(focus));
+        }
+        let cmd = match action {
+            "list" => "browser.tab.list",
+            "current" => "browser.tab.current",
+            "switch" => "browser.tab.switch",
+            "close" => "browser.tab.close",
+            other => return Err(ControlError::invalid(format!("Unknown browser_tabs action '{other}'."))),
+        };
+        self.execute_gated(cmd, Value::Object(out), request_id)
+    }
+
+    fn mcp_browser_navigate(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let action = params.get("action").and_then(Value::as_str).unwrap_or("");
+        let mut out = self.browser_base_params(&params);
+        let cmd = match action {
+            "goto" => {
+                let url = params.get("url").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                    .ok_or_else(|| ControlError::invalid("url is required for browser_navigate goto."))?;
+                out.insert("url".into(), json!(url));
+                // Auto-create a tab if none exists yet in this workspace.
+                let res = self.execute_gated("browser.goto", Value::Object(out.clone()), request_id);
+                let final_res = match res {
+                    Err(ref e) if e.code == "browser_no_tab" => {
+                        self.execute_gated("browser.tab.create", Value::Object(out), request_id)?
+                    }
+                    other => other?,
+                };
+                self.sink.emit(
+                    "browser_ui_focus",
+                    &json!({
+                        "sessionId": caller_field(&params, "session"),
+                        "pageId": final_res.get("page").and_then(Value::as_str),
+                        "url": url,
+                    }),
+                );
+                return Ok(final_res);
+            }
+            "back" => "browser.back",
+            "forward" => "browser.forward",
+            "reload" => "browser.reload",
+            other => return Err(ControlError::invalid(format!("Unknown browser_navigate action '{other}'."))),
+        };
+        self.execute_gated(cmd, Value::Object(out), request_id)
+    }
+
+    fn mcp_browser_snapshot(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let mut out = self.browser_base_params(&params);
+        for key in ["interactive", "compact"] {
+            if let Some(b) = params.get(key).and_then(Value::as_bool) {
+                out.insert(key.into(), json!(b));
+            }
+        }
+        if let Some(d) = params.get("depth").and_then(Value::as_u64) {
+            out.insert("depth".into(), json!(d.to_string()));
+        }
+        if let Some(sel) = params.get("selector").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert("selector".into(), json!(sel));
+        }
+        self.execute_gated("browser.snapshot", Value::Object(out), request_id)
+    }
+
+    fn mcp_browser_interact(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let action = params.get("action").and_then(Value::as_str).unwrap_or("");
+        let mut out = self.browser_base_params(&params);
+        for key in ["element", "value", "text", "key", "direction", "from", "to", "selector", "url"] {
+            if let Some(v) = params.get(key).and_then(Value::as_str) {
+                out.insert(key.into(), json!(v));
+            }
+        }
+        for key in ["amount", "ms", "timeout"] {
+            if let Some(n) = params.get(key).and_then(Value::as_i64) {
+                out.insert(key.into(), json!(n.to_string()));
+            }
+        }
+        if action == "type" && !out.contains_key("input") {
+            if let Some(t) = out.get("text").cloned() {
+                out.insert("input".into(), t);
+            }
+        }
+        let cmd = match action {
+            "click" => "browser.click",
+            "dblclick" => "browser.dblclick",
+            "hover" => "browser.hover",
+            "focus" => "browser.focus",
+            "fill" => "browser.fill",
+            "type" => "browser.type",
+            "select" => "browser.select",
+            "clear" => "browser.clear",
+            "keypress" => "browser.keypress",
+            "scroll" => "browser.scroll",
+            "drag" => "browser.drag",
+            "wait" => "browser.wait",
+            other => return Err(ControlError::invalid(format!("Unknown browser_interact action '{other}'."))),
+        };
+        self.execute_gated(cmd, Value::Object(out), request_id)
+    }
+
+    fn mcp_browser_screenshot(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let mut out = self.browser_base_params(&params);
+        let full = params.get("full").and_then(Value::as_bool).unwrap_or(false);
+        if full {
+            out.insert("full".into(), json!(true));
+        }
+        if let Some(annotate) = params.get("annotate").and_then(Value::as_bool) {
+            out.insert("annotate".into(), json!(annotate));
+        }
+        for key in ["format", "path"] {
+            if let Some(v) = params.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                out.insert(key.into(), json!(v));
+            }
+        }
+        let cmd = if full { "browser.full-screenshot" } else { "browser.screenshot" };
+        self.execute_gated(cmd, Value::Object(out), request_id)
+    }
+
+    fn mcp_browser_eval(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let expr = params
+            .get("expression")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ControlError::invalid("expression is required."))?;
+        let mut out = self.browser_base_params(&params);
+        out.insert("expression".into(), json!(expr));
+        self.execute_gated("browser.eval", Value::Object(out), request_id)
+    }
+
+    fn mcp_browser_inspect(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let kind = params.get("kind").and_then(Value::as_str).unwrap_or("");
+        let mut out = self.browser_base_params(&params);
+        for key in ["what", "element", "name", "filter", "key"] {
+            if let Some(v) = params.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                out.insert(key.into(), json!(v));
+            }
+        }
+        if let Some(limit) = params.get("limit").and_then(Value::as_u64) {
+            out.insert("limit".into(), json!(limit.to_string()));
+        }
+        if let Some(clear) = params.get("clear").and_then(Value::as_bool) {
+            out.insert("clear".into(), json!(clear));
+        }
+        let cmd = match kind {
+            "console" => "browser.console",
+            "network" => "browser.network",
+            "get" => "browser.get",
+            "cookies" => "browser.cookie.get",
+            "local_storage" => "browser.storage.local.get",
+            "session_storage" => "browser.storage.session.get",
+            other => return Err(ControlError::invalid(format!("Unknown browser_inspect kind '{other}'."))),
+        };
+        self.execute_gated(cmd, Value::Object(out), request_id)
+    }
+
+    fn mcp_simulator_forward(&self, command: &str, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let mut map = match params {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        map.remove("caller");
+        self.execute_gated(command, Value::Object(map), request_id)
+    }
+
+    fn mcp_simulator_interact(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let action = params.get("action").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut map = match params {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        map.remove("caller");
+        map.remove("action");
+        if let Some(dur) = map.remove("duration_ms") {
+            map.insert("durationMs".into(), dur);
+        }
+        let cmd = match action.as_str() {
+            "tap" => "simulator.tap",
+            "swipe" => "simulator.swipe",
+            "type" => "simulator.type",
+            "button" => "simulator.button",
+            "rotate" => "simulator.rotate",
+            other => return Err(ControlError::invalid(format!("Unknown simulator_interact action '{other}'."))),
+        };
+        self.execute_gated(cmd, Value::Object(map), request_id)
+    }
+
+    fn mcp_simulator_app(&self, params: Value, request_id: &str) -> Result<Value, ControlError> {
+        let action = params.get("action").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut map = match params {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        map.remove("caller");
+        map.remove("action");
+        let cmd = match action.as_str() {
+            "open_url" => "simulator.open_url",
+            "install" => "simulator.install",
+            "launch" => "simulator.launch",
+            "terminate" => "simulator.terminate",
+            "appearance" => "simulator.appearance",
+            "logs" => "simulator.logs",
+            other => return Err(ControlError::invalid(format!("Unknown simulator_app action '{other}'."))),
+        };
+        self.execute_gated(cmd, Value::Object(map), request_id)
     }
 
     fn mcp_ask_user_question(&self, params: Value) -> Result<Value, ControlError> {

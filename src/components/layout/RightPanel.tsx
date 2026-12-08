@@ -13,6 +13,7 @@ import {
   Plug,
   Plus,
   Puzzle,
+  Smartphone,
   Sparkles,
   SquareTerminal,
   X,
@@ -38,6 +39,7 @@ import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { TerminalDock } from "@/components/terminal/TerminalDock";
 import { ComputerPanel } from "@/components/computer/ComputerPanel";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
+import { SimulatorPanel } from "@/components/simulator/SimulatorPanel";
 import { isArtifactPreviewUrl } from "@/lib/remoteDevProxy";
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import {
@@ -199,6 +201,7 @@ const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: Sho
   { id: "files", label: "Files", icon: FolderTree, shortcut: "panel.files" },
   { id: "swarm", label: "Swarm", icon: Network },
   { id: "browser", label: "Browser", icon: Globe },
+  { id: "simulator", label: "Simulator", icon: Smartphone },
   { id: "ports", label: "Ports", icon: Plug },
   { id: "computer", label: "Computer", icon: Monitor },
 ];
@@ -314,9 +317,10 @@ export const RightPanel = memo(function RightPanel({
       if (candidate === "ports") return !!ports;
       if (candidate === "computer") return computer;
       if (candidate === "browser") return browser && !!sessionId;
+      if (candidate === "simulator") return !gitSource?.cloud;
       return isGit || candidate === "files";
     },
-    [hasArtifactsTab, ports, computer, browser, sessionId, isGit],
+    [hasArtifactsTab, ports, computer, browser, sessionId, isGit, gitSource?.cloud],
   );
 
   // Open core tabs and active core tab of sessions this panel showed before, so going back
@@ -2240,6 +2244,11 @@ export const RightPanel = memo(function RightPanel({
                 active={effectiveCoreTab === "browser"}
                 pendingArtifactUrl={pendingArtifactUrl}
               />
+            </div>
+          )}
+          {!gitSource?.cloud && visibleOpenCoreTabs.includes("simulator") && (
+            <div className={cn("h-full", effectiveCoreTab !== "simulator" && "hidden")}>
+              <SimulatorPanel active={effectiveCoreTab === "simulator"} />
             </div>
           )}
           {/* First-class live Swarm Board tab (PRO-624). */}

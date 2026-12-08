@@ -19,10 +19,10 @@ use serde_json::{json, Value};
 /// Registered MCP server name shown in Claude Code, Codex, and the MCP popover.
 pub const SERVER_NAME: &str = "terminalx";
 
-/// Number of built-in tools exposed by `raccoon mcp` (11 core + 4 swarm).
-pub const TOOL_COUNT: u32 = 15;
+/// Number of built-in tools exposed by `raccoon mcp` (11 core + 4 swarm + 7 browser + 6 simulator).
+pub const TOOL_COUNT: u32 = 28;
 
-/// Canonical names of the 4 AntiMatter V2 Swarm MCP tools.
+/// Canonical names of the 4 Swarm MCP tools.
 pub const SWARM_TOOL_NAMES: [&str; 4] = [
     "manage_swarm",
     "post_message",
@@ -30,8 +30,8 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
     "swarm_wait",
 ];
 
-/// Canonical names of the 15 built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 15] = [
+/// Canonical names of the 28 built-in TerminalX MCP tools.
+pub const TOOL_NAMES: [&str; 28] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -47,6 +47,19 @@ pub const TOOL_NAMES: [&str; 15] = [
     "post_message",
     "read_board",
     "swarm_wait",
+    "browser_tabs",
+    "browser_navigate",
+    "browser_snapshot",
+    "browser_interact",
+    "browser_screenshot",
+    "browser_eval",
+    "browser_inspect",
+    "simulator_list",
+    "simulator_open",
+    "simulator_shutdown",
+    "simulator_screenshot",
+    "simulator_interact",
+    "simulator_app",
 ];
 
 /// The tools that only read what `terminalx` lists: each is one control
@@ -115,6 +128,7 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const QUESTION_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 const CREATE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const MEDIA_CONTROL_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Build the JSON payload passed to Claude Code via `--mcp-config`.
 pub fn claude_mcp_config_json(exe: &Path) -> Value {
@@ -641,6 +655,216 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "browser_tabs",
+            "description": "Manage TerminalX built-in browser tabs for this workspace: list open tabs, inspect current tab, switch active tab, or close a tab.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "current", "switch", "close"] },
+                    "page": { "type": "string", "description": "Optional browser page id (bp-...)." },
+                    "index": { "type": "integer", "minimum": 0, "description": "Optional 0-based tab index in this workspace." },
+                    "focus": { "type": "boolean", "description": "When true, bring the tab forward in TerminalX." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_navigate",
+            "description": "Navigate the active TerminalX built-in browser tab (goto URL, back, forward, or reload). Creates a tab automatically on goto if none is open.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["goto", "back", "forward", "reload"] },
+                    "url": { "type": "string", "description": "Destination URL (required when action is goto)." },
+                    "page": { "type": "string", "description": "Optional browser page id." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_snapshot",
+            "description": "Capture the accessibility tree and interactive element refs (@e1, @e2, ...) of the active TerminalX built-in browser page.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "interactive": { "type": "boolean", "description": "When true, include interactive elements only." },
+                    "compact": { "type": "boolean", "description": "When true, return a compact tree." },
+                    "depth": { "type": "integer", "minimum": 1, "description": "Optional max tree depth." },
+                    "selector": { "type": "string", "description": "Optional CSS selector scoping the snapshot." },
+                    "page": { "type": "string", "description": "Optional browser page id." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_interact",
+            "description": "Interact with elements in the TerminalX built-in browser: click, dblclick, hover, focus, fill, type, select, clear, keypress, scroll, drag, or wait.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["click", "dblclick", "hover", "focus", "fill", "type", "select", "clear", "keypress", "scroll", "drag", "wait"] },
+                    "element": { "type": "string", "description": "Element ref from browser_snapshot (e.g. @e1) or selector." },
+                    "value": { "type": "string", "description": "Text value for fill or select." },
+                    "text": { "type": "string", "description": "Text to type or wait for." },
+                    "key": { "type": "string", "description": "Key name for keypress (e.g. Enter, Escape, Tab)." },
+                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "description": "Scroll direction." },
+                    "amount": { "type": "integer", "description": "Scroll distance in pixels." },
+                    "from": { "type": "string", "description": "Source ref for drag." },
+                    "to": { "type": "string", "description": "Target ref for drag." },
+                    "selector": { "type": "string", "description": "CSS selector for scroll or wait." },
+                    "url": { "type": "string", "description": "URL pattern for wait." },
+                    "ms": { "type": "integer", "description": "Milliseconds to wait." },
+                    "timeout": { "type": "integer", "description": "Timeout in milliseconds for wait." },
+                    "page": { "type": "string", "description": "Optional browser page id." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_screenshot",
+            "description": "Take a screenshot of the active TerminalX built-in browser page and return its saved file path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "full": { "type": "boolean", "description": "Capture full scrollable page when true." },
+                    "annotate": { "type": "boolean", "description": "Overlay element reference labels when true." },
+                    "format": { "type": "string", "enum": ["png", "jpeg"] },
+                    "path": { "type": "string", "description": "Optional output file path." },
+                    "page": { "type": "string", "description": "Optional browser page id." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_eval",
+            "description": "Evaluate a JavaScript expression in the active TerminalX built-in browser page.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["expression"],
+                "properties": {
+                    "expression": { "type": "string", "description": "JavaScript expression to evaluate." },
+                    "page": { "type": "string", "description": "Optional browser page id." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_inspect",
+            "description": "Inspect console logs, network requests, DOM properties (get), cookies, or web storage in the active TerminalX built-in browser page.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["kind"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["console", "network", "get", "cookies", "local_storage", "session_storage"] },
+                    "what": { "type": "string", "description": "For kind=get: text|html|value|attr|title|url|count|box|styles." },
+                    "element": { "type": "string", "description": "Optional element ref for kind=get." },
+                    "name": { "type": "string", "description": "Attribute name for kind=get with what=attr." },
+                    "limit": { "type": "integer", "description": "Max entries for console/network." },
+                    "clear": { "type": "boolean", "description": "Clear buffer after reading console/network." },
+                    "filter": { "type": "string", "description": "Substring filter for network requests." },
+                    "key": { "type": "string", "description": "Optional key for local_storage/session_storage." },
+                    "page": { "type": "string", "description": "Optional browser page id." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "simulator_list",
+            "description": "List available and booted iOS Simulators and Android Emulators/devices on this machine, along with platform availability.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "platform": { "type": "string", "enum": ["ios", "android"], "description": "Optional platform filter." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "simulator_open",
+            "description": "Boot (if needed) and open an iOS Simulator or Android Emulator live inside TerminalX's bottom-right floating simulator viewport (or Right Panel). Supports duo view via slot='secondary'.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Device UDID, AVD name, adb serial, or name substring (defaults to first booted/available device)." },
+                    "platform": { "type": "string", "enum": ["ios", "android"], "description": "Platform of the device." },
+                    "slot": { "type": "string", "enum": ["primary", "secondary"], "description": "Slot in the floating simulator ('secondary' opens a side-by-side duo)." },
+                    "presentation": { "type": "string", "enum": ["floating", "panel"], "description": "Show in bottom-right floating viewport (default) or Right Panel." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "simulator_shutdown",
+            "description": "Stop streaming and power off a running iOS Simulator or Android Emulator.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Device UDID, AVD name, adb serial, or name substring." },
+                    "platform": { "type": "string", "enum": ["ios", "android"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "simulator_screenshot",
+            "description": "Capture a screenshot of a booted iOS Simulator or Android Emulator and return its saved file path and pixel dimensions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Device UDID, AVD name, adb serial, or name substring." },
+                    "platform": { "type": "string", "enum": ["ios", "android"] },
+                    "path": { "type": "string", "description": "Optional output file path." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "simulator_interact",
+            "description": "Send touch, swipe, text, hardware button, or rotation input to a running iOS Simulator or Android Emulator.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["tap", "swipe", "type", "button", "rotate"] },
+                    "device": { "type": "string", "description": "Device selector." },
+                    "platform": { "type": "string", "enum": ["ios", "android"] },
+                    "x": { "type": "number", "description": "Tap X coordinate (0..1 normalized or pixels)." },
+                    "y": { "type": "number", "description": "Tap Y coordinate (0..1 normalized or pixels)." },
+                    "x1": { "type": "number", "description": "Swipe start X." },
+                    "y1": { "type": "number", "description": "Swipe start Y." },
+                    "x2": { "type": "number", "description": "Swipe end X." },
+                    "y2": { "type": "number", "description": "Swipe end Y." },
+                    "duration_ms": { "type": "integer", "description": "Swipe duration in milliseconds (default 280)." },
+                    "text": { "type": "string", "description": "Text to type." },
+                    "button": { "type": "string", "enum": ["home", "back", "recents", "lock", "enter", "backspace", "volume_up", "volume_down"] },
+                    "orientation": { "type": "string", "enum": ["portrait", "landscape", "landscape_left", "landscape_right"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "simulator_app",
+            "description": "Manage apps and device environment on a running iOS Simulator or Android Emulator: open URL/deep link, install app/APK, launch or terminate app, switch dark/light mode, or read recent logs.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["open_url", "install", "launch", "terminate", "appearance", "logs"] },
+                    "device": { "type": "string", "description": "Device selector." },
+                    "platform": { "type": "string", "enum": ["ios", "android"] },
+                    "url": { "type": "string", "description": "URL or deep link for open_url." },
+                    "path": { "type": "string", "description": "Path to .app or .apk for install." },
+                    "app": { "type": "string", "description": "Bundle ID or Android package name for launch/terminate." },
+                    "mode": { "type": "string", "enum": ["dark", "light"], "description": "Theme mode for appearance." },
+                    "lines": { "type": "integer", "minimum": 10, "maximum": 500, "description": "Trailing log lines for logs." }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -735,6 +959,7 @@ impl ToolExecutor for ControlExecutor {
             // As `terminalx sessions create --issue` allows: the tracker is read
             // and a worktree made before the session exists.
             "sessions_create" | "manage_swarm" => CREATE_CALL_TIMEOUT,
+            "simulator_open" | "simulator_app" | "browser_navigate" | "browser_interact" | "browser_screenshot" => MEDIA_CONTROL_TIMEOUT,
             _ => DEFAULT_CALL_TIMEOUT,
         };
         let caller = json!({
@@ -986,6 +1211,19 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "post_message", "arguments": {"text": "@all ready"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "read_board", "arguments": {"since": 0}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "swarm_wait", "arguments": {"mentions_only": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "browser_tabs", "arguments": {"action": "list"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"action": "goto", "url": "http://localhost:3000"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "browser_snapshot", "arguments": {"interactive": true}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "browser_interact", "arguments": {"action": "click", "element": "@e1"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "browser_screenshot", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "browser_eval", "arguments": {"expression": "document.title"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "browser_inspect", "arguments": {"kind": "console"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "simulator_list", "arguments": {}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "simulator_open", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "simulator_shutdown", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "simulator_screenshot", "arguments": {"platform": "ios"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
         ]
         .join("\n")
             + "\n";
@@ -1000,8 +1238,8 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
 
-        // Notification produces no line, so 18 responses total.
-        assert_eq!(lines.len(), 18);
+        // Notification produces no line, so 31 responses total.
+        assert_eq!(lines.len(), 31);
 
         // 1. initialize
         assert_eq!(lines[0]["id"], 1);
@@ -1129,16 +1367,16 @@ mod tests {
         let names = |on: bool| -> Vec<String> {
             handle_message(&exec, list, on).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
         };
-        // Off: the fifteen built-in tools (11 core + 4 swarm) and nothing else.
+        // Off: the built-in tools and nothing else.
         assert_eq!(names(false), TOOL_NAMES.to_vec());
         assert_eq!(names(false).len() as u32, tool_count(false));
-        assert_eq!(tool_count(false), 15);
-        // On: the same fifteen, then the four session tools.
+        assert_eq!(tool_count(false), TOOL_COUNT);
+        // On: the same built-in tools, then the four session tools.
         let on = names(true);
         assert_eq!(on.len() as u32, tool_count(true));
-        assert_eq!(tool_count(true), 19);
-        assert_eq!(&on[..15], &TOOL_NAMES[..]);
-        assert_eq!(&on[15..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive"]);
+        assert_eq!(tool_count(true), TOOL_COUNT + SESSION_TOOL_COUNT);
+        assert_eq!(&on[..TOOL_COUNT as usize], &TOOL_NAMES[..]);
+        assert_eq!(&on[TOOL_COUNT as usize..], &["sessions_create", "send_prompt", "sessions_rename", "sessions_archive"]);
 
         // Off, a call to one is refused before it reaches the app, and says how to turn it on.
         for (tool, _, _) in SESSION_TOOLS {

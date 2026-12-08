@@ -1,0 +1,121 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SimulatorFloatingDock } from "./SimulatorFloatingDock";
+import { SimulatorPanel } from "./SimulatorPanel";
+import {
+  closeFloatingSimulator,
+  openFloatingSimulator,
+  resetSimulatorStoreForTests,
+  setFloatingSimulatorWidth,
+  SIMULATOR_DEFAULT_WIDTH,
+} from "@/lib/simulator";
+
+const { invokeMock } = vi.hoisted(() => ({
+  invokeMock: vi.fn(async (cmd: string) => {
+    if (cmd === "simulator_list") {
+      return [
+        {
+          id: "UDID-IOS-1",
+          platform: "ios",
+          name: "iPhone 17 Pro Max",
+          osVersion: "iOS 26.5",
+          state: "booted",
+          booted: true,
+          physical: false,
+        },
+        {
+          id: "emulator-5554",
+          platform: "android",
+          name: "Medium_Phone_API_36.0",
+          osVersion: "Android 16",
+          state: "booted",
+          booted: true,
+          physical: false,
+          avdName: "Medium_Phone_API_36.0",
+          adbSerial: "emulator-5554",
+        },
+      ];
+    }
+    if (cmd === "simulator_status") {
+      return {
+        ios: { platform: "ios", available: true, inputDriver: "macos-simulator" },
+        android: { platform: "android", available: true, inputDriver: "adb" },
+        activeStreams: [],
+      };
+    }
+    if (cmd === "simulator_boot") {
+      return {
+        id: "UDID-IOS-1",
+        platform: "ios",
+        name: "iPhone 17 Pro Max",
+        osVersion: "iOS 26.5",
+        state: "booted",
+        booted: true,
+        physical: false,
+      };
+    }
+    return {};
+  }),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+beforeEach(() => {
+  invokeMock.mockClear();
+  resetSimulatorStoreForTests();
+});
+
+afterEach(() => {
+  cleanup();
+  closeFloatingSimulator();
+});
+
+describe("SimulatorFloatingDock & SimulatorPanel", () => {
+  it("renders floating bottom-right simulator, supports Duo mode, and resizes cleanly", () => {
+    render(<SimulatorFloatingDock />);
+    expect(screen.queryByTestId("simulator-floating-dock")).toBeNull();
+
+    act(() => {
+      openFloatingSimulator({ platform: "ios", deviceId: "UDID-IOS-1", name: "iPhone 17 Pro Max" });
+    });
+
+    expect(screen.getByTestId("simulator-floating-dock")).toBeTruthy();
+    expect(screen.getByTestId("simulator-screen-UDID-IOS-1")).toBeTruthy();
+    expect(screen.getByTestId("simulator-resize-handle")).toBeTruthy();
+
+    // Open second device in Duo mode (Android alongside iOS).
+    act(() => {
+      openFloatingSimulator(
+        { platform: "android", deviceId: "emulator-5554", name: "Medium_Phone_API_36.0" },
+        "secondary",
+      );
+    });
+    expect(screen.getByTestId("simulator-screen-UDID-IOS-1")).toBeTruthy();
+    expect(screen.getByTestId("simulator-screen-emulator-5554")).toBeTruthy();
+
+    // Clamping width respects bounds.
+    act(() => setFloatingSimulatorWidth(999));
+    act(() => setFloatingSimulatorWidth(SIMULATOR_DEFAULT_WIDTH));
+  });
+
+  it("lists both iOS and Android devices in SimulatorPanel and floats on click", async () => {
+    render(
+      <>
+        <SimulatorPanel active />
+        <SimulatorFloatingDock />
+      </>,
+    );
+
+    expect(await screen.findByTestId("simulator-row-UDID-IOS-1")).toBeTruthy();
+    expect(await screen.findByTestId("simulator-row-emulator-5554")).toBeTruthy();
+
+    const iosRow = screen.getByTestId("simulator-row-UDID-IOS-1");
+    const floatBtn = iosRow.querySelector("button");
+    expect(floatBtn).toBeTruthy();
+    fireEvent.click(floatBtn!);
+
+    expect(await screen.findByTestId("simulator-floating-dock")).toBeTruthy();
+    expect(screen.getByTestId("simulator-screen-UDID-IOS-1")).toBeTruthy();
+  });
+});

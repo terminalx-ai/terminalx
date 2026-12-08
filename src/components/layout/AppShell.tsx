@@ -137,6 +137,11 @@ const MachineSessionHost = lazy(() => import("@/components/machines/MachineSessi
 const CloudSessionHost = lazy(() => import("@/components/session/CloudSessionHost").then((module) => ({ default: module.CloudSessionHost })));
 const NewSessionDialog = lazy(() => import("@/components/session/NewSessionDialog").then((module) => ({ default: module.NewSessionDialog })));
 const RightPanel = lazy(() => import("@/components/layout/RightPanel").then((module) => ({ default: module.RightPanel })));
+const SimulatorFloatingDock = lazy(() =>
+  import("@/components/simulator/SimulatorFloatingDock").then((module) => ({
+    default: module.SimulatorFloatingDock,
+  })),
+);
 const EditorSplit = lazy(() => import("@/components/editor/EditorSplit").then((module) => ({ default: module.EditorSplit })));
 const SignInLinkDialog = lazy(() => import("@/components/account/PasteSignInLink").then((module) => ({ default: module.SignInLinkDialog })));
 const LinkSessionDialog = lazy(() => import("@/components/start/LinkSessionDialog").then((module) => ({ default: module.LinkSessionDialog })));
@@ -920,6 +925,7 @@ function UnselectedWorkspace({
       )}
       </PanelPresence>
       {underDialog && <Suspense fallback={null}><NewSessionDialog onClose={closeNewSession} onCreated={onCreated} /></Suspense>}
+      <Suspense fallback={null}><SimulatorFloatingDock /></Suspense>
     </>
   );
 }

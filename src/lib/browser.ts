@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { PageInputEvent } from "@/lib/browserInput";
 import { browser as browserApi, type BrowserPage } from "@/lib/api";
 import { clearSelectedBrowser, setSelectedBrowser } from "@/lib/terminal";
+import { showPanelTab } from "@/lib/panelTab";
 
 /**
  * The built-in browser's pages, mirrored from the backend page store. The
@@ -113,6 +114,13 @@ async function boot() {
     await listen<{ pageId: string; state: ScreencastState; message?: string }>("browser_screencast_state", (e) => {
       const { pageId, state: next, message } = e.payload;
       set({ screencast: { ...state.screencast, [pageId]: { state: next, message } } });
+    });
+    await listen<{ sessionId?: string | null; pageId?: string | null; url?: string | null }>("browser_ui_focus", (e) => {
+      showPanelTab("browser");
+      void refreshBrowserPages().catch(() => {});
+      if (e.payload.sessionId && e.payload.pageId) {
+        setSelectedBrowser(e.payload.sessionId, e.payload.pageId);
+      }
     });
   } catch {
     /* outside a webview */
