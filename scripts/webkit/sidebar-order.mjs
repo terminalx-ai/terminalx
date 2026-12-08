@@ -103,18 +103,21 @@ try {
     window.__PW_STUB__.emit("session_created", { ...source, id: "fresh", created: new Date().toISOString(), title: "Fresh", tabs: [{ ...source.tabs[0], id: "fresh-tab", title: "Fresh" }], activeTab: "fresh-tab" });
   });
   await flat.waitForFunction(() => document.querySelector('[data-testid="conversation-list"] [data-row-sessions]')?.getAttribute("data-row-sessions") === "fresh");
-  // Archived rows use the same preference, within their own sortable scope.
+  // Archived rows use the same preference, within their own sortable scope inside the dedicated Archived sub-view.
   await flat.evaluate(() => {
     for (const id of ["many-s3", "many-s5"]) {
       const session = window.__PW_STUB__.answers.list_sessions.find((entry) => entry.id === id);
       window.__PW_STUB__.emit("session_updated", { ...session, archived: true });
     }
   });
+  await flat.getByTestId("sidebar-archived-entry").waitFor();
+  assert.equal((await flat.getByTestId("sidebar-archived-count").textContent())?.trim(), "2");
   await flat.getByTestId("sidebar-filter").click();
   await flat.getByRole("menuitemcheckbox", { name: "Archived Only" }).click();
-  const archive = flat.getByTestId("archived-sessions");
+  const archive = flat.getByTestId("sidebar-archived-view");
+  await archive.waitFor();
   await drag(flat, archive.getByRole("button", { name: "Reorder Chat 3", exact: true }), archive.getByRole("button", { name: "Reorder Chat 5", exact: true }), "Moved Chat 3. Position 1 of 2.");
-  await flat.waitForFunction(() => document.querySelector('[data-testid="archived-sessions"] [data-row-sessions]')?.getAttribute("data-row-sessions") === "many-s3");
+  await flat.waitForFunction(() => document.querySelector('[data-testid="sidebar-archived-view"] [data-row-sessions]')?.getAttribute("data-row-sessions") === "many-s3");
   await flat.close();
   // A visible status group is its own drag scope: crossing its boundary cancels,
   // while same-status pointer and keyboard moves only write that group's IDs.

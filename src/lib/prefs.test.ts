@@ -502,3 +502,27 @@ describe("turn changes preference", () => {
     expect((await import("./prefs")).getPrefs().turnChanges).toBe(false);
   });
 });
+
+describe("bottom terminal dock preferences", () => {
+  it("defaults panelTerminalDock to true (collapsed) and persists explicit hide across restarts", async () => {
+    const prefs = await import("./prefs");
+    expect(prefs.getPrefs().panelTerminalDock).toBe(true);
+    expect(prefs.getPrefs().panelTerminalOpen).toBe(false);
+
+    prefs.setPrefs({ panelTerminalDock: false, panelTerminalOpen: false });
+    vi.resetModules();
+    const reloaded = await import("./prefs");
+    expect(reloaded.getPrefs().panelTerminalDock).toBe(false);
+    expect(reloaded.getPrefs().panelTerminalOpen).toBe(false);
+  });
+
+  it("coerces malformed saved dock booleans safely", async () => {
+    localStorage.setItem(
+      "raccoon.prefs",
+      JSON.stringify({ panelTerminalDock: "yes", panelTerminalOpen: "yes" }),
+    );
+    const prefs = await import("./prefs");
+    expect(prefs.getPrefs().panelTerminalDock).toBe(true);
+    expect(prefs.getPrefs().panelTerminalOpen).toBe(false);
+  });
+});

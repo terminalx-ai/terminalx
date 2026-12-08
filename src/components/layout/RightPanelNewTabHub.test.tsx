@@ -8,6 +8,7 @@ import {
 } from "./RightPanelNewTabHub";
 import { skills as skillsApi } from "@/lib/api";
 import { mcp as mcpApi } from "@/lib/mcpServers";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { resetSideQuestionsForTest } from "@/lib/sideQuestions";
 import { getDraft, setDraft } from "@/lib/drafts";
 import type { AgentEvent } from "@/types/events";
@@ -36,42 +37,51 @@ describe("RightPanelNewTabHub", () => {
     const onOpenSubagent = vi.fn();
 
     render(
-      <RightPanelNewTabHub
-        isGit
-        changesCount={4}
-        checksFailing={false}
-        activeSwarmId="swarm-1"
-        hasArtifacts
-        hasBrowser
-        hasPorts={false}
-        portsCount={0}
-        hasComputer={false}
-        hasTerminals
-        openFiles={[]}
-        modifiedFiles={[{ path: "src/components/layout/RightPanel.tsx", status: "modified", additions: 12, deletions: 3 }]}
-        pullRequests={[{ number: 1775, title: "Onyx parity" }]}
-        subagents={[
-          {
-            id: "w-1",
-            name: "verifier",
-            role: "QA",
-            model: "gemini",
-            state: "working",
-            ownedSlice: "WebKit QA",
-            machineTarget: { kind: "local" as const, hostId: "local" },
-          },
-        ]}
-        onOpenCoreTab={onOpenCoreTab}
-        onOpenHubTab={onOpenHubTab}
-        onOpenUrl={onOpenUrl}
-        onOpenModifiedFile={onOpenModifiedFile}
-        onOpenSubagent={onOpenSubagent}
-      />,
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={4}
+          checksFailing={false}
+          activeSwarmId="swarm-1"
+          hasArtifacts
+          hasBrowser
+          hasPorts={false}
+          portsCount={0}
+          hasComputer={false}
+          hasTerminals
+          openFiles={[]}
+          modifiedFiles={[{ path: "src/components/layout/RightPanel.tsx", status: "modified", additions: 12, deletions: 3 }]}
+          pullRequests={[{ number: 1775, title: "Onyx parity" }]}
+          subagents={[
+            {
+              id: "w-1",
+              name: "verifier",
+              role: "QA",
+              model: "gemini",
+              state: "working",
+              ownedSlice: "WebKit QA",
+              machineTarget: { kind: "local" as const, hostId: "local" },
+            },
+          ]}
+          onOpenCoreTab={onOpenCoreTab}
+          onOpenHubTab={onOpenHubTab}
+          onOpenUrl={onOpenUrl}
+          onOpenModifiedFile={onOpenModifiedFile}
+          onOpenSubagent={onOpenSubagent}
+        />
+      </TooltipProvider>,
     );
+
+    const strip = screen.getByTestId("hub-action-strip");
+    expect(strip.className).toContain("grid-cols-4");
+    expect(strip.className).toContain("@[250px]:grid-cols-7");
 
     const changesBtn = screen.getByTestId("hub-open-changes");
     expect(changesBtn.textContent).toContain("Changes");
     expect(changesBtn.textContent).not.toContain("Review");
+    expect(screen.getByTestId("hub-badge-changes").textContent).toBe("4");
+    expect(screen.getByTestId("hub-dot-swarm")).toBeTruthy();
+    expect(screen.getByTestId("hub-overflow-menu")).toBeTruthy();
     fireEvent.click(changesBtn);
     expect(onOpenCoreTab).toHaveBeenCalledWith("changes");
 
@@ -89,6 +99,111 @@ describe("RightPanelNewTabHub", () => {
     fireEvent.change(input, { target: { value: "artifact://s1/preview.html" } });
     fireEvent.submit(input.closest("form")!);
     expect(onOpenUrl).toHaveBeenCalledWith("artifact://s1/preview.html");
+  });
+
+  it("places secondary tools (Plugins, Checks, Artifacts, Ports, Computer, Refresh, Dock toggle) in More overflow menu and keeps them searchable", async () => {
+    const onOpenCoreTab = vi.fn();
+    const onOpenHubTab = vi.fn();
+    const onRefresh = vi.fn();
+    const onToggleLegacyBottomDock = vi.fn();
+
+    render(
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={0}
+          checksFailing
+          activeSwarmId={null}
+          hasArtifacts
+          hasBrowser
+          hasPorts
+          portsCount={2}
+          hasComputer
+          hasTerminals
+          showLegacyBottomDock
+          onToggleLegacyBottomDock={onToggleLegacyBottomDock}
+          onRefresh={onRefresh}
+          openFiles={[]}
+          onOpenCoreTab={onOpenCoreTab}
+          onOpenHubTab={onOpenHubTab}
+        />
+      </TooltipProvider>,
+    );
+
+    // Open More overflow menu and verify every secondary entry is present.
+    fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+    expect(await screen.findByTestId("hub-menu-plugins")).toBeTruthy();
+    expect(screen.getByTestId("hub-menu-branch")).toBeTruthy();
+    expect(screen.getByTestId("hub-menu-artifacts")).toBeTruthy();
+    expect(screen.getByTestId("hub-menu-ports")).toBeTruthy();
+    expect(screen.getByTestId("hub-menu-computer")).toBeTruthy();
+    expect(screen.getByTestId("hub-menu-refresh")).toBeTruthy();
+    expect(screen.getByTestId("hub-toggle-legacy-dock").textContent).toContain("Hide bottom terminal dock");
+
+    fireEvent.click(screen.getByTestId("hub-menu-plugins"));
+    expect(onOpenHubTab).toHaveBeenCalledWith("plugins");
+
+    // Searching "plugins" surfaces the secondary action directly as a result row.
+    const input = screen.getByTestId("hub-search-input");
+    fireEvent.change(input, { target: { value: "plugins" } });
+    fireEvent.click(screen.getByTestId("hub-open-plugins"));
+    expect(onOpenHubTab).toHaveBeenCalledTimes(2);
+  });
+
+  it("supports roving ArrowRight/ArrowLeft/Home/End keyboard navigation across enabled toolbar tiles", () => {
+    render(
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={2}
+          checksFailing={false}
+          activeSwarmId={null}
+          hasArtifacts
+          hasBrowser
+          hasPorts={false}
+          portsCount={0}
+          hasComputer={false}
+          hasTerminals
+          canOpenLocalShell={false}
+          openFiles={[]}
+          onOpenCoreTab={() => {}}
+          onOpenHubTab={() => {}}
+        />
+      </TooltipProvider>,
+    );
+
+    const toolbar = screen.getByRole("toolbar", { name: "Panel quick actions" });
+    const changes = screen.getByTestId("hub-open-changes");
+    const files = screen.getByTestId("hub-open-files");
+    const browser = screen.getByTestId("hub-open-browser");
+    const more = screen.getByTestId("hub-overflow-menu");
+
+    expect(changes.tabIndex).toBe(0);
+    expect(files.tabIndex).toBe(-1);
+
+    changes.focus();
+    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(files);
+    expect(files.tabIndex).toBe(0);
+    expect(changes.tabIndex).toBe(-1);
+
+    // Disabled Terminal tile is skipped cleanly when pressing ArrowRight.
+    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(browser);
+
+    // End jumps to More overflow trigger; Home jumps back to Changes.
+    fireEvent.keyDown(toolbar, { key: "End" });
+    expect(document.activeElement).toBe(more);
+    expect(more.tabIndex).toBe(0);
+
+    fireEvent.keyDown(toolbar, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(changes);
+
+    fireEvent.keyDown(toolbar, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(more);
+
+    fireEvent.keyDown(toolbar, { key: "Home" });
+    expect(document.activeElement).toBe(changes);
   });
 });
 
@@ -160,25 +275,27 @@ describe("RightPanelNewTabHub Terminal & Background Task launch (#1829)", () => 
     const onOpenTerminal = vi.fn();
     const onFocusBackgroundTask = vi.fn();
     render(
-      <RightPanelNewTabHub
-        isGit
-        changesCount={0}
-        checksFailing={false}
-        activeSwarmId={null}
-        hasArtifacts={false}
-        hasBrowser={false}
-        hasPorts={false}
-        portsCount={0}
-        hasComputer={false}
-        hasTerminals
-        canOpenLocalShell
-        openFiles={[]}
-        backgroundTasks={[{ id: "pane-1", label: "Terminal 1", status: "running" }]}
-        onOpenCoreTab={() => {}}
-        onOpenHubTab={() => {}}
-        onOpenTerminal={onOpenTerminal}
-        onFocusBackgroundTask={onFocusBackgroundTask}
-      />,
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={0}
+          checksFailing={false}
+          activeSwarmId={null}
+          hasArtifacts={false}
+          hasBrowser={false}
+          hasPorts={false}
+          portsCount={0}
+          hasComputer={false}
+          hasTerminals
+          canOpenLocalShell
+          openFiles={[]}
+          backgroundTasks={[{ id: "pane-1", label: "Terminal 1", status: "running" }]}
+          onOpenCoreTab={() => {}}
+          onOpenHubTab={() => {}}
+          onOpenTerminal={onOpenTerminal}
+          onFocusBackgroundTask={onFocusBackgroundTask}
+        />
+      </TooltipProvider>,
     );
 
     fireEvent.click(screen.getByTestId("hub-open-terminal"));

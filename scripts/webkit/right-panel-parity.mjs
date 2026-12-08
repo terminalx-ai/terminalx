@@ -273,16 +273,35 @@ try {
     await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel Onyx parity/ }).first().click();
     await page.locator("[data-right-panel]").waitFor();
 
-    // 1. Open Changes tab via + Hub (which is open by default on fresh mount per #1827), verify "Changes" label.
+    // 1. Verify compact horizontal Hub icon strip + default collapsed 40px bottom terminal dock, then open Changes tab.
     if ((await page.getByTestId("hub-open-changes").count()) === 0) {
       await page.getByTestId("right-panel-new-tab").click();
     }
+    const hubStripMetrics = await page.evaluate(() => {
+      const strip = document.querySelector('[data-testid="hub-action-strip"]');
+      const hub = document.querySelector('[data-testid="right-panel-new-tab-hub"]');
+      const dock = document.querySelector('[data-testid="panel-terminal"]');
+      const dockToggle = dock?.querySelector('button[aria-expanded]');
+      const dockHide = dock?.querySelector('[data-testid="terminal-dock-hide"]');
+      const stripRect = strip?.getBoundingClientRect();
+      const dockRect = dock?.getBoundingClientRect();
+      return {
+        stripH: Math.round(stripRect?.height ?? 0),
+        stripOverflow: strip ? strip.scrollWidth > strip.clientWidth + 1 : true,
+        hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
+        dockVisible: !!dock && (dockRect?.height ?? 0) > 0,
+        dockCollapsed: dockToggle?.getAttribute("aria-expanded") === "false" && (dockRect?.height ?? 999) <= 44,
+        hasDockHide: !!dockHide,
+      };
+    });
     const hubChangesText = (await page.getByTestId("hub-open-changes").textContent()) ?? "";
     await page.getByTestId("hub-open-changes").click();
+    await page.mouse.move(0, 0);
     const changesTab = page.getByTestId("panel-core-tab-changes");
     await changesTab.waitFor();
     const changesTabText = (await changesTab.textContent()) ?? "";
-    await page.getByRole("button", { name: /RightPanel\.tsx/ }).waitFor();
+    const rightPanelFileBtn = page.locator("[data-right-panel]").getByRole("button", { name: /^Modified\b.*RightPanel\.tsx/ });
+    await rightPanelFileBtn.waitFor();
 
     // 2. Measure 0px hover shift on Changes file row + invisible scrim at rest.
     const fileRowMetrics = await page.evaluate(() => {
@@ -299,7 +318,7 @@ try {
         overlayPE: overlay ? getComputedStyle(overlay).pointerEvents : null,
       };
     });
-    await page.getByRole("button", { name: /RightPanel\.tsx/ }).hover();
+    await rightPanelFileBtn.hover();
     await page.waitForTimeout(100);
     const fileRowHovered = await page.evaluate(() => {
       const btn = [...document.querySelectorAll('[data-right-panel] button')].find((el) =>
@@ -407,6 +426,7 @@ try {
     // 10. FileTreeView 26px row density + 0px hover shift + click-through hover quick actions.
     await page.getByTestId("right-panel-new-tab").click();
     await page.getByTestId("hub-open-files").click();
+    await page.mouse.move(0, 0);
     const treeItem = page.locator('[data-right-panel] [role="treeitem"][data-path="README.md"]');
     await treeItem.waitFor();
     const treeRest = await treeItem.evaluate((el) => {
@@ -446,14 +466,19 @@ try {
     await page.locator('[data-testid="panel-browser"] [role="tab"]').first().waitFor();
     const browserTabCount = await page.locator('[data-testid="panel-browser"] [role="tab"]').count();
 
-    // 12. RightPanelPluginsTab inline installed skills/plugins & MCP servers list with status pills.
+    // 12. RightPanelPluginsTab inline installed skills/plugins & MCP servers list via More overflow menu.
     await page.getByTestId("right-panel-new-tab").click();
-    await page.getByTestId("hub-open-plugins").click();
+    await page.getByTestId("hub-overflow-menu").click();
+    await page.getByTestId("hub-menu-plugins").click();
     const pluginsInstalled = page.getByTestId("hub-plugins-installed");
     await pluginsInstalled.waitFor();
     await page.getByTestId("hub-plugin-item").first().waitFor();
     const pluginsInstalledText = (await pluginsInstalled.textContent()) ?? "";
     const hasCustomizationsBtn = (await page.getByTestId("hub-plugins-open-customizations").count()) === 1;
+
+    // 12b. Direct 1-click Hide bottom terminal dock button hides the dock cleanly.
+    await page.getByTestId("terminal-dock-hide").click();
+    const dockHiddenAfterClick = (await page.getByTestId("panel-terminal").count()) === 0;
 
     // 13. SwarmBoardView at 420px: activate live swarm via /swarm, then open Swarm tab via + hub (quiet swarm per #1828), verify roving keyboard tabs + zero horizontal overflow.
     const composer = page.locator("[data-composer-box]").first();
@@ -479,6 +504,15 @@ try {
     });
 
     failed += report(`right-panel-parity (${mode})`, {
+      "Compact horizontal Hub icon strip (~56px) + default collapsed bottom terminal dock with Hide button":
+        hubStripMetrics.stripH > 0 &&
+        hubStripMetrics.stripH <= 64 &&
+        !hubStripMetrics.stripOverflow &&
+        !hubStripMetrics.hubOverflow &&
+        hubStripMetrics.dockVisible &&
+        hubStripMetrics.dockCollapsed &&
+        hubStripMetrics.hasDockHide &&
+        dockHiddenAfterClick,
       'Changes tab renamed cleanly (no duplicate "Review" tab pill)':
         hubChangesText.includes("Changes") && changesTabText.includes("Changes") && !changesTabText.includes("Review"),
       "0px hover shift on Changes file row + click-through invisible scrim":
@@ -522,6 +556,8 @@ try {
         swarmNextSelected === "true" && !swarmOverflow,
       "no page errors": errors.length === 0,
     }, {
+      hubStripMetrics,
+      dockHiddenAfterClick,
       hubChangesText,
       changesTabText,
       fileRowMetrics,

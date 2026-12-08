@@ -86,8 +86,8 @@ describe("new-chat entry points", () => {
     await boot([session("here", "/repos/web", new Date().toISOString())]);
     const onNewSession = vi.fn();
     render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={store.openHome} onNewSession={onNewSession} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
-    // The titlebar only hides the sidebar: New session and Search are destinations (02.01).
-    expect(within(screen.getByTestId("sidebar-titlebar")).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Hide sidebar"]);
+    // The titlebar pairs Hide sidebar on the left with compact Home and Search icons on the right.
+    expect(within(screen.getByTestId("sidebar-titlebar")).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Hide sidebar", "Home", "Search"]);
     fireEvent.click(within(screen.getByRole("toolbar", { name: "Destinations" })).getByRole("button", { name: "New session" }));
     expect(onNewSession).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "New chat in web" }));
@@ -250,14 +250,18 @@ describe("project context menus (PRO-187)", () => {
 });
 
 describe("project menu and listing (PRO-386)", () => {
-  it("says a project whose chats are all archived has them, and shows them on a click", async () => {
+  it("surfaces archived-only projects through the pinned Archived footer disclosure row without inline project clutter", async () => {
     await boot([session("old", "/repos/web", "2026-11-05T00:00:00Z", { archived: true })]);
     mount();
-    expect(screen.queryByText("No chats yet")).toBeNull();
-    fireEvent.click(screen.getByTestId("only-archived"));
+    expect(screen.queryByTestId("only-archived")).toBeNull();
+    const entry = screen.getByTestId("sidebar-archived-entry");
+    expect(within(entry).getByTestId("sidebar-archived-count").textContent).toBe("1");
+    fireEvent.click(entry);
     expect(store.getSessionStore().showArchived).toBe(true);
-    expect(await screen.findByTestId("archived-sessions")).toBeTruthy();
-    act(() => store.setShowArchived(false));
+    expect(await screen.findByTestId("sidebar-archived-view")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Talk old/ })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("sidebar-archived-back"));
+    expect(store.getSessionStore().showArchived).toBe(false);
   });
 
   it("opens Start from a branch, issue or PR, and each settings page, for the project", async () => {
@@ -593,21 +597,25 @@ describe("the conversation list", () => {
     expect(within(screen.getByTestId("conversation-list")).getByRole("button", { name: /Start a chat/ })).toBeTruthy();
   });
 
-  it("names the streamlined default destinations above the conversations and hides Overview, Issues, and Bots", async () => {
+  it("keeps compact top destinations (New session, Automations, Customizations), titlebar Home/Search icons, and labeled Settings footer with Usage", async () => {
     await boot([]);
     mount();
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Home", "Search", "Automations", "Customizations"]);
-    // Boxed shortcut keycaps are hidden on default top nav rows; aria-keyshortcuts remain wired.
-    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false, false, false]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Automations", "Customizations"]);
+    expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false]);
+    expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Home" })).toBeTruthy();
+    expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Search" })).toBeTruthy();
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
-    expect(screen.getByTestId("sidebar-footer").textContent).toContain("Settings");
+    const footer = screen.getByTestId("sidebar-footer");
+    expect(footer.textContent).toContain("Settings");
+    expect(within(footer).getByRole("button", { name: "Settings" })).toBeTruthy();
+    // Idle state hides the Usage chip so no mystery icon appears when no quota data is active.
+    expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
     expect(screen.queryByTestId("sidebar-account-row")).toBeNull();
-    // The account (sign in, or the signed-in menu with Log out) stays reachable as one icon in the quiet footer.
-    expect(within(screen.getByTestId("sidebar-footer")).getByTestId("sidebar-account-compact")).toBeTruthy();
+    expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
     expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
     expect(destinations.compareDocumentPosition(screen.getByTestId("conversation-list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -619,7 +627,7 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Home", "Overview", "Search", "Automations", "Customizations", "Issues"]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Automations", "Customizations", "Issues"]);
   });
 
   it("hides swarm and run worker sessions from the top-level sidebar list while keeping them in the session store", async () => {
@@ -1048,7 +1056,7 @@ describe("the archive (#718)", () => {
   };
   const archiveCalls = () => mocks.invoke.mock.calls.filter(([command]) => command === "set_sessions_archived").map(([, args]) => args);
 
-  it("lists each project's archived conversations, and the chats', under Show archived, and Unarchive puts one back", async () => {
+  it("lists archived conversations grouped by project in the dedicated Archived sub-view with search, Unarchive, and Delete", async () => {
     await boot([
       session("here", "/repos/web", at(5)),
       session("old-web", "/repos/web", at(2), { archived: true, autoArchived: true, branch: "dev" }),
@@ -1058,41 +1066,44 @@ describe("the archive (#718)", () => {
       session("left", "/repos/removed", at(3), { archived: true }),
     ]);
     mount();
-    expect(screen.queryByTestId("archived-sessions")).toBeNull();
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Talk old-/ })).toBeNull();
     expect(screen.queryByRole("group", { name: "removed" })).toBeNull();
+    expect(within(screen.getByTestId("sidebar-archived-entry")).getByTestId("sidebar-archived-count").textContent).toBe("3");
 
     showArchived();
     expect(screen.getByRole("button", { name: "View: showing archived" })).toBeTruthy();
-    const web = screen.getByRole("group", { name: "web" });
-    const webArchive = within(web).getByTestId("archived-sessions");
-    expect(within(webArchive).getByRole("button", { name: "Archived (1)" }).getAttribute("aria-expanded")).toBe("true");
-    // Its branch is in the row's tooltip; the row itself ends in its time (02.04).
-    expect(within(webArchive).getByRole("button", { name: /^Talk old-web/ }).closest("[title]")?.getAttribute("title")).toContain("dev");
-    // The live list is as it was.
-    expect(within(web).getByRole("button", { name: "main, Talk here" })).toBeTruthy();
+    const archivedView = screen.getByTestId("sidebar-archived-view");
+    expect(within(archivedView).getByText("Archived (3)")).toBeTruthy();
+    // Active sessions are hidden while inside the dedicated Archived sub-view.
+    expect(screen.queryByRole("button", { name: "main, Talk here" })).toBeNull();
+    const web = within(archivedView).getByRole("group", { name: "web" });
+    expect(within(web).getByRole("button", { name: /^Talk old-web/ }).closest("[title]")?.getAttribute("title")).toContain("dev");
+    expect(within(web).getByRole("button", { name: "Delete Talk old-web" })).toBeTruthy();
+    const chats = within(archivedView).getByRole("region", { name: "Chats" });
+    expect(within(chats).getByRole("button", { name: /^Talk old-chat/ })).toBeTruthy();
+    const removed = within(archivedView).getByRole("group", { name: "removed" });
+    expect(within(removed).getByRole("button", { name: /^Talk left/ })).toBeTruthy();
 
-    const chats = screen.getByRole("region", { name: "Chats" });
-    const chatArchive = within(chats).getByTestId("archived-sessions");
-    expect(within(chatArchive).getByRole("button", { name: /^Talk old-chat/ })).toBeTruthy();
-    expect(within(chats).getByRole("button", { name: /^Talk chat/ })).toBeTruthy();
-    // A project taken out of TerminalX comes back as a group, with what removing it archived.
-    const removed = screen.getByRole("group", { name: "removed" });
-    expect(within(within(removed).getByTestId("archived-sessions")).getByRole("button", { name: /^Talk left/ })).toBeTruthy();
-    expect(within(removed).queryByText("No chats yet")).toBeNull();
+    // Search filters archived sessions immediately.
+    const searchInput = screen.getByTestId("sidebar-archived-search");
+    fireEvent.change(searchInput, { target: { value: "old-web" } });
+    expect(within(archivedView).getByRole("button", { name: /^Talk old-web/ })).toBeTruthy();
+    expect(within(archivedView).queryByRole("button", { name: /^Talk old-chat/ })).toBeNull();
+    fireEvent.change(searchInput, { target: { value: "" } });
 
-    await act(async () => { fireEvent.click(within(webArchive).getByRole("button", { name: "Unarchive Talk old-web" })); });
+    await act(async () => { fireEvent.click(within(web).getByRole("button", { name: "Unarchive Talk old-web" })); });
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_session_archived").map(([, args]) => args)).toEqual([{ sessionId: "old-web", archived: false }]);
-    // Back among the live ones, alone on its branch, and the fold is gone.
-    expect(within(web).getByRole("button", { name: "dev, Talk old-web" })).toBeTruthy();
-    expect(within(web).queryByTestId("archived-sessions")).toBeNull();
+    expect(within(archivedView).getByText("Archived (2)")).toBeTruthy();
 
-    showArchived();
-    expect(screen.queryByTestId("archived-sessions")).toBeNull();
+    // Return to active view via Back button; unarchived session is back under web.
+    fireEvent.click(screen.getByTestId("sidebar-archived-back"));
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+    expect(within(screen.getByRole("group", { name: "web" })).getByRole("button", { name: "dev, Talk old-web" })).toBeTruthy();
     expect(screen.queryByRole("group", { name: "removed" })).toBeNull();
   });
 
-  it("opens an archived conversation where it is listed, and keeps its fold open while it is open", async () => {
+  it("keeps an opened archived conversation visible when archive is hidden, and marks it selected inside the Archived sub-view", async () => {
     await boot([session("here", "/repos/web", at(5)), session("old", "/repos/web", at(2), { archived: true, branch: "dev" })]);
     mount();
     // Opened from the palette, with the archive hidden: it shows in the list, marked.
@@ -1100,10 +1111,8 @@ describe("the archive (#718)", () => {
     expect(within(screen.getByRole("group", { name: "web" })).getByRole("button", { name: "dev, Talk old" }).textContent).toContain("archived");
 
     showArchived();
-    const fold = within(screen.getByRole("group", { name: "web" })).getByRole("button", { name: "Archived (1)" });
-    act(() => { fireEvent.click(fold); });
-    expect(fold.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("button", { name: /^Talk old/ }).getAttribute("aria-current")).toBe("true");
+    const archivedView = screen.getByTestId("sidebar-archived-view");
+    expect(within(archivedView).getByRole("button", { name: /^Talk old/ }).getAttribute("aria-current")).toBe("true");
   });
 
   it("picks several rows and archives, brings back or deletes them together", async () => {
@@ -1134,7 +1143,7 @@ describe("the archive (#718)", () => {
     expect(screen.queryByRole("button", { name: /^Talk a/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Talk c/ })).toBeNull();
 
-    // Shift-click picks every row drawn between, here in the archive.
+    // Shift-click picks every row drawn between, here in the dedicated Archived sub-view.
     showArchived();
     act(() => { fireEvent.click(row("a"), { metaKey: true }); });
     act(() => { fireEvent.click(row("c"), { shiftKey: true }); });
@@ -1143,7 +1152,9 @@ describe("the archive (#718)", () => {
     await act(async () => { fireEvent.click(within(archivedBar).getByRole("button", { name: /Unarchive/ })); });
     expect(archiveCalls().at(-1)).toEqual({ sessionIds: ["a", "c"], archived: false });
 
-    // A range of live rows, then Escape lets go of them.
+    // Unarchiving the last archived sessions automatically returns to the active view.
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+    // Pick a range of live rows, then Escape lets go of them.
     act(() => { fireEvent.click(row("a"), { ctrlKey: true }); });
     act(() => { fireEvent.click(row("c"), { shiftKey: true }); });
     expect(screen.getByRole("toolbar", { name: "3 conversations selected" })).toBeTruthy();
@@ -1187,6 +1198,83 @@ describe("the archive (#718)", () => {
     act(() => { fireEvent.click(row); });
     expect(store.getSessions().selectedSessionId).toBe("b");
     expect(selection.getPickedSessions()).toEqual([]);
+  });
+
+  it("handles Escape to clear search or return to active, refined empty search with Clear search, and auto-returns on last unarchive or delete", async () => {
+    await boot([
+      session("here", "/repos/web", at(5)),
+      session("old-web", "/repos/web", at(2), { archived: true, branch: "dev" }),
+      session("old-chat", chatsPath, at(1), { archived: true }),
+    ]);
+    const dialog = await import("@/lib/confirm");
+    vi.mocked(dialog.confirmInApp).mockReset().mockResolvedValue(true);
+    mount();
+
+    fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
+    const archivedView = screen.getByTestId("sidebar-archived-view");
+    const searchInput = screen.getByTestId("sidebar-archived-search") as HTMLInputElement;
+
+    // Refined empty search state shows the query and a 1-click Clear search button.
+    fireEvent.change(searchInput, { target: { value: "no-such-thread" } });
+    const emptyMatches = screen.getByTestId("sidebar-archived-no-matches");
+    expect(emptyMatches.textContent).toContain("No archived sessions matching “no-such-thread”.");
+    fireEvent.click(within(emptyMatches).getByRole("button", { name: "Clear search" }));
+    expect(searchInput.value).toBe("");
+    expect(within(archivedView).getByRole("button", { name: /^Talk old-web/ })).toBeTruthy();
+
+    // First Escape clears a non-empty search query; second Escape from an archived row exits to Active.
+    fireEvent.change(searchInput, { target: { value: "old-web" } });
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput.value).toBe("");
+    expect(screen.getByTestId("sidebar-archived-view")).toBeTruthy();
+
+    const archivedRowBtn = within(archivedView).getByRole("button", { name: /^Talk old-web/ });
+    fireEvent.keyDown(archivedRowBtn, { key: "Escape" });
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+
+    // Bulk selection takes precedence on Escape before exiting Archived sub-view.
+    fireEvent.click(screen.getByTestId("sidebar-archived-entry"));
+    const reopened = screen.getByTestId("sidebar-archived-view");
+    const rowWeb = within(reopened).getByRole("button", { name: /^Talk old-web/ });
+    act(() => { fireEvent.click(rowWeb, { metaKey: true }); });
+    expect(screen.getByRole("toolbar", { name: "1 conversation selected" })).toBeTruthy();
+    fireEvent.keyDown(rowWeb, { key: "Escape" });
+    expect(screen.queryByTestId("sidebar-bulk-bar")).toBeNull();
+    expect(screen.getByTestId("sidebar-archived-view")).toBeTruthy();
+
+    // Unarchiving one keeps Archived open (1 left); deleting the last archived session auto-returns to Active.
+    await act(async () => { fireEvent.click(within(reopened).getByRole("button", { name: "Unarchive Talk old-web" })); });
+    expect(within(screen.getByTestId("sidebar-archived-view")).getByText("Archived (1)")).toBeTruthy();
+
+    await act(async () => { fireEvent.click(within(screen.getByTestId("sidebar-archived-view")).getByRole("button", { name: "Delete Talk old-chat" })); });
+    expect(screen.queryByTestId("sidebar-archived-view")).toBeNull();
+    expect(screen.queryByTestId("sidebar-archived-entry")).toBeNull();
+    expect(within(screen.getByRole("group", { name: "web" })).getByRole("button", { name: "dev, Talk old-web" })).toBeTruthy();
+  });
+
+  it("keeps SidebarFooter resilient at narrow widths with Settings, compact Account, and inset focus rings", async () => {
+    await boot([session("here", "/repos/web", at(5))]);
+    mount();
+    const footer = screen.getByTestId("sidebar-footer");
+    expect(footer.className).toContain("@container/sidebar-footer");
+    expect(footer.className).toContain("overflow-hidden");
+    expect(footer.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
+    const settingsBtn = screen.getByTestId("sidebar-footer-settings");
+    expect(settingsBtn.className).toContain("mr-auto");
+    expect(settingsBtn.className).toContain("min-w-0");
+    expect(settingsBtn.className).toContain("shrink");
+    expect(settingsBtn.className).toContain("focus-visible:ring-inset");
+    const settingsLabel = within(settingsBtn).getByText("Settings");
+    expect(settingsLabel.className).toContain("truncate");
+    expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
+
+    // Titlebar Home and Search buttons share consistent optical icon sizing and inset focus rings.
+    const titlebar = screen.getByTestId("sidebar-titlebar");
+    for (const btn of within(titlebar).getAllByRole("button")) {
+      expect(btn.className).toContain("rounded-lg");
+      expect(btn.className).toContain("focus-visible:ring-inset");
+      expect(btn.className).toContain("[&_svg]:size-4");
+    }
   });
 });
 

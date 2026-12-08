@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { ChevronRight, Cpu, History, Loader2, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
+import { BarChart3, ChevronRight, Cpu, History, Loader2, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
+import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
 import { AgentMark, agentName } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
@@ -54,7 +55,8 @@ export function StatusBar({
   onOpenAgentSettings?: () => void;
   onOpenUsageDetails?: () => void;
 } = {}) {
-  const { settings } = useStatus();
+  const { settings, usage, usageError, resources, resourcesAvailable } = useStatus();
+  const harnesses = useSessionStore().harnesses;
   const runtime = useRuntimeSwitch();
   const keepAwake = useKeepAwake();
   const ref = useRef<HTMLDivElement>(null);
@@ -73,6 +75,29 @@ export function StatusBar({
 
   if (!settings.visible && !runtime) return null;
 
+  const available = new Set(harnesses.filter((harness) => harness.available).map((harness) => harness.id));
+  const providerProbePending = harnesses.length === 0;
+  const hasActiveUsage =
+    settings.visible &&
+    settings.usage &&
+    (providerProbePending || AGENTS.some((agent) => available.has(agent))) &&
+    (usageError != null ||
+      usage.windows.some(
+        (window) =>
+          (providerProbePending || available.has(window.agent)) &&
+          hasUsageData(window) &&
+          !isCodexSubLimit(window),
+      ));
+  const hasActiveResources =
+    settings.visible &&
+    settings.resources &&
+    (resources.agentCount > 0 ||
+      resources.orphanCount > 0 ||
+      resources.rssBytes != null ||
+      (!resourcesAvailable && hasActiveUsage));
+  const hasStatusContent = hasActiveUsage || hasActiveResources || (settings.visible && keepAwake.holding) || !!runtime;
+  if (!hasStatusContent) return null;
+
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -83,7 +108,7 @@ export function StatusBar({
           className="flex h-(--chrome-bar-h) shrink-0 items-center justify-between gap-2 overflow-hidden bg-transparent px-1.5 text-xs leading-none text-faint transition-colors hover:text-muted-foreground"
         >
           <div className="flex min-w-0 flex-1 items-center overflow-hidden">
-            {settings.visible ? <UsageCluster tier={tier} onOpenAgentSettings={onOpenAgentSettings} onOpenUsageDetails={onOpenUsageDetails} /> : null}
+            {hasActiveUsage ? <UsageCluster tier={tier} onOpenAgentSettings={onOpenAgentSettings} onOpenUsageDetails={onOpenUsageDetails} /> : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {settings.visible && keepAwake.holding ? (
@@ -98,7 +123,7 @@ export function StatusBar({
               </WithTooltip>
             ) : null}
             <RuntimeStatus tier={tier} />
-            {settings.visible ? <ResourceCluster narrow={tier !== "full"} /> : null}
+            {hasActiveResources ? <ResourceCluster narrow={tier !== "full"} /> : null}
           </div>
         </div>
       </ContextMenuTrigger>
@@ -609,12 +634,32 @@ function formatCreditBalance(balance: string): string {
 
 interface UsageClusterProps {
   tier: StatusTier;
+  variant?: "status-bar" | "sidebar-icon";
   onOpenAgentSettings?: () => void;
   onOpenUsageDetails?: () => void;
 }
 
-function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageClusterProps) {
+/** Compact Usage icon button for the left sidebar footer strip, opening the full Usage popover. */
+export function SidebarUsageButton({
+  onOpenAgentSettings,
+  onOpenUsageDetails,
+}: {
+  onOpenAgentSettings?: () => void;
+  onOpenUsageDetails?: () => void;
+}) {
+  return (
+    <UsageCluster
+      tier="icon"
+      variant="sidebar-icon"
+      onOpenAgentSettings={onOpenAgentSettings}
+      onOpenUsageDetails={onOpenUsageDetails}
+    />
+  );
+}
+
+function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpenUsageDetails }: UsageClusterProps) {
   const { settings, usage, usageRefreshing, usageError } = useStatus();
+  const keymap = useKeymap();
   const [open, setOpen] = useState(false);
   const [detailAgent, setDetailAgent] = useState<UsageAgent | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
@@ -639,17 +684,23 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
     usage.codexRefresh?.skipped?.nextAt ?? null,
     usage.antigravityRefresh?.skipped?.nextAt ?? null,
   ]);
-  if (!settings.usage || (!providerProbePending && !AGENTS.some((agent) => available.has(agent)))) return null;
+  const isSidebarIcon = variant === "sidebar-icon";
+  if (!isSidebarIcon && (!settings.usage || (!providerProbePending && !AGENTS.some((agent) => available.has(agent))))) return null;
 
   const groups = AGENTS.flatMap((agent) => {
     const agentWindows = windows.filter((window) => window.agent === agent);
     return agentWindows.length ? [{ agent, windows: agentWindows, tightest: tightestWindow(agentWindows) }] : [];
   }).sort((a, b) => b.tightest.usedPercent - a.tightest.usedPercent);
+  if (groups.length === 0 && !usageError) return null;
   const usageLabel = groups.length
     ? groups.flatMap(({ agent, windows: agentWindows }) => orderedWindows(agentWindows).map((window) =>
       `${agentName(agent)} ${windowLabel(window)} ${Math.round(shownPercent(window, settings.percent))}% ${settings.percent}${usageExpired(window, now) ? ", window expired; awaiting update" : window.resetsAt == null ? "" : `, resets ${formatResetCountdown(window.resetsAt, now, "")}`}`,
     )).join("; ")
-    : "Usage unavailable";
+    : isSidebarIcon ? "Usage & quota" : "Usage unavailable";
+  const primaryWindow = groups[0]?.tightest ?? null;
+  const isErrorTone = usageError != null || (primaryWindow != null && !usageStale(primaryWindow, now) && primaryWindow.usedPercent >= 80);
+  const isWarningTone = !isErrorTone && primaryWindow != null && !usageStale(primaryWindow, now) && primaryWindow.usedPercent >= 60;
+  const statsKeyShortcuts = keymap["app.stats"].map((binding) => ariaKeyShortcut(binding)).filter(Boolean).join(" ") || undefined;
   const detailGroup = groups.find(({ agent }) => agent === detailAgent) ?? null;
   // Claude's notice also explains an empty popover; Codex's and Antigravity's only matter beside their windows.
   const notices: Array<RefreshNotice & { key: string }> = usageError
@@ -688,6 +739,30 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
         if (!nextOpen) setDetailAgent(null);
       }}
     >
+      {isSidebarIcon ? (
+        <WithTooltip label="Usage & quota" shortcut="app.stats" side="top">
+          <PopoverPrimitive.Trigger asChild>
+            <Button
+              variant="ghost"
+              aria-label={usageLabel}
+              aria-keyshortcuts={statsKeyShortcuts}
+              data-testid="sidebar-footer-usage"
+              data-usage-tone={isErrorTone ? "error" : isWarningTone ? "warning" : "normal"}
+              className={cn(
+                "h-7 shrink-0 gap-1 rounded-md px-2 text-xs font-medium tabular-nums focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-3.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5",
+                isErrorTone
+                  ? "bg-pill-error-bg text-pill-error-fg ring-1 ring-inset ring-pill-error-border hover:bg-pill-error-bg"
+                  : isWarningTone
+                    ? "bg-pill-waiting-bg text-pill-waiting-fg ring-1 ring-inset ring-pill-waiting-border hover:bg-pill-waiting-bg"
+                    : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+              )}
+            >
+              {usageError && !primaryWindow ? <TriangleAlert /> : <BarChart3 />}
+              <span>{primaryWindow ? `${Math.round(shownPercent(primaryWindow, settings.percent))}%` : "Usage"}</span>
+            </Button>
+          </PopoverPrimitive.Trigger>
+        </WithTooltip>
+      ) : (
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
@@ -743,6 +818,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
           )}
         </button>
       </PopoverPrimitive.Trigger>
+      )}
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content
           side="top"

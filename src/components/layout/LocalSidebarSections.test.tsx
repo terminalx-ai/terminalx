@@ -236,9 +236,10 @@ describe("personal local sections", () => {
       fireEvent.click(within(release).getByRole("button", { name: "In review 2" }));
     }
     act(() => store.setShowArchived(true));
-    expect(within(release).getByText("Session old")).toBeTruthy();
+    const archivedRelease = within(screen.getByTestId("sidebar-archived-view")).getByRole("region", { name: "Release section" });
+    expect(within(archivedRelease).getByText("Session old")).toBeTruthy();
     expect(screen.getAllByText("Session old")).toHaveLength(1);
-    if (sidebarLayout === "status") expect(within(release).getByRole("button", { name: "In review 3" })).toBeTruthy();
+    if (sidebarLayout === "status") expect(within(archivedRelease).getByRole("button", { name: "In review 1" })).toBeTruthy();
   });
 
   it("copies the real branch while a cross-project section row also names its project", async () => {

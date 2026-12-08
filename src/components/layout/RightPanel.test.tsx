@@ -101,9 +101,18 @@ vi.mock("@/components/terminal/TerminalView", () => ({
   ),
 }));
 vi.mock("@/components/terminal/TerminalDock", () => ({
-  TerminalDock: (props: unknown) => {
+  TerminalDock: (props: { onHideDock?: () => void }) => {
     terminalDockMounted(props);
-    return <div data-testid="mock-terminal-dock">Legacy Terminal Dock</div>;
+    return (
+      <div data-testid="mock-terminal-dock">
+        Legacy Terminal Dock
+        {props.onHideDock && (
+          <button type="button" data-testid="mock-terminal-dock-hide" onClick={props.onHideDock}>
+            Hide dock
+          </button>
+        )}
+      </div>
+    );
   },
 }));
 vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
@@ -293,8 +302,9 @@ it("attaches the Computer tab to the tab on screen and its own conversation when
   );
 });
 
-it("frames the body inside an inset sheet card, hides the legacy bottom dock by default, and supports keyboard resizing", async () => {
+it("frames the body inside an inset sheet card, shows the collapsed bottom dock by default, supports direct hide, and keyboard resizes", async () => {
   const { clampPanelWidth } = await import("./RightPanel");
+  const { setPrefs } = await import("@/lib/prefs");
   expect(clampPanelWidth(400, 760, 200)).toBe(240);
 
   const view = render(<RightPanel cwd="/repo" isGit branch="main" terminals computer browser sessionId="s1" />);
@@ -303,24 +313,57 @@ it("frames the body inside an inset sheet card, hides the legacy bottom dock by 
   expect(tablist.className).toContain("min-w-0");
   expect(document.querySelector("[data-right-panel-sheet]")).toBeTruthy();
 
-  // Legacy TerminalDock is hidden by default (hide, never delete).
-  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
-  expect(terminalDockMounted).not.toHaveBeenCalled();
+  // Bottom TerminalDock is shown by default (collapsed bar) and receives onHideDock.
+  expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
+  expect(terminalDockMounted).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1", cwd: "/repo", onHideDock: expect.any(Function) }));
 
   const separator = screen.getByRole("separator", { name: "Resize right panel" });
   expect(separator.tabIndex).toBe(0);
   fireEvent.keyDown(separator, { key: "ArrowLeft" });
   expect(document.documentElement.style.getPropertyValue("--panel-w")).toBe("376px");
 
-  // The bottom dock shows once the saved preference says so.
+  // Direct Hide button on TerminalDock hides the dock and saves panelTerminalDock: false.
+  fireEvent.click(screen.getByTestId("mock-terminal-dock-hide"));
+  expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: false, panelTerminalOpen: false });
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals computer browser sessionId="s1" version={1} />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+
+  // Respects explicit panelTerminalDock: false on fresh mount.
   view.unmount();
-  prefsState.panelTerminalDock = true;
+  prefsState.panelTerminalDock = false;
   render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s1" />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+});
+
+it("persists explicit Hide bottom terminal dock across session switches and remounts, and restores in 1 click via More menu", async () => {
+  const { setPrefs } = await import("@/lib/prefs");
+  const view = render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-hide-a" />);
+  expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
+
+  // Direct Hide from TerminalDock persists panelTerminalDock: false.
+  fireEvent.click(screen.getByTestId("mock-terminal-dock-hide"));
+  expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: false, panelTerminalOpen: false });
+
+  // Switching to another session keeps the dock hidden.
+  view.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-hide-b" />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+
+  // Unmounting and remounting keeps the dock hidden.
+  view.unmount();
+  const remounted = render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-hide-b" />);
+  expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
+
+  // + Hub -> More -> Show bottom terminal dock restores it in 1 click.
+  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByTestId("hub-toggle-legacy-dock"));
+  expect(setPrefs).toHaveBeenLastCalledWith({ panelTerminalDock: true, panelTerminalOpen: true });
+  remounted.rerender(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="s-hide-b" version={1} />);
   expect(screen.getByTestId("mock-terminal-dock")).toBeTruthy();
 });
 
-it("shows the bottom dock whenever something unfolds it, keeps it pinned when folded, and saves the + menu switch", async () => {
+it("shows the bottom dock whenever something unfolds it from a hidden state, keeps it pinned when folded, and saves the + menu switch", async () => {
   const { setPrefs } = await import("@/lib/prefs");
+  prefsState.panelTerminalDock = false;
   const props = { cwd: "/repo", isGit: true, branch: "main", terminals: true, sessionId: "s1" } as const;
   const view = render(<RightPanel {...props} dock={<div data-testid="machine-dock">Machine terminals</div>} />);
   expect(screen.queryByTestId("mock-terminal-dock")).toBeNull();
@@ -469,18 +512,19 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
   fireEvent.click(maxBtn);
   expect(aside.getAttribute("data-maximized")).toBe("false");
 
-  // Open + New Tab vertical launcher (no legacy "Side Panel Hub" heading or card grid)
+  // Open + New Tab launcher (compact horizontal strip + More overflow menu, no legacy "Side Panel Hub" heading)
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
   expect(screen.queryByText("Side Panel Hub")).toBeNull();
   expect(screen.getByTestId("hub-search-input")).toBeTruthy();
+  expect(screen.getByTestId("hub-action-strip")).toBeTruthy();
   expect(screen.getByTestId("hub-open-changes")).toBeTruthy();
   expect(screen.getByTestId("hub-open-files")).toBeTruthy();
   expect(screen.getByTestId("hub-open-terminal")).toBeTruthy();
   expect(screen.getByTestId("hub-open-browser")).toBeTruthy();
   expect(screen.getByTestId("hub-open-side-question")).toBeTruthy();
   expect(screen.getByTestId("hub-open-swarm")).toBeTruthy();
-  expect(screen.getByTestId("hub-open-plugins")).toBeTruthy();
+  expect(screen.getByTestId("hub-overflow-menu")).toBeTruthy();
 
   // Search filters rows live and typing a URL opens Browser
   fireEvent.change(screen.getByTestId("hub-search-input"), { target: { value: "localhost:5173" } });
@@ -514,7 +558,8 @@ it("supports the vertical + New Tab launcher (search, URL launch, actions), clos
   expect(screen.queryByText("Open shell terminal")).toBeNull();
 
   fireEvent.click(screen.getByTestId("right-panel-new-tab"));
-  fireEvent.click(screen.getByTestId("hub-open-plugins"));
+  fireEvent.pointerDown(screen.getByTestId("hub-overflow-menu"), { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByTestId("hub-menu-plugins"));
   expect(screen.getByTestId("panel-hub-plugins")).toBeTruthy();
 
   // Close right panel

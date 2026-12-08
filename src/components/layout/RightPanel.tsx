@@ -377,12 +377,13 @@ export const RightPanel = memo(function RightPanel({
   const [artifactsScope, setArtifactsScope] = useState<"session" | "team">("session");
   const [pendingArtifactUrl, setPendingArtifactUrl] = useState<{ url: string; seq: number } | null>(null);
   const [draggedCoreTab, setDraggedCoreTab] = useState<PanelTab | null>(null);
-  // The bottom terminal dock stays hidden on cold session load unless `panelTerminalDock` is
-  // explicitly enabled, a workspace setup script is actively running, or an in-session action
-  // unfolds `panelTerminalOpen`. Stale persisted `panelTerminalOpen: true` on cold boot is
-  // collapsed once so the legacy dock never auto-expands on load.
+  // The bottom terminal dock is shown as a collapsed 40px bar by default (`panelTerminalDock !== false`)
+  // and stays hidden only when explicitly dismissed (`panelTerminalDock === false`), unless a workspace
+  // setup script is actively running or an in-session action unfolds `panelTerminalOpen`. Stale persisted
+  // `panelTerminalOpen: true` on cold boot is collapsed once so the dock never auto-expands on load.
   const activeSetup = useWorkspaceSetup(terminals && sessionId ? sessionId : null);
   const hasRunningSetup = !!activeSetup && setupActive(activeSetup);
+  const dockPrefEnabled = prefs.panelTerminalDock !== false;
   const staleOpenOnMountRef = useRef<boolean>(
     !normalizedInitialDockPref && prefs.panelTerminalOpen === true && !hasRunningSetup,
   );
@@ -395,7 +396,13 @@ export const RightPanel = memo(function RightPanel({
     ((normalizedInitialDockPref && prefs.panelTerminalOpen === true) ||
       (!prevPanelTerminalOpenRef.current && prefs.panelTerminalOpen === true));
   const showBottomDock =
-    prefs.panelTerminalDock === true || dockUnfoldedInSession || justUnfolded || hasRunningSetup;
+    dockPrefEnabled || dockUnfoldedInSession || justUnfolded || hasRunningSetup;
+
+  const handleHideBottomDock = useCallback(() => {
+    staleOpenOnMountRef.current = false;
+    setDockUnfoldedInSession(false);
+    setPrefs({ panelTerminalDock: false, panelTerminalOpen: false });
+  }, []);
 
   useEffect(() => {
     if (staleOpenOnMountRef.current) {
@@ -414,8 +421,8 @@ export const RightPanel = memo(function RightPanel({
     prevPanelTerminalOpenRef.current = isOpen;
     if (!wasOpen && isOpen) {
       setDockUnfoldedInSession(true);
-      if (prefs.panelTerminalDock !== true) setPrefs({ panelTerminalDock: true });
-    } else if (isOpen && prefs.panelTerminalDock !== true) {
+      if (prefs.panelTerminalDock === false) setPrefs({ panelTerminalDock: true });
+    } else if (isOpen && prefs.panelTerminalDock === false) {
       setDockUnfoldedInSession(true);
       setPrefs({ panelTerminalDock: true });
     }
@@ -1882,11 +1889,10 @@ export const RightPanel = memo(function RightPanel({
               canOpenLocalShell={canOpenLocalShell}
               showLegacyBottomDock={showBottomDock}
               onToggleLegacyBottomDock={() => {
-                staleOpenOnMountRef.current = false;
                 if (showBottomDock) {
-                  setDockUnfoldedInSession(false);
-                  setPrefs({ panelTerminalDock: false, panelTerminalOpen: false });
+                  handleHideBottomDock();
                 } else {
+                  staleOpenOnMountRef.current = false;
                   setDockUnfoldedInSession(true);
                   setPrefs({ panelTerminalDock: true, panelTerminalOpen: true });
                 }
@@ -2165,8 +2171,10 @@ export const RightPanel = memo(function RightPanel({
             />
           </div>
         </div>
-        {/* Bottom terminal dock: hidden until asked for (see `showBottomDock`). */}
-        {showBottomDock && terminals && sessionId && <TerminalDock sessionId={sessionId} cwd={cwd} />}
+        {/* Bottom terminal dock: collapsed 40px bar by default; hide via dock header or + More menu (`showBottomDock`). */}
+        {showBottomDock && terminals && sessionId && (
+          <TerminalDock sessionId={sessionId} cwd={cwd} onHideDock={handleHideBottomDock} />
+        )}
         {showBottomDock && dock}
       </div>
     </aside>

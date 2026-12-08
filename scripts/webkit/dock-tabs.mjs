@@ -84,6 +84,7 @@ async function check(browser, url, colorScheme) {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   failed += report(`${colorScheme} without a setup run`, {
     "tabs are Setup, Run, Terminal, Device": JSON.stringify(await tabs(dock)) === JSON.stringify(["Setup", "Run", "Terminal", "Device"]),
+    "direct Hide bottom terminal dock button is present": (await dock.getByTestId("terminal-dock-hide").count()) === 1,
     "Setup is shown": (await dock.getByRole("tab", { name: /^Setup/ }).getAttribute("aria-selected")) === "true",
     "Run has a status dot": (await dock.getByRole("tab", { name: /^Run/ }).getByRole("img", { name: "Not running" }).count()) === 1,
     "Setup says where to add the script": (await dock.getByTestId("setup-empty").innerText()).includes("Settings → Projects → Scripts"),

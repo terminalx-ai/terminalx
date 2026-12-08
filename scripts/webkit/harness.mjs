@@ -270,9 +270,22 @@ export async function openRightPanelTab(page, id) {
   return opened;
 }
 
-/** Toggle the optional legacy bottom terminal dock visible inside the RightPanel. */
+/** Ensure the bottom terminal dock is visible (and unfolded when collapsed without a connected-device badge). */
 export async function showLegacyBottomDock(page) {
-  if (await page.getByTestId("panel-terminal").isVisible().catch(() => false)) return;
+  const dock = page.getByTestId("panel-terminal");
+  if (await dock.isVisible().catch(() => false)) {
+    const showBtn = dock.getByRole("button", { name: "Show terminal", exact: true });
+    if (await showBtn.isVisible().catch(() => false)) {
+      const hasLiveShell = (await dock.locator('[role="tablist"] button[aria-label^="Close "]').count()) > 0;
+      if (hasLiveShell) {
+        await showBtn.click();
+      } else {
+        await dock.getByRole("tab", { name: /^Setup/ }).click();
+      }
+    }
+    return;
+  }
+  if (await page.getByTestId("machine-terminal-dock").isVisible().catch(() => false)) return;
   const wasOnHub = await page.getByTestId("right-panel-new-tab-hub").isVisible().catch(() => false);
   if (!wasOnHub) {
     await page.getByTestId("right-panel-new-tab").click();
