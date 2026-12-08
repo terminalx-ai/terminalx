@@ -58,7 +58,7 @@ export function MentionChips({ people, onRemove }: { people: readonly MentionPer
             type="button"
             aria-label={`Remove mention of ${person.name}`}
             onClick={() => onRemove(person)}
-            className="flex h-[22px] items-center rounded-r-md bg-mention/15 pr-1 text-mention/80 hover:text-mention focus-visible:outline-2 focus-visible:outline-mention"
+            className="flex h-[22px] items-center rounded-r-md bg-mention/15 pr-1 text-mention/80 hover:text-mention outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           >
             <X className="size-3" />
           </button>
@@ -102,7 +102,7 @@ export function MentionRefusal({ refused, onShare, onDismiss }: { refused: Menti
           Share
         </Button>
       )}
-      <button type="button" aria-label="Dismiss" onClick={onDismiss} className="shrink-0 rounded text-muted-foreground hover:text-foreground focus-visible:outline-2">
+      <button type="button" aria-label="Dismiss" onClick={onDismiss} className="shrink-0 rounded text-muted-foreground hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
         <X className="size-3.5" />
       </button>
     </div>

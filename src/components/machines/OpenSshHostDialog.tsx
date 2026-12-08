@@ -691,7 +691,7 @@ function OpenSshHostModal({
       <DialogContent
         width="max-w-[520px]"
         showClose={false}
-        className="gap-0 rounded-2xl p-6"
+        className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto scrollbar-thin rounded-2xl p-6"
         data-testid="open-ssh-host-dialog"
       >
         <header className="flex items-center justify-between gap-3">
@@ -715,7 +715,7 @@ function OpenSshHostModal({
         </DialogDescription>
 
         <form onSubmit={(event) => void handleSubmit(event)} className="mt-4 grid gap-2.5">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 sm:flex-nowrap">
             <input
               type="text"
               value={input}
@@ -935,7 +935,7 @@ function OpenSshHostModal({
                         data-testid="ssh-config-host-row"
                         data-host={host.alias}
                         className={cn(
-                          "flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50",
+                          "flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50",
                           isActive && "bg-selected",
                         )}
                       >

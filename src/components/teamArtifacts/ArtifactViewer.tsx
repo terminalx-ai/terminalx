@@ -96,15 +96,15 @@ export function ArtifactViewer({ open, history, onHistory }: { open: OpenArtifac
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="team-artifact-viewer">
-      <header className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-hairline px-4 text-xs">
-        <button type="button" onClick={back} className="shrink-0 text-muted-foreground hover:text-foreground">Team artifacts</button>
+      <header className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-hairline bg-card/70 px-4 text-xs">
+        <button type="button" onClick={back} className="shrink-0 rounded px-1 py-0.5 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">Team artifacts</button>
         <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
         {artifact && <ArtifactIcon artifact={artifact} className="text-destructive/80" />}
         <span className="min-w-0 truncate font-medium text-foreground">{artifact?.title ?? (detail.error ? "Unavailable" : "Loading…")}</span>
         {artifact && versions.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" aria-label="Version" className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 text-xs text-foreground">
+              <button type="button" aria-label="Version" className="flex h-6 shrink-0 items-center gap-1 rounded-full border border-hairline bg-well px-2 text-xs text-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40">
                 v{shownVersion}<ChevronDown className="size-3 text-faint" />
               </button>
             </DropdownMenuTrigger>
@@ -199,18 +199,18 @@ export function ArtifactHistory({ open, onClose }: { open: OpenArtifact; onClose
         <div className="flex items-center px-1 pb-2 text-2xs font-medium uppercase tracking-wider text-faint">
           <span>Versions</span><span className="ml-auto tabular-nums">{versions.length}</span>
         </div>
-        <div className="overflow-hidden rounded-lg border border-hairline">
+        <div className="overflow-hidden rounded-xl border border-hairline bg-card shadow-surface">
           {versions.map((version) => (
             <div key={version.version} className="group relative border-b border-hairline last:border-b-0">
               <button type="button" data-testid="team-artifact-version"
                 aria-current={version.version === shownVersion || undefined}
                 onClick={() => openTeamArtifact({ ...open, version: version.version === artifact?.version ? null : version.version })}
-                className={cn("flex w-full items-start gap-3 px-3 py-2.5 pr-14 text-left hover:bg-veil-raised", version.version === shownVersion && "bg-veil-strong")}>
+                className={cn("flex w-full items-start gap-3 px-3 py-2.5 pr-14 text-left outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40", version.version === shownVersion && "bg-selected")}>
                 <span className="w-6 shrink-0 pt-px text-xs text-faint tabular-nums">v{version.version}</span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
                     <span className="min-w-0 truncate text-xs text-foreground">{version.note ?? `Version ${version.version}`}</span>
-                    {version.version === artifact?.version && <span className="shrink-0 rounded bg-add/15 px-1.5 text-2xs text-add">Current</span>}
+                    {version.version === artifact?.version && <span className="shrink-0 rounded-full bg-add/15 px-1.5 py-px text-2xs text-add">Current</span>}
                   </span>
                   <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-faint">
                     <Face name={nameOf(version.author)} size={14} />
@@ -219,10 +219,10 @@ export function ArtifactHistory({ open, onClose }: { open: OpenArtifact; onClose
                 </span>
               </button>
               <span className="pointer-events-none absolute top-2.5 right-3 flex items-center gap-1.5">
-                <Eye aria-hidden className={cn("size-3.5 text-faint opacity-0 group-hover:opacity-100", version.version === shownVersion && "opacity-100")} />
+                <Eye aria-hidden className={cn("size-3.5 text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100", version.version === shownVersion && "opacity-100")} />
                 {artifact?.canDelete && version.version !== artifact.version && (
                   <button type="button" aria-label={`Delete v${version.version}`} data-testid="team-artifact-prune" onClick={() => prune(version.version)}
-                    className="pointer-events-auto text-faint opacity-0 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100">
+                    className="pointer-events-auto rounded p-0.5 text-faint opacity-0 outline-none transition-opacity hover:text-destructive group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring/50">
                     <Trash2 className="size-3.5" />
                   </button>
                 )}
@@ -242,8 +242,8 @@ export function ArtifactHistory({ open, onClose }: { open: OpenArtifact; onClose
               {artifact.template && <div className={row}><dt className="text-muted-foreground">Template</dt><dd className="font-mono text-foreground">@{artifact.slug}</dd></div>}
             </dl>
             {artifact.canDelete && (
-              <div className="mt-5 rounded-lg border border-hairline px-3 py-3">
-                <button type="button" className="flex items-center gap-2 text-xs text-destructive hover:underline" onClick={() => setDeleting(true)}>
+              <div className="mt-5 rounded-xl border border-hairline bg-card px-3 py-3 shadow-surface">
+                <button type="button" className="flex items-center gap-2 rounded text-xs text-destructive outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => setDeleting(true)}>
                   <Trash2 className="size-3.5" />Delete artifact…
                 </button>
                 <p className="mt-1.5 text-xs leading-[18px] text-faint">

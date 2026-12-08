@@ -164,8 +164,8 @@ export function MachineFolderBrowser({
             <div
               key={folder.path}
               className={cn(
-                "flex h-9 w-full min-w-0 items-center",
-                isSelected ? "bg-selected" : "hover:bg-selected/40",
+                "flex h-9 w-full min-w-0 items-center transition-colors",
+                isSelected ? "bg-selected" : "hover:bg-surface-hover",
               )}
             >
               <button
@@ -182,7 +182,7 @@ export function MachineFolderBrowser({
                 onDoubleClick={() => open(folder.path)}
                 onKeyDown={(event) => onRowKey(event, folder, index)}
                 className={cn(
-                  "flex h-full min-w-0 flex-1 items-center gap-2.5 pl-3 pr-1.5 text-left outline-none focus-visible:bg-selected/60",
+                  "flex h-full min-w-0 flex-1 items-center gap-2.5 pl-3 pr-1.5 text-left outline-none focus-visible:bg-selected/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                   !can && "text-faint",
                 )}
               >

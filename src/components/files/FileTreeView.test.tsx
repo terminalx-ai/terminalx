@@ -200,7 +200,7 @@ describe("FileTreeView", () => {
       mocks.changes.unstaged = undefined;
     });
 
-    it("heads the tree with the checkout's name and branch, and lists h-8 text-sm mono rows with no root row", async () => {
+    it("heads the tree with the checkout's name and branch, and lists 26px text-xs mono rows with no root row", async () => {
       render(<FileTreeView sessionId="f" root="/repos/alpha" rootName="alpha" branch="raccoon/feature" active />);
       await screen.findByText("a.ts");
       const header = screen.getByTestId("file-tree-header");
@@ -214,11 +214,40 @@ describe("FileTreeView", () => {
       const rows = screen.getAllByRole("treeitem");
       expect(rows.map((r) => r.getAttribute("data-path"))).toEqual(["src", "a.ts", "b.ts"]);
       for (const row of rows) {
-        expect(row.className).toContain("h-8");
-        expect(row.className).toContain("text-sm");
+        expect(row.className).toContain("h-[26px]");
+        expect(row.className).toContain("text-xs");
         expect(row.className).toContain("font-mono");
       }
       expect(rows[0].querySelector("[data-folder-icon]")).toBeTruthy();
+    });
+
+    it("provides zero-shift hover quick actions for attaching in chat and copying path without opening the file", async () => {
+      const { getDraft, setDraft } = await import("@/lib/drafts");
+      const { openFile } = await import("@/lib/editors");
+      vi.mocked(openFile).mockClear();
+      setDraft("tab-hover", "Check");
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+      render(<FileTreeView sessionId="f" root="/repos/alpha" rootName="alpha" mentionTabId="tab-hover" active />);
+      const row = (await screen.findByText("a.ts")).closest('[role="treeitem"]') as HTMLElement;
+      const overlay = row.querySelector("[data-file-tree-row-actions]") as HTMLElement;
+      expect(overlay).toBeTruthy();
+      expect(overlay.className).toContain("pointer-events-none");
+      expect(overlay.className).toContain("invisible");
+      const statusBadge = within(row).getByText("M");
+      expect(statusBadge.className).toContain("group-hover:opacity-0");
+      expect(statusBadge.className).toContain("group-focus-within:opacity-0");
+
+      const attachBtn = within(row).getByRole("button", { name: "Attach a.ts in chat" });
+      fireEvent.click(attachBtn);
+      expect(getDraft("tab-hover")).toBe("Check @a.ts ");
+      expect(openFile).not.toHaveBeenCalled();
+
+      const copyBtn = within(row).getByRole("button", { name: "Copy path of a.ts" });
+      fireEvent.click(copyBtn);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("/repos/alpha/a.ts"));
+      expect(openFile).not.toHaveBeenCalled();
     });
 
     it("offers View, View diff, Attach in chat, Open in, the copies, Reveal and Discard, each with an icon", async () => {

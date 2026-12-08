@@ -102,7 +102,7 @@ function openMoreOptions() {
 }
 
 const { AutomationsView } = await import("./AutomationsView");
-const { automationsApi } = await import("@/lib/api");
+const { agent, automationsApi } = await import("@/lib/api");
 const initialModels = structuredClone(catalog.models);
 const initialHarnesses = structuredClone(discovery.harnesses);
 
@@ -1164,5 +1164,68 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     expect(search.value).toBe("Dependency");
     fireEvent.keyDown(search, { key: "Escape" });
     expect(search.value).toBe("");
+  });
+
+  it("filters automations that need attention (failed, timedOut, poll error, or notice) with live count badge", () => {
+    automationStore.automations = [
+      { ...automation("automation-1", "Healthy nightly"), lastOutcome: "completed" },
+      { ...automation("automation-2", "Broken deploy check"), lastOutcome: "failed" },
+      { ...automation("automation-3", "Slow soak suite"), lastOutcome: "timedOut" },
+      { ...automation("automation-4", "Poll warning watcher"), lastOutcome: "completed" },
+    ];
+    automationStore.issueStates = {
+      "automation-4": { automationId: "automation-4", lastPollError: "Rate limited" },
+    };
+
+    render(<AutomationsView />);
+    const attentionBtn = screen.getByTestId("automations-needs-attention-filter");
+    expect(attentionBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("automations-needs-attention-count").textContent).toBe("3");
+
+    fireEvent.click(attentionBtn);
+    expect(attentionBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText("Healthy nightly")).toBeNull();
+    expect(screen.getByText("Broken deploy check")).toBeTruthy();
+    expect(screen.getByText("Slow soak suite")).toBeTruthy();
+    expect(screen.getByText("Poll warning watcher")).toBeTruthy();
+
+    // Toggling off restores all automations
+    fireEvent.click(attentionBtn);
+    expect(screen.getByText("Healthy nightly")).toBeTruthy();
+  });
+
+  it("offers Stop run in Detail view for an active local run and calls agent.stop(sessionId, tabId)", async () => {
+    const stopSpy = vi.spyOn(agent, "stop").mockResolvedValue(undefined);
+    automationStore.runs = {
+      "automation-1": [
+        run({ runId: "run-active", runNumber: 14, status: "running", endedAt: null, sessionId: "session-7", tabId: "tab-7", finalMessage: null }),
+      ],
+    };
+
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    const stopBtn = await screen.findByTestId("stop-active-run");
+    expect(stopBtn.textContent).toContain("Stop run");
+    fireEvent.click(stopBtn);
+    await waitFor(() => expect(stopSpy).toHaveBeenCalledWith("session-7", "tab-7"));
+    stopSpy.mockRestore();
+  });
+
+  it("creates and edits an automation using the Every N min / hrs interval preset emitting valid 5-field cron", async () => {
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+
+    pickCombo("Repeats", "Every N min / hrs");
+    expect(screen.getByRole("combobox", { name: "Interval" }).getAttribute("data-value")).toBe("15m");
+    pickCombo("Interval", "4 hours");
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Four-hour health check" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Verify service health." } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    await screen.findByRole("heading", { name: "Four-hour health check" });
+    expect(createAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
+      schedule: expect.objectContaining({ kind: "cron", cron: "0 */4 * * *" }),
+    }));
+    expect(screen.getByText(/Every 4 hours/)).toBeTruthy();
   });
 });

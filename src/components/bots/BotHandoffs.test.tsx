@@ -393,10 +393,12 @@ describe("Hand to another bot, on an item's page (23.09)", () => {
     const handed = vi.fn();
     mocks.invoke.mockImplementationOnce(() => Promise.reject(new Error("restart_required: the window's proof")));
     render(<HandToBot bot={atlas} item={item} onClose={() => {}} onHanded={handed} />);
-    const picker = screen.getByLabelText<HTMLSelectElement>("Bot to hand it to");
-    expect(picker.value).toBe("b2");
-    expect([...picker.options].map((option) => option.textContent)).toEqual(["Sentry · Security auditor", "Iris · UX designer (paused)"]);
-    fireEvent.change(picker, { target: { value: "b3" } });
+    const picker = screen.getByLabelText("Bot to hand it to");
+    expect(picker.getAttribute("data-value")).toBe("b2");
+    fireEvent.click(picker);
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Sentry · Security auditor", "Iris · UX designer (paused)"]);
+    fireEvent.click(screen.getByRole("option", { name: "Iris · UX designer (paused)" }));
+    expect(picker.getAttribute("data-value")).toBe("b3");
     expect(screen.getByTestId("bot-hand-form").textContent).toContain("once you resume it");
     fireEvent.change(screen.getByLabelText("Your note"), { target: { value: "Look at how this reads." } });
     fireEvent.change(screen.getByLabelText("When the answer is due"), { target: { value: "Friday" } });

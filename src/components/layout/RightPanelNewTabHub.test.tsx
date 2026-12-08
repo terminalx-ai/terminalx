@@ -3,8 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   normalizeLaunchUrl,
   RightPanelNewTabHub,
+  RightPanelPluginsTab,
   RightPanelSideQuestionTab,
 } from "./RightPanelNewTabHub";
+import { skills as skillsApi } from "@/lib/api";
+import { mcp as mcpApi } from "@/lib/mcpServers";
 import { resetSideQuestionsForTest } from "@/lib/sideQuestions";
 import { getDraft, setDraft } from "@/lib/drafts";
 import type { AgentEvent } from "@/types/events";
@@ -46,7 +49,7 @@ describe("RightPanelNewTabHub", () => {
         hasTerminals
         openFiles={[]}
         modifiedFiles={[{ path: "src/components/layout/RightPanel.tsx", status: "modified", additions: 12, deletions: 3 }]}
-        pullRequests={[{ number: 1775, title: "AntiMatter parity" }]}
+        pullRequests={[{ number: 1775, title: "Onyx parity" }]}
         subagents={[
           {
             id: "w-1",
@@ -183,5 +186,86 @@ describe("RightPanelNewTabHub Terminal & Background Task launch (#1829)", () => 
 
     fireEvent.click(screen.getByRole("button", { name: /Terminal 1/i }));
     expect(onFocusBackgroundTask).toHaveBeenCalledWith("pane-1");
+  });
+});
+
+describe("RightPanelPluginsTab", () => {
+  it("lists installed skills/plugins and MCP servers with status pills, filters them, and opens Customizations", async () => {
+    const listSkillsSpy = vi.spyOn(skillsApi, "list").mockResolvedValue([
+      {
+        name: "onyx-design-audit",
+        description: "Verify semantic type scale and zero-shift hover geometry.",
+        dirPath: "/skills/onyx-design-audit",
+        skillFilePath: "/skills/onyx-design-audit/SKILL.md",
+        source: "plugin",
+        sourceLabel: "Plugin",
+        roots: ["/skills"],
+        agents: ["claude", "codex"],
+        updatedAt: "2026-12-08T10:00:00Z",
+        hasExecutables: false,
+      },
+      {
+        name: "webkit-visual-proof",
+        description: "Capture deterministic WebKit proof screenshots.",
+        dirPath: "/repo/.agents/skills/webkit-visual-proof",
+        skillFilePath: "/repo/.agents/skills/webkit-visual-proof/SKILL.md",
+        source: "repo",
+        sourceLabel: "Repo",
+        roots: ["/repo/.agents/skills"],
+        agents: ["claude"],
+        updatedAt: "2026-12-08T10:00:00Z",
+        hasExecutables: true,
+      },
+    ]);
+    const listMcpSpy = vi.spyOn(mcpApi, "list").mockResolvedValue({
+      servers: [
+        {
+          key: "local/github",
+          name: "github",
+          target: "https://api.githubcopilot.com/mcp/",
+          auth: "bearer",
+          headerNames: [],
+          agents: { claudeCode: true, codex: true },
+          sharedBy: null,
+          off: false,
+          shadowed: false,
+          offer: null,
+          clash: false,
+          hasSecret: true,
+          clientId: null,
+        },
+      ],
+      callbackUrl: "",
+      problems: [],
+    });
+    const onOpenCustomizations = vi.fn();
+
+    render(<RightPanelPluginsTab projectPath="/repos/terminalx" onOpenCustomizations={onOpenCustomizations} />);
+
+    const installed = await screen.findByTestId("hub-plugins-installed");
+    await waitFor(() => expect(installed.textContent).toContain("onyx-design-audit"));
+    expect(installed.textContent).toContain("Plugin");
+    expect(installed.textContent).toContain("Installed");
+    expect(installed.textContent).toContain("webkit-visual-proof");
+    expect(installed.textContent).toContain("github");
+    expect(installed.textContent).toContain("Active");
+
+    // Available catalog excludes already-installed github MCP server.
+    const available = screen.getByTestId("hub-plugins-available");
+    expect(available.textContent).toContain("Linear");
+    expect(screen.queryByTestId("hub-plugin-available-github")).toBeNull();
+
+    // Filtering narrows results cleanly.
+    const search = screen.getByTestId("hub-plugins-search");
+    fireEvent.change(search, { target: { value: "webkit" } });
+    expect(installed.textContent).toContain("webkit-visual-proof");
+    expect(installed.textContent).not.toContain("onyx-design-audit");
+
+    // 1-click open Customizations works from header button and item rows.
+    fireEvent.click(screen.getByTestId("hub-plugins-open-customizations"));
+    expect(onOpenCustomizations).toHaveBeenCalledTimes(1);
+
+    listSkillsSpy.mockRestore();
+    listMcpSpy.mockRestore();
   });
 });

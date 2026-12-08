@@ -54,7 +54,7 @@ class ComposerChipWidget extends WidgetType {
                 ? "bg-surface-subtle text-foreground border-border-control"
                 : "bg-veil-strong text-foreground border-border-control";
     span.className = cn(
-      "tx-composer-chip mx-0.5 inline-flex max-w-[260px] items-center gap-1 truncate rounded-control border px-1.5 py-px align-baseline font-mono text-xs leading-snug select-none transition-colors",
+      "tx-composer-chip mx-0.5 inline-flex max-w-[min(260px,100%)] items-center gap-1 truncate rounded-control border px-1.5 py-px align-baseline font-mono text-xs leading-snug select-none transition-colors",
       tone,
     );
     span.textContent = this.chip.label;

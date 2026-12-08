@@ -2,6 +2,7 @@ import { useState } from "react";
 import { File, FileCode, FileText, LayoutTemplate } from "@/icons";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { PersonFace } from "@/components/dashboard/OverviewToolbar";
 import { useAccount } from "@/lib/account";
@@ -187,30 +188,38 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
           <label className="flex flex-col gap-1">
             <span className="text-muted-foreground">Title</span>
             <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} spellCheck={false}
-              className="h-8 rounded-md border border-hairline bg-transparent px-2 outline-none focus:border-ring" />
+              className="h-8 rounded-xl border border-hairline bg-well px-3 text-xs text-foreground outline-none transition-colors focus:border-ring/60 focus:ring-2 focus:ring-ring/20" />
           </label>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={template} onChange={(event) => setTemplate(event.target.checked)} />
+          <Checkbox
+            checked={template}
+            onChange={setTemplate}
+            label="Template for new sessions"
+            className="text-foreground"
+          >
             <span>Template for new sessions</span>
-          </label>
+          </Checkbox>
           {template && (
             <label className="flex flex-col gap-1">
               <span className="text-muted-foreground">Inserted as</span>
-              <span className="flex h-8 items-center rounded-md border border-hairline px-2 font-mono focus-within:border-ring">
+              <span className="flex h-8 items-center rounded-xl border border-hairline bg-well px-3 font-mono transition-colors focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20">
                 <span className="text-faint">@</span>
                 <input value={slug} placeholder={slugify(title)} onChange={(event) => { setSlug(event.target.value.toLowerCase()); setAsVersion(false); }} maxLength={64} spellCheck={false}
-                  aria-label="Template slug" className="min-w-0 flex-1 bg-transparent outline-none" />
+                  aria-label="Template slug" className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-faint" />
               </span>
             </label>
           )}
           {taken && (
-            <div className="rounded-md border border-hairline px-2.5 py-2" data-testid="team-artifact-slug-taken">
+            <div className="rounded-xl border border-hairline bg-well/60 px-3 py-2.5" data-testid="team-artifact-slug-taken">
               <p className="text-foreground">@{taken.slug} is already “{taken.title}”.</p>
               {taken.canDelete ? (
-                <label className="mt-1.5 flex items-center gap-2">
-                  <input type="checkbox" checked={asVersion} onChange={(event) => setAsVersion(event.target.checked)} />
+                <Checkbox
+                  checked={asVersion}
+                  onChange={setAsVersion}
+                  label={`Add as a new version of @${taken.slug}`}
+                  className="mt-1.5 text-foreground"
+                >
                   <span>Add as a new version of @{taken.slug}</span>
-                </label>
+                </Checkbox>
               ) : (
                 <p className="mt-0.5 text-muted-foreground">Choose another slug. Only its author and admins can add a version.</p>
               )}

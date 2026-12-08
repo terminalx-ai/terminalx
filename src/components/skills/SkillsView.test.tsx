@@ -76,3 +76,56 @@ it("expands a skill card inline without a blank 2-column split", async () => {
   await waitFor(() => expect(detail).toHaveBeenCalledWith("/repo/.claude/skills/swarm-helper"));
   expect(await screen.findByText("Detailed guidance.")).toBeTruthy();
 });
+
+it("auto-collapses empty Plugins, avoids blank source badges, and supports keyboard search/tab navigation", async () => {
+  list.mockResolvedValue([
+    {
+      name: "onyx-design-audit",
+      description: "Verify semantic type scale and contrast tokens.",
+      // Unknown source string simulates custom/project-scoped discovery metadata
+      source: "project" as DiscoveredSkill["source"],
+      sourceLabel: "project",
+      agents: ["claude", "codex"],
+      roots: ["/repo/.agents/skills"],
+      dirPath: "/repo/.agents/skills/onyx-design-audit",
+      skillFilePath: "/repo/.agents/skills/onyx-design-audit/SKILL.md",
+      updatedAt: "2026-01-01T00:00:00Z",
+      hasExecutables: false,
+    },
+  ]);
+  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  const cardButton = await screen.findByRole("button", { name: /onyx-design-audit/ });
+  expect(cardButton).toBeTruthy();
+
+  // Empty Plugins section auto-collapses so Skills & Rules leads cleanly.
+  expect(within(screen.getByRole("region", { name: "Plugins" })).getByRole("button", { name: /^Plugins/ }).getAttribute("aria-expanded")).toBe("false");
+  expect(within(screen.getByRole("region", { name: "Skills & Rules" })).getByRole("button", { name: /^Skills & Rules/ }).getAttribute("aria-expanded")).toBe("true");
+
+  // Source badge renders readable fallback text rather than an empty pill.
+  const badge = screen.getByTestId("skill-source-badge");
+  expect(badge.textContent?.trim()).toBe("Project");
+
+  // '/' focuses search, unmatched query shows borderless empty state with Reset filters, Escape clears search.
+  const search = screen.getByLabelText("Search customizations") as HTMLInputElement;
+  fireEvent.keyDown(window, { key: "/" });
+  expect(document.activeElement).toBe(search);
+  fireEvent.change(search, { target: { value: "nonexistent-skill" } });
+  expect(screen.getByTestId("customizations-empty-filter")).toBeTruthy();
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(search.value).toBe("");
+  expect(await screen.findByRole("button", { name: /onyx-design-audit/ })).toBeTruthy();
+
+  // ArrowLeft / ArrowRight switch Marketplace | Installed tabs cleanly.
+  const installedTab = screen.getByRole("tab", { name: "Installed" });
+  installedTab.focus();
+  fireEvent.keyDown(installedTab, { key: "ArrowLeft" });
+  expect(screen.getByRole("tab", { name: "Marketplace" }).getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(screen.getByRole("tab", { name: "Marketplace" }), { key: "ArrowRight" });
+  expect(installedTab.getAttribute("aria-selected")).toBe("true");
+});
+
+it("extracts project basename cleanly from Windows backslash paths in empty state", async () => {
+  list.mockResolvedValue([]);
+  render(<TooltipProvider><SkillsView projectPath="C:\\Users\\Dev\\onyx-app" initialAgent={null} /></TooltipProvider>);
+  expect(await screen.findByText(/No skills or plugins discovered yet for onyx-app\./)).toBeTruthy();
+});

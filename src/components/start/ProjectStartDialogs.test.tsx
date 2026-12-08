@@ -339,6 +339,7 @@ describe("Create a project (Quick start)", () => {
 
     expect(screen.getByRole("note").textContent).toBe("Creates a git repository on main with a first commit. No GitHub remote yet: TerminalX offers to create a private one the first time you push.");
     expect(sessionBox().checked).toBe(true);
+    expect(sessionBox().className).toContain("appearance-none");
     expect(screen.getByRole("button", { name: "Add your own templates in Settings › Projects" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Cancel/ }).textContent).toContain("esc");
   });

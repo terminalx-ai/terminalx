@@ -1,12 +1,12 @@
 import { revealInFileManager } from "@/lib/platform";
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  AtSign, ChevronDown, ChevronRight, Copy, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
+  AtSign, Check, ChevronDown, ChevronRight, Copy, Eye, FileDiff, FilePlus, FileSearch, Folder, FolderOpen, FolderSearch, FolderTree,
   ListFilter, Search, Undo2, X,
 } from "@/icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useWorkingChanges } from "@/lib/changes";
-import { getDraft, setDraft } from "@/lib/drafts";
+import { getDraft, notifyDraftInjected, setDraft } from "@/lib/drafts";
 import { openDiff, openFile, useEditors } from "@/lib/editors";
 import { showError } from "@/lib/errorToasts";
 import { localGitSource } from "@/lib/gitSource";
@@ -39,8 +39,8 @@ interface Row {
   open?: boolean;
 }
 
-/** Fixed height of every tree row (px), used for virtualized windowing (`h-8`). */
-export const FILE_TREE_ROW_HEIGHT = 32;
+/** Fixed height of every tree row (px), used for virtualized windowing (`h-[26px]`). */
+export const FILE_TREE_ROW_HEIGHT = 26;
 const FILE_TREE_OVERSCAN = 15;
 const FALLBACK_VIEWPORT_PX = 2080;
 
@@ -202,6 +202,19 @@ function RootedFileTreeView({
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [menuPath, setMenuPath] = useState<string | null>(null);
+  const [flashedAction, setFlashedAction] = useState<string | null>(null);
+  const flashTimer = useRef<number | null>(null);
+  const flashAction = useCallback((key: string) => {
+    setFlashedAction(key);
+    if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => {
+      setFlashedAction((current) => (current === key ? null : current));
+      flashTimer.current = null;
+    }, 1400);
+  }, []);
+  useEffect(() => () => {
+    if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+  }, []);
   const keymap = useKeymap();
   const searchKeys = keymap["files.search"][0];
   const quickOpenKeys = keymap["files.quickOpen"][0];
@@ -524,6 +537,7 @@ function RootedFileTreeView({
     if (!mentionTabId) return;
     const cur = getDraft(mentionTabId);
     setDraft(mentionTabId, `${cur}${cur && !cur.endsWith(" ") ? " " : ""}@${rel} `);
+    notifyDraftInjected(mentionTabId);
   };
   const viewDiff = async (rel: string) => {
     if (!git) return;
@@ -588,7 +602,7 @@ function RootedFileTreeView({
     else openFile(sessionId, root, rel, undefined, root, source?.key);
   };
 
-  const headerButton = "grid h-6 min-w-6 shrink-0 place-items-center rounded-full px-1.5 text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50";
+  const headerButton = "grid h-6 min-w-6 shrink-0 place-items-center rounded-full px-1.5 text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50";
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-card">
@@ -786,13 +800,14 @@ function RootedFileTreeView({
                       key={row.path}
                       id={rowId(visibleStart + idx)}
                       role="treeitem"
+                      aria-label={row.name}
                       aria-expanded={row.isDir ? open : undefined}
                       aria-selected={isActive}
                       data-path={row.path}
                       onClick={() => activate(row)}
                       style={{ paddingLeft: row.depth * 14 + 10 }}
                       className={cn(
-                        "flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg pr-3 font-mono text-sm transition-colors",
+                        "group relative flex h-[26px] w-full min-w-0 cursor-default items-center gap-1.5 rounded-md pr-2.5 font-mono text-xs transition-colors",
                         isActive ? "bg-selected text-foreground shadow-hairline" : "text-foreground/85 hover:bg-veil-raised hover:text-foreground",
                         isFocused && !isActive && "bg-veil-raised",
                       )}
@@ -817,9 +832,60 @@ function RootedFileTreeView({
                       >
                         {row.name}
                       </span>
-                      {row.escapes && <span className="shrink-0 font-sans text-2xs text-faint">link outside</span>}
-                      {status && <span className={cn("shrink-0 text-2xs tabular-nums", TINT[status])}>{BADGE[status]}</span>}
-                      {dirty && <span aria-label="Contains changes" className="size-1.5 shrink-0 rounded-full bg-warning/80" />}
+                      {row.escapes && <span className="shrink-0 font-sans text-2xs text-faint transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">link outside</span>}
+                      {status && <span className={cn("shrink-0 text-2xs tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0", TINT[status])}>{BADGE[status]}</span>}
+                      {dirty && <span aria-label="Contains changes" className="size-1.5 shrink-0 rounded-full bg-warning/80 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0" />}
+                      <span
+                        data-file-tree-row-actions=""
+                        className={cn(
+                          "pointer-events-none invisible absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-md pl-5 pr-1 opacity-0 transition-opacity",
+                          "group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100",
+                          isActive
+                            ? "bg-gradient-to-l from-selected from-75% to-transparent"
+                            : "bg-gradient-to-l from-card from-75% to-transparent",
+                        )}
+                      >
+                        {mentionTabId && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            aria-label={`Attach ${row.name} in chat`}
+                            title={`Attach @${row.path} in chat`}
+                            data-testid="file-tree-quick-attach"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              mention(row.path);
+                              flashAction(`attach:${row.path}`);
+                            }}
+                            className="pointer-events-auto grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
+                          >
+                            {flashedAction === `attach:${row.path}` ? (
+                              <Check aria-hidden className="size-3 text-add" />
+                            ) : (
+                              <AtSign aria-hidden className="size-3" />
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={`Copy path of ${row.name}`}
+                          title={source ? `Copy relative path (${row.path})` : `Copy path (${abs(row.path)})`}
+                          data-testid="file-tree-quick-copy"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            copy(source ? row.path : abs(row.path));
+                            flashAction(`copy:${row.path}`);
+                          }}
+                          className="pointer-events-auto grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
+                        >
+                          {flashedAction === `copy:${row.path}` ? (
+                            <Check aria-hidden className="size-3 text-add" />
+                          ) : (
+                            <Copy aria-hidden className="size-3" />
+                          )}
+                        </button>
+                      </span>
                     </div>
                   );
                 })}

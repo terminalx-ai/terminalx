@@ -8,7 +8,7 @@ import { openTeamArtifact, slugify, useTeamArtifacts, type TeamArtifact } from "
 import { ArtifactIcon, Face, PublishDialog, usePeopleNames, useTeamOrg } from "./shared";
 
 const section = "px-1 pb-2 text-2xs font-medium uppercase tracking-wider text-faint";
-const card = "overflow-hidden rounded-lg border border-hairline";
+const card = "overflow-hidden rounded-xl border border-hairline bg-card shadow-surface";
 
 /** "2h ago", "yesterday", "4 days ago", then a date: the panel's own wording (13.17). */
 export function publishedAgo(iso: string, now = Date.now()): string {
@@ -24,7 +24,7 @@ export function publishedAgo(iso: string, now = Date.now()): string {
 function ArtifactRow({ artifact, name, selected, onOpen }: { artifact: TeamArtifact; name: string; selected: boolean; onOpen: () => void }) {
   return (
     <button type="button" onClick={onOpen} aria-current={selected || undefined} data-testid="team-artifact-row"
-      className={cn("flex w-full items-center gap-3 border-b border-hairline px-3 py-2 text-left last:border-b-0 hover:bg-veil-raised", selected && "bg-veil-strong")}>
+      className={cn("flex w-full items-center gap-3 border-b border-hairline px-3 py-2 text-left outline-none transition-colors last:border-b-0 hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40", selected && "bg-selected")}>
       <ArtifactIcon artifact={artifact} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-xs text-foreground">{artifact.title}</span>
@@ -60,16 +60,16 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-3 py-4">
         <div className="flex items-center">
           <h2 className={section}>Team artifacts</h2>
-          <button type="button" className="ml-auto pb-2 text-xs text-muted-foreground hover:text-foreground" onClick={() => setPublishing(true)}>Publish…</button>
+          <button type="button" className="ml-auto rounded px-1 pb-2 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" onClick={() => setPublishing(true)}>Publish…</button>
         </div>
         {all.length ? (
           <div className={card} data-testid="team-artifacts-list">
             {all.map((artifact) => <ArtifactRow key={artifact.id} artifact={artifact} name={nameOf(artifact.updatedBy ?? artifact.author)} selected={artifact.id === selectedId} onOpen={() => open(artifact)} />)}
           </div>
         ) : (
-          <p className="rounded-lg border border-dashed border-hairline px-3 py-3 text-xs text-faint" data-testid="team-artifacts-empty">
+          <div className="rounded-xl border border-dashed border-hairline bg-card/50 px-3 py-3 text-xs text-faint" data-testid="team-artifacts-empty">
             {artifacts === null && loading ? "Loading…" : artifacts === null && error ? "Team artifacts could not be reached." : "Nothing published yet."}
-          </p>
+          </div>
         )}
         {artifacts !== null && error && <p className="px-1 pt-1.5 text-2xs text-faint" role="status">Could not refresh. Showing what was there.</p>}
 
@@ -79,7 +79,7 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
             <div className={card} data-testid="team-templates-list">
               {templates.map((template) => (
                 <button key={template.id} type="button" onClick={() => open(template)} data-testid="team-template-row"
-                  className={cn("flex w-full items-center gap-3 border-b border-hairline px-3 py-2.5 text-left last:border-b-0 hover:bg-veil-raised", template.id === selectedId && "bg-veil-strong")}>
+                  className={cn("flex w-full items-center gap-3 border-b border-hairline px-3 py-2.5 text-left outline-none transition-colors last:border-b-0 hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40", template.id === selectedId && "bg-selected")}>
                   <ArtifactIcon artifact={template} />
                   <span className="min-w-0 flex-1 truncate text-xs text-foreground">{template.title}</span>
                   <span className="shrink-0 font-mono text-2xs text-faint">@{template.slug}</span>

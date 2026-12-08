@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { OnyxSelect } from "@/components/ui/select";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { getPrefs, type PromptSnippet } from "@/lib/prefs";
 import { saveSnippet } from "@/lib/snippets";
@@ -30,6 +31,16 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
   const orgSnippets = useOrganizationSnippets();
   // PRO-154 (design 03.32): who sees it. A snippet already saved on this computer stays there.
   const [scope, setScope] = useState<"me" | "org">("me");
+  const [scopeHost, setScopeHost] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!scopeHost) return;
+    const onNativeChange = (event: Event) => {
+      const target = event.target as { value?: string } | null;
+      if (target?.value === "org" || target?.value === "me") setScope(target.value);
+    };
+    scopeHost.addEventListener("change", onNativeChange);
+    return () => scopeHost.removeEventListener("change", onNativeChange);
+  }, [scopeHost]);
   const everyone = !!org && !editing && scope === "org";
   const [saving, setSaving] = useState(false);
   const taken = getPrefs().promptSnippets.find((snippet) => snippet.name === key && snippet.id !== editing?.id);
@@ -67,7 +78,7 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
       <form className="my-4 space-y-3 text-sm" onSubmit={(event) => { event.preventDefault(); save(); }}>
         <label className="block space-y-1">
           <span className="text-xs text-muted-foreground">Name</span>
-          <div className="flex items-center rounded-md border border-hairline bg-background px-3 focus-within:outline focus-within:outline-ring">
+          <div className="flex items-center rounded-md border border-border-control bg-background px-3 focus-within:border-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/30">
             <span className="font-mono text-muted-foreground">/</span>
             <input autoFocus className="w-full bg-transparent py-2 font-mono outline-none" value={name} maxLength={40} autoComplete="off" spellCheck={false}
               onChange={(event) => setName(event.target.value)} aria-describedby="snippet-name-hint" />
@@ -76,16 +87,23 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
         </label>
         <label className="block space-y-1">
           <span className="text-xs text-muted-foreground">Text</span>
-          <textarea {...textProps} className="max-h-60 min-h-24 w-full resize-y rounded-md border border-hairline bg-background px-3 py-2" value={text} onChange={(event) => setText(event.target.value)} />
+          <textarea {...textProps} className="max-h-60 min-h-24 w-full resize-y rounded-md border border-border-control bg-background px-3 py-2 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/30" value={text} onChange={(event) => setText(event.target.value)} />
         </label>
         {org && !editing && (
-          <label className="flex items-center gap-3">
+          <div ref={setScopeHost} className="flex flex-wrap items-center gap-3">
             <span className="text-xs text-muted-foreground">Visible to</span>
-            <select aria-label="Visible to" className="h-8 rounded-md border border-hairline bg-background px-2 text-sm" value={scope} onChange={(event) => setScope(event.target.value === "org" ? "org" : "me")}>
-              <option value="me">Only me</option>
-              <option value="org">Everyone at {orgLabel(org.name)}</option>
-            </select>
-          </label>
+            <OnyxSelect
+              variant="field"
+              aria-label="Visible to"
+              value={scope}
+              onValueChange={(next) => setScope(next === "org" ? "org" : "me")}
+              options={[
+                { value: "me", label: "Only me" },
+                { value: "org", label: `Everyone at ${orgLabel(org.name)}` },
+              ]}
+              className="h-8 min-w-[12rem] text-sm"
+            />
+          </div>
         )}
         {org && !editing && <p className="text-xs text-muted-foreground">{everyone ? "Shows in every member’s picker. You and admins can change or delete it." : "Saved on this computer."}</p>}
         <button type="submit" hidden />

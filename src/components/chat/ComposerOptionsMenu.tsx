@@ -102,7 +102,7 @@ export function ComposerOptionsMenu({
   if (!hasPrimaryActions && !hasComposerEntries && !hasSessionControls) return null;
 
   const rowClass =
-    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-veil-raised disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0";
+    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0";
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -132,7 +132,7 @@ export function ComposerOptionsMenu({
           collisionPadding={12}
           sticky="always"
           data-testid="composer-plus-popover"
-          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border-[0.5px] border-hairline bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
+          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl border border-border-control bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated outline-none"
         >
           {hasPrimaryActions && (
             <div className="flex flex-col gap-0.5">

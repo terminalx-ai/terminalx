@@ -149,7 +149,7 @@ export function VoiceModeBar({
         className,
       )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         <Button
           variant="outline"
           size="sm"
@@ -216,7 +216,7 @@ export function VoiceModeBar({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {onChangeInputMode && (
           <Button
             variant="outline"

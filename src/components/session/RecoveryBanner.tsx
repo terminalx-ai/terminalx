@@ -7,6 +7,7 @@ import { PlanCard } from "@/components/chat/PlanCard";
 import { SecretRequestApproval } from "./SecretRequestApproval";
 import { isSecretRequestAsk } from "@/lib/secretRequests";
 import { Button } from "@/components/ui/button";
+import { OnyxSelect } from "@/components/ui/select";
 import type { ModelInfo } from "@/lib/api";
 import { modelOptionText } from "@/lib/models";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
@@ -108,7 +109,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   if (!kind && asks.length) {
     const stop = <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={busy} onClick={pressed(onStop)}>Stop session</Button>;
     return <section aria-label="Session recovery" className={placement === "composer"
-      ? "mx-auto mb-2 flex max-h-[60vh] w-[calc(100%-2rem)] max-w-[780px] shrink-0 flex-col gap-2.5 overflow-auto"
+      ? "mx-auto mb-2 flex max-h-[60vh] w-[calc(100%-2rem)] max-w-[var(--conversation-max-width,780px)] shrink-0 flex-col gap-2.5 overflow-auto"
       : "flex max-h-[50vh] shrink-0 flex-col gap-2.5 overflow-auto border-b border-border-subtle p-3.5"}>
       {asks.map((ask, i) => {
         const aside = i === asks.length - 1 ? stop : null;
@@ -156,11 +157,21 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
       {offer.retry && <Button size="sm" variant={kind === "signed_out" ? "outline" : undefined} disabled={busy} onClick={pressed(() => onRetry())}>{offer.retry}</Button>}
       {offer.sendContinue && onSendContinue && <Button size="sm" variant="outline" disabled={busy} title={'Send "continue" to the agent in this conversation'} onClick={pressed(onSendContinue)}>Continue here</Button>}
       {offer.chooseModel && (
-        <div className="flex items-center gap-1.5">
-          <select onFocus={onOpenModels} onPointerDown={onOpenModels} aria-label="Choose another model" disabled={busy} value={selectedModel} onChange={e => setSelectedModel(e.target.value)} className="h-7 rounded-control border border-border-control bg-popover px-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-            <option value="" disabled>Choose another model</option>
-            {models.map(model => <option key={model.id} value={model.id}>{modelOptionText(model, models)}</option>)}
-          </select>
+        <div
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          onFocusCapture={onOpenModels}
+          onPointerDownCapture={onOpenModels}
+        >
+          <OnyxSelect
+            variant="compact"
+            aria-label="Choose another model"
+            placeholder="Choose another model"
+            disabled={busy}
+            value={selectedModel}
+            onValueChange={setSelectedModel}
+            options={models.map((model) => ({ value: model.id, label: modelOptionText(model, models) }))}
+            className="h-7 min-w-[11rem] max-w-full border-border-control bg-popover text-xs"
+          />
           {selectedModel && (
             <Button size="sm" variant="outline" disabled={busy} onClick={pressed(() => {
               const next = selectedModel;
@@ -179,5 +190,5 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   </section>
   );
   // The space under it is the wrapper's, on the chat's colour: a margin there was a gap the transcript showed through.
-  return placement === "composer" ? <div className="relative z-10 mx-auto w-full max-w-[780px] shrink-0 bg-chat px-6 pb-2">{card}</div> : card;
+  return placement === "composer" ? <div className="@container relative z-10 mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">{card}</div> : card;
 }

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { AtSign, ExternalLink, FolderOpen, ShieldCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { OnyxSelect } from "@/components/ui/select";
 import { Markdown } from "@/components/chat/Markdown";
 import type { ArtifactEditorEntry } from "@/lib/editors";
 import { getSessionStore } from "@/lib/sessions";
@@ -128,21 +129,20 @@ export function LocalArtifactViewer({
         </span>
 
         {versions.length > 0 ? (
-          <select
+          <OnyxSelect
+            variant="compact"
             aria-label="Artifact version"
             value={String(shownVersion)}
-            onChange={(event) => setSelectedVersion(Number(event.target.value))}
+            onValueChange={(next) => setSelectedVersion(Number(next))}
             data-testid="artifact-version-select"
-            className="h-6 rounded-md border border-hairline bg-veil-raised px-1.5 font-mono text-2xs text-foreground outline-none focus:border-ring"
-          >
-            {versions.map((ver) => (
-              <option key={ver.version} value={String(ver.version)}>
-                v{ver.version} · {formatArtifactTime(ver.createdAt)}
-              </option>
-            ))}
-          </select>
+            className="h-6 px-2 font-mono text-2xs"
+            options={versions.map((ver) => ({
+              value: String(ver.version),
+              label: `v${ver.version} · ${formatArtifactTime(ver.createdAt)}`,
+            }))}
+          />
         ) : (
-          <span className="rounded bg-veil-strong px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+          <span className="rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground">
             v{shownVersion}
           </span>
         )}

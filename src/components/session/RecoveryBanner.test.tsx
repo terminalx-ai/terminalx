@@ -106,7 +106,9 @@ describe("session recovery UI smoke", () => {
     expect(screen.getByText(/provider is at capacity/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry safely" }));
     expect(p.onRetry).toHaveBeenCalledWith();
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "available" } });
+    expect(container.querySelector("select")).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "Choose another model" }));
+    fireEvent.click(screen.getByRole("option", { name: "Available model" }));
     // Selecting an option must not immediately restart the agent until Switch & retry is clicked (U-34).
     expect(p.onRetry).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Switch & retry" }));
@@ -135,13 +137,16 @@ describe("session recovery UI smoke", () => {
       return <RecoveryBanner {...p} kind="usage_limit" models={models} onOpenModels={refresh} />;
     }
     render(<CloudRecovery />);
+    const picker = screen.getByRole("combobox", { name: "Choose another model" });
+    fireEvent.click(picker);
     expect(await screen.findByRole("option", { name: "Opus (latest · Opus 4.6)" })).toBeTruthy();
     expect(screen.queryByText(/Retry/i)).toBeNull();
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "claude-opus-4-6" } });
+    fireEvent.click(screen.getByRole("option", { name: "Opus 4.6" }));
     expect(p.onRetry).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Switch & retry" }));
     expect(p.onRetry).toHaveBeenCalledWith("claude-opus-4-6");
     act(() => runtime.emit({ state: "suspended" }));
+    fireEvent.click(picker);
     expect(screen.getByRole("option", { name: "Opus (latest)" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "Opus 4.6" })).toBeNull();
   });
@@ -189,7 +194,8 @@ describe("session recovery UI smoke", () => {
     const reset = screen.getByTestId("usage-limit-reset").textContent!;
     expect(reset).toMatch(/^Weekly limit · resets .+ \(in 23h [45]m\)$/);
     expect(reset).toContain(new Date(resetsAt).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Choose another model" }), { target: { value: "other" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "Choose another model" }));
+    fireEvent.click(screen.getByRole("option", { name: "Other model" }));
     expect(p.onRetry).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Switch & retry" }));
     expect(p.onRetry).toHaveBeenCalledWith("other");

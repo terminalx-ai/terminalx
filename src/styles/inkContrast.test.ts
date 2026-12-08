@@ -59,6 +59,20 @@ describe("text ink contrast", () => {
     const mergeFg = tokensCss.match(/--accent-merge-fg:\s*([^;]+);/)![1];
     expect(contrast(rgb(mergeFg), rgb(mergeBg)), "merge button").toBeGreaterThanOrEqual(AA);
 
+    // Home radial glow derives from --accent so slate/moss/ember never fall back to --ink-strong.
+    const glowMatches = [...tokensCss.matchAll(/--home-glow:\s*([^;]+);/g)].map((m) => m[1]);
+    expect(glowMatches.length).toBeGreaterThanOrEqual(2);
+    for (const glow of glowMatches) {
+      expect(glow).toContain("var(--accent)");
+      expect(glow).not.toContain("var(--primary)");
+    }
+
+    // Every palette defines an explicit --surface-frame distinct from --surface-page for the 2-layer Home composer.
+    for (const { selector, tokens } of all) {
+      expect(tokens["surface-frame"], `--surface-frame in ${selector}`).toBeTruthy();
+      expect(tokens["surface-frame"], `--surface-frame differs from --surface-page in ${selector}`).not.toBe(tokens["surface-page"]);
+    }
+
     const appCss = readFileSync(new URL("./app.css", import.meta.url), "utf8");
     for (const token of ["--color-success:", "--color-del:", "--color-veil:", "--color-destructive-foreground:"]) {
       expect(appCss).toContain(token);

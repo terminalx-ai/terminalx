@@ -272,9 +272,11 @@ it("renders centre LocalArtifactViewer with Sandboxed badge, version selector, A
   expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
   expect(iframe.getAttribute("srcdoc")).toContain("Version 2 body");
 
-  // Switch to v1 via version selector
-  const select = (await screen.findByTestId("artifact-version-select")) as HTMLSelectElement;
-  fireEvent.change(select, { target: { value: "1" } });
+  // Switch to v1 via OnyxSelect version selector (zero native <select>)
+  expect(document.querySelector("select")).toBeNull();
+  const select = await screen.findByTestId("artifact-version-select");
+  fireEvent.click(select);
+  fireEvent.click(await screen.findByRole("option", { name: /^v1\b/ }));
   await waitFor(() =>
     expect((screen.getByTestId("local-artifact-iframe") as HTMLIFrameElement).getAttribute("srcdoc")).toContain("Version 1 body"),
   );
@@ -342,4 +344,55 @@ it("renders the 'Artifact published' chat card with Open, Open in browser, and R
     slug: "benchmark-report",
     version: 2,
   });
+});
+
+it("filters multiple local artifacts and recovers cleanly from no-match queries", async () => {
+  const secondRecord: LocalArtifactRecord = {
+    ...SAMPLE_RECORD,
+    id: "architecture-notes",
+    slug: "architecture-notes",
+    title: "Architecture Notes",
+    kind: "markdown",
+    contentType: "text/markdown",
+    latestVersion: 1,
+    versions: [{ ...SAMPLE_RECORD.versions[1], version: 1, contentType: "text/markdown" }],
+  };
+  storedArtifacts = [SAMPLE_RECORD, secondRecord];
+  storedContents.set("benchmark-report:v2", {
+    slug: "benchmark-report",
+    title: "Benchmark Report",
+    version: 2,
+    kind: "html",
+    contentType: "text/html",
+    path: SAMPLE_RECORD.versions[0].path,
+    sizeBytes: 2048,
+    createdAt: SAMPLE_RECORD.updatedAt,
+    text: "<h1>Bench</h1>",
+  });
+  storedContents.set("architecture-notes:v1", {
+    slug: "architecture-notes",
+    title: "Architecture Notes",
+    version: 1,
+    kind: "markdown",
+    contentType: "text/markdown",
+    path: secondRecord.versions[0].path,
+    sizeBytes: 512,
+    createdAt: secondRecord.updatedAt,
+    text: "# Architecture\n\nClean boundaries.",
+  });
+
+  render(<LocalArtifactsTab sessionId="sess-1" cwd="/repo" tabId="tab-1" active />);
+  await screen.findByTestId("artifact-card-benchmark-report");
+  expect(screen.getByTestId("artifact-card-architecture-notes")).toBeTruthy();
+
+  const search = screen.getByTestId("artifacts-search-input");
+  fireEvent.change(search, { target: { value: "arch" } });
+  expect(screen.queryByTestId("artifact-card-benchmark-report")).toBeNull();
+  expect(screen.getByTestId("artifact-card-architecture-notes")).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: "nonexistent" } });
+  const noMatch = screen.getByTestId("artifacts-no-match");
+  expect(noMatch.textContent).toContain("nonexistent");
+  fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+  expect(screen.getByTestId("artifact-card-benchmark-report")).toBeTruthy();
 });

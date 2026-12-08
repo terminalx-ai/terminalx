@@ -205,7 +205,7 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
           : `Context ${estimated ? "about " : ""}${percent}% used${quotaPercent != null ? `, quota ${quotaPercent}% used` : ""}`
       } title={percent == null ? "No context data yet · Context and session details" : "Context and session details"}
         data-testid={showQuota ? "inline-context-quota-indicator" : undefined}
-        className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs tabular-nums text-muted-foreground hover:bg-veil-raised focus-visible:outline focus-visible:outline-ring data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
+        className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs tabular-nums text-muted-foreground outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">
         <svg viewBox="0 0 16 16" className="size-4 -rotate-90" aria-hidden="true">
           <circle cx="8" cy="8" r="6" fill="none" stroke="var(--hairline-strong)" strokeWidth="2" />
           <circle cx="8" cy="8" r="6" fill="none" stroke={ring} strokeWidth="2" strokeDasharray={`${((percent ?? 0) / 100) * 37.7} 37.7`} strokeLinecap="round" />
@@ -218,7 +218,7 @@ export function ContextPopover({ tab, used, max: reportedMax, reportedModel, loc
         )}
       </button>
     </Popover.Trigger>
-    <Popover.Portal><Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[390px]")} aria-label="Context and session details">
+    <Popover.Portal><Popover.Content side="top" align="end" sideOffset={8} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[min(390px,calc(100vw-24px))]")} aria-label="Context and session details">
       <section className="px-4 py-3 text-xs" aria-label="Context">
         <div className="mb-2 flex items-baseline justify-between gap-3">
           <span className="font-medium">Context</span>
@@ -294,8 +294,8 @@ export function TurnDetailsPopover({ turn, fallback, label, children }: { turn: 
   const mode = turn.settings?.permissionMode ?? (fallback?.changed?.permissionMode ? null : fallback?.permissionMode);
   const range = turnRange(turn.ts, turn.completed.ts);
   return <Popover.Root>
-    <Popover.Trigger asChild><button type="button" aria-label={label ? `Turn details: ${label}` : "Turn details"} className="-ml-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-veil-raised hover:text-muted-foreground focus-visible:outline focus-visible:outline-ring data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">{children}</button></Popover.Trigger>
-    <Popover.Portal><Popover.Content side="top" align="start" sideOffset={6} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[320px] p-4")} aria-label="Turn details">
+    <Popover.Trigger asChild><button type="button" aria-label={label ? `Turn details: ${label}` : "Turn details"} className="-ml-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 outline-none hover:bg-veil-raised hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 data-[state=open]:bg-veil-strong data-[state=open]:text-foreground">{children}</button></Popover.Trigger>
+    <Popover.Portal><Popover.Content side="top" align="start" sideOffset={6} collisionPadding={12} sticky="always" className={cn(panelBase, "w-[min(320px,calc(100vw-24px))] p-4")} aria-label="Turn details">
       <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
         {harness && <AgentMark id={harness} decorative className="size-4" />}
         <span className="truncate">{[harness ? cloudAgentLabel(harness) : "Agent", model ? modelLabel(harness, model) : null].filter(Boolean).join(" · ")}</span>

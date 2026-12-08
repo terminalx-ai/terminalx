@@ -3,6 +3,7 @@ import { Copy, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { OnyxSelect } from "@/components/ui/select";
 import type { AiEdit, AiEditorBackend, AiEditStyle } from "@/lib/aiEdit";
 import { cn } from "@/lib/cn";
 import { changeCount, wordDiff } from "@/lib/wordDiff";
@@ -132,7 +133,7 @@ export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpe
           </Button>
         )}
       </PopoverTrigger>
-      <PopoverContent label="AI Editor" side="top" align="end" className="w-[26rem]" data-testid="ai-editor-panel">
+      <PopoverContent label="AI Editor" side="top" align="end" className="w-[min(26rem,calc(100vw-2rem))]" data-testid="ai-editor-panel">
         <Segmented<Mode>
           aria-label="What to do"
           className="mb-2 w-full"
@@ -150,7 +151,7 @@ export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpe
                 aria-checked={style === option.value}
                 title={option.hint}
                 onClick={() => { stop(); setStyle(option.value); setRun({ state: "idle" }); }}
-                className={cn("rounded-full px-2.5 py-0.5 text-xs transition-colors", style === option.value ? "bg-accent text-accent-foreground" : "bg-veil-raised text-muted-foreground hover:bg-veil-strong hover:text-foreground")}
+                className={cn("rounded-full px-2.5 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40", style === option.value ? "bg-accent text-accent-foreground" : "bg-veil-raised text-muted-foreground hover:bg-veil-strong hover:text-foreground")}
               >
                 {option.label}
               </button>
@@ -158,16 +159,21 @@ export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpe
           </div>
         )}
         {mode === "translate" && (
-          <label className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-            Into
-            <select
+          <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="shrink-0">Into</span>
+            <OnyxSelect
+              variant="compact"
+              aria-label="Into"
               value={language}
-              onChange={(event) => { stop(); setLanguage(event.target.value); setRun({ state: "idle" }); }}
-              className="h-7 min-w-0 flex-1 rounded-md bg-well px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              {LANGUAGES.map((name) => <option key={name} value={name}>{name}</option>)}
-            </select>
-          </label>
+              onValueChange={(next) => {
+                stop();
+                setLanguage(next);
+                setRun({ state: "idle" });
+              }}
+              options={LANGUAGES.map((name) => ({ value: name, label: name }))}
+              className="h-7 min-w-0 flex-1 border-border-control bg-well text-xs"
+            />
+          </div>
         )}
         <div className="mb-2 rounded-md bg-well p-2 text-xs leading-relaxed">
           <div className="mb-1 text-2xs font-medium text-muted-foreground">{done ? "Result" : "Original"}</div>

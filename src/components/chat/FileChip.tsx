@@ -53,7 +53,7 @@ export function FileChip({ name, refused, onRemove, onOpen, title, className }: 
   return (
     <span className={frame} data-testid="file-chip" data-refused={refused ? "" : undefined} title={title ?? name}>
       {onOpen ? (
-        <button type="button" className="inline-flex min-w-0 items-center gap-1.5 hover:text-foreground focus-visible:outline-none focus-visible:underline" onClick={onOpen} aria-label={`Open ${name}`}>
+        <button type="button" className="inline-flex min-w-0 items-center gap-1.5 rounded hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40" onClick={onOpen} aria-label={`Open ${name}`}>
           {body}
         </button>
       ) : body}
@@ -61,7 +61,7 @@ export function FileChip({ name, refused, onRemove, onOpen, title, className }: 
         <button
           type="button"
           aria-label={`Remove ${name}`}
-          className="-mr-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded text-faint hover:text-foreground"
+          className="-mr-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded text-faint hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           onClick={(event: MouseEvent) => { event.stopPropagation(); onRemove(); }}
         >
           <X className="size-[11px]" />

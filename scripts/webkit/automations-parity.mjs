@@ -19,6 +19,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { AutomationsView } from '/src/components/automations/AutomationsView.tsx';
 import { CloudSchedulesDialogHost } from '/src/components/cloud/CloudSchedulesDialog.tsx';
+import { IssuePipelineSettingsDialog } from '/src/components/issues/IssuePipelineSettingsDialog.tsx';
 import { ConfirmDialogHost } from '/src/components/ui/ConfirmDialog.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { bootSessions } from '/src/lib/sessions.ts';
@@ -26,13 +27,19 @@ import { bootAutomations } from '/src/lib/automations.ts';
 import { bootAccount } from '/src/lib/account.ts';
 import { bootCloudCatalog } from '/src/lib/cloudCatalog.ts';
 import { refreshDataPrivacy } from '/src/lib/dataPrivacy.ts';
+import { noteExperimentalSettings } from '/src/lib/experimentalSettings.ts';
 import '/src/styles/app.css';
 
 const params = new URLSearchParams(location.search);
 const mode = params.get('mode') || 'dark';
 const orgId = params.get('org') || undefined;
+const view = params.get('view') || 'automations';
 document.body.dataset.theme = 'den';
 document.body.dataset.mode = mode;
+
+if (view === 'issue-pipeline') {
+  noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: true });
+}
 
 await Promise.all([
   Promise.race([bootSessions().catch(() => {}), new Promise((done) => setTimeout(done, 3000))]),
@@ -43,9 +50,19 @@ await Promise.all([
 createRoot(document.getElementById('root')).render(
   <TooltipProvider>
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-      <AutomationsView organizationId={orgId} />
-      <CloudSchedulesDialogHost />
-      <ConfirmDialogHost />
+      {view === 'issue-pipeline' ? (
+        <IssuePipelineSettingsDialog
+          project={{ path: '/repo/terminalx', name: 'terminalx', color: '#3b82f6' }}
+          open
+          onOpenChange={() => {}}
+        />
+      ) : (
+        <>
+          <AutomationsView organizationId={orgId} />
+          <CloudSchedulesDialogHost />
+          <ConfirmDialogHost />
+        </>
+      )}
     </div>
   </TooltipProvider>
 );
@@ -174,7 +191,26 @@ a.automation_runs = ({ automationId }) => automationId === 'a-1' ? [
     usage: { model: 'sonnet', inputTokens: 1800, outputTokens: 420 },
     repeatCount: 1,
   },
+] : automationId === 'a-2' ? [
+  {
+    runId: 'run-43',
+    runNumber: 43,
+    automationId: 'a-2',
+    trigger: 'pullRequest',
+    startedAt: '2026-12-05T09:05:00Z',
+    endedAt: null,
+    status: 'running',
+    sessionId: 'local-s2',
+    tabId: 'tab-2',
+    worktreeName: 'automation/pr-43',
+    finalMessage: null,
+    changedFiles: null,
+    usage: null,
+    repeatCount: 1,
+  },
 ] : [];
+window.__STOPPED_TABS__ = [];
+a.stop_tab = (args) => { window.__STOPPED_TABS__.push(args); return null; };
 a.automation_precheck_try = () => ({
   outcome: 'proceed',
   reason: null,
@@ -325,6 +361,26 @@ try {
       assert.equal(await page.getByText(/Nightly visual regression/).count(), 0);
       await page.getByRole("radio", { name: "All" }).click();
 
+      // Verify "Needs attention" quick filter pill + count badge
+      const attentionBtn = page.getByTestId("automations-needs-attention-filter");
+      await attentionBtn.waitFor();
+      assert.equal(await page.getByTestId("automations-needs-attention-count").textContent(), "1");
+      await attentionBtn.click();
+      await page.getByText(/Pull request review/).first().waitFor();
+      assert.equal(await page.getByText(/Nightly visual regression/).count(), 0);
+
+      // Open active-run detail view for a-2 and verify "Stop run" invokes stop_tab
+      await page.locator('[data-automation-card="a-2"] button').first().click();
+      const stopBtn = page.getByTestId("stop-active-run");
+      await stopBtn.waitFor();
+      await stopBtn.click();
+      const stoppedTabs = await page.evaluate(() => window.__STOPPED_TABS__);
+      assert.equal(stoppedTabs.length >= 1, true, `${mode}/${width}px Stop run calls stop_tab`);
+      await page.keyboard.press("Escape");
+      await page.getByRole("heading", { name: "Automations" }).waitFor();
+      await attentionBtn.click();
+      await page.getByText(/Nightly visual regression/).first().waitFor();
+
       // Open detail view, click full run row to expand, open inline Duplicate canvas, Escape back to list
       await card.locator("button").first().click();
       await page.getByRole("table", { name: "Automation runs" }).waitFor();
@@ -363,7 +419,7 @@ try {
       assert.equal(editorLayout.radixComboboxes >= 4, true, `${mode}/${width}px Onyx Radix comboboxes present`);
       assert.equal(editorLayout.sidewaysOverflow, false, `${mode}/${width}px zero sideways overflow`);
 
-      // Exercise Onyx dropdowns (Repeats & Time) and verify popover stays inside viewport
+      // Exercise Onyx dropdowns (Repeats -> Every N min / hrs interval preset + Weekdays & Time) and verify popover stays inside viewport
       await page.getByRole("combobox", { name: "Repeats" }).click();
       const listbox = page.getByRole("listbox");
       await listbox.waitFor();
@@ -372,6 +428,10 @@ try {
         return r.left >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1;
       });
       assert.equal(listboxInside, true, `${mode}/${width}px Onyx dropdown popover inside viewport`);
+      await page.getByRole("option", { name: "Every N min / hrs", exact: true }).click();
+      await page.getByRole("combobox", { name: "Interval", exact: true }).click();
+      await page.getByRole("option", { name: "4 hours", exact: true }).click();
+      await page.getByRole("combobox", { name: "Repeats" }).click();
       await page.getByRole("option", { name: "Weekdays", exact: true }).click();
       await page.getByRole("combobox", { name: "Time", exact: true }).click();
       await page.getByRole("option", { name: "10:30 AM", exact: true }).click();
@@ -440,6 +500,28 @@ try {
     assert.deepEqual(orgErrors, [], `${mode} Org/Cloud view zero page errors`);
     await orgPage.close();
     console.log(`ok automations-parity ${mode} org+cloud: local parity, resolved workspace name, 24px Onyx CloudSchedulesDialog (0 native checkboxes)`);
+
+    // IssuePipelineSettingsDialog Onyx check (24px radius, 0 native selects, Reviewer OnyxSelect comboboxes)
+    const issueDlgPage = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: mode });
+    const issueDlgErrors = [];
+    issueDlgPage.on("pageerror", (error) => issueDlgErrors.push(error.message));
+    await issueDlgPage.addInitScript(`window.__PW_FIXTURE__={cloud:false,localProjects:1};${stub};${fixture}`);
+    await issueDlgPage.goto(`${baseUrl}?mode=${mode}&view=issue-pipeline`);
+    const issueDlg = issueDlgPage.getByRole("dialog");
+    await issueDlg.waitFor();
+    const issueDlgAudit = await issueDlg.evaluate((el) => ({
+      borderRadius: getComputedStyle(el).borderRadius,
+      nativeSelects: el.querySelectorAll("select").length,
+      nativeCheckboxes: el.querySelectorAll('input[type="checkbox"]').length,
+      comboboxes: el.querySelectorAll('button[role="combobox"]').length,
+    }));
+    assert.equal(issueDlgAudit.borderRadius, "24px", `${mode} IssuePipelineSettingsDialog 24px radius`);
+    assert.equal(issueDlgAudit.nativeSelects, 0, `${mode} IssuePipelineSettingsDialog zero native selects`);
+    assert.equal(issueDlgAudit.nativeCheckboxes, 0, `${mode} IssuePipelineSettingsDialog zero native checkboxes`);
+    assert.equal(issueDlgAudit.comboboxes >= 2, true, `${mode} IssuePipelineSettingsDialog OnyxSelect comboboxes present`);
+    assert.deepEqual(issueDlgErrors, [], `${mode} IssuePipelineSettingsDialog zero page errors`);
+    await issueDlgPage.close();
+    console.log(`ok automations-parity ${mode} issue-pipeline: 24px Onyx dialog, 0 native selects, Reviewer OnyxSelects`);
   }
 } finally {
   await browser?.close();

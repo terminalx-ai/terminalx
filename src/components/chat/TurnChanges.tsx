@@ -142,7 +142,7 @@ export function TurnChanges({ changes: fallback, cwd, linkContext, checkpoint, r
           type="button"
           onClick={() => setAll(false)}
           data-testid="turn-changes-collapse"
-          className="flex h-7 items-center rounded-control border border-border-subtle bg-surface-subtle px-2.5 text-xs text-muted-foreground transition-colors hover:border-border-control hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex h-7 items-center rounded-control border border-border-subtle bg-surface-subtle px-2.5 text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
           Show less
         </button>
@@ -165,7 +165,7 @@ function Chip({ icon, name, added, removed, deleted, title, onClick }: { title?:
       onClick={onClick}
       title={title}
       disabled={!onClick}
-      className="flex h-7 max-w-[min(16rem,100%)] items-center gap-1.5 rounded-control border border-border-subtle bg-surface-subtle px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 enabled:hover:border-border-control enabled:hover:bg-surface-hover disabled:cursor-default"
+      className="flex h-7 max-w-[min(16rem,100%)] items-center gap-1.5 rounded-control border border-border-subtle bg-surface-subtle px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 enabled:hover:bg-surface-hover disabled:cursor-default"
     >
       {icon}
       <span className={deleted ? "min-w-0 truncate text-muted-foreground line-through" : "min-w-0 truncate text-muted-foreground"}>{name}</span>

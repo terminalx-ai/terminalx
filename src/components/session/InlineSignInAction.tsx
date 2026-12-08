@@ -89,7 +89,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
       role={isError ? "alert" : "status"}
       data-testid="inline-signin-action"
       aria-label={`Signing in to ${agentName}`}
-      className="mt-2.5 rounded-control border border-border-subtle bg-popover/95 px-3.5 py-3 text-xs shadow-card"
+      className="mt-2.5 rounded-control border border-border-control bg-popover px-3.5 py-3 text-xs shadow-card"
     >
       <div className="flex items-start gap-2">
         {isWorking && <Loader2 aria-hidden className="mt-0.5 size-3.5 shrink-0 animate-spin text-muted-foreground" />}
@@ -113,7 +113,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
           <code
             aria-label="Sign-in code"
             data-testid="inline-signin-code"
-            className="select-all rounded-control border border-border-control bg-well px-3 py-1 font-mono text-sm font-medium tracking-[0.2em] text-foreground"
+            className="max-w-full select-all break-all rounded-control border border-border-control bg-well px-3 py-1 font-mono text-sm font-medium tracking-[0.2em] text-foreground"
           >
             {started.userCode}
           </code>
@@ -126,7 +126,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
 
       {phase === "waiting" && started?.verificationUrl && (
         <div className="mt-2.5 flex flex-col gap-2">
-          <div className="flex items-center gap-1.5 rounded-control border border-border-subtle bg-well/70 px-2.5 py-1.5">
+          <div className="flex min-w-0 items-center gap-1.5 rounded-control border border-border-subtle bg-well/70 px-2.5 py-1.5">
             <span
               data-testid="inline-signin-url"
               className="min-w-0 flex-1 select-all truncate font-mono text-2xs text-muted-foreground"

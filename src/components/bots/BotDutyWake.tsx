@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AutomationSourceFields, defaultLinearTrigger, defaultPullRequestTrigger, eventTriggerReady } from "@/components/automations/AutomationSourceFields";
-import { Segmented } from "@/components/ui/controls";
+import { Checkbox, Segmented } from "@/components/ui/controls";
+import { OnyxSelect } from "@/components/ui/select";
 import { issues as issuesApi, type IssueTeam } from "@/lib/api";
 import type { AutomationEventTrigger } from "@/types/automations";
 import type { Bot } from "@/types/bots";
@@ -135,12 +136,17 @@ export function BotDutyWake({ bot, bots, home, wake, onChange }: {
   return (
     <>
       {choices && (
-        <label className={`${LABEL} col-span-2`}>
-          {group === "github" ? "On GitHub, when" : group === "slack" ? "In Slack, when" : "In Linear, when"}
-          <select value={kind} onChange={(event) => onChange(newWake(event.target.value as WakeKind, bot, repo))} className={INPUT} data-testid="duty-wake-kind">
-            {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-          </select>
-        </label>
+        <div className={`${LABEL} col-span-2`}>
+          <span>{group === "github" ? "On GitHub, when" : group === "slack" ? "In Slack, when" : "In Linear, when"}</span>
+          <OnyxSelect
+            aria-label={group === "github" ? "On GitHub, when" : group === "slack" ? "In Slack, when" : "In Linear, when"}
+            data-testid="duty-wake-kind"
+            className="h-8 text-xs"
+            value={kind}
+            onValueChange={(next) => onChange(newWake(next as WakeKind, bot, repo))}
+            options={choices.map((choice) => ({ value: choice.value, label: choice.label }))}
+          />
+        </div>
       )}
       {(kind === "githubPullRequest" || kind === "linearIssue") && (
         <AutomationSourceFields projectPath={home ?? ""} trigger={wake as AutomationEventTrigger} onChange={(next) => onChange({ ...(next as DutyWake), maxRunsPerTick: 1 })} forDuty />
@@ -201,19 +207,26 @@ export function BotDutyWake({ bot, bots, home, wake, onChange }: {
 function OnlyFrom({ value, onChange }: { value: string | null; onChange: (next: string | null) => void }) {
   const known = value === null || value === "members" || value === "anyone";
   return (
-    <label className={LABEL}>
-      Only from
-      <select value={value ?? "members"} onChange={(event) => onChange(event.target.value === "members" ? null : event.target.value)} className={INPUT} data-testid="duty-wake-only-from">
-        <option value="members">The repository's owner, members and collaborators</option>
-        <option value="anyone">Anyone who can comment</option>
-        {!known && <option value={value}>{value} (read as members)</option>}
-      </select>
+    <div className={LABEL}>
+      <span>Only from</span>
+      <OnyxSelect
+        aria-label="Only from"
+        data-testid="duty-wake-only-from"
+        className="h-8 text-xs"
+        value={value ?? "members"}
+        onValueChange={(next) => onChange(next === "members" ? null : next)}
+        options={[
+          { value: "members", label: "The repository's owner, members and collaborators" },
+          { value: "anyone", label: "Anyone who can comment" },
+          ...(!known && value ? [{ value, label: `${value} (read as members)` }] : []),
+        ]}
+      />
       {value === "anyone" && (
         <span role="alert" className="font-normal text-warning" data-testid="duty-wake-anyone-warning">
           On a public repository, anyone can wake this bot and write what it is given.
         </span>
       )}
-    </label>
+    </div>
   );
 }
 
@@ -225,14 +238,20 @@ function LinearTeam({ teamId, teamName, onChange }: { teamId: string | null; tea
     return () => { live = false; };
   }, []);
   return (
-    <label className={LABEL}>
-      Team
-      <select value={teamId ?? ""} onChange={(event) => onChange(event.target.value || null, teams.find((team) => team.id === event.target.value)?.name ?? null)} className={INPUT}>
-        <option value="">Any team</option>
-        {teamId && !teams.some((team) => team.id === teamId) && <option value={teamId}>{teamName ?? teamId}</option>}
-        {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
-      </select>
-    </label>
+    <div className={LABEL}>
+      <span>Team</span>
+      <OnyxSelect
+        aria-label="Team"
+        className="h-8 text-xs"
+        value={teamId ?? ""}
+        onValueChange={(next) => onChange(next || null, teams.find((team) => team.id === next)?.name ?? null)}
+        options={[
+          { value: "", label: "Any team" },
+          ...(teamId && !teams.some((team) => team.id === teamId) ? [{ value: teamId, label: teamName ?? teamId }] : []),
+          ...teams.map((team) => ({ value: team.id, label: team.name })),
+        ]}
+      />
+    </div>
   );
 }
 
@@ -245,20 +264,44 @@ function FromBots({ bot, bots, source, onChange }: { bot: Bot; bots: readonly Bo
   const toggle = <T,>(list: T[], value: T, on: boolean) => (on ? [...list.filter((item) => item !== value), value] : list.filter((item) => item !== value));
   return (
     <>
-      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-1.5 text-xs" aria-label="From">
+      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 text-xs" aria-label="From">
         <legend className="mb-1.5 font-medium">From <span className="font-normal text-faint">(none chosen: any of your bots)</span></legend>
         {others.length === 0 && missing.length === 0 && <span className="text-faint">You have no other bot yet.</span>}
         {others.map((other) => (
-          <label key={other.id} className="flex items-center gap-2"><input type="checkbox" checked={from.includes(other.id)} onChange={(event) => onChange({ from: toggle(from, other.id, event.target.checked) })} /> {other.name}</label>
+          <Checkbox
+            key={other.id}
+            label={other.name}
+            checked={from.includes(other.id)}
+            onChange={(checked) => onChange({ from: toggle(from, other.id, checked) })}
+            className="text-foreground"
+          >
+            {other.name}
+          </Checkbox>
         ))}
         {missing.map((id) => (
-          <label key={id} className="flex items-center gap-2 text-faint"><input type="checkbox" checked onChange={() => onChange({ from: from.filter((value) => value !== id) })} /> A bot that is not listed</label>
+          <Checkbox
+            key={id}
+            label="A bot that is not listed"
+            checked
+            onChange={() => onChange({ from: from.filter((value) => value !== id) })}
+            className="text-faint"
+          >
+            A bot that is not listed
+          </Checkbox>
         ))}
       </fieldset>
-      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-1.5 text-xs" aria-label="Kinds of message">
+      <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 text-xs" aria-label="Kinds of message">
         <legend className="mb-1.5 font-medium">Wakes on <span className="font-normal text-faint">(none chosen: every kind)</span></legend>
         {MESSAGE_KINDS.map((choice) => (
-          <label key={choice.value} className="flex items-center gap-2"><input type="checkbox" checked={kinds.includes(choice.value)} onChange={(event) => onChange({ kinds: toggle(kinds, choice.value, event.target.checked) })} /> {choice.label}</label>
+          <Checkbox
+            key={choice.value}
+            label={choice.label}
+            checked={kinds.includes(choice.value)}
+            onChange={(checked) => onChange({ kinds: toggle(kinds, choice.value, checked) })}
+            className="text-foreground"
+          >
+            {choice.label}
+          </Checkbox>
         ))}
       </fieldset>
       <div className={NOTE}>

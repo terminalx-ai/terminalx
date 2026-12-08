@@ -1472,7 +1472,7 @@ export function Composer({
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
-    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2" data-tab-composer={tab.id}>
+    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
       {disabledReason && <div className="mb-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">{disabledReason}</div>}
       {mentionRefused && people && <MentionRefusal refused={mentionRefused} onShare={people.share} onDismiss={() => setMentionRefused(null)} />}
       <DictationStatus dictation={dictation} />
@@ -1511,7 +1511,7 @@ export function Composer({
           "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
           dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
-          attach.dragging && "border-accent/60 ring-2 ring-accent/35",
+          attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
         )}
         // What stays in the corner of the window (the clean-up indicator) keeps off this box.
         data-composer-box
@@ -1564,7 +1564,7 @@ export function Composer({
                   onDraftChange(h.prompt);
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
-                className="rounded-full bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground"
+                className="rounded-full bg-veil-raised px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 {h.label}
               </button>
@@ -1590,7 +1590,7 @@ export function Composer({
                       aria-expanded={isPreviewOpen}
                       data-testid={`paste-chip-preview-toggle-${chip.id}`}
                       title="Toggle snippet preview"
-                      className="max-w-[220px] truncate text-left font-mono text-2xs hover:underline focus-visible:outline-none focus-visible:underline"
+                      className="max-w-[220px] truncate text-left font-mono text-2xs hover:underline outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 rounded"
                     >
                       {chip.label}
                     </button>
@@ -1606,7 +1606,7 @@ export function Composer({
                         if (expandedPasteId === chip.id) setExpandedPasteId(null);
                         requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                       }}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                     >
                       <Maximize2 className="size-2.5" aria-hidden />
                     </button>
@@ -1621,7 +1621,7 @@ export function Composer({
                         setPasteChips(removed.chips);
                         if (expandedPasteId === chip.id) setExpandedPasteId(null);
                       }}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                     >
                       <X className="size-2.5" aria-hidden />
                     </button>
@@ -1652,7 +1652,7 @@ export function Composer({
               type="button"
               data-testid="stashed-draft-restore"
               onClick={restoreLatestStash}
-              className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline"
+              className="shrink-0 rounded px-1 font-medium text-foreground underline-offset-2 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               Restore
             </button>
@@ -1674,7 +1674,7 @@ export function Composer({
                     type="button"
                     aria-label={`Remove linked folder ${dir}`}
                     onClick={() => onRemoveLinkedDir(dir)}
-                    className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded hover:bg-info/20"
+                    className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded hover:bg-info/20 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     <X className="size-2.5" aria-hidden />
                   </button>
@@ -1750,7 +1750,7 @@ export function Composer({
           />
         )}
         {/* Clean active chat composer toolbar: +, Model selector, and Bypass toggle on the left; Mic and circular → Send/Stop on the right. */}
-        <div className="mt-1.5 flex items-center gap-1" data-composer-toolbar>
+        <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1" data-composer-toolbar>
           {/* Hidden mounts preserve file input & AI Editor popover triggerable from the + menu and shortcuts. */}
           <AttachButton attach={attach} disabled={disabled} hideButton />
           {showAiEditor && (
@@ -2152,7 +2152,7 @@ export function Composer({
           {aiApplied.label}
           <button
             type="button"
-            className="underline underline-offset-2 hover:text-foreground"
+            className="rounded px-0.5 underline underline-offset-2 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             onClick={() => {
               onDraftChange(aiApplied.before);
               setAiApplied(null);

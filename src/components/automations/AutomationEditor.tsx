@@ -21,7 +21,7 @@ import {
   BoundedNumberInput,
 } from "@/components/automations/automationFormStyles";
 import { automationsApi, errorMessage, issues as issuesApi, type Issue } from "@/lib/api";
-import { describeCronWeekdays, describeSchedule, isValidFiveFieldCron, isValidTimezone, supportedTimezones } from "@/lib/automationSchedule";
+import { cronForInterval, describeCronWeekdays, describeSchedule, INTERVAL_PRESETS, isValidFiveFieldCron, isValidTimezone, parseIntervalCron, supportedTimezones } from "@/lib/automationSchedule";
 import promptTokens from "@/lib/automationPromptTokens.json";
 import { createAutomation, updateAutomation } from "@/lib/automations";
 import { confirmInApp } from "@/lib/confirm";
@@ -72,8 +72,19 @@ function toLocalDateTimeValue(iso: string): string {
 }
 
 type TriggerKind = "schedule" | "issues" | "linear" | "pullRequests";
-type CadenceChoice = SchedulePreset | "cron";
+type CadenceChoice = SchedulePreset | "interval" | "cron";
 type WorkspaceModeChoice = "newWorktree" | "session-reuse" | "session-new";
+
+function initialCadenceFor(schedule: AutomationSchedule): CadenceChoice {
+  if (schedule.kind === "cron") {
+    const interval = parseIntervalCron(schedule.cron);
+    if (interval && INTERVAL_PRESETS.some((p) => p.interval.unit === interval.unit && p.interval.every === interval.every)) {
+      return "interval";
+    }
+    return "cron";
+  }
+  return schedule.preset ?? "daily";
+}
 
 export interface AutomationEditorPrefill {
   projectPath: string;
@@ -302,6 +313,7 @@ export function AutomationEditor({
     ? (allModels.find((model) => model.harness === firstHarness.id && model.id === prefs.lastModel[firstHarness.id])?.id ?? allModels.find((model) => model.harness === firstHarness.id && model.isDefault)?.id ?? "")
     : "";
   const [input, setInput] = useState(() => initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom));
+  const [cadenceMode, setCadenceMode] = useState<CadenceChoice>(() => initialCadenceFor(input.schedule));
   const [moreOpen, setMoreOpen] = useState(() => Boolean((automation ?? duplicateFrom)?.precheck || (automation ?? duplicateFrom)?.baseRef || ((automation ?? duplicateFrom)?.missedRunGraceMinutes ?? 60) !== 60));
   const [startsText, setStartsText] = useState(() => toLocalDateTimeValue(input.schedule.dtstart));
   const [saving, setSaving] = useState(false);
@@ -322,6 +334,7 @@ export function AutomationEditor({
     if (open) {
       const fresh = initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom);
       setInput(fresh);
+      setCadenceMode(initialCadenceFor(fresh.schedule));
       setStartsText(toLocalDateTimeValue(fresh.schedule.dtstart));
       setMoreOpen(Boolean(fresh.precheck || fresh.baseRef || fresh.missedRunGraceMinutes !== 60));
       baselineRef.current = JSON.stringify(fresh);
@@ -476,8 +489,15 @@ export function AutomationEditor({
     else patch({ ...polledRun, issueTrigger: null, eventTrigger: defaultPullRequestTrigger() });
   };
 
-  const cadenceChoice: CadenceChoice = input.schedule.kind === "cron" ? "cron" : (input.schedule.preset ?? "daily");
+  const cadenceChoice: CadenceChoice = cadenceMode;
   const setCadence = (choice: CadenceChoice) => {
+    setCadenceMode(choice);
+    if (choice === "interval") {
+      const existing = parseIntervalCron(input.schedule.cron);
+      const nextCron = existing ? cronForInterval(existing) : cronForInterval({ unit: "minutes", every: 15 });
+      patchSchedule({ kind: "cron", preset: undefined, cron: nextCron });
+      return;
+    }
     if (choice === "cron") {
       patchSchedule({ kind: "cron", preset: undefined, cron: input.schedule.cron ?? "*/5 * * * *" });
       return;
@@ -485,6 +505,8 @@ export function AutomationEditor({
     const weekdays = choice === "weekdays" ? ["MO", "TU", "WE", "TH", "FR"] : choice === "weekly" ? [input.schedule.weekdays[0] ?? "MO"] : [];
     patchSchedule({ kind: "preset", preset: choice, weekdays, cron: undefined });
   };
+  const currentInterval = parseIntervalCron(input.schedule.cron) ?? { unit: "minutes" as const, every: 15 };
+  const currentIntervalKey = `${currentInterval.every}${currentInterval.unit === "minutes" ? "m" : "h"}`;
 
   const workspaceModeChoice: WorkspaceModeChoice = input.workspace === "newWorktree"
     ? "newWorktree"
@@ -907,9 +929,25 @@ export function AutomationEditor({
                     { value: "weekdays", label: "Weekdays" },
                     { value: "weekly", label: "Every week" },
                     { value: "hourly", label: "Every hour" },
+                    { value: "interval", label: "Every N min / hrs" },
                     { value: "cron", label: "Custom cron" },
                   ]}
                 />
+                {cadenceChoice === "interval" && (
+                  <>
+                    <span>every</span>
+                    <OnyxSelect
+                      aria-label="Interval"
+                      variant="pill"
+                      value={INTERVAL_PRESETS.some((p) => p.value === currentIntervalKey) ? currentIntervalKey : "15m"}
+                      onValueChange={(key) => {
+                        const preset = INTERVAL_PRESETS.find((item) => item.value === key);
+                        if (preset) patchSchedule({ kind: "cron", preset: undefined, cron: cronForInterval(preset.interval) });
+                      }}
+                      options={INTERVAL_PRESETS.map((preset) => ({ value: preset.value, label: preset.label }))}
+                    />
+                  </>
+                )}
                 {cadenceChoice === "weekly" && (
                   <>
                     <span>on</span>
@@ -1077,7 +1115,11 @@ export function AutomationEditor({
                 <button
                   key={template.id}
                   type="button"
-                  onClick={() => patch({ name: template.name, prompt: template.prompt, ...template.apply(isGit, input) })}
+                  onClick={() => {
+                    const applied = template.apply(isGit, input);
+                    patch({ name: template.name, prompt: template.prompt, ...applied });
+                    if (applied.schedule) setCadenceMode(initialCadenceFor(applied.schedule));
+                  }}
                   className="rounded-full border border-hairline bg-well/80 px-2.5 py-1 text-2xs font-medium text-muted-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   {template.label}

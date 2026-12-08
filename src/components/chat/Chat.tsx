@@ -796,7 +796,7 @@ export const Chat = memo(function Chat({
           role={screenReaderMode ? "log" : undefined}
           aria-live={screenReaderMode ? "polite" : undefined}
           aria-relevant={screenReaderMode ? "additions text" : undefined}
-          className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 pb-5 pt-6"
+          className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 pb-5 pt-6 @max-[520px]/chat-scroll:px-3.5"
         >
           <DisclosureMemory value={disclosures}>
           <DisclosureBulk value={bulkDisclosures}>

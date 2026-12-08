@@ -452,7 +452,7 @@ export function VoiceModeToggleButton({
         className={cn(
           "shrink-0 transition-colors",
           active
-            ? "bg-accent/15 text-accent ring-1 ring-accent/30 hover:bg-accent/20 hover:text-accent"
+            ? "bg-accent/15 text-accent ring-1 ring-inset ring-accent/30 hover:bg-accent/20 hover:text-accent"
             : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
         )}
         onClick={session.toggleOpen}

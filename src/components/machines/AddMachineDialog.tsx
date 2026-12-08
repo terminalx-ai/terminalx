@@ -86,7 +86,7 @@ function AddMachine({ onClose, onPaired, onOpenSshHost }: { onClose: () => void;
 
   return (
     <Dialog open onOpenChange={(next) => !next && close()}>
-      <DialogContent width={tab === "headless" ? "max-w-[820px]" : tab === "account" ? "max-w-[640px]" : "max-w-[720px]"} showClose={false} className="gap-0 p-0" data-testid="add-machine">
+      <DialogContent width={tab === "headless" ? "max-w-[820px]" : tab === "account" ? "max-w-[640px]" : "max-w-[720px]"} showClose={false} className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto scrollbar-thin p-0" data-testid="add-machine">
         <header className="flex h-14 items-center gap-2.5 border-b border-hairline px-5">
           <Monitor className="size-[17px] shrink-0 text-muted-foreground" aria-hidden />
           <div className="min-w-0 leading-4">
@@ -115,7 +115,7 @@ function AddMachine({ onClose, onPaired, onOpenSshHost }: { onClose: () => void;
                 tabIndex={tab === t.value ? 0 : -1}
                 onClick={() => choose(t.value)}
                 className={cn(
-                  "flex h-7 items-center whitespace-nowrap rounded-[5px] px-3 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex h-7 items-center whitespace-nowrap rounded-[5px] px-3 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                   tab === t.value ? "bg-selected text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >

@@ -130,7 +130,7 @@ describe("Role and memory (PRO-470)", () => {
     expect(screen.getByText("/home/bots/atlas-id/ROLE.md")).toBeTruthy();
     expect(screen.getByTestId("bot-role-state").textContent).toBe("Saved");
     expect((screen.getByTestId("bot-job-title") as HTMLInputElement).value).toBe("CTO");
-    expect((screen.getByTestId("bot-reports-to") as HTMLSelectElement).value).toBe("owner");
+    expect(screen.getByTestId("bot-reports-to").getAttribute("data-value")).toBe("owner");
     expect(screen.getByTestId("bot-leads").textContent).toContain("Iris");
     expect(screen.getByTestId("bot-role-footer").textContent).toMatch(/Changed .* by you/);
     fireEvent.click(screen.getByTestId("bot-role-open"));

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { FileCode2, FileText, Image as ImageIcon, Upload } from "@/icons";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FileCode2, FileText, Image as ImageIcon, Search, Upload, X } from "@/icons";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { openArtifactTab } from "@/lib/editors";
 import {
@@ -119,7 +120,20 @@ export function LocalArtifactsTab({
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dropError, setDropError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const needle = query.trim().toLowerCase();
+  const visibleArtifacts = useMemo(() => {
+    if (!needle) return artifacts;
+    return artifacts.filter(
+      (artifact) =>
+        artifact.title.toLowerCase().includes(needle) ||
+        artifact.slug.toLowerCase().includes(needle) ||
+        artifact.kind.toLowerCase().includes(needle) ||
+        (artifact.sourceTabTitle?.toLowerCase().includes(needle) ?? false),
+    );
+  }, [artifacts, needle]);
 
   const handleFiles = useCallback(
     async (files: FileList | File[]) => {
@@ -204,15 +218,40 @@ export function LocalArtifactsTab({
         data-testid="artifacts-drop-zone"
         data-dragging={dragging ? "true" : "false"}
         className={cn(
-          "flex w-full shrink-0 items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-2.5 text-xs transition-colors",
+          "flex w-full shrink-0 items-center justify-center gap-2 rounded-xl border border-dashed px-3 py-2.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
           dragging
             ? "border-accent bg-accent/10 text-foreground"
-            : "border-hairline-strong bg-veil-card text-muted-foreground hover:border-foreground/30 hover:text-foreground",
+            : "border-hairline-strong bg-card/70 text-muted-foreground hover:border-foreground/30 hover:bg-veil-raised hover:text-foreground",
         )}
       >
         <Upload className="size-3.5 shrink-0" />
         <span>{uploading ? "Adding artifact…" : "Drop HTML, images or PDFs"}</span>
       </button>
+
+      {artifacts.length > 1 && (
+        <div className="mt-2.5 flex h-8 shrink-0 items-center gap-2 rounded-full border border-hairline bg-well px-3 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20">
+          <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
+          <input
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Filter session artifacts…"
+            aria-label="Filter session artifacts"
+            data-testid="artifacts-search-input"
+            className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-faint outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear artifact filter"
+              onClick={() => setQuery("")}
+              className="grid size-4 shrink-0 place-items-center rounded-full text-faint hover:bg-veil-strong hover:text-foreground"
+            >
+              <X aria-hidden className="size-3" />
+            </button>
+          )}
+        </div>
+      )}
 
       {(dropError || error) && (
         <p role="alert" className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
@@ -261,18 +300,28 @@ export function LocalArtifactsTab({
             {PUBLISH_HINT}
           </pre>
         </div>
+      ) : visibleArtifacts.length === 0 ? (
+        <div
+          className="flex flex-1 flex-col items-center justify-center gap-2 px-3 py-8 text-center"
+          data-testid="artifacts-no-match"
+        >
+          <p className="text-xs text-muted-foreground">No artifacts match &ldquo;{query.trim()}&rdquo;.</p>
+          <Button type="button" variant="secondary" size="xs" onClick={() => setQuery("")}>
+            <X /> Clear filter
+          </Button>
+        </div>
       ) : (
         <div
           className="mt-3 grid grid-cols-1 gap-2.5 @[480px]:grid-cols-2"
           data-testid="artifacts-grid"
         >
-          {artifacts.map((artifact) => (
+          {visibleArtifacts.map((artifact) => (
             <button
               key={artifact.slug}
               type="button"
               onClick={() => openCard(artifact)}
               data-testid={`artifact-card-${artifact.slug}`}
-              className="group flex flex-col overflow-hidden rounded-lg border border-hairline bg-card text-left transition-colors hover:border-foreground/25 hover:bg-veil-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="group flex flex-col overflow-hidden rounded-xl border border-hairline bg-card text-left shadow-surface outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               <ArtifactThumbnail sessionId={sessionId} artifact={artifact} />
               <div className="flex flex-col gap-1 p-2.5">

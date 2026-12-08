@@ -142,7 +142,7 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
     <div className="grid min-w-0 grid-cols-1 gap-6" data-testid="machine-page" data-machine={machineId}>
       <div className="grid min-w-0 grid-cols-1 gap-5">
         <Breadcrumb name={machine.name} onBack={onBack} />
-        <header className="flex items-center gap-3.5">
+        <header className="flex flex-wrap items-center gap-3.5">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-well">
             <MachineIcon machine={machine} className="size-[18px] text-muted-foreground" />
           </span>
@@ -188,7 +188,7 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
       <MachinePageResources name={machine.name} client={view.client} connected={connected} />
       <MachinePageHosting name={machine.name} client={view.client} connected={connected} manage={listenGranted} />
       {machine.ssh && <MachineAnywhereAccessSection machine={machine} ssh={machine.ssh} />}
-      <section className="flex items-center gap-6 border-t border-hairline pt-4" data-testid="machine-remove" aria-label="Remove this machine">
+      <section className="flex flex-wrap items-center gap-4 border-t border-hairline pt-4 sm:gap-6" data-testid="machine-remove" aria-label="Remove this machine">
         <div className="min-w-0 flex-1">
           <div className="text-xs font-medium">Remove this machine</div>
           <p className="mt-0.5 text-xs text-muted-foreground">{ThisComputer} stops operating {machine.name} and forgets its credential. Sessions on {machine.hasWindow === false ? "the server" : machine.name} stay there.</p>
@@ -333,7 +333,7 @@ function MachineAnywhereAccessSection({ machine, ssh }: { machine: PairedMachine
             <div
               role="status"
               data-testid="ssh-remote-login-code"
-              className="ml-11 grid gap-2 rounded-lg border border-hairline bg-well px-3 py-2.5 text-xs"
+              className="grid gap-2 rounded-lg border border-hairline bg-well px-3 py-2.5 text-xs sm:ml-11"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-muted-foreground">
@@ -382,7 +382,7 @@ function MachineAnywhereAccessSection({ machine, ssh }: { machine: PairedMachine
           )}
 
           {loginState.phase === "error" && (
-            <p role="alert" className="ml-11 text-xs text-destructive">
+            <p role="alert" className="text-xs text-destructive sm:ml-11">
               {loginState.message}
             </p>
           )}
