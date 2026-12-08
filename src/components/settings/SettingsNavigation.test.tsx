@@ -373,8 +373,10 @@ describe("collapsible Projects sidebar group", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Search settings" }), { target: { value: "worktreeinclude" } });
     fireEvent.click(screen.getByRole("row", { name: /Files to copy/ }));
 
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(group.getByRole("button", { name: "One" }).getAttribute("aria-current")).toBe("page");
+    // The nav (hidden while searching) remounts after opening, so re-query it.
+    const reopened = within(screen.getByRole("group", { name: "Projects" }));
+    expect(reopened.getByRole("button", { name: "Projects" }).getAttribute("aria-expanded")).toBe("true");
+    expect(reopened.getByRole("button", { name: "One" }).getAttribute("aria-current")).toBe("page");
   });
 });
 

@@ -189,7 +189,7 @@ try {
     const before = await linkResult.getByRole("switch").getAttribute("aria-checked");
     await linkResult.getByRole("switch").click();
     checks["the switch changes the setting in place"] = await linkResult.getByRole("switch").getAttribute("aria-checked") !== before
-      && await settings.getByRole("heading", { level: 2, name: "Results for “link actions”" }).isVisible();
+      && await settings.getByRole("grid", { name: "Settings search results" }).isVisible();
     await search.fill("text size");
     await settings.getByRole("row", { name: /Text size/ }).locator("[data-result-control] > *").first().waitFor();
     checks["a select result carries its control"] = await settings.getByRole("row", { name: /Text size/ }).locator("[data-result-control] > *").count() > 0;
