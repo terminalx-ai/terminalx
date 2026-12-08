@@ -128,6 +128,37 @@ describe("OnyxSelect", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it("focuses the first enabled option when opened in an unset placeholder state", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    try {
+      render(
+        <OnyxSelect
+          aria-label="Placeholder picker"
+          value="__unset__"
+          placeholder="Select an option"
+          onValueChange={vi.fn()}
+          options={[
+            { value: "disabled-first", label: "Unavailable", disabled: true },
+            { value: "first-enabled", label: "First available" },
+            { value: "second-enabled", label: "Second available" },
+          ]}
+        />,
+      );
+
+      const trigger = screen.getByRole("combobox", { name: "Placeholder picker" });
+      expect(trigger.textContent).toContain("Select an option");
+      fireEvent.click(trigger);
+
+      const firstEnabled = screen.getByRole("option", { name: "First available" });
+      expect(document.activeElement).toBe(firstEnabled);
+    } finally {
+      raf.mockRestore();
+    }
+  });
 });
 
 describe("OnyxTimePicker & OnyxTimezonePicker", () => {

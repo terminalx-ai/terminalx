@@ -1020,3 +1020,53 @@ describe("turn anchor links (#turn=<key>)", () => {
     expect(firstTurn?.hasAttribute("data-jump-highlighted")).toBe(false);
   });
 });
+
+describe("PromptMap scroller clearance by conversationWidth", () => {
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", CapturingResizeObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("reduced-motion"),
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    setPrefs({ promptMap: true, conversationWidth: "default" });
+  });
+
+  afterEach(() => {
+    setPrefs({ promptMap: true, conversationWidth: "default" });
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("reserves right-side PromptMap clearance across compact, default, wide, and full conversation widths", () => {
+    const transcript = buildTranscript(syntheticLog(3, false), false);
+    const { container } = render(
+      <Chat
+        sessionId="s"
+        transcript={transcript}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+
+    const chatScroller = container.querySelector<HTMLElement>("[data-chat-scroller]")!;
+    expect(chatScroller.className).toContain("@max-[860px]/chat-scroll:pr-5");
+
+    act(() => setPrefs({ conversationWidth: "full" }));
+    expect(chatScroller.className).toContain("pr-7");
+    expect(chatScroller.className).not.toContain("@max-[860px]/chat-scroll:pr-5");
+
+    act(() => setPrefs({ conversationWidth: "wide" }));
+    expect(chatScroller.className).toContain("@max-[1040px]/chat-scroll:pr-6");
+
+    act(() => setPrefs({ conversationWidth: "compact" }));
+    expect(chatScroller.className).toContain("@max-[760px]/chat-scroll:pr-5");
+
+    act(() => setPrefs({ promptMap: false, conversationWidth: "full" }));
+    expect(chatScroller.className).not.toContain("pr-7");
+  });
+});

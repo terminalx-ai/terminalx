@@ -1245,7 +1245,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
         const owner = row.sessions.find((owner) => owner.id === tab.sessionId) ?? session;
         // Single-pane empty sessions keep their own empty page, even when siblings have tabs.
         return <div key={tab.key} id={tabPanelId(tab)} role="tabpanel" aria-labelledby={(showStrip ? stripTabId : tabNodeId)(tab)} aria-hidden={!active}
-          data-pane-id={pane.id} className={cn("relative flex min-h-0 min-w-0 flex-col overflow-hidden", !active && "invisible pointer-events-none")}
+          data-pane-id={pane.id} className={cn("relative flex min-h-0 min-w-0 flex-col overflow-hidden", active ? "z-1" : "invisible pointer-events-none opacity-0 z-0")}
           style={{ gridColumn: index * 2 + 1, gridRow: showStrip ? 2 : 1 }}
           onPointerDownCapture={() => { if (active) focusPane(pane.id); }} onFocusCapture={() => { if (active) focusPane(pane.id); }}>
           {tab.kind === "agent" && remote ? (

@@ -135,6 +135,7 @@ export function RunningDotsIcon({ active = true, className }: { active?: boolean
     <svg
       viewBox="0 0 14 14"
       fill="currentColor"
+      role="img"
       aria-label="In progress"
       className={cn("size-3.5 shrink-0 text-foreground/85", className)}
       data-testid="running-dots-icon"
@@ -171,7 +172,7 @@ export function RunningStepsBox({
       )}
       data-testid="running-steps-box"
     >
-      <ul className="space-y-2">
+      <ul aria-label="Current steps" className="space-y-2">
         {steps.map((step, idx) => (
           <li
             key={`${idx}:${step.title}`}

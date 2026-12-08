@@ -847,17 +847,52 @@ export const RightPanel = memo(function RightPanel({
     setOpenCoreTabs([]);
     setOpenHubTabs([]);
     setOpenSubagents([]);
+    for (const entry of openPanelFiles) void closeEditor(entry.id);
+    if (openTerminalIds.length > 0) {
+      savePersistedTerminalIds(current.current, []);
+      setOpenTerminalIds([]);
+      for (const paneId of openTerminalIds) void closeTerminal(paneId);
+    }
     setActiveAuxTab("hub");
-  }, []);
+  }, [openPanelFiles, openTerminalIds]);
 
   const closeOtherPanelTabs = useCallback(
-    (keep: { kind: "core"; id: PanelTab } | { kind: "hub"; id: OpenableHubTabId } | { kind: "subagent"; worker: SwarmWorker }) => {
+    (
+      keep:
+        | { kind: "core"; id: PanelTab }
+        | { kind: "file"; id: string }
+        | { kind: "terminal"; id: string }
+        | { kind: "hub"; id: OpenableHubTabId }
+        | { kind: "subagent"; worker: SwarmWorker },
+    ) => {
+      const keepFileId = keep.kind === "file" ? keep.id : null;
+      for (const entry of openPanelFiles) {
+        if (entry.id !== keepFileId) void closeEditor(entry.id);
+      }
+      const keepTerminalId = keep.kind === "terminal" ? keep.id : null;
+      const nextTerminalIds = keepTerminalId ? openTerminalIds.filter((id) => id === keepTerminalId) : [];
+      const closingTerminalIds = openTerminalIds.filter((id) => id !== keepTerminalId);
+      if (closingTerminalIds.length > 0 || nextTerminalIds.length !== openTerminalIds.length) {
+        savePersistedTerminalIds(current.current, nextTerminalIds);
+        setOpenTerminalIds(nextTerminalIds);
+        for (const paneId of closingTerminalIds) void closeTerminal(paneId);
+      }
       if (keep.kind === "core") {
         setOpenCoreTabs([keep.id]);
         setOpenHubTabs([]);
         setOpenSubagents([]);
         setActiveAuxTab(null);
         setChoice({ sessionId: current.current, tab: keep.id });
+      } else if (keep.kind === "file") {
+        setOpenCoreTabs([]);
+        setOpenHubTabs([]);
+        setOpenSubagents([]);
+        setActiveAuxTab(`file:${keep.id}`);
+      } else if (keep.kind === "terminal") {
+        setOpenCoreTabs([]);
+        setOpenHubTabs([]);
+        setOpenSubagents([]);
+        setActiveAuxTab(`terminal:${keep.id}`);
       } else if (keep.kind === "hub") {
         setOpenCoreTabs([]);
         setOpenHubTabs([keep.id]);
@@ -870,7 +905,7 @@ export const RightPanel = memo(function RightPanel({
         setActiveAuxTab(`subagent:${keep.worker.name}`);
       }
     },
-    [],
+    [openPanelFiles, openTerminalIds],
   );
 
   const reorderCoreTab = useCallback((from: PanelTab, to: PanelTab) => {
@@ -1320,18 +1355,21 @@ export const RightPanel = memo(function RightPanel({
           onKeyDown={onTabListKeyDown}
           className="scrollbar-none flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5"
         >
-          {visibleOpenCoreTabs.map((id, idx) => {
-            const meta = TAB_BY_ID.get(id);
-            if (!meta) return null;
-            const Icon = meta.icon;
-            const active = effectiveCoreTab === id;
-            const tabStop = active || (!hasAnySelectedTab && idx === 0);
+          {(() => {
             const totalOpenTabs =
               visibleOpenCoreTabs.length +
               openPanelFiles.length +
               visibleOpenTerminals.length +
               openHubTabs.length +
               openSubagents.length;
+            return (
+              <>
+          {visibleOpenCoreTabs.map((id, idx) => {
+            const meta = TAB_BY_ID.get(id);
+            if (!meta) return null;
+            const Icon = meta.icon;
+            const active = effectiveCoreTab === id;
+            const tabStop = active || (!hasAnySelectedTab && idx === 0);
             return (
               <ContextMenu key={id}>
                 <ContextMenuTrigger asChild>
@@ -1449,51 +1487,65 @@ export const RightPanel = memo(function RightPanel({
             const active = activeAuxTab === key;
             const tabStop = active || (!hasAnySelectedTab && visibleOpenCoreTabs.length === 0 && idx === 0);
             return (
-              <span
-                key={entry.id}
-                onAuxClick={(event) => {
-                  if (event.button === 1) void closePanelFileTab(entry.id);
-                }}
-                className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
-                  active
-                    ? "bg-veil-strong text-foreground"
-                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                )}
-              >
-                <WithTooltip label={entry.rel}>
-                  <button
-                    type="button"
-                    role="tab"
-                    data-testid={`panel-file-tab-${entry.rel}`}
-                    aria-selected={active}
-                    tabIndex={tabStop ? 0 : -1}
-                    title={entry.rel}
-                    onClick={() => setActiveAuxTab(key)}
-                    className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                  >
-                    <FileTypeIcon name={entry.name} isDir={false} size={14} className="shrink-0" />
-                    <span className="max-w-32 truncate">{entry.name}</span>
-                    {entry.dirty && (
-                      <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" />
+              <ContextMenu key={entry.id}>
+                <ContextMenuTrigger asChild>
+                  <span
+                    onAuxClick={(event) => {
+                      if (event.button === 1) void closePanelFileTab(entry.id);
+                    }}
+                    className={cn(
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                      active
+                        ? "bg-veil-strong text-foreground"
+                        : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                     )}
-                  </button>
-                </WithTooltip>
-                <button
-                  type="button"
-                  data-testid={`panel-file-tab-close-${entry.rel}`}
-                  aria-label={`Close ${entry.name} tab`}
-                  onClick={() => void closePanelFileTab(entry.id)}
-                  className={cn(
-                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
-                    active
-                      ? "opacity-75 hover:opacity-100"
-                      : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
-                  )}
-                >
-                  <X aria-hidden className="size-2.5" />
-                </button>
-              </span>
+                  >
+                    <WithTooltip label={entry.rel}>
+                      <button
+                        type="button"
+                        role="tab"
+                        data-testid={`panel-file-tab-${entry.rel}`}
+                        aria-selected={active}
+                        tabIndex={tabStop ? 0 : -1}
+                        title={entry.rel}
+                        onClick={() => setActiveAuxTab(key)}
+                        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
+                        <FileTypeIcon name={entry.name} isDir={false} size={14} className="shrink-0" />
+                        <span className="max-w-32 truncate">{entry.name}</span>
+                        {entry.dirty && (
+                          <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="Unsaved" />
+                        )}
+                      </button>
+                    </WithTooltip>
+                    <button
+                      type="button"
+                      data-testid={`panel-file-tab-close-${entry.rel}`}
+                      aria-label={`Close ${entry.name} tab`}
+                      onClick={() => void closePanelFileTab(entry.id)}
+                      className={cn(
+                        "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                        active
+                          ? "opacity-75 hover:opacity-100"
+                          : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
+                      )}
+                    >
+                      <X aria-hidden className="size-2.5" />
+                    </button>
+                  </span>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="min-w-44">
+                  <ContextMenuItem onSelect={() => void closePanelFileTab(entry.id)}>Close tab</ContextMenuItem>
+                  <ContextMenuItem
+                    disabled={totalOpenTabs <= 1}
+                    onSelect={() => closeOtherPanelTabs({ kind: "file", id: entry.id })}
+                  >
+                    Close other tabs
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem onSelect={closeAllPanelTabs}>Close all tabs</ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
             );
           })}
 
@@ -1508,46 +1560,60 @@ export const RightPanel = memo(function RightPanel({
                 openPanelFiles.length === 0 &&
                 idx === 0);
             return (
-              <span
-                key={key}
-                onAuxClick={(event) => {
-                  if (event.button === 1) closePanelTerminalTab(pane.id);
-                }}
-                className={cn(
-                  "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
-                  active
-                    ? "bg-veil-strong text-foreground"
-                    : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
-                )}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid={`panel-terminal-tab-${pane.id}`}
-                  aria-selected={active}
-                  tabIndex={tabStop ? 0 : -1}
-                  title={label}
-                  onClick={() => setActiveAuxTab(key)}
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  <SquareTerminal aria-hidden className="size-3.5 shrink-0" />
-                  <span className="max-w-32 truncate">{label}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid={`panel-terminal-tab-close-${pane.id}`}
-                  aria-label={`Close ${label} tab`}
-                  onClick={() => closePanelTerminalTab(pane.id)}
-                  className={cn(
-                    "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
-                    active
-                      ? "opacity-75 hover:opacity-100"
-                      : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
-                  )}
-                >
-                  <X aria-hidden className="size-2.5" />
-                </button>
-              </span>
+              <ContextMenu key={key}>
+                <ContextMenuTrigger asChild>
+                  <span
+                    onAuxClick={(event) => {
+                      if (event.button === 1) closePanelTerminalTab(pane.id);
+                    }}
+                    className={cn(
+                      "group/tab inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-1 text-xs font-medium whitespace-nowrap transition-colors",
+                      active
+                        ? "bg-veil-strong text-foreground"
+                        : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      data-testid={`panel-terminal-tab-${pane.id}`}
+                      aria-selected={active}
+                      tabIndex={tabStop ? 0 : -1}
+                      title={label}
+                      onClick={() => setActiveAuxTab(key)}
+                      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      <SquareTerminal aria-hidden className="size-3.5 shrink-0" />
+                      <span className="max-w-32 truncate">{label}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`panel-terminal-tab-close-${pane.id}`}
+                      aria-label={`Close ${label} tab`}
+                      onClick={() => closePanelTerminalTab(pane.id)}
+                      className={cn(
+                        "grid size-4 place-items-center rounded text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                        active
+                          ? "opacity-75 hover:opacity-100"
+                          : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100",
+                      )}
+                    >
+                      <X aria-hidden className="size-2.5" />
+                    </button>
+                  </span>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="min-w-44">
+                  <ContextMenuItem onSelect={() => closePanelTerminalTab(pane.id)}>Close tab</ContextMenuItem>
+                  <ContextMenuItem
+                    disabled={totalOpenTabs <= 1}
+                    onSelect={() => closeOtherPanelTabs({ kind: "terminal", id: pane.id })}
+                  >
+                    Close other tabs
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem onSelect={closeAllPanelTabs}>Close all tabs</ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
             );
           })}
 
@@ -1665,6 +1731,9 @@ export const RightPanel = memo(function RightPanel({
               </span>
             );
           })}
+              </>
+            );
+          })()}
         </div>
 
         {/* Pinned + New Tab launcher button outside the scrollable tablist so it never scrolls out of sight */}

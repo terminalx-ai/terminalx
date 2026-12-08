@@ -679,9 +679,19 @@ export const Chat = memo(function Chat({
   useShortcut("chat.previousPrompt", () => jumpAdjacentPrompt(-1), { enabled: takesKeys });
   useShortcut("chat.nextPrompt", () => jumpAdjacentPrompt(1), { enabled: takesKeys });
   const promptMap = useSyncExternalStore(subscribePrefs, () => getPrefs().promptMap, () => getPrefs().promptMap);
+  const conversationWidth = useSyncExternalStore(subscribePrefs, () => getPrefs().conversationWidth, () => getPrefs().conversationWidth);
   const screenReaderMode = useSyncExternalStore(subscribePrefs, () => getPrefs().screenReaderMode, () => getPrefs().screenReaderMode);
   const promptCount = useMemo(() => turns.reduce((count, turn) => count + (turn.prompt?.text.trim() ? 1 : 0), 0), [turns]);
   const showPromptMap = promptMap && promptCount >= 2;
+  const promptMapClearance = !showPromptMap
+    ? null
+    : conversationWidth === "full"
+      ? "pr-7"
+      : conversationWidth === "wide"
+        ? "@max-[1040px]/chat-scroll:pr-6"
+        : conversationWidth === "compact"
+          ? "@max-[760px]/chat-scroll:pr-5"
+          : "@max-[860px]/chat-scroll:pr-5";
 
   // The footer floats over the transcript's foot; the transcript ends in a spacer as tall as it.
   useLayoutEffect(() => {
@@ -785,7 +795,7 @@ export const Chat = memo(function Chat({
       {find.bar}
       {transcript.goal && <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />}
       <div className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight } : undefined} className={cn("min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", showPromptMap && "@max-[860px]/chat-scroll:pr-5")}>
+      <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight } : undefined} className={cn("min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", promptMapClearance)}>
         {screenReaderMode && (
           <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="screen-reader-announcer">
             {srAnnouncement}

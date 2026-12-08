@@ -243,10 +243,12 @@ export function OnyxSelect({
   React.useEffect(() => {
     if (!open) return;
     const frame = requestAnimationFrame(() => {
-      const selectedEl = listRef.current?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]:not([aria-disabled="true"])');
-      if (selectedEl) {
-        selectedEl.focus();
-        selectedEl.scrollIntoView?.({ block: "nearest" });
+      const targetEl =
+        listRef.current?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]:not([aria-disabled="true"])') ??
+        listRef.current?.querySelector<HTMLButtonElement>('[role="option"]:not([aria-disabled="true"])');
+      if (targetEl) {
+        targetEl.focus();
+        targetEl.scrollIntoView?.({ block: "nearest" });
       }
     });
     return () => cancelAnimationFrame(frame);

@@ -16,9 +16,14 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const settings = page.getByRole("main", { name: "Settings", exact: true });
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
     await settings.getByRole("button", { name: "Appearance", exact: true }).click();
-    await settings.getByLabel("App zoom").waitFor();
+    const advanced = settings.getByTestId("appearance-advanced-settings");
+    await advanced.waitFor();
+    if ((await advanced.getAttribute("open")) === null) {
+      await advanced.locator(":scope > summary").click();
+    }
+    await settings.getByRole("combobox", { name: "App zoom", exact: true }).waitFor();
 
     const metrics = await page.evaluate(() => {
       const rootStyle = getComputedStyle(document.documentElement);
