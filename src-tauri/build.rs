@@ -18,7 +18,10 @@ fn main() {
     // archive has to be named explicitly or release links fail on
     // `___isPlatformVersionAtLeast`.
     #[cfg(all(target_os = "macos", feature = "desktop"))]
-    link_clang_builtins();
+    {
+        link_clang_builtins();
+        compile_ios_simulator_bridge();
+    }
     // `terminalx-serve` builds without the desktop feature: no Tauri context,
     // bundle resources or sidecars to check.
     #[cfg(feature = "desktop")]
@@ -230,6 +233,39 @@ fn link_clang_builtins() {
             println!("cargo:rustc-link-lib=static=clang_rt.osx");
             return;
         }
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "desktop"))]
+fn compile_ios_simulator_bridge() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let src = "src/simulator/ios_native.m";
+    println!("cargo:rerun-if-changed={src}");
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let obj = out_dir.join("tx_ios_sim.o");
+    let lib = out_dir.join("libtx_ios_sim.a");
+
+    let status = Command::new("clang")
+        .args(["-fobjc-arc", "-O2", "-c", src, "-o"])
+        .arg(&obj)
+        .status()
+        .expect("invoke clang for ios_native.m");
+    assert!(status.success(), "clang failed compiling {src}");
+
+    let ar_status = Command::new("ar")
+        .args(["rcs"])
+        .arg(&lib)
+        .arg(&obj)
+        .status()
+        .expect("invoke ar for libtx_ios_sim.a");
+    assert!(ar_status.success(), "ar failed archiving libtx_ios_sim.a");
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=tx_ios_sim");
+    for fw in ["IOSurface", "CoreImage", "CoreGraphics", "ImageIO", "Foundation"] {
+        println!("cargo:rustc-link-lib=framework={fw}");
     }
 }
 

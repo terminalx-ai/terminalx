@@ -25,9 +25,9 @@ use super::{BrowserError, BrowserResult, BrowserRuntime, FRAME_EVENT, SCREENCAST
 /// really a ceiling on frame size rather than a rate.
 /// The page is laid out at the view's size and device pixel ratio, so a frame
 /// is as large as the view in device pixels, up to this.
-const MAX_WIDTH: u32 = 2048;
-const MAX_HEIGHT: u32 = 2048;
-const JPEG_QUALITY: u32 = 60;
+const MAX_WIDTH: u32 = 3840;
+const MAX_HEIGHT: u32 = 2400;
+const JPEG_QUALITY: u32 = 94;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

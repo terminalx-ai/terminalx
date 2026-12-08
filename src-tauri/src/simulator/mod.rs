@@ -11,6 +11,7 @@
 pub mod cli;
 pub mod control;
 pub mod devices;
+pub mod ios_native;
 pub mod stream;
 pub mod ui;
 

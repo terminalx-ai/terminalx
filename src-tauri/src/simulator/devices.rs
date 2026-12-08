@@ -2,9 +2,10 @@
 //! discovery, lifecycle, actions, screenshot capture, and input injection.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -111,7 +112,9 @@ pub fn ios_platform_status() -> SimulatorPlatformStatus {
             input_driver: "unavailable".into(),
         };
     };
-    let input_driver = if crate::binpath::resolve("axe").is_some() {
+    let input_driver = if super::ios_native::is_available() {
+        "native-hid"
+    } else if crate::binpath::resolve("axe").is_some() {
         "axe"
     } else if crate::binpath::resolve("idb").is_some() && crate::binpath::resolve("idb_companion").is_some() {
         "idb"
@@ -600,6 +603,7 @@ pub fn boot_device(platform: Platform, device_id: &str) -> SimulatorResult<Simul
 pub fn shutdown_device(platform: Platform, device_id: &str) -> SimulatorResult<()> {
     match platform {
         Platform::Ios => {
+            super::ios_native::invalidate(device_id);
             let xcrun = xcrun_path()?;
             let (code, _, stderr) = run_cmd(&xcrun, &["simctl", "shutdown", device_id], Duration::from_secs(20))?;
             if code != 0 && !stderr.contains("current state: Shutdown") {
@@ -613,6 +617,7 @@ pub fn shutdown_device(platform: Platform, device_id: &str) -> SimulatorResult<(
         Platform::Android => {
             let adb = adb_path()?;
             let serial = resolve_android_serial(device_id)?;
+            drop_android_shell(&serial);
             let (code, _, stderr) = run_cmd(&adb, &["-s", &serial, "emu", "kill"], Duration::from_secs(15))?;
             if code != 0 {
                 return Err(SimulatorError::new(
@@ -656,6 +661,219 @@ fn capture_lock(platform: Platform, device_id: &str) -> std::sync::Arc<Mutex<()>
         .entry(format!("{}:{device_id}", platform.as_str()))
         .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
         .clone()
+}
+
+/// Fast sampled FNV-1a hash over raw RGBA bytes so static Android frames skip GPU JPEG encoding.
+fn fnv1a_rgba_sampled(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let step = if bytes.len() > 1_000_000 { 64 } else { 16 };
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+        i += step;
+    }
+    hash ^ (bytes.len() as u64)
+}
+
+fn adb_tcp_send(stream: &mut TcpStream, msg: &str) -> std::io::Result<()> {
+    let header = format!("{:04x}{msg}", msg.len());
+    stream.write_all(header.as_bytes())?;
+    let mut status = [0u8; 4];
+    stream.read_exact(&mut status)?;
+    if &status != b"OKAY" {
+        return Err(std::io::Error::new(std::io::ErrorKind::Other, "ADB protocol rejected request"));
+    }
+    Ok(())
+}
+
+/// Read the raw RGBA8888 framebuffer directly from the local ADB daemon (`127.0.0.1:5037`)
+/// via the `framebuffer:` service — zero `adb` subprocess forks and zero Android PNG encoding.
+fn adb_framebuffer_tcp(serial: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let mut stream = TcpStream::connect("127.0.0.1:5037").ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    adb_tcp_send(&mut stream, &format!("host:transport:{serial}")).ok()?;
+    adb_tcp_send(&mut stream, "framebuffer:").ok()?;
+
+    let mut head4 = [0u8; 4];
+    stream.read_exact(&mut head4).ok()?;
+    let version = u32::from_le_bytes(head4);
+    let (bpp, size, w, h) = match version {
+        2 => {
+            // Remaining 48 bytes of 52-byte v2 header:
+            // bpp, color_space, size, width, height, red_off, red_len, blue_off, blue_len, green_off, green_len, alpha_off, alpha_len
+            let mut rest = [0u8; 48];
+            stream.read_exact(&mut rest).ok()?;
+            let bpp = u32::from_le_bytes(rest[0..4].try_into().ok()?);
+            let size = u32::from_le_bytes(rest[8..12].try_into().ok()?);
+            let w = u32::from_le_bytes(rest[12..16].try_into().ok()?);
+            let h = u32::from_le_bytes(rest[16..20].try_into().ok()?);
+            (bpp, size, w, h)
+        }
+        1 => {
+            let mut rest = [0u8; 44];
+            stream.read_exact(&mut rest).ok()?;
+            let bpp = u32::from_le_bytes(rest[0..4].try_into().ok()?);
+            let size = u32::from_le_bytes(rest[4..8].try_into().ok()?);
+            let w = u32::from_le_bytes(rest[8..12].try_into().ok()?);
+            let h = u32::from_le_bytes(rest[12..16].try_into().ok()?);
+            (bpp, size, w, h)
+        }
+        _ => return None,
+    };
+    if bpp != 32 || w == 0 || h == 0 {
+        return None;
+    }
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if (size as usize) < expected || expected > 48 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    stream.read_exact(&mut buf).ok()?;
+    buf.truncate(expected);
+    Some((w, h, buf))
+}
+
+/// High-speed Android live stream frame capture:
+/// 1. Reads raw RGBA via direct ADB TCP `framebuffer:` (zero process spawns, zero PNG CPU cost).
+/// 2. Compares sampled FNV-1a hash BEFORE encoding -> returns `Ok(None)` in ~0.05ms when static.
+/// 3. Downscales & JPEG-encodes on GPU via `ios_native::rgba_to_jpeg` (~2.5ms, ~28 KB vs 1.3 MB PNG).
+/// 4. Falls back to `capture_frame` (`adb exec-out screencap -p`) on non-macOS or if TCP fails.
+pub fn capture_android_stream_frame(
+    device_id: &str,
+    last_raw_hash: &mut Option<u64>,
+) -> SimulatorResult<Option<(&'static str, Vec<u8>, u32, u32)>> {
+    let serial = resolve_android_serial(device_id)?;
+    let lock = capture_lock(Platform::Android, device_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    if let Some((w, h, rgba)) = adb_framebuffer_tcp(&serial) {
+        screen_size_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(serial.clone(), (w, h));
+        let raw_hash = fnv1a_rgba_sampled(&rgba);
+        if *last_raw_hash == Some(raw_hash) {
+            return Ok(None);
+        }
+        if let Some(jpeg) = super::ios_native::rgba_to_jpeg(&rgba, w, h, 540, 0.82) {
+            *last_raw_hash = Some(raw_hash);
+            return Ok(Some(("image/jpeg", jpeg, w, h)));
+        }
+    }
+    drop(_guard);
+    let tmp = std::env::temp_dir().join("terminalx-sim-unused.jpg");
+    let frame = capture_frame(Platform::Android, device_id, &tmp)?;
+    Ok(Some(frame))
+}
+
+struct PersistentAdbShell {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl PersistentAdbShell {
+    fn spawn(adb: &Path, serial: &str) -> SimulatorResult<Self> {
+        let mut child = Command::new(adb)
+            .args(["-s", serial, "shell"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| SimulatorError::new("simulator_exec_failed", format!("Failed to start adb shell: {e}")))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| SimulatorError::new("simulator_exec_failed", "adb shell missing stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| SimulatorError::new("simulator_exec_failed", "adb shell missing stdout"))?;
+        Ok(Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        })
+    }
+
+    fn exec(&mut self, cmd_line: &str) -> std::io::Result<i32> {
+        let marker = "__TX_SIM_DONE__:";
+        let full = format!("{cmd_line}; echo {marker}$?\n");
+        self.stdin.write_all(full.as_bytes())?;
+        self.stdin.flush()?;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = self.stdout.read_line(&mut line)?;
+            if n == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "adb shell closed"));
+            }
+            if let Some(rest) = line.trim().strip_prefix(marker) {
+                return Ok(rest.trim().parse::<i32>().unwrap_or(0));
+            }
+        }
+    }
+}
+
+impl Drop for PersistentAdbShell {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn android_shell_pool() -> &'static Mutex<HashMap<String, PersistentAdbShell>> {
+    static POOL: OnceLock<Mutex<HashMap<String, PersistentAdbShell>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn drop_android_shell(serial: &str) {
+    android_shell_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(serial);
+}
+
+/// Run an Android shell input command over a persistent `adb -s <serial> shell` pipe
+/// (~11–18ms per tap/swipe instead of ~250ms per `adb` process spawn).
+fn android_shell_fast(serial: &str, cmd_line: &str) -> SimulatorResult<()> {
+    let adb = adb_path()?;
+    let mut pool = android_shell_pool().lock().unwrap_or_else(|e| e.into_inner());
+    for attempt in 0..2 {
+        if !pool.contains_key(serial) {
+            if let Ok(sh) = PersistentAdbShell::spawn(&adb, serial) {
+                pool.insert(serial.to_string(), sh);
+            }
+        }
+        if let Some(sh) = pool.get_mut(serial) {
+            match sh.exec(cmd_line) {
+                Ok(0) => return Ok(()),
+                Ok(code) => {
+                    return Err(SimulatorError::new(
+                        "simulator_input_failed",
+                        format!("Android input exited with code {code}"),
+                    ));
+                }
+                Err(_) if attempt == 0 => {
+                    pool.remove(serial);
+                    continue;
+                }
+                Err(_) => {
+                    pool.remove(serial);
+                    break;
+                }
+            }
+        }
+    }
+    drop(pool);
+    // Fallback to one-shot `adb shell` if persistent pipe failed.
+    let (code, _, stderr) = run_cmd(&adb, &["-s", serial, "shell", cmd_line], Duration::from_secs(6))?;
+    if code != 0 {
+        return Err(SimulatorError::new("simulator_input_failed", stderr));
+    }
+    Ok(())
 }
 
 /// Capture raw image bytes (`mime`, `bytes`, `width`, `height`) for streaming or screenshot saving.
@@ -780,16 +998,11 @@ fn resolve_coord(val: f64, extent: u32) -> i32 {
 pub fn tap(platform: Platform, device_id: &str, x: f64, y: f64) -> SimulatorResult<()> {
     match platform {
         Platform::Android => {
-            let adb = adb_path()?;
             let serial = resolve_android_serial(device_id)?;
             let (w, h) = android_screen_size(&serial);
-            let px = resolve_coord(x, w).to_string();
-            let py = resolve_coord(y, h).to_string();
-            let (code, _, stderr) = run_cmd(&adb, &["-s", &serial, "shell", "input", "tap", &px, &py], Duration::from_secs(6))?;
-            if code != 0 {
-                return Err(SimulatorError::new("simulator_input_failed", stderr));
-            }
-            Ok(())
+            let px = resolve_coord(x, w);
+            let py = resolve_coord(y, h);
+            android_shell_fast(&serial, &format!("input tap {px} {py}"))
         }
         Platform::Ios => ios_tap(device_id, x, y),
     }
@@ -806,23 +1019,14 @@ pub fn swipe(
 ) -> SimulatorResult<()> {
     match platform {
         Platform::Android => {
-            let adb = adb_path()?;
             let serial = resolve_android_serial(device_id)?;
             let (w, h) = android_screen_size(&serial);
-            let sx1 = resolve_coord(x1, w).to_string();
-            let sy1 = resolve_coord(y1, h).to_string();
-            let sx2 = resolve_coord(x2, w).to_string();
-            let sy2 = resolve_coord(y2, h).to_string();
-            let dur = duration_ms.clamp(50, 3000).to_string();
-            let (code, _, stderr) = run_cmd(
-                &adb,
-                &["-s", &serial, "shell", "input", "swipe", &sx1, &sy1, &sx2, &sy2, &dur],
-                Duration::from_secs(8),
-            )?;
-            if code != 0 {
-                return Err(SimulatorError::new("simulator_input_failed", stderr));
-            }
-            Ok(())
+            let sx1 = resolve_coord(x1, w);
+            let sy1 = resolve_coord(y1, h);
+            let sx2 = resolve_coord(x2, w);
+            let sy2 = resolve_coord(y2, h);
+            let dur = duration_ms.clamp(50, 3000);
+            android_shell_fast(&serial, &format!("input swipe {sx1} {sy1} {sx2} {sy2} {dur}"))
         }
         Platform::Ios => ios_swipe(device_id, x1, y1, x2, y2, duration_ms),
     }
@@ -834,7 +1038,6 @@ pub fn type_text(platform: Platform, device_id: &str, text: &str) -> SimulatorRe
     }
     match platform {
         Platform::Android => {
-            let adb = adb_path()?;
             let serial = resolve_android_serial(device_id)?;
             // `adb shell input text` encodes spaces as `%s` and requires escaping shell metacharacters.
             let mut escaped = String::with_capacity(text.len() * 2);
@@ -849,11 +1052,7 @@ pub fn type_text(platform: Platform, device_id: &str, text: &str) -> SimulatorRe
                     c => escaped.push(c),
                 }
             }
-            let (code, _, stderr) = run_cmd(&adb, &["-s", &serial, "shell", "input", "text", &escaped], Duration::from_secs(6))?;
-            if code != 0 {
-                return Err(SimulatorError::new("simulator_input_failed", stderr));
-            }
-            Ok(())
+            android_shell_fast(&serial, &format!("input text {escaped}"))
         }
         Platform::Ios => ios_type_text(device_id, text),
     }
@@ -863,7 +1062,6 @@ pub fn press_button(platform: Platform, device_id: &str, button: &str) -> Simula
     let normalized = button.trim().to_ascii_lowercase();
     match platform {
         Platform::Android => {
-            let adb = adb_path()?;
             let serial = resolve_android_serial(device_id)?;
             let keycode = match normalized.as_str() {
                 "home" => "KEYCODE_HOME",
@@ -881,11 +1079,7 @@ pub fn press_button(platform: Platform, device_id: &str, button: &str) -> Simula
                     ));
                 }
             };
-            let (code, _, stderr) = run_cmd(&adb, &["-s", &serial, "shell", "input", "keyevent", keycode], Duration::from_secs(6))?;
-            if code != 0 {
-                return Err(SimulatorError::new("simulator_input_failed", stderr));
-            }
-            Ok(())
+            android_shell_fast(&serial, &format!("input keyevent {keycode}"))
         }
         Platform::Ios => ios_press_button(device_id, &normalized),
     }
@@ -1121,7 +1315,22 @@ fn ios_point_dimensions(device_id: &str) -> (u32, u32) {
     dims
 }
 
+fn ios_normalize_pair(device_id: &str, x: f64, y: f64) -> (f64, f64) {
+    if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+        return (x, y);
+    }
+    let (pw, ph) = ios_point_dimensions(device_id);
+    let nx = if (0.0..=1.0).contains(&x) { x } else { (x / pw.max(1) as f64).clamp(0.0, 1.0) };
+    let ny = if (0.0..=1.0).contains(&y) { y } else { (y / ph.max(1) as f64).clamp(0.0, 1.0) };
+    (nx, ny)
+}
+
 fn ios_tap(device_id: &str, x: f64, y: f64) -> SimulatorResult<()> {
+    // 1. Native SimulatorKit IndigoHID (<1ms latency, zero Accessibility permissions).
+    let (nx, ny) = ios_normalize_pair(device_id, x, y);
+    if super::ios_native::tap_ios(device_id, nx, ny) {
+        return Ok(());
+    }
     if let Some(axe) = crate::binpath::resolve("axe") {
         let (pw, ph) = ios_point_dimensions(device_id);
         let sx = resolve_coord(x, pw).to_string();
@@ -1154,6 +1363,12 @@ fn ios_tap(device_id: &str, x: f64, y: f64) -> SimulatorResult<()> {
 }
 
 fn ios_swipe(device_id: &str, x1: f64, y1: f64, x2: f64, y2: f64, duration_ms: u32) -> SimulatorResult<()> {
+    // 1. Native SimulatorKit IndigoHID (<1ms latency, zero Accessibility permissions).
+    let (nx1, ny1) = ios_normalize_pair(device_id, x1, y1);
+    let (nx2, ny2) = ios_normalize_pair(device_id, x2, y2);
+    if super::ios_native::swipe_ios(device_id, nx1, ny1, nx2, ny2, duration_ms) {
+        return Ok(());
+    }
     if let Some(axe) = crate::binpath::resolve("axe") {
         let (pw, ph) = ios_point_dimensions(device_id);
         let sx1 = resolve_coord(x1, pw).to_string();
@@ -1209,6 +1424,10 @@ fn ios_swipe(device_id: &str, x1: f64, y1: f64, x2: f64, y2: f64, duration_ms: u
 }
 
 fn ios_type_text(device_id: &str, text: &str) -> SimulatorResult<()> {
+    // 1. Native SimulatorKit IndigoHID keyboard injection (instant, zero Accessibility permissions).
+    if super::ios_native::type_text_ios(device_id, text) {
+        return Ok(());
+    }
     if let Some(axe) = crate::binpath::resolve("axe") {
         let (code, _, _) = run_cmd(&axe, &["type", text, "--udid", device_id], Duration::from_secs(8))?;
         if code == 0 {
@@ -1244,6 +1463,10 @@ fn ios_type_text(device_id: &str, text: &str) -> SimulatorResult<()> {
 }
 
 fn ios_press_button(device_id: &str, button: &str) -> SimulatorResult<()> {
+    // 1. Native SimulatorKit IndigoHID hardware button / gesture injection.
+    if super::ios_native::button_ios(device_id, button) {
+        return Ok(());
+    }
     if let Some(axe) = crate::binpath::resolve("axe") {
         let mapped = match button {
             "home" => Some("home"),

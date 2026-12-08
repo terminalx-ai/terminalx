@@ -151,6 +151,8 @@ export function BrowserView({
     let timer = 0;
     let last = "";
     const fit = () => {
+      // Never send a degenerate 200x200 viewport while the Right Panel is hidden or mid-animation.
+      if (el.clientWidth < 100 || el.clientHeight < 100) return;
       const event = viewportEvent(el.clientWidth, el.clientHeight, window.devicePixelRatio || 1);
       const key = JSON.stringify(event.params);
       if (key === last) return;
@@ -160,14 +162,14 @@ export function BrowserView({
     fit();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(fit, 120);
+      timer = window.setTimeout(fit, 100);
     });
     observer?.observe(el);
     return () => {
       observer?.disconnect();
       window.clearTimeout(timer);
     };
-  }, [streaming, page.id]);
+  }, [streaming, hasFrame, page.id]);
 
   /** The press the page holds (to release it however the gesture ends), and the last press, for counting clicks. */
   const held = useRef<{ point: { x: number; y: number }; button: number; count: number } | null>(null);

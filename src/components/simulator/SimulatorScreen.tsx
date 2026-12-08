@@ -64,6 +64,7 @@ export function SimulatorScreen({
   const [urlDraft, setUrlDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
+  const [tapRipple, setTapRipple] = useState<{ x: number; y: number; id: number } | null>(null);
   const pointerDown = useRef<{
     id: number;
     clientX: number;
@@ -103,6 +104,12 @@ export function SimulatorScreen({
     return () => window.clearTimeout(id);
   }, [inputError]);
 
+  useEffect(() => {
+    if (!tapRipple) return;
+    const id = window.setTimeout(() => setTapRipple(null), 320);
+    return () => window.clearTimeout(id);
+  }, [tapRipple]);
+
   const aspect =
     streamState?.width && streamState?.height
       ? streamState.width / streamState.height
@@ -121,7 +128,11 @@ export function SimulatorScreen({
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    e.currentTarget.focus();
+    // Prevent WKWebView's subsequent mousedown default focus logic from reverting
+    // focus back to the editable chat composer, and keep events isolated from chat.
+    e.preventDefault();
+    e.stopPropagation();
+    surfaceRef.current?.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const { x, y } = normalizePoint(e.clientX, e.clientY);
     pointerDown.current = {
@@ -137,18 +148,21 @@ export function SimulatorScreen({
   const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
     const start = pointerDown.current;
     if (!start || start.id !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
     pointerDown.current = null;
     const dist = Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY);
     const end = normalizePoint(e.clientX, e.clientY);
     setInputError(null);
     if (dist <= DRAG_THRESHOLD_PX) {
+      setTapRipple({ x: end.x, y: end.y, id: Date.now() });
       void sendSimulatorInput(target.platform, target.deviceId, {
         kind: "tap",
         x: end.x,
         y: end.y,
       }).catch((err) => setInputError(String(err)));
     } else {
-      const durationMs = Math.max(120, Math.min(1000, Math.round(performance.now() - start.startedAt)));
+      const durationMs = Math.max(90, Math.min(1000, Math.round(performance.now() - start.startedAt)));
       void sendSimulatorInput(target.platform, target.deviceId, {
         kind: "swipe",
         x1: start.nx,
@@ -240,6 +254,8 @@ export function SimulatorScreen({
   return (
     <div
       data-testid={`simulator-screen-${target.deviceId}`}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
       className={cn(
         "group/sim relative flex flex-col overflow-hidden bg-black select-none",
         variant === "floating"
@@ -255,8 +271,17 @@ export function SimulatorScreen({
         tabIndex={0}
         role="application"
         aria-label={`${target.name} (${target.platform}) live screen`}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          surfaceRef.current?.focus({ preventScroll: true });
+        }}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
+        onPointerCancel={() => {
+          pointerDown.current = null;
+        }}
+        onClick={(e) => e.stopPropagation()}
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         className="relative h-full w-full cursor-pointer overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
@@ -266,10 +291,18 @@ export function SimulatorScreen({
           alt={`${target.name} live display`}
           draggable={false}
           className={cn(
-            "h-full w-full object-contain transition-opacity duration-150",
+            "pointer-events-none h-full w-full object-contain transition-opacity duration-150",
             hasFrame ? "opacity-100" : "opacity-0",
           )}
         />
+
+        {tapRipple && (
+          <span
+            key={tapRipple.id}
+            style={{ left: `${tapRipple.x * 100}%`, top: `${tapRipple.y * 100}%` }}
+            className="pointer-events-none absolute -ml-3 -mt-3 size-6 animate-ping rounded-full border border-white/80 bg-white/30"
+          />
+        )}
 
         {isConnecting && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/90 px-4 text-center text-xs text-muted-foreground">
@@ -287,13 +320,11 @@ export function SimulatorScreen({
         )}
       </div>
 
-      {/* Hover-only top overlay bar (keeps phone bezel 100% clean at rest, matching the video) */}
+      {/* Hover-only top overlay bar (keeps phone bezel 100% clean at rest and never blocks touches) */}
       <div
         className={cn(
-          "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-1 bg-gradient-to-b from-black/85 via-black/50 to-transparent px-2.5 pt-2 pb-4 text-2xs text-white transition-opacity duration-150",
-          urlOpen
-            ? "opacity-100"
-            : "opacity-0 group-hover/sim:opacity-100 group-focus-within/sim:opacity-100",
+          "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-1 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-2.5 pt-2 pb-3 text-2xs text-white transition-opacity duration-150",
+          urlOpen ? "opacity-100" : "opacity-0 group-hover/sim:opacity-100",
         )}
       >
         <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5">
@@ -415,14 +446,21 @@ export function SimulatorScreen({
         </div>
       )}
 
-      {/* Hover-only bottom quick-controls pill */}
+      {/* Hover-only bottom quick-controls pill (hover-only so it never obscures the Dock while tapping) */}
       <div
         className={cn(
-          "pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-center bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 pt-4 pb-2 transition-opacity duration-150",
-          "opacity-0 group-hover/sim:opacity-100 group-focus-within/sim:opacity-100",
+          "pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-center px-2 pt-3 pb-1.5 transition-opacity duration-150",
+          "opacity-0 group-hover/sim:opacity-100",
         )}
       >
-        <div className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/75 px-1.5 py-0.5 backdrop-blur-md">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/75 px-1.5 py-0.5 backdrop-blur-md"
+        >
           {target.platform === "android" && (
             <button
               type="button"
