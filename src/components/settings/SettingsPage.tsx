@@ -944,6 +944,52 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               </div>
             )}
 
+            {showStickySubTabs && (
+              <div className="sticky top-0 z-10 shrink-0 border-b border-hairline bg-background">
+                <div
+                  role="tablist"
+                  aria-label={`${activePrimarySpec.label} sections`}
+                  className={cn(
+                    "mx-auto flex w-full flex-wrap items-center gap-1.5 px-5 py-3 min-[720px]:px-10 min-[720px]:pr-14",
+                    !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
+                  )}
+                >
+                  {activePrimarySpec.dedicated && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={dedicated === activePrimarySpec.dedicated}
+                      onClick={() => choosePrimaryTab(activePrimarySpec)}
+                      className={subTabClass(dedicated === activePrimarySpec.dedicated)}
+                    >
+                      <span>Defaults</span>
+                    </button>
+                  )}
+                  {offeredSubSections.map((key) => {
+                    const active = !dedicated && section === key;
+                    const label = SUBTAB_LABELS[key] ?? SETTINGS_SECTIONS[key].title;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => {
+                          if (key === "organizations") chooseOrganization(null);
+                          else if (key === "repositories") choose("repositories", { path: project?.path ?? repositories[0]?.path, page: "general" });
+                          else choose(key);
+                        }}
+                        className={subTabClass(active)}
+                      >
+                        <span>{label}</span>
+                        {key === "organizations" && pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="relative flex min-h-0 flex-1">
               <section
                 ref={content}
@@ -954,52 +1000,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 )}
                 aria-labelledby={searching ? "settings-results-title" : "settings-section-title"}
               >
-                {showStickySubTabs && (
-                  <div className="sticky top-0 z-10 border-b border-hairline bg-background/95 backdrop-blur-xs">
-                    <div
-                      role="tablist"
-                      aria-label={`${activePrimarySpec.label} sections`}
-                      className={cn(
-                        "mx-auto flex w-full flex-wrap items-center gap-1.5 px-5 py-3 min-[720px]:px-10 min-[720px]:pr-14",
-                        !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
-                      )}
-                    >
-                      {activePrimarySpec.dedicated && (
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={dedicated === activePrimarySpec.dedicated}
-                          onClick={() => choosePrimaryTab(activePrimarySpec)}
-                          className={subTabClass(dedicated === activePrimarySpec.dedicated)}
-                        >
-                          <span>Defaults</span>
-                        </button>
-                      )}
-                      {offeredSubSections.map((key) => {
-                        const active = !dedicated && section === key;
-                        const label = SUBTAB_LABELS[key] ?? SETTINGS_SECTIONS[key].title;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            onClick={() => {
-                              if (key === "organizations") chooseOrganization(null);
-                              else if (key === "repositories") choose("repositories", { path: project?.path ?? repositories[0]?.path, page: "general" });
-                              else choose(key);
-                            }}
-                            className={subTabClass(active)}
-                          >
-                            <span>{label}</span>
-                            {key === "organizations" && pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
                 <div className="mx-auto w-full max-w-[44rem] px-5 pt-3 empty:hidden min-[720px]:px-10"><SettingsFileError /></div>
 
                 {searching && (

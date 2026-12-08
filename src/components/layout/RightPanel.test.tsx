@@ -891,3 +891,51 @@ it("truncates long terminal and subagent tab labels with tooltips and scrolls ov
   expect(nonOverflowWheel.defaultPrevented).toBe(false);
   expect(tablist.scrollLeft).toBe(90);
 });
+
+it("includes file and terminal tabs in Close other tabs and Close all tabs context menu actions", async () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" terminals sessionId="sess-ctx-close" />);
+
+  // Open a core tab (Files), two file tabs, and a terminal tab.
+  fireEvent.click(screen.getByTestId("hub-open-files"));
+  fireEvent.click(screen.getByRole("button", { name: "Open src/app.ts" }));
+  fireEvent.click(screen.getByTestId("panel-core-tab-files"));
+  fireEvent.click(screen.getByRole("button", { name: "Open README.md" }));
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(1));
+
+  const pane = getTerminalState().panes.find((entry) => entry.sessionId === "sess-ctx-close")!;
+  expect(screen.getByTestId("panel-core-tab-files")).toBeTruthy();
+  expect(screen.getByTestId("panel-file-tab-src/app.ts")).toBeTruthy();
+  expect(screen.getByTestId("panel-file-tab-README.md")).toBeTruthy();
+  expect(screen.getByTestId(`panel-terminal-tab-${pane.id}`)).toBeTruthy();
+
+  // Right-click a file tab and choose "Close other tabs": only src/app.ts remains; Files, README.md, and terminal close.
+  fireEvent.contextMenu(screen.getByTestId("panel-file-tab-src/app.ts"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Close other tabs" }));
+
+  await waitFor(() => {
+    expect(screen.queryByTestId("panel-core-tab-files")).toBeNull();
+    expect(screen.queryByTestId("panel-file-tab-README.md")).toBeNull();
+    expect(screen.queryByTestId(`panel-terminal-tab-${pane.id}`)).toBeNull();
+  });
+  expect(ptyKill).toHaveBeenCalledWith(pane.id);
+  expect(screen.getByTestId("panel-file-tab-src/app.ts").getAttribute("aria-selected")).toBe("true");
+
+  // Reopen a terminal tab, then right-click the terminal tab and choose "Close all tabs": everything closes back to Hub.
+  fireEvent.click(screen.getByTestId("right-panel-new-tab"));
+  fireEvent.click(screen.getByTestId("hub-open-terminal"));
+  await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(2));
+  const pane2 = getTerminalState().panes.filter((entry) => entry.sessionId === "sess-ctx-close").at(-1)!;
+  expect(screen.getByTestId(`panel-terminal-tab-${pane2.id}`)).toBeTruthy();
+
+  fireEvent.contextMenu(screen.getByTestId(`panel-terminal-tab-${pane2.id}`));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Close all tabs" }));
+
+  await waitFor(() => {
+    expect(screen.queryByTestId("panel-file-tab-src/app.ts")).toBeNull();
+    expect(screen.queryByTestId(`panel-terminal-tab-${pane2.id}`)).toBeNull();
+  });
+  expect(ptyKill).toHaveBeenCalledWith(pane2.id);
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});

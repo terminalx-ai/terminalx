@@ -456,6 +456,8 @@ describe("Settings dismissal", () => {
     const tablist = screen.getByRole("tablist", { name: "General sections" });
     expect(tablist.parentElement?.className).toContain("sticky");
     expect(tablist.parentElement?.className).toContain("top-0");
+    // Rendered outside the scrolling <section> so scrolled setting rows never overlap sub-tab buttons.
+    expect(tablist.closest("section")).toBeNull();
   });
 
   it("dismisses with Escape and unregisters when Settings unmounts", () => {

@@ -207,4 +207,26 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(screen.getByText("Running active step")).toBeTruthy();
     expect(screen.getByText("Pending step")).toBeTruthy();
   });
+
+  it("exposes accessible list/status semantics and wraps long unbreakable step labels", () => {
+    const longPath = "packages/very-long-unbreakable-directory/extremely-long-filename-without-spaces.tsx";
+    render(
+      <RunningStepsBox
+        steps={[
+          { title: longPath, status: "in_progress" },
+          { title: "Verify tests", status: "pending" },
+        ]}
+      />,
+    );
+
+    const list = screen.getByRole("list", { name: "Current steps" });
+    expect(list).toBeTruthy();
+
+    const activeIcon = within(list).getByRole("img", { name: "In progress" });
+    expect(activeIcon.getAttribute("data-testid")).toBe("running-dots-icon");
+
+    const longStep = within(list).getByText(longPath);
+    expect(longStep.className).toContain("min-w-0");
+    expect(longStep.className).toContain("break-words");
+  });
 });

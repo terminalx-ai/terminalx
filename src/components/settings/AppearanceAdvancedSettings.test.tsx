@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPrefs, setPrefs } from "@/lib/prefs";
@@ -92,5 +94,17 @@ describe("Appearance font size and Advanced Settings controls", () => {
     fireEvent.click(srSwitch);
     expect(getPrefs().screenReaderMode).toBe(false);
     expect(document.documentElement.dataset.screenReaderMode).toBeUndefined();
+  });
+
+  it("uses zero transition duration, visible running dots, and scoped action reveal in Screen reader mode CSS", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/styles/accessibility.css"), "utf8");
+    const srSection = css.slice(css.indexOf("/* ---------- Screen reader mode"));
+    expect(srSection).toContain("transition-duration: 0s !important;");
+    expect(srSection).not.toContain("transition-duration: 0.01ms !important;");
+    expect(srSection).toContain('[data-screen-reader-mode="true"] .running-dot-1');
+    expect(srSection).toContain("opacity: 0.75 !important;");
+    expect(srSection).toContain('[data-screen-reader-mode="true"] [data-turn] button.opacity-0');
+    expect(srSection).toContain('[data-screen-reader-mode="true"] [data-testid="conversation-list"] button.opacity-0');
+    expect(srSection).toContain('[data-screen-reader-mode="true"] [data-right-panel] [role="tablist"] button.opacity-0');
   });
 });
