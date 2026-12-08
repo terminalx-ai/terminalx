@@ -23,6 +23,7 @@ import {
   ChevronUp,
   Circle,
   CircleDot,
+  Clock,
   Copy,
   EllipsisVertical,
   FileCode2,
@@ -112,6 +113,7 @@ export interface RightPanelBackgroundTask {
   id: string;
   label: string;
   status: "running" | "done" | "error";
+  kind?: "shell" | "schedule";
 }
 
 export interface RightPanelGoalSummary {
@@ -894,14 +896,22 @@ export function RightPanelNewTabHub({
                   title={task.label}
                   className={ITEM_ROW_CLASS}
                 >
-                  {task.status === "running" ? (
-                    <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  ) : task.status === "error" ? (
+                  {task.status === "error" ? (
                     <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
+                  ) : task.kind === "schedule" ? (
+                    <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : task.status === "running" ? (
+                    <Terminal aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                   ) : (
                     <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
                   <span className="min-w-0 flex-1 truncate">{task.label}</span>
+                  {task.status === "running" && (
+                    <span
+                      aria-label="Running"
+                      className="size-1.5 shrink-0 rounded-full bg-add"
+                    />
+                  )}
                 </button>
               ))}
               {!normalizedQuery && filteredTasks.length > 4 && (

@@ -93,7 +93,7 @@ import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { AgentEvent } from "@/types/events";
 import type { WorkStatus } from "@/types/session";
-import { onPanelTab, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelTab, type PanelTab } from "@/lib/panelTab";
+import { onPanelOverview, onPanelTab, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelTab, type PanelTab } from "@/lib/panelTab";
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { WindowControls } from "./WindowControls";
 import { ArtifactsTab } from "@/components/teamArtifacts/ArtifactsTab";
@@ -962,6 +962,14 @@ export const RightPanel = memo(function RightPanel({
         setTab(asked);
       }),
     [setTab],
+  );
+
+  useEffect(
+    () =>
+      onPanelOverview(() => {
+        setActiveAuxTab("hub");
+      }),
+    [],
   );
 
   const dragging = useRef<{ x: number; w: number } | null>(null);

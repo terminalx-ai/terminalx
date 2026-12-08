@@ -6,6 +6,7 @@ export type PanelTab = "artifacts" | "branch" | "changes" | "files" | "browser" 
 
 let pending: PanelTab | null = null;
 const listeners = new Set<(tab: PanelTab) => void>();
+const overviewListeners = new Set<() => void>();
 
 /**
  * Opens the right panel on `tab`, from a menu elsewhere in the window. The
@@ -16,6 +17,20 @@ export function showPanelTab(tab: PanelTab) {
   pending = tab;
   if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
   for (const listener of listeners) listener(tab);
+}
+
+/** Opens the right panel directly on its Overview / New Tab Hub. */
+export function showPanelOverview() {
+  pending = null;
+  if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
+  for (const listener of overviewListeners) listener();
+}
+
+export function onPanelOverview(listener: () => void): () => void {
+  overviewListeners.add(listener);
+  return () => {
+    overviewListeners.delete(listener);
+  };
 }
 
 /** The tab asked for before the panel was drawn, once. */
