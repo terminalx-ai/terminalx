@@ -25,7 +25,7 @@
   "terminalFontSize": 13,
   "transcriptLayout": "chat",
   "foldToolCalls": true,
-  "turnChanges": false,
+  "turnChanges": true,
   "secondOpinionButton": false,
   "writeCommitMessagesWithAgent": false,
   "createPrInstructions": "",

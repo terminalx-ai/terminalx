@@ -368,7 +368,7 @@ const DEFAULTS: Prefs = {
   screenReaderMode: false,
   // On: a settled turn's steps fold behind one summary row; opened, they read in the order the agent did them.
   foldToolCalls: true,
-  turnChanges: false,
+  turnChanges: true,
   secondOpinionButton: false,
   writeCommitMessagesWithAgent: false,
   promptMap: true,
@@ -560,7 +560,7 @@ function load(legacyOnly = false): Prefs {
     prefs.introSlides = prefs.introSlides === true;
     prefs.introDone = prefs.introDone === true;
     prefs.introStep = Number.isInteger(prefs.introStep) && prefs.introStep >= 0 && prefs.introStep <= 3 ? prefs.introStep : 0;
-    prefs.turnChanges = prefs.turnChanges === true;
+    prefs.turnChanges = prefs.turnChanges !== false;
     prefs.autocorrect = prefs.autocorrect === true;
     prefs.longPasteAsAttachment = prefs.longPasteAsAttachment !== false;
     prefs.richComposer = prefs.richComposer === true;

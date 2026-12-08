@@ -18,7 +18,9 @@ it("counts an apply_patch edit from its patch body, matching its file chip", () 
   expect(container.textContent).toContain("+24 −1");
   const turn: Turn = { key: "turn", seq: 1, ts: "2026-11-05T12:00:00Z", work: [{ kind: "tool", key: "patch", call }], live: false, toolCount: 1, editedFiles: 1 };
   render(<TurnChanges changes={turnFileChanges(turn)} cwd="/repo" />);
-  expect(screen.getByTestId("turn-changes").textContent).toBe("app.ts+24 −1");
+  expect(screen.getByTestId("turn-changes-toggle").textContent).toContain("1 file changed+24-1");
+  fireEvent.click(screen.getByTestId("turn-changes-toggle"));
+  expect(screen.getByTestId("turn-changes-list").textContent).toContain("app.ts+24 -1");
 });
 
 it("adds counts across files and hunks without counting patch headers or context", () => {
@@ -60,7 +62,9 @@ it("counts and displays increment/decrement statements and Markdown separators a
   expect(screen.getByText("---")).toBeDefined();
   const turn: Turn = { key: "turn", seq: 1, ts: "2026-11-05T12:00:00Z", work: [{ kind: "tool", key: "patch", call }], live: false, toolCount: 1, editedFiles: 1 };
   render(<TurnChanges changes={turnFileChanges(turn)} cwd="/repo" />);
-  expect(screen.getByTestId("turn-changes").textContent).toBe("app.ts+1 −2");
+  expect(screen.getByTestId("turn-changes-toggle").textContent).toContain("1 file changed+1-2");
+  fireEvent.click(screen.getByTestId("turn-changes-toggle"));
+  expect(screen.getByTestId("turn-changes-list").textContent).toContain("app.ts+1 -2");
 });
 
 // PRO-378: what each kind of row says after its target.

@@ -19,6 +19,7 @@ it("opens a deleted file's immutable turn diff without inspecting the missing fi
   const turn = buildTranscript(events, false).turns[0];
   expect(turn.prompt?.baseline).toBe("before");
   render(<TurnChanges changes={[{ path: "/repo/gone.ts", kind: "delete", added: 0, removed: 3 }]} linkContext={{ sessionId: "s", cwd: "/repo" }} range={{ base: turn.prompt!.baseline!, head: turn.completed!.head! }} />);
+  fireEvent.click(screen.getByTestId("turn-changes-toggle"));
   fireEvent.click(screen.getByRole("button", { name: /gone.ts/ }));
   expect(getEditors().editors[0]).toMatchObject({ kind: "diff", name: "gone.ts · Turn", root: "/repo", rel: "gone.ts", diff: { scope: "turn", range: { base: "before", head: "after" } } });
 });
@@ -38,6 +39,7 @@ it.each(["/repo/current.ts", "/outside/current.ts"])("opens an available current
   const root = path.slice(0, path.lastIndexOf("/"));
   vi.mocked(fs.inspectPath).mockResolvedValue({ kind: "file", path, root, rel: "current.ts", text: true });
   render(<TurnChanges changes={[{ path, kind: "update", added: 1, removed: 0 }]} linkContext={{ sessionId: "s", cwd: "/repo" }} />);
+  fireEvent.click(screen.getByTestId("turn-changes-toggle"));
   fireEvent.click(screen.getByRole("button", { name: /current.ts/ }));
   await waitFor(() => expect(getEditors().editors).toHaveLength(1));
   expect(getEditors().editors[0]).toMatchObject({ kind: "text", root, rel: "current.ts" });
@@ -46,6 +48,7 @@ it.each(["/repo/current.ts", "/outside/current.ts"])("opens an available current
 it("does not open an empty tab when neither a snapshot nor the file is available", async () => {
   vi.mocked(fs.inspectPath).mockRejectedValue(new Error("File no longer exists"));
   render(<TurnChanges changes={[{ path: "/repo/gone.ts", kind: "delete", added: 0, removed: 1 }, { path: "/repo/moved.ts", kind: "update", added: 1, removed: 0 }]} linkContext={{ sessionId: "s", cwd: "/repo" }} />);
+  fireEvent.click(screen.getByTestId("turn-changes-toggle"));
   // Without the turn's snapshots a deleted file has nothing to open.
   expect((screen.getByRole("button", { name: /gone.ts/ }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: /moved.ts/ }));
