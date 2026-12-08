@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import appMark from "../../../src-tauri/icons/128x128.png";
 import {
-  ArrowDown, ArrowRight, ArrowUp, Bell, Check, CircleCheck, CircleHelp, CornerDownLeft, FolderOpen, GitBranch, GitMerge,
+  ArrowDown, ArrowRight, ArrowUp, Bell, Check, CircleCheck, CircleHelp, CornerDownLeft, GitBranch, GitMerge,
   Loader2, LoaderCircle, MessageSquare, ShieldAlert, Smartphone, Sparkles, Users, type LucideIcon,
 } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import { INTRO_LAST_STEP, finishIntro, holdIntro, setIntroStep } from "@/lib/int
 import { yourComputer } from "@/lib/platform";
 import { usePrefs } from "@/lib/prefs";
 import { repoFile } from "@/lib/repo";
+import { OnboardingChecklist } from "./OnboardingChecklist";
 
 const SITE = "https://terminalx.ai";
 
@@ -40,8 +41,7 @@ const SLIDES: Slide[] = [
   },
 ];
 
-const READY: { icon: LucideIcon; title: string; detail: string }[] = [
-  { icon: FolderOpen, title: "Open a project", detail: "Pick a folder or clone from GitHub. Works without an account." },
+const READY_ACCOUNT: { icon: LucideIcon; title: string; detail: string }[] = [
   { icon: Smartphone, title: "Pair your phone", detail: `Answer approvals and questions away from ${yourComputer}. Needs an account.` },
   { icon: Users, title: "Join your team", detail: "Accept an invitation and use the organization's cloud workspaces. Needs an account." },
 ];
@@ -129,10 +129,16 @@ function Stepper({ step, onGo }: { step: number; onGo: (step: number) => void })
           const done = index < step;
           return (
             <li key={item.title} aria-current={index === step ? "step" : undefined} className="flex items-center gap-4">
-              <span className="flex w-3 justify-center text-xs text-muted-foreground">
-                {done ? <Check aria-label="Done" className="size-3.5 text-add" /> : index + 1}
-              </span>
-              <span className={index === step ? "text-foreground" : "text-muted-foreground"}>{item.title}</span>
+              <button
+                type="button"
+                onClick={() => onGo(index)}
+                className="flex items-center gap-4 rounded text-left outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              >
+                <span className="flex w-3 justify-center text-xs text-muted-foreground">
+                  {done ? <Check aria-label="Done" className="size-3.5 text-add" /> : index + 1}
+                </span>
+                <span className={index === step ? "text-foreground" : "text-muted-foreground"}>{item.title}</span>
+              </button>
             </li>
           );
         })}
@@ -206,10 +212,11 @@ function Keycap({ children }: { children: ReactNode }) {
 
 function ReadyStep() {
   return (
-    <div>
-      <ul className="grid gap-2.5">
-        {READY.map(({ icon: Icon, title, detail }) => (
-          <li key={title} className="flex gap-3 rounded-xl border border-border bg-raised px-4 py-3">
+    <div className="space-y-4">
+      <OnboardingChecklist onProjectChosen={finishIntro} />
+      <ul className="grid gap-2 sm:grid-cols-2">
+        {READY_ACCOUNT.map(({ icon: Icon, title, detail }) => (
+          <li key={title} className="flex gap-3 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
             <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <span>
               <span className="block font-medium">{title}</span>
@@ -218,7 +225,7 @@ function ReadyStep() {
           </li>
         ))}
       </ul>
-      <p className="mt-4 flex gap-3 text-xs text-muted-foreground">
+      <p className="flex gap-3 text-xs text-muted-foreground">
         <ArrowRight aria-hidden className="mt-0.5 size-3.5 shrink-0 text-accent" />
         Sign in on the right, or continue without an account. You can see this intro again from Help › Show intro.
       </p>

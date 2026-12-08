@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ListChecks } from "@/icons";
 import { NewSessionView } from "@/components/session/NewSessionView";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, type FileInput, type ImageInput } from "@/lib/api";
 import { onAppResume } from "@/lib/appResume";
 import { cn } from "@/lib/cn";
@@ -9,6 +12,7 @@ import { preloadChatChunks } from "@/lib/preloadChunks";
 import { sendHeldFirstMessage } from "@/lib/sessionBackend";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
 import { HomeProjects } from "./HomeProjects";
+import { OnboardingChecklist } from "./OnboardingChecklist";
 
 /**
  * Unified Home / Start screen: renders the same calm centered emblem, heading,
@@ -23,6 +27,7 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
   const root = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [dropError, setDropError] = useState<string | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
 
   const onCreated = useCallback(
     (sessionId: string, tabId: string, text: string, images?: ImageInput[], files?: FileInput[]) => {
@@ -69,12 +74,42 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
 
   return (
     <div ref={root} data-testid="start-screen" className="relative flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="pointer-events-none absolute right-4 top-3 z-10 flex items-center gap-1.5">
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          data-testid="start-setup-guide-btn"
+          className="pointer-events-auto rounded-full bg-card/80 text-muted-foreground backdrop-blur-sm hover:text-foreground"
+          onClick={() => setSetupOpen(true)}
+        >
+          <ListChecks className="size-3.5" />
+          Setup guide
+        </Button>
+      </div>
       <NewSessionView
         onCreated={onCreated}
         onOpenSettings={onOpenSettings}
         externalError={dropError}
         footer={<HomeProjects onError={setDropError} />}
       />
+      <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
+        <DialogContent width="max-w-[34rem]" data-testid="start-setup-guide-dialog" className="space-y-4">
+          <div className="space-y-1 pr-6">
+            <DialogTitle className="text-base font-semibold">Set up TerminalX</DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+              Check your coding agents, pick a first project, import browser logins, and grant optional desktop permissions.
+            </DialogDescription>
+          </div>
+          <OnboardingChecklist
+            onProjectChosen={() => setSetupOpen(false)}
+            onOpenAgentsSettings={() => {
+              setSetupOpen(false);
+              onOpenSettings("agents");
+            }}
+          />
+        </DialogContent>
+      </Dialog>
       <div
         aria-hidden
         className={cn(
