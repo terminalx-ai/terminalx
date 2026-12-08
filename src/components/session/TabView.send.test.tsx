@@ -116,9 +116,10 @@ describe("sending a message (#727)", () => {
     render(<Tab />);
     fireEvent.change(field(), { target: { value: "Run the tests" } });
     fireEvent.keyDown(field(), { key: "Enter" });
-    // Before the runtime answers: in the chat, said to be sending, and out of the composer.
+    // Before the runtime answers: in the chat immediately with Working timer (no Sending word), and out of the composer.
     expect(sendingText()).toContain("Run the tests");
-    expect(sendingText()).toContain("Sending…");
+    expect(sendingText()).not.toContain("Sending");
+    expect(sendingText()).toMatch(/Working \d+s/);
     expect(field().value).toBe("");
     expect(sentText("Run the tests")).toBe(true);
     expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({ text: "Run the tests", pressedAt: expect.any(Number) }));
