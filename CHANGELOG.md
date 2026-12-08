@@ -1,5 +1,47 @@
 # TerminalX changelog
 
+## 0.2.57
+
+- Image attachments now reach structured agents: images sent to ACP, Claude,
+  Codex and Pi stdio sessions are forwarded as native image blocks (with an
+  archived-path fallback when the agent doesn't advertise image support),
+  image-only prompts no longer fail with `Empty prompt`, and ephemeral macOS
+  drag-and-drop files (screenshots, drag promises) are staged before they
+  vanish (#1841).
+- ACP sessions that the provider lost (`Session not found`, corrupted thought
+  signature) are rebuilt automatically once, and **Retry** after such a
+  failure no longer hangs (#1845).
+- Pinned running-steps checklist above each live turn, fed by `update_steps`,
+  Claude `TodoWrite`, Codex `update_plan` and ACP `plan` updates, with a
+  full-width live activity bar; ACP shell steps show their human-readable
+  summaries. Deleting an organization now retries once after a stale sign-in,
+  and only offers "Open cleanup settings" for cleanup errors (#1844).
+- Fixed a startup and update-handover race where opening a terminal or
+  changing sessions right after launch with Bots on failed with
+  `person_required`: runtime calls now wait for the window to finish
+  registering (#1838).
+- Appearance: **Font size** now actually scales the whole app (12/14/16 px
+  stops), stacked Appearance rows lost their extra 208 px of spacing, and
+  Advanced Settings gained Chat layout, Conversation width, a Context and
+  quota indicator and Screen reader mode (#1842, #1843).
+- Settings badges show the selected value instead of "Your value", and
+  Models → Agents keeps its agent list readable when scrolled, with a themed
+  scrollbar, edge buttons and wheel scrolling (#1840, #1848).
+- Onyx workbench polish passes across Home, Customizations, Chat, the right
+  panel, Bots, Issues and Automations: native selects replaced by Onyx
+  controls, a compact file tree, localhost port chips on the browser start
+  page, the Ask-Question card, calmer sidebar typography, hover and status
+  dots, a Settings dialog with focus trapping and a narrow-window drawer,
+  truncating right-panel tabs with wheel scrolling, and fixes for stuck
+  toasts, a stuck composer tooltip and narrow-window dictation overflow
+  (#1835, #1836, #1837, #1843, #1846).
+- Screen reader mode no longer lets inactive tabs paint over the active one
+  in WebKit; the Orchestration settings sub-tabs no longer overlap scrolled
+  rows; wide and full conversation widths leave room for the prompt map
+  (#1847).
+- Local Rust release builds use thin LTO (shipped binaries still build with
+  full LTO) and Windows links with rust-lld (#1839).
+
 ## 0.2.56
 
 - Generic ACP Swarm MCP and worktree git support: attached TerminalX's built-in
