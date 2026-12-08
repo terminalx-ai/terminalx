@@ -70,6 +70,10 @@ export interface CombinedDiffViewProps {
   searchQuery?: string;
   /** Optional file path to scroll into view when opened. */
   focusPath?: string | null;
+  /** Monotonic sequence counter to re-trigger scrolling when re-clicking the same file. */
+  focusSeq?: number;
+  /** Whether the user explicitly toggled the Agent Edits rail open (forces visible even on narrow panels). */
+  forceAgentEditsRail?: boolean;
   className?: string;
 }
 
@@ -169,6 +173,8 @@ export function CombinedDiffView({
   agentEditsTitle = "Agent Edits",
   searchQuery = "",
   focusPath = null,
+  focusSeq = 0,
+  forceAgentEditsRail = false,
   className,
 }: CombinedDiffViewProps) {
   const [localCommentStore] = useState<InlineDiffCommentStore>(() =>
@@ -395,12 +401,17 @@ export function CombinedDiffView({
     [visibleFiles],
   );
 
-  // Scroll to an explicitly focused file path (e.g. clicking a file row from TurnChanges).
+  // Scroll to an explicitly focused file path (e.g. clicking a file in Changes or TurnChanges).
   useEffect(() => {
     if (!focusPath) return;
     const idx = visibleFiles.findIndex((file) => file.path === focusPath || file.path.endsWith(`/${focusPath}`));
-    if (idx >= 0) jumpToFile(idx);
-  }, [focusPath, visibleFiles, jumpToFile]);
+    if (idx < 0) return;
+    const target = visibleFiles[idx];
+    if (target) {
+      setCollapsed((prev) => (prev[target.path] ? { ...prev, [target.path]: false } : prev));
+    }
+    jumpToFile(idx);
+  }, [focusPath, focusSeq, visibleFiles, jumpToFile, loadingContents]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || isEditableTarget(e.target) || visibleFiles.length === 0) return;
@@ -813,7 +824,10 @@ export function CombinedDiffView({
           <aside
             aria-label={agentEditsTitle}
             data-testid="agent-edits-rail"
-            className="flex w-52 shrink-0 flex-col border-l border-hairline bg-background/85"
+            className={cn(
+              "w-52 shrink-0 flex-col border-l border-hairline bg-background/85",
+              forceAgentEditsRail ? "flex" : "hidden @[680px]:flex",
+            )}
           >
             <div className="shrink-0 px-3 py-2 text-2xs font-medium text-muted-foreground">
               {agentEditsTitle}
@@ -1007,7 +1021,7 @@ function CombinedFileSection({
                   : "border-l-transparent hover:bg-veil/60",
           )}
         >
-          <div className="flex w-6 shrink-0 items-center justify-center bg-well/25 select-none">
+          <div className="flex w-6 shrink-0 items-start justify-center bg-well/25 pt-0.5 select-none">
             {targetLineNum !== null && (
               <LineRangeGutterButton
                 filePath={file.path}
@@ -1022,22 +1036,22 @@ function CombinedFileSection({
             )}
           </div>
           {turnReviewMode ? (
-            <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-2xs text-faint tabular-nums">
+            <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-2xs leading-5 text-faint tabular-nums">
               {line.newLineNumber ?? line.oldLineNumber ?? ""}
             </span>
           ) : (
             <>
-              <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-2xs text-faint tabular-nums">
+              <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-2xs leading-5 text-faint tabular-nums">
                 {line.oldLineNumber ?? ""}
               </span>
-              <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-2xs text-faint tabular-nums">
+              <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-2xs leading-5 text-faint tabular-nums">
                 {line.newLineNumber ?? ""}
               </span>
             </>
           )}
           <span
             className={cn(
-              "w-4 shrink-0 select-none text-center",
+              "w-4 shrink-0 select-none text-center leading-5",
               line.type === "add" && "text-add",
               line.type === "delete" && "text-destructive",
               line.type === "context" && "text-faint",
@@ -1045,7 +1059,7 @@ function CombinedFileSection({
           >
             {line.type === "add" ? "+" : line.type === "delete" ? "−" : " "}
           </span>
-          <span className="min-w-0 flex-1 whitespace-pre px-1.5 text-foreground">
+          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
             {line.content}
           </span>
         </div>
@@ -1324,7 +1338,7 @@ function CombinedFileSection({
 
       {/* File body */}
       {!collapsed && (
-        <div className="overflow-x-auto font-mono text-xs scrollbar-thin">
+        <div className={cn("font-mono text-xs scrollbar-thin", mode === "unified" ? "overflow-x-hidden" : "overflow-x-auto")}>
           {loading ? (
             <div role="status" data-testid={`combined-file-loading-${file.path}`} className="space-y-1.5 p-3 font-sans text-xs text-muted-foreground">
               <div className="h-3 w-3/4 animate-pulse rounded bg-well" />
@@ -1473,7 +1487,7 @@ function CombinedFileSection({
                               <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-2xs text-faint tabular-nums">
                                 {row.old.lineNumber ?? ""}
                               </span>
-                              <span className="min-w-0 flex-1 whitespace-pre px-1.5 text-foreground">
+                              <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
                                 {row.old.content}
                               </span>
                             </div>
@@ -1510,7 +1524,7 @@ function CombinedFileSection({
                               <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-2xs text-faint tabular-nums">
                                 {row.new.lineNumber ?? ""}
                               </span>
-                              <span className="min-w-0 flex-1 whitespace-pre px-1.5 text-foreground">
+                              <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
                                 {row.new.content}
                               </span>
                             </div>

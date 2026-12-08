@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { openChatLink, type ChatLinkContext } from "@/lib/chatLinks";
-import { openDiff, reviewPath } from "@/lib/editors";
+import { reviewPath } from "@/lib/editors";
 import type { ChangeRange } from "@/lib/changes";
 import { cn } from "@/lib/cn";
 import { dirName, fileName, shortPath } from "@/lib/paths";
@@ -101,7 +101,7 @@ export function TurnChanges({
   const totalRemoved = changes.reduce((sum, c) => sum + c.removed, 0);
   const effectiveCwd = linkContext?.cwd ?? cwd;
 
-  const handleOpenReview = () => {
+  const handleOpenReview = (focusPath?: string) => {
     const relativePaths = changes.map((c) => {
       if (effectiveCwd) return reviewPath(effectiveCwd, c.path) ?? shortPath(c.path, effectiveCwd);
       return c.path;
@@ -113,6 +113,7 @@ export function TurnChanges({
       range,
       promptLabel: summarizeTurnPrompt(turnPrompt),
       paths: relativePaths,
+      focusPath,
     });
   };
 
@@ -160,7 +161,7 @@ export function TurnChanges({
 
           <button
             type="button"
-            onClick={handleOpenReview}
+            onClick={() => handleOpenReview()}
             data-testid="turn-changes-review"
             className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-hairline bg-surface-subtle px-2.5 text-xs font-medium text-foreground/90 transition-colors outline-none hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           >
@@ -190,7 +191,7 @@ export function TurnChanges({
                   onClick={clickable ? () => {
                     setError(null);
                     try {
-                      if (rel && range && linkContext) openDiff(linkContext.sessionId, linkContext.cwd, rel, { scope: "turn", range, turnLabel: "Turn" });
+                      if (rel && range && linkContext) handleOpenReview(rel);
                       else if (linkContext) void openChatLink({ kind: "local", href: change.path, path: change.path }, linkContext).catch((e) => setError(errorMessage(e)));
                     } catch (e) { setError(errorMessage(e)); }
                   } : undefined}

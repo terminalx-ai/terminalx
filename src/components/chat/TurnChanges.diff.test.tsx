@@ -2,15 +2,17 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import { buildTranscript } from "@/lib/transcript";
 import { dropEditors, getEditors } from "@/lib/editors";
+import { resetPanelTabs, takePanelTab } from "@/lib/panelTab";
+import { resetTurnReviewScope, takePendingTurnReview } from "@/lib/turnReviewScope";
 import { fs } from "@/lib/api";
 import type { AgentEvent } from "@/types/events";
 import { TurnChanges } from "./TurnChanges";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn() }));
-afterEach(() => { cleanup(); dropEditors(() => true); });
+afterEach(() => { cleanup(); dropEditors(() => true); resetPanelTabs(); resetTurnReviewScope(); });
 
-it("opens a deleted file's immutable turn diff without inspecting the missing file", () => {
+it("opens a deleted file's immutable turn diff in the Right Panel Review tab without inspecting the missing file", () => {
   const events = [
     { seq: 1, payload: { type: "user_message", text: "Remove it", queued: false, baseline: "before" } },
     { seq: 2, payload: { type: "turn_completed", status: "ok", head: "after" } },
@@ -18,10 +20,16 @@ it("opens a deleted file's immutable turn diff without inspecting the missing fi
   ] as AgentEvent[];
   const turn = buildTranscript(events, false).turns[0];
   expect(turn.prompt?.baseline).toBe("before");
-  render(<TurnChanges changes={[{ path: "/repo/gone.ts", kind: "delete", added: 0, removed: 3 }]} linkContext={{ sessionId: "s", cwd: "/repo" }} range={{ base: turn.prompt!.baseline!, head: turn.completed!.head! }} />);
+  render(<TurnChanges changes={[{ path: "/repo/gone.ts", kind: "delete", added: 0, removed: 3 }]} linkContext={{ sessionId: "s", cwd: "/repo" }} turnPrompt="Remove it" range={{ base: turn.prompt!.baseline!, head: turn.completed!.head! }} />);
   fireEvent.click(screen.getByTestId("turn-changes-toggle"));
   fireEvent.click(screen.getByRole("button", { name: /gone.ts/ }));
-  expect(getEditors().editors[0]).toMatchObject({ kind: "diff", name: "gone.ts · Turn", root: "/repo", rel: "gone.ts", diff: { scope: "turn", range: { base: "before", head: "after" } } });
+  expect(getEditors().editors).toHaveLength(0);
+  expect(takePanelTab()).toBe("changes");
+  expect(takePendingTurnReview("local:/repo", "s")).toMatchObject({
+    promptLabel: "Remove it",
+    range: { base: "before", head: "after" },
+    focusPath: "gone.ts",
+  });
 });
 
 it("does not invent snapshots for a queued prompt without a baseline", () => {

@@ -489,22 +489,20 @@ it("shows no merge for a source that cannot tell, and a merge that cannot be rea
   expect(screen.getByText("0 of 5 viewed")).toBeTruthy();
 });
 
-it("opens local Changes rows in the scope's one review tab with the chosen range (PRO-392)", async () => {
+it("opens local Changes rows inside the Right Panel stacked diff with the chosen range instead of a center tab", async () => {
   const source = fakeSource("local:/repo");
   source.cloud = false;
   source.changesBetween.mockResolvedValue([{ path: "new.ts", oldPath: "old.ts", status: "renamed", additions: 1, deletions: 1 }]);
   render(<ChangesPanel source={source} cwd="/repo" sessionId="centre" events={[]} version={0} active live={false} />);
   fireEvent.click(await screen.findByRole("button", { name: /new.ts/ }));
-  expect(getEditors().editors.find((e) => e.sessionId === "centre")).toMatchObject({
-    kind: "diff", rel: "new.ts", name: "Review · All changes", diff: { stack: true, range: { base: "merge-base", head: "snapshot" } },
-  });
-  expect(screen.queryByTestId("diff")).toBeNull();
-  expect(source.fileContentsAt).not.toHaveBeenCalled();
+  expect(await screen.findByTestId("combined-diff-view")).toBeTruthy();
+  expect(getEditors().editors.find((e) => e.sessionId === "centre")).toBeUndefined();
+  await waitFor(() => expect(source.fileContentsAt).toHaveBeenCalledWith("new.ts", "merge-base", "snapshot"));
+  expect(screen.getByTestId("combined-file-new.ts").getAttribute("data-active")).toBe("true");
   dropEditors((e) => e.sessionId === "centre");
 });
 
-// A local row opens its diff in a centre tab (PRO-218), whose header carries the same Discard (EditorSplit.test).
-it("discards from the list against the displayed base and opens the row's diff in a centre tab", async () => {
+it("discards from the list against the displayed base and opens the row's diff in the Right Panel", async () => {
   const source = fakeSource("local:discard");
   source.cloud = false;
   source.canWrite = true;
@@ -518,8 +516,9 @@ it("discards from the list against the displayed base and opens the row's diff i
   await waitFor(() => expect(source.discard).toHaveBeenCalledWith("src/turn.ts", "merge-base", undefined));
   expect(document.querySelector("button button")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Modified.*turn.ts/ }));
-  expect(getEditors().editors.find((e) => e.sessionId === "discard")).toMatchObject({ kind: "diff", rel: "src/turn.ts", diff: { scope: "all" } });
-  expect(screen.queryByTestId("diff")).toBeNull();
+  expect(await screen.findByTestId("combined-diff-view")).toBeTruthy();
+  expect(getEditors().editors.find((e) => e.sessionId === "discard")).toBeUndefined();
+  expect(screen.getByTestId("combined-file-src/turn.ts").getAttribute("data-active")).toBe("true");
   dropEditors((e) => e.sessionId === "discard");
 });
 
@@ -785,4 +784,29 @@ it("opens a turn-scoped Review view with For Turn header and Agent Edits rail, a
   fireEvent.click(screen.getByTestId("turn-review-clear"));
   await waitFor(() => expect(screen.queryByTestId("turn-review-header")).toBeNull());
   expect(screen.getByRole("button", { name: "Changes scope" })).toBeTruthy();
+});
+
+it("opens clicked files from local Changes directly inside the Right Panel stacked diff instead of a center editor tab", async () => {
+  const source = fakeSource("local:/right-panel-changes");
+  source.cloud = false;
+  source.changesBetween.mockResolvedValue([
+    { path: "src/first.ts", status: "modified", additions: 2, deletions: 1 },
+    { path: "src/second.ts", status: "modified", additions: 5, deletions: 0 },
+  ]);
+  source.fileContentsAt.mockImplementation(async (path: string) => ({
+    before: `const old = "${path}";\n`,
+    after: `const updated = "${path} with a very long line that wraps cleanly inside the right panel";\n`,
+  }));
+
+  render(<ChangesPanel source={source} cwd="/right-panel-changes" sessionId="s-local" events={[]} version={0} active live={false} />);
+  fireEvent.click(await screen.findByRole("button", { name: /second\.ts/ }));
+
+  // Opens CombinedDiffView right inside the panel, focused on src/second.ts, with zero center editor tabs created.
+  expect(await screen.findByTestId("combined-diff-view")).toBeTruthy();
+  expect(getEditors().editors).toHaveLength(0);
+  await waitFor(() => {
+    expect(screen.getByTestId("combined-file-src/second.ts").getAttribute("data-active")).toBe("true");
+  });
+  const line = await within(screen.getByTestId("combined-file-src/second.ts")).findByText(/with a very long line that wraps cleanly/);
+  expect(line.className).toContain("whitespace-pre-wrap");
 });
