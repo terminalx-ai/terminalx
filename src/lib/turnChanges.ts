@@ -1,5 +1,5 @@
 import type { FileEdit } from "@terminalx/portable/events";
-import type { Turn } from "@/lib/transcript";
+import type { ToolCall, Turn } from "@/lib/transcript";
 import { diffLines, patchLines } from "@/lib/diff";
 
 /** One file a turn changed, and by how many lines, over all of the turn's edits to it. */
@@ -28,6 +28,91 @@ export function editLineCounts(edit: Pick<FileEdit, "oldText" | "newText" | "uni
   return { added, removed };
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function pickString(record: Record<string, unknown>, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return null;
+}
+
+function pickOptionalString(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string") return value;
+  }
+  return undefined;
+}
+
+/**
+ * Fallback edit extraction from raw tool inputs for providers/harnesses (such as ACP)
+ * that report file mutations in `call.input` without populating structured `call.edits`.
+ */
+function fallbackEditsFromInput(call: ToolCall): FileEdit[] {
+  const input = asRecord(call.input);
+  if (!input) return [];
+  const path = pickString(input, ["Path", "path", "file_path", "filePath", "TargetFile", "target_file", "AbsolutePath", "CodeFile"]);
+  if (!path) return [];
+
+  // Multi-edit arrays: Edits / edits / ReplacementChunks
+  const rawEdits = Array.isArray(input.Edits)
+    ? input.Edits
+    : Array.isArray(input.edits)
+      ? input.edits
+      : Array.isArray(input.ReplacementChunks)
+        ? input.ReplacementChunks
+        : null;
+  if (rawEdits && rawEdits.length > 0) {
+    const out: FileEdit[] = [];
+    for (const entry of rawEdits) {
+      const rec = asRecord(entry);
+      if (!rec) continue;
+      const oldText = pickOptionalString(rec, ["Target", "old_string", "old_str", "oldText", "TargetContent", "search"]);
+      const newText = pickOptionalString(rec, ["Replacement", "new_string", "new_str", "newText", "ReplacementContent", "replace"]);
+      if (oldText !== undefined || newText !== undefined) {
+        out.push({ path, kind: "update", oldText: oldText ?? "", newText: newText ?? "" });
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  // Single search/replace edit: edit_file, Edit, replace_file_content, File <path>
+  const oldText = pickOptionalString(input, ["Target", "old_string", "old_str", "oldText", "TargetContent"]);
+  const newText = pickOptionalString(input, ["Replacement", "new_string", "new_str", "newText", "ReplacementContent"]);
+  if (oldText !== undefined || newText !== undefined) {
+    return [{ path, kind: "update", oldText: oldText ?? "", newText: newText ?? "" }];
+  }
+
+  // Unified patch payload on a file edit tool
+  const unified = pickOptionalString(input, ["unified", "patch", "diff"]);
+  if (unified && unified.trim().length > 0) {
+    return [{ path, kind: "update", unified }];
+  }
+
+  // Full-file write / create: write_file, Write, create_file, write_to_file
+  const content = pickOptionalString(input, ["Content", "content", "CodeContent", "file_text", "text"]);
+  if (content !== undefined) {
+    const isOverwriteOrAppend = input.Overwrite === true || input.Append === true;
+    const lowerName = (call.name ?? "").toLowerCase();
+    const isWriteTool = call.toolType === "file_edit" || /\b(write|create|file|save)\b/.test(lowerName);
+    if (isWriteTool) {
+      return [{ path, kind: isOverwriteOrAppend ? "update" : "create", oldText: "", newText: content }];
+    }
+  }
+
+  // Explicit delete tool
+  const lowerName = (call.name ?? "").toLowerCase();
+  if (/\b(delete_file|remove_file|unlink)\b/.test(lowerName)) {
+    return [{ path, kind: "delete" }];
+  }
+
+  return [];
+}
+
 /**
  * The files a turn's tool calls changed, in the order it first touched them.
  * A file created and then edited stays "create"; one deleted in the end is "delete".
@@ -38,7 +123,8 @@ export function turnFileChanges(turn: Turn): TurnFileChange[] {
     const calls = item.kind === "tool" ? [item.call] : item.kind === "tool_group" ? item.calls : [];
     for (const call of calls) {
       if (call.result?.isError) continue;
-      for (const edit of call.edits ?? []) {
+      const edits = call.edits && call.edits.length > 0 ? call.edits : fallbackEditsFromInput(call);
+      for (const edit of edits) {
         const { added, removed } = editLineCounts(edit);
         const seen = byPath.get(edit.path);
         if (!seen) {

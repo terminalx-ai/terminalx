@@ -60,7 +60,58 @@ export interface CombinedDiffViewProps {
   /** Optional external stores for controlled/shared state and testing. */
   reviewedStore?: ReviewedFilesStore;
   commentStore?: InlineDiffCommentStore;
+  /** Compact focused turn-review layout without the secondary summary/filter toolbar. */
+  turnReviewMode?: boolean;
+  /** Whether to show the right-hand "Agent Edits" file navigation rail. */
+  showAgentEditsRail?: boolean;
+  /** Heading shown at the top of the right-hand file rail. */
+  agentEditsTitle?: string;
+  /** Optional case-insensitive file path filter query. */
+  searchQuery?: string;
+  /** Optional file path to scroll into view when opened. */
+  focusPath?: string | null;
   className?: string;
+}
+
+interface GapExpansionState {
+  top: number;
+  bottom: number;
+  all?: boolean;
+}
+
+const CONTEXT_EXPAND_STEP = 10;
+
+function splitRawLines(text: string | null | undefined): string[] | null {
+  if (text == null) return null;
+  if (text.length === 0) return [];
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+function buildGapContextLines(
+  lines: readonly string[],
+  startNewLine: number,
+  startOldLine: number,
+  count: number,
+): DiffLine[] {
+  const out: DiffLine[] = [];
+  for (let i = 0; i < count; i++) {
+    const newNum = startNewLine + i;
+    const oldNum = startOldLine + i;
+    const content = lines[newNum - 1];
+    if (content === undefined) break;
+    out.push({
+      type: "context",
+      content,
+      oldLineNumber: oldNum > 0 ? oldNum : null,
+      newLineNumber: newNum > 0 ? newNum : null,
+      oldPosition: Math.max(1, oldNum),
+      newPosition: Math.max(1, newNum),
+    });
+  }
+  return out;
 }
 
 const STATUS_BADGE_TONE: Record<ChangedFile["status"], string> = {
@@ -113,6 +164,11 @@ export function CombinedDiffView({
   onSendCommentsToChat,
   reviewedStore,
   commentStore: externalCommentStore,
+  turnReviewMode = false,
+  showAgentEditsRail = false,
+  agentEditsTitle = "Agent Edits",
+  searchQuery = "",
+  focusPath = null,
   className,
 }: CombinedDiffViewProps) {
   const [localCommentStore] = useState<InlineDiffCommentStore>(() =>
@@ -129,10 +185,20 @@ export function CombinedDiffView({
   >({});
   const [loadingContents, setLoadingContents] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [expandedGaps, setExpandedGaps] = useState<Record<string, GapExpansionState>>({});
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [sendNotice, setSendNotice] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<Map<string, HTMLElement>>(new Map());
+
+  const handleExpandGap = useCallback((gapKey: string, direction: "top" | "bottom" | "all") => {
+    setExpandedGaps((prev) => {
+      const cur = prev[gapKey] ?? { top: 0, bottom: 0 };
+      if (direction === "all") return { ...prev, [gapKey]: { ...cur, all: true } };
+      if (direction === "top") return { ...prev, [gapKey]: { ...cur, top: cur.top + CONTEXT_EXPAND_STEP } };
+      return { ...prev, [gapKey]: { ...cur, bottom: cur.bottom + CONTEXT_EXPAND_STEP } };
+    });
+  }, []);
 
   // Load file contents when driven by GitSource + ChangedFile[].
   useEffect(() => {
@@ -193,6 +259,17 @@ export function CombinedDiffView({
       };
     });
   }, [preloadedFiles, changedFiles, loadedMap]);
+
+  const rawFileLinesByPath = useMemo(() => {
+    const map = new Map<string, { before: string[] | null; after: string[] | null }>();
+    for (const input of effectiveInputs) {
+      map.set(input.path, {
+        before: splitRawLines(input.before),
+        after: splitRawLines(input.after),
+      });
+    }
+    return map;
+  }, [effectiveInputs]);
 
   const model = useMemo(
     () => buildCombinedDiffModel(effectiveInputs, { hideWhitespace }),
@@ -269,13 +346,18 @@ export function CombinedDiffView({
       ? "all"
       : reviewedFilter;
 
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+
   const visibleFiles = useMemo(() => {
-    if (effectiveFilter === "all") return model.files;
     return model.files.filter((file) => {
+      if (normalizedSearch && !file.path.toLowerCase().includes(normalizedSearch)) {
+        return false;
+      }
+      if (effectiveFilter === "all") return true;
       const status = reviewed.getStatus(file.path, file.contentHash);
       return effectiveFilter === "stale" ? status.stale : !status.reviewed;
     });
-  }, [model.files, effectiveFilter, reviewed]);
+  }, [model.files, normalizedSearch, effectiveFilter, reviewed]);
 
   const allCollapsed =
     visibleFiles.length > 0 && visibleFiles.every((file) => Boolean(collapsed[file.path]));
@@ -312,6 +394,13 @@ export function CombinedDiffView({
     },
     [visibleFiles],
   );
+
+  // Scroll to an explicitly focused file path (e.g. clicking a file row from TurnChanges).
+  useEffect(() => {
+    if (!focusPath) return;
+    const idx = visibleFiles.findIndex((file) => file.path === focusPath || file.path.endsWith(`/${focusPath}`));
+    if (idx >= 0) jumpToFile(idx);
+  }, [focusPath, visibleFiles, jumpToFile]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || isEditableTarget(e.target) || visibleFiles.length === 0) return;
@@ -369,6 +458,7 @@ export function CombinedDiffView({
       className={cn("@container flex h-full min-h-0 flex-col bg-background outline-none", className)}
     >
       {/* Compact unified sticky header combining file stats, reviewed progress/filter, layout toggle, and on-demand file jump */}
+      {!turnReviewMode && (
       <div
         data-testid="combined-sticky-header"
         className="shrink-0 border-b border-hairline bg-card/85 text-xs"
@@ -622,6 +712,7 @@ export function CombinedDiffView({
           </nav>
         )}
       </div>
+      )}
 
       {sendNotice && (
         <div
@@ -641,64 +732,135 @@ export function CombinedDiffView({
         </div>
       )}
 
-      {/* Multi-file diff stream */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-well/25 p-3 scrollbar-thin">
-        {visibleFiles.length === 0 ? (
-          <div
-            data-testid="combined-filter-empty"
-            className="flex flex-col items-center justify-center gap-2 rounded-lg border border-hairline bg-card px-4 py-8 text-center text-xs text-muted-foreground"
-          >
-            <CheckCircle2 aria-hidden className="size-4 text-add" />
-            <span>
-              {effectiveFilter === "stale"
-                ? "No files have changed since your last review."
-                : "All files in this scope are marked reviewed."}
-            </span>
-            <Button size="xs" variant="outline" onClick={() => setReviewedFilter("all")}>
-              Show all files
-            </Button>
-          </div>
-        ) : (
-          visibleFiles.map((file, fileIdx) => {
-            const isActive = fileIdx === activeIndex;
-            const isCollapsed = Boolean(collapsed[file.path]);
-            const fileStatus = reviewed.getStatus(file.path, file.contentHash);
-            const fileComments = commentApi.getCommentsForFile(file.path);
-            const loadError = loadedMap[file.path]?.error;
+      {/* Multi-file diff stream + optional right-hand Agent Edits rail */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto scrollbar-thin",
+            turnReviewMode ? "divide-y divide-hairline bg-background" : "space-y-3 bg-well/25 p-3",
+          )}
+        >
+          {visibleFiles.length === 0 ? (
+            <div
+              data-testid="combined-filter-empty"
+              className="m-3 flex flex-col items-center justify-center gap-2 rounded-lg border border-hairline bg-card px-4 py-8 text-center text-xs text-muted-foreground"
+            >
+              <CheckCircle2 aria-hidden className="size-4 text-add" />
+              <span>
+                {normalizedSearch
+                  ? `No files match "${searchQuery.trim()}".`
+                  : effectiveFilter === "stale"
+                    ? "No files have changed since your last review."
+                    : "All files in this scope are marked reviewed."}
+              </span>
+              {!normalizedSearch && (
+                <Button size="xs" variant="outline" onClick={() => setReviewedFilter("all")}>
+                  Show all files
+                </Button>
+              )}
+            </div>
+          ) : (
+            visibleFiles.map((file, fileIdx) => {
+              const isActive = fileIdx === activeIndex;
+              const isCollapsed = Boolean(collapsed[file.path]);
+              const fileStatus = reviewed.getStatus(file.path, file.contentHash);
+              const fileComments = commentApi.getCommentsForFile(file.path);
+              const loadError = loadedMap[file.path]?.error;
+              const rawLines = rawFileLinesByPath.get(file.path);
 
-            return (
-              <CombinedFileSection
-                key={file.anchorId}
-                file={file}
-                active={isActive}
-                collapsed={isCollapsed}
-                mode={mode}
-                reducedMotion={reducedMotion}
-                reviewedStatus={fileStatus}
-                fileComments={fileComments}
-                loading={loadingContents && !loadedMap[file.path]}
-                loadError={loadError}
-                selection={rangeSelection}
-                onFocusFile={() => setActiveIndex(fileIdx)}
-                onToggleCollapse={() =>
-                  setCollapsed((prev) => ({ ...prev, [file.path]: !prev[file.path] }))
-                }
-                onToggleReviewed={() => handleToggleFileReviewed(file.path, file.contentHash)}
-                onAddComment={(input) => {
-                  commentApi.addComment(input);
-                  rangeSelection.clearSelection();
-                  setSendNotice(null);
-                }}
-                onUpdateComment={commentApi.updateComment}
-                onDeleteComment={commentApi.deleteComment}
-                onToggleResolveComment={commentApi.toggleResolve}
-                registerRef={(el) => {
-                  if (el) sectionRefs.current.set(file.anchorId, el);
-                  else sectionRefs.current.delete(file.anchorId);
-                }}
-              />
-            );
-          })
+              return (
+                <CombinedFileSection
+                  key={file.anchorId}
+                  file={file}
+                  active={isActive}
+                  collapsed={isCollapsed}
+                  mode={mode}
+                  turnReviewMode={turnReviewMode}
+                  reducedMotion={reducedMotion}
+                  reviewedStatus={fileStatus}
+                  fileComments={fileComments}
+                  loading={loadingContents && !loadedMap[file.path]}
+                  loadError={loadError}
+                  rawAfterLines={rawLines?.after ?? null}
+                  rawBeforeLines={rawLines?.before ?? null}
+                  expandedGaps={expandedGaps}
+                  onExpandGap={handleExpandGap}
+                  selection={rangeSelection}
+                  onFocusFile={() => setActiveIndex(fileIdx)}
+                  onToggleCollapse={() =>
+                    setCollapsed((prev) => ({ ...prev, [file.path]: !prev[file.path] }))
+                  }
+                  onToggleReviewed={() => handleToggleFileReviewed(file.path, file.contentHash)}
+                  onAddComment={(input) => {
+                    commentApi.addComment(input);
+                    rangeSelection.clearSelection();
+                    setSendNotice(null);
+                  }}
+                  onUpdateComment={commentApi.updateComment}
+                  onDeleteComment={commentApi.deleteComment}
+                  onToggleResolveComment={commentApi.toggleResolve}
+                  registerRef={(el) => {
+                    if (el) sectionRefs.current.set(file.anchorId, el);
+                    else sectionRefs.current.delete(file.anchorId);
+                  }}
+                />
+              );
+            })
+          )}
+        </div>
+
+        {showAgentEditsRail && visibleFiles.length > 0 && (
+          <aside
+            aria-label={agentEditsTitle}
+            data-testid="agent-edits-rail"
+            className="flex w-52 shrink-0 flex-col border-l border-hairline bg-background/85"
+          >
+            <div className="shrink-0 px-3 py-2 text-2xs font-medium text-muted-foreground">
+              {agentEditsTitle}
+            </div>
+            <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-3 scrollbar-thin">
+              {visibleFiles.map((file, idx) => {
+                const isActive = idx === activeIndex;
+                const base = fileName(file.path);
+                const dir = dirName(file.path);
+                return (
+                  <button
+                    key={file.anchorId}
+                    type="button"
+                    title={file.path}
+                    aria-current={isActive ? "true" : undefined}
+                    data-testid={`agent-edit-item-${file.path}`}
+                    onClick={() => {
+                      setCollapsed((prev) => (prev[file.path] ? { ...prev, [file.path]: false } : prev));
+                      jumpToFile(idx);
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                      isActive
+                        ? "bg-veil-raised text-foreground"
+                        : "text-muted-foreground hover:bg-veil hover:text-foreground",
+                    )}
+                  >
+                    <FileTypeIcon name={base} isDir={false} size={13} />
+                    <span
+                      className={cn(
+                        "shrink-0 truncate font-medium",
+                        isActive ? "text-foreground" : "text-foreground/90",
+                        file.status === "deleted" && "text-muted-foreground line-through",
+                      )}
+                    >
+                      {base}
+                    </span>
+                    {dir && (
+                      <span className="min-w-0 flex-1 truncate text-left text-2xs text-muted-foreground/65 [direction:rtl]">
+                        <span className="[unicode-bidi:plaintext]">{dir}</span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
         )}
       </div>
 
@@ -719,11 +881,16 @@ interface CombinedFileSectionProps {
   active: boolean;
   collapsed: boolean;
   mode: CombinedDiffLayoutMode;
+  turnReviewMode: boolean;
   reducedMotion: boolean;
   reviewedStatus: ReturnType<ReturnType<typeof useReviewedFiles>["getStatus"]>;
   fileComments: readonly InlineDiffComment[];
   loading?: boolean;
   loadError?: string;
+  rawAfterLines: readonly string[] | null;
+  rawBeforeLines: readonly string[] | null;
+  expandedGaps: Record<string, GapExpansionState>;
+  onExpandGap: (gapKey: string, direction: "top" | "bottom" | "all") => void;
   selection: ReturnType<typeof useLineRangeSelection>;
   onFocusFile: () => void;
   onToggleCollapse: () => void;
@@ -747,11 +914,16 @@ function CombinedFileSection({
   active,
   collapsed,
   mode,
+  turnReviewMode,
   reducedMotion,
   reviewedStatus,
   fileComments,
   loading = false,
   loadError,
+  rawAfterLines,
+  rawBeforeLines,
+  expandedGaps,
+  onExpandGap,
   selection,
   onFocusFile,
   onToggleCollapse,
@@ -812,6 +984,174 @@ function CombinedFileSection({
     );
   };
 
+  const renderUnifiedLine = (line: DiffLine, key: string) => {
+    const targetSide: DiffLineSide = line.type === "delete" ? "old" : "new";
+    const targetLineNum = targetSide === "old" ? line.oldLineNumber : line.newLineNumber;
+    const isSelected = selection.isLineSelected(file.path, targetSide, targetLineNum);
+    const lineComments = commentsAt(targetSide, targetLineNum);
+    const showComposer = composerAt(targetSide, targetLineNum);
+
+    return (
+      <div key={key}>
+        <div
+          data-diff-line-type={line.type}
+          data-selected={isSelected ? "true" : undefined}
+          className={cn(
+            "group/line flex items-stretch border-l-2 leading-5",
+            isSelected
+              ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
+              : line.type === "add"
+                ? "border-l-add/60 bg-add/12 hover:bg-add/18"
+                : line.type === "delete"
+                  ? "border-l-destructive/60 bg-destructive/12 hover:bg-destructive/18"
+                  : "border-l-transparent hover:bg-veil/60",
+          )}
+        >
+          <div className="flex w-6 shrink-0 items-center justify-center bg-well/25 select-none">
+            {targetLineNum !== null && (
+              <LineRangeGutterButton
+                filePath={file.path}
+                side={targetSide}
+                lineNumber={targetLineNum}
+                selected={isSelected}
+                dragging={selection.dragging}
+                onStartRange={selection.startRange}
+                onExtendRange={selection.extendRange}
+                onFinishRange={selection.finishRange}
+              />
+            )}
+          </div>
+          {turnReviewMode ? (
+            <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-2xs text-faint tabular-nums">
+              {line.newLineNumber ?? line.oldLineNumber ?? ""}
+            </span>
+          ) : (
+            <>
+              <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-2xs text-faint tabular-nums">
+                {line.oldLineNumber ?? ""}
+              </span>
+              <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-2xs text-faint tabular-nums">
+                {line.newLineNumber ?? ""}
+              </span>
+            </>
+          )}
+          <span
+            className={cn(
+              "w-4 shrink-0 select-none text-center",
+              line.type === "add" && "text-add",
+              line.type === "delete" && "text-destructive",
+              line.type === "context" && "text-faint",
+            )}
+          >
+            {line.type === "add" ? "+" : line.type === "delete" ? "−" : " "}
+          </span>
+          <span className="min-w-0 flex-1 whitespace-pre px-1.5 text-foreground">
+            {line.content}
+          </span>
+        </div>
+        {lineComments.map((comment) => (
+          <InlineCommentThreadCard
+            key={comment.id}
+            comment={comment}
+            onUpdate={onUpdateComment}
+            onDelete={onDeleteComment}
+            onToggleResolve={onToggleResolveComment}
+          />
+        ))}
+        {showComposer && renderComposer()}
+      </div>
+    );
+  };
+
+  const renderContextGap = (
+    gapIdx: number,
+    newStart: number,
+    oldStart: number,
+    totalHidden: number,
+    options: { allowTop: boolean; allowBottom: boolean; fallbackHeader?: string },
+  ) => {
+    const sourceLines = file.status === "deleted" ? rawBeforeLines : rawAfterLines;
+    if (!sourceLines || totalHidden <= 0) {
+      if (!options.fallbackHeader) return null;
+      return (
+        <div
+          key={`hdr-${gapIdx}`}
+          className={cn(
+            "border-b border-hairline bg-well/80 px-3 py-1 text-2xs text-muted-foreground",
+            gapIdx > 0 && "border-t",
+          )}
+        >
+          {options.fallbackHeader}
+        </div>
+      );
+    }
+
+    const gapKey = `${file.path}:gap:${gapIdx}`;
+    const state = expandedGaps[gapKey] ?? { top: 0, bottom: 0 };
+    if (state.all || state.top + state.bottom >= totalHidden) {
+      const revealedAll = buildGapContextLines(sourceLines, newStart, oldStart, totalHidden);
+      return (
+        <div key={gapKey}>
+          {revealedAll.map((line, i) => renderUnifiedLine(line, `${gapKey}-all-${i}`))}
+        </div>
+      );
+    }
+
+    const topCount = Math.min(state.top, totalHidden);
+    const bottomCount = Math.min(state.bottom, totalHidden - topCount);
+    const remaining = totalHidden - topCount - bottomCount;
+    const topLines = topCount > 0 ? buildGapContextLines(sourceLines, newStart, oldStart, topCount) : [];
+    const bottomStartOffset = totalHidden - bottomCount;
+    const bottomLines =
+      bottomCount > 0
+        ? buildGapContextLines(sourceLines, newStart + bottomStartOffset, oldStart + bottomStartOffset, bottomCount)
+        : [];
+
+    return (
+      <div key={gapKey}>
+        {topLines.map((line, i) => renderUnifiedLine(line, `${gapKey}-top-${i}`))}
+        <div
+          data-testid={`diff-gap-${file.path}-${gapIdx}`}
+          className="flex items-center justify-center gap-2 border-y border-hairline/70 bg-well/35 px-3 py-1 font-sans text-2xs text-muted-foreground select-none"
+        >
+          <button
+            type="button"
+            onClick={() => onExpandGap(gapKey, "all")}
+            className="rounded px-1.5 py-0.5 transition-colors hover:bg-veil-raised hover:text-foreground"
+          >
+            +{remaining} more {remaining === 1 ? "line" : "lines"}
+          </button>
+          <div className="inline-flex flex-col overflow-hidden rounded border border-hairline bg-card/85 font-mono text-[10px] leading-none">
+            {options.allowTop && (
+              <button
+                type="button"
+                aria-label={`Expand ${CONTEXT_EXPAND_STEP} lines down in ${file.path}`}
+                title="Show 10 more lines below"
+                onClick={() => onExpandGap(gapKey, "top")}
+                className="px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+              >
+                +{CONTEXT_EXPAND_STEP}
+              </button>
+            )}
+            {options.allowTop && options.allowBottom && <div className="h-px bg-hairline" />}
+            {options.allowBottom && (
+              <button
+                type="button"
+                aria-label={`Expand ${CONTEXT_EXPAND_STEP} lines up in ${file.path}`}
+                title="Show 10 more lines above"
+                onClick={() => onExpandGap(gapKey, "bottom")}
+                className="px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+              >
+                +{CONTEXT_EXPAND_STEP}
+              </button>
+            )}
+          </div>
+        </div>
+        {bottomLines.map((line, i) => renderUnifiedLine(line, `${gapKey}-bot-${i}`))}
+      </div>
+    );
+  };
+
   return (
     <section
       ref={registerRef}
@@ -823,96 +1163,164 @@ function CombinedFileSection({
       onClick={onFocusFile}
       className={cn(
         // Use overflow-clip rather than overflow-hidden so sticky file headers remain pinned while scrolling.
-        "overflow-clip rounded-xl border bg-background shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
-        !reducedMotion && "transition-[border-color,box-shadow] duration-150",
-        active
-          ? "border-accent/55 ring-1 ring-accent/20"
-          : reviewedStatus.reviewed
-            ? "border-hairline bg-card/60"
-            : "border-hairline",
+        turnReviewMode
+          ? "overflow-clip bg-background"
+          : "overflow-clip rounded-xl border bg-background shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
+        !turnReviewMode && !reducedMotion && "transition-[border-color,box-shadow] duration-150",
+        !turnReviewMode &&
+          (active
+            ? "border-accent/55 ring-1 ring-accent/20"
+            : reviewedStatus.reviewed
+              ? "border-hairline bg-card/60"
+              : "border-hairline"),
       )}
     >
       {/* Sticky file header */}
-      <header
-        className={cn(
-          "sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-card/95 px-3 py-2 text-xs backdrop-blur-xs",
-          collapsed ? "rounded-xl" : "rounded-t-xl border-b border-hairline",
-        )}
-      >
-        <button
-          type="button"
-          aria-label={collapsed ? `Expand ${file.path}` : `Collapse ${file.path}`}
-          aria-expanded={!collapsed}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleCollapse();
-          }}
-          className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          <ChevronDown
-            aria-hidden
-            className={cn(
-              "size-3.5",
-              !reducedMotion && "transition-transform duration-150",
-              collapsed && "-rotate-90",
-            )}
-          />
-        </button>
-
-        <span
+      {turnReviewMode ? (
+        <header
           className={cn(
-            "grid size-5 shrink-0 place-items-center rounded-full border font-mono text-2xs font-semibold",
-            STATUS_BADGE_TONE[file.status],
+            "sticky top-0 z-10 flex items-center gap-2 bg-card/95 px-3 py-2 text-xs backdrop-blur-xs",
+            !collapsed && "border-b border-hairline",
           )}
-          title={statusMeta.word}
         >
-          {statusMeta.letter}
-        </span>
+          <FileTypeIcon name={baseName} isDir={false} size={14} />
 
-        <FileTypeIcon name={baseName} isDir={false} size={13} />
-
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-xs"
-          title={file.path}
-        >
-          {isRenamed ? (
-            <span className="text-foreground">
-              {file.oldPath} → {file.path}
-            </span>
-          ) : (
-            <>
-              {parentDir && (
-                <span className="text-muted-foreground">{parentDir}/</span>
-              )}
-              <span
-                className={cn(
-                  "font-medium text-foreground",
-                  file.status === "deleted" && "text-muted-foreground line-through",
-                )}
-              >
-                {baseName}
+          <span className="min-w-0 flex-1 truncate text-xs" title={file.path}>
+            {isRenamed ? (
+              <span className="font-medium text-foreground">
+                {file.oldPath} → {file.path}
               </span>
-            </>
-          )}
-        </span>
-
-        {fileComments.length > 0 && (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-info/25 bg-info/12 px-1.5 py-0.5 text-2xs font-medium text-info tabular-nums">
-            <MessageSquare aria-hidden className="size-2.5 shrink-0" />
-            {fileComments.length} {fileComments.length === 1 ? "comment" : "comments"}
+            ) : (
+              <>
+                <span
+                  className={cn(
+                    "font-medium text-foreground",
+                    file.status === "deleted" && "text-muted-foreground line-through",
+                  )}
+                >
+                  {baseName}
+                </span>
+                {parentDir && (
+                  <span className="ml-2 text-muted-foreground/80">{parentDir}</span>
+                )}
+              </>
+            )}
           </span>
-        )}
 
-        <DiffStats additions={file.additions} deletions={file.deletions} pill />
+          {fileComments.length > 0 && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-info/25 bg-info/12 px-1.5 py-0.5 text-2xs font-medium text-info tabular-nums">
+              <MessageSquare aria-hidden className="size-2.5 shrink-0" />
+              {fileComments.length}
+            </span>
+          )}
 
-        <div onClick={(e) => e.stopPropagation()}>
-          <FileReviewedToggle
-            path={file.path}
-            status={reviewedStatus}
-            onToggle={onToggleReviewed}
-          />
-        </div>
-      </header>
+          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
+            {file.additions > 0 && <span className="text-add">+{file.additions}</span>}
+            {file.deletions > 0 && <span className="text-destructive">-{file.deletions}</span>}
+          </span>
+
+          <button
+            type="button"
+            aria-label={collapsed ? `Expand ${file.path}` : `Collapse ${file.path}`}
+            aria-expanded={!collapsed}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse();
+            }}
+            className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            <ChevronDown
+              aria-hidden
+              className={cn(
+                "size-3.5",
+                !reducedMotion && "transition-transform duration-150",
+                collapsed && "-rotate-90",
+              )}
+            />
+          </button>
+        </header>
+      ) : (
+        <header
+          className={cn(
+            "sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-card/95 px-3 py-2 text-xs backdrop-blur-xs",
+            collapsed ? "rounded-xl" : "rounded-t-xl border-b border-hairline",
+          )}
+        >
+          <button
+            type="button"
+            aria-label={collapsed ? `Expand ${file.path}` : `Collapse ${file.path}`}
+            aria-expanded={!collapsed}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse();
+            }}
+            className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            <ChevronDown
+              aria-hidden
+              className={cn(
+                "size-3.5",
+                !reducedMotion && "transition-transform duration-150",
+                collapsed && "-rotate-90",
+              )}
+            />
+          </button>
+
+          <span
+            className={cn(
+              "grid size-5 shrink-0 place-items-center rounded-full border font-mono text-2xs font-semibold",
+              STATUS_BADGE_TONE[file.status],
+            )}
+            title={statusMeta.word}
+          >
+            {statusMeta.letter}
+          </span>
+
+          <FileTypeIcon name={baseName} isDir={false} size={13} />
+
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-xs"
+            title={file.path}
+          >
+            {isRenamed ? (
+              <span className="text-foreground">
+                {file.oldPath} → {file.path}
+              </span>
+            ) : (
+              <>
+                {parentDir && (
+                  <span className="text-muted-foreground">{parentDir}/</span>
+                )}
+                <span
+                  className={cn(
+                    "font-medium text-foreground",
+                    file.status === "deleted" && "text-muted-foreground line-through",
+                  )}
+                >
+                  {baseName}
+                </span>
+              </>
+            )}
+          </span>
+
+          {fileComments.length > 0 && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-info/25 bg-info/12 px-1.5 py-0.5 text-2xs font-medium text-info tabular-nums">
+              <MessageSquare aria-hidden className="size-2.5 shrink-0" />
+              {fileComments.length} {fileComments.length === 1 ? "comment" : "comments"}
+            </span>
+          )}
+
+          <DiffStats additions={file.additions} deletions={file.deletions} pill />
+
+          <div onClick={(e) => e.stopPropagation()}>
+            <FileReviewedToggle
+              path={file.path}
+              status={reviewedStatus}
+              onToggle={onToggleReviewed}
+            />
+          </div>
+        </header>
+      )}
 
       {/* File body */}
       {!collapsed && (
@@ -940,93 +1348,65 @@ function CombinedFileSection({
             </p>
           ) : mode === "unified" ? (
             <div data-testid={`unified-diff-${file.path}`}>
-              {file.hunks.map((hunk, hunkIdx) => (
-                <div key={hunk.id}>
-                  <div
-                    className={cn(
-                      "border-b border-hairline bg-well/80 px-3 py-1 text-2xs text-muted-foreground",
-                      hunkIdx > 0 && "border-t",
-                    )}
-                  >
-                    {hunk.header}
-                  </div>
-                  {hunk.lines.map((line, lineIdx) => {
-                    const targetSide: DiffLineSide = line.type === "delete" ? "old" : "new";
-                    const targetLineNum =
-                      targetSide === "old" ? line.oldLineNumber : line.newLineNumber;
-                    const isSelected = selection.isLineSelected(
-                      file.path,
-                      targetSide,
-                      targetLineNum,
-                    );
-                    const lineComments = commentsAt(targetSide, targetLineNum);
-                    const showComposer = composerAt(targetSide, targetLineNum);
+              {file.hunks.map((hunk, hunkIdx) => {
+                const prevHunk = hunkIdx > 0 ? file.hunks[hunkIdx - 1] : null;
+                const sourceLines = file.status === "deleted" ? rawBeforeLines : rawAfterLines;
+                const useExpandableGaps = Boolean(sourceLines && sourceLines.length > 0 && file.status !== "deleted");
 
-                    return (
-                      <div key={`${hunk.id}-${lineIdx}`}>
-                        <div
-                          data-diff-line-type={line.type}
-                          data-selected={isSelected ? "true" : undefined}
-                          className={cn(
-                            "group/line flex items-stretch border-l-2 leading-5",
-                            isSelected
-                              ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
-                              : line.type === "add"
-                                ? "border-l-add/50 bg-add/10 hover:bg-add/15"
-                                : line.type === "delete"
-                                  ? "border-l-destructive/50 bg-destructive/10 hover:bg-destructive/15"
-                                  : "border-l-transparent hover:bg-veil/60",
-                          )}
-                        >
-                          <div className="flex w-6 shrink-0 items-center justify-center bg-well/35 select-none">
-                            {targetLineNum !== null && (
-                              <LineRangeGutterButton
-                                filePath={file.path}
-                                side={targetSide}
-                                lineNumber={targetLineNum}
-                                selected={isSelected}
-                                dragging={selection.dragging}
-                                onStartRange={selection.startRange}
-                                onExtendRange={selection.extendRange}
-                                onFinishRange={selection.finishRange}
-                              />
-                            )}
-                          </div>
-                          <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-2xs text-faint tabular-nums">
-                            {line.oldLineNumber ?? ""}
-                          </span>
-                          <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-2xs text-faint tabular-nums">
-                            {line.newLineNumber ?? ""}
-                          </span>
-                          <span
-                            className={cn(
-                              "w-5 shrink-0 select-none text-center",
-                              line.type === "add" && "text-add",
-                              line.type === "delete" && "text-destructive",
-                              line.type === "context" && "text-faint",
-                            )}
-                          >
-                            {line.type === "add" ? "+" : line.type === "delete" ? "−" : " "}
-                          </span>
-                          <span className="min-w-0 flex-1 whitespace-pre px-1.5 text-foreground">
-                            {line.content}
-                          </span>
-                        </div>
-                        {lineComments.map((comment) => (
-                          <InlineCommentThreadCard
-                            key={comment.id}
-                            comment={comment}
-                            onUpdate={onUpdateComment}
-                            onDelete={onDeleteComment}
-                            onToggleResolve={onToggleResolveComment}
-                          />
-                        ))}
-                        {showComposer && renderComposer()}
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
+                let gapEl: React.ReactNode = null;
+                if (useExpandableGaps) {
+                  if (!prevHunk) {
+                    const leadingHidden = Math.max(0, hunk.newStart - 1);
+                    if (leadingHidden > 0) {
+                      gapEl = renderContextGap(0, 1, 1, leadingHidden, {
+                        allowTop: false,
+                        allowBottom: true,
+                      });
+                    }
+                  } else {
+                    const prevEndNew = prevHunk.newStart + prevHunk.newLines - 1;
+                    const prevEndOld = prevHunk.oldStart + prevHunk.oldLines - 1;
+                    const hidden = Math.max(0, hunk.newStart - prevEndNew - 1);
+                    if (hidden > 0) {
+                      gapEl = renderContextGap(hunkIdx, prevEndNew + 1, prevEndOld + 1, hidden, {
+                        allowTop: true,
+                        allowBottom: true,
+                      });
+                    }
+                  }
+                } else {
+                  gapEl = (
+                    <div
+                      className={cn(
+                        "border-b border-hairline bg-well/80 px-3 py-1 text-2xs text-muted-foreground",
+                        hunkIdx > 0 && "border-t",
+                      )}
+                    >
+                      {hunk.header}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={hunk.id}>
+                    {gapEl}
+                    {hunk.lines.map((line, lineIdx) => renderUnifiedLine(line, `${hunk.id}-${lineIdx}`))}
+                  </div>
+                );
+              })}
+              {(() => {
+                const sourceLines = file.status === "deleted" ? null : rawAfterLines;
+                const lastHunk = file.hunks[file.hunks.length - 1];
+                if (!sourceLines || !lastHunk) return null;
+                const lastEndNew = lastHunk.newStart + lastHunk.newLines - 1;
+                const lastEndOld = lastHunk.oldStart + lastHunk.oldLines - 1;
+                const trailingHidden = Math.max(0, sourceLines.length - lastEndNew);
+                if (trailingHidden <= 0) return null;
+                return renderContextGap(file.hunks.length, lastEndNew + 1, lastEndOld + 1, trailingHidden, {
+                  allowTop: true,
+                  allowBottom: false,
+                });
+              })()}
             </div>
           ) : (
             <div data-testid={`split-diff-${file.path}`} className="min-w-[540px]">

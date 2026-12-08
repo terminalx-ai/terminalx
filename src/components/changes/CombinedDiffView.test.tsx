@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CombinedDiffView } from "./CombinedDiffView";
 import {
@@ -230,5 +230,59 @@ describe("CombinedDiffView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show all files" }));
     expect(screen.getByTestId("combined-file-src/alpha.ts")).toBeTruthy();
     expect(screen.getByTestId("combined-file-src/beta.ts")).toBeTruthy();
+  });
+
+  it("renders turn-review layout with Agent Edits sidebar navigation and expandable context gaps", () => {
+    const beforeLines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`);
+    const afterLines = [...beforeLines];
+    afterLines[1] = "line 2 edited";
+    afterLines[35] = "line 36 edited";
+
+    const longFiles: CombinedDiffFileInput[] = [
+      {
+        path: "src-tauri/src/session.rs",
+        status: "modified",
+        before: `${beforeLines.join("\n")}\n`,
+        after: `${afterLines.join("\n")}\n`,
+      },
+      {
+        path: "src/components/chat/TurnBlock.tsx",
+        status: "modified",
+        before: "export const x = 1;\n",
+        after: "export const x = 2;\n",
+      },
+    ];
+
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-turn-review"
+        files={longFiles}
+        turnReviewMode
+        showAgentEditsRail
+        reviewedStore={createReviewedFilesStore("ws-turn-review")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    // Compact turn-review layout hides the secondary toolbar and shows the Agent Edits rail.
+    expect(screen.queryByTestId("combined-sticky-header")).toBeNull();
+    const rail = screen.getByTestId("agent-edits-rail");
+    expect(rail.textContent).toContain("Agent Edits");
+    expect(rail.textContent).toContain("session.rs");
+    expect(rail.textContent).toContain("TurnBlock.tsx");
+
+    // Clicking an item in the Agent Edits rail activates that file section.
+    fireEvent.click(screen.getByTestId("agent-edit-item-src/components/chat/TurnBlock.tsx"));
+    expect(
+      screen.getByTestId("combined-file-src/components/chat/TurnBlock.tsx").getAttribute("data-active"),
+    ).toBe("true");
+
+    // Expandable context gap between hunk 1 (around line 2) and hunk 2 (around line 36).
+    const gap = screen.getByTestId("diff-gap-src-tauri/src/session.rs-1");
+    expect(gap.textContent).toContain("more lines");
+    fireEvent.click(
+      within(gap).getByRole("button", { name: "Expand 10 lines down in src-tauri/src/session.rs" }),
+    );
+    expect(screen.getByText("line 6")).toBeTruthy();
   });
 });

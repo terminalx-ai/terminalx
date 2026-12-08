@@ -6,6 +6,7 @@ import { dismissError, getErrorToasts } from "@/lib/errorToasts";
 import type { GitSource } from "@/lib/gitSource";
 import type { CommitInfo } from "@/types/session";
 import type { AgentEvent } from "@/types/events";
+import { requestTurnReview, resetTurnReviewScope } from "@/lib/turnReviewScope";
 
 const { invoke, sessions, patchTab } = vi.hoisted(() => ({
   invoke: vi.fn(async (command: string, _args?: unknown) => {
@@ -76,7 +77,7 @@ function compareWith(name: string) {
   fireEvent.submit(input.closest("form")!);
 }
 
-afterEach(() => { cleanup(); for (const toast of getErrorToasts()) dismissError(toast.id); localStorage.clear(); invoke.mockClear(); patchTab.mockClear(); sessions.value = []; });
+afterEach(() => { cleanup(); resetTurnReviewScope(); for (const toast of getErrorToasts()) dismissError(toast.id); localStorage.clear(); invoke.mockClear(); patchTab.mockClear(); sessions.value = []; });
 
 it("diffs the turn's range and reads both sides through the given source", async () => {
   const source = fakeSource("cloud:w1|repo");
@@ -741,4 +742,47 @@ it("shows the Pull latest banner when behind base, fast-forwards when possible, 
     tabId: "t1",
     text: expect.stringContaining("Rebase `feat/demo` onto `origin/main`"),
   })));
+});
+
+it("opens a turn-scoped Review view with For Turn header and Agent Edits rail, and clears back to All changes", async () => {
+  const source = fakeSource("local:/turn-review-repo");
+  source.changesBetween.mockResolvedValue([
+    { path: "src-tauri/src/session.rs", status: "modified", additions: 28, deletions: 4 },
+    { path: "src/components/chat/TurnBlock.tsx", status: "modified", additions: 12, deletions: 2 },
+  ]);
+  source.fileContentsAt.mockImplementation(async (path: string) => ({
+    before: `// ${path} before\n`,
+    after: `// ${path} after\n`,
+  }));
+
+  requestTurnReview({
+    sourceKey: "local:/turn-review-repo",
+    sessionId: "s-turn",
+    range: { base: "turn-base", head: "turn-head" },
+    promptLabel: "yes go ahead and fix it",
+    paths: ["src-tauri/src/session.rs", "src/components/chat/TurnBlock.tsx"],
+  });
+
+  render(<ChangesPanel source={source} sessionId="s-turn" events={events} version={2} active live={false} />);
+
+  const header = await screen.findByTestId("turn-review-header");
+  expect(header.textContent).toContain("For Turn");
+  expect(header.textContent).toContain("yes go ahead and fix it");
+
+  await waitFor(() => expect(source.changesBetween).toHaveBeenCalledWith("turn-base", "turn-head", false));
+  const rail = await screen.findByTestId("agent-edits-rail");
+  expect(rail.textContent).toContain("Agent Edits");
+  expect(rail.textContent).toContain("session.rs");
+  expect(rail.textContent).toContain("TurnBlock.tsx");
+
+  // Toggle Agent Edits rail off and back on.
+  fireEvent.click(screen.getByTestId("toggle-agent-edits-rail"));
+  expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
+  fireEvent.click(screen.getByTestId("toggle-agent-edits-rail"));
+  expect(screen.getByTestId("agent-edits-rail")).toBeTruthy();
+
+  // Clicking × clears the turn filter and returns to the normal Changes scope toolbar.
+  fireEvent.click(screen.getByTestId("turn-review-clear"));
+  await waitFor(() => expect(screen.queryByTestId("turn-review-header")).toBeNull());
+  expect(screen.getByRole("button", { name: "Changes scope" })).toBeTruthy();
 });

@@ -32,4 +32,60 @@ describe("turnFileChanges", () => {
   ])("counts header-like content in %s", (unified, added, removed) => {
     expect(editLineCounts({ unified })).toEqual({ added, removed });
   });
+
+  it("extracts fallback file edits from ACP/harness tool inputs when structured edits are absent", () => {
+    const turn = {
+      work: [
+        {
+          kind: "tool",
+          key: "read-only",
+          call: { callId: "r1", name: "File package.json", toolType: "file_read", input: { Path: "/repo/package.json" }, result: { text: "{}" } },
+        },
+        {
+          kind: "tool",
+          key: "edit-single",
+          call: {
+            callId: "e1",
+            name: "File apps/api/package.json",
+            toolType: "other",
+            input: { Path: "/repo/apps/api/package.json", Target: "\"version\": \"0.0.1\"", Replacement: "\"version\": \"0.0.2\"\n\"private\": true" },
+            result: { text: "ok" },
+          },
+        },
+        {
+          kind: "tool",
+          key: "edit-multi",
+          call: {
+            callId: "e2",
+            name: "edit_file",
+            toolType: "file_edit",
+            input: {
+              Path: "/repo/src/app.ts",
+              Edits: [
+                { Target: "const a = 1;", Replacement: "const a = 2;\nconst b = 3;" },
+                { Target: "old();", Replacement: "" },
+              ],
+            },
+            result: { text: "ok" },
+          },
+        },
+        {
+          kind: "tool",
+          key: "write-new",
+          call: {
+            callId: "w1",
+            name: "write_file",
+            toolType: "file_edit",
+            input: { Path: "/repo/src/new.ts", Content: "export const x = 1;\nexport const y = 2;" },
+            result: { text: "ok" },
+          },
+        },
+      ],
+    } as unknown as Turn;
+    expect(turnFileChanges(turn)).toEqual([
+      { path: "/repo/apps/api/package.json", kind: "update", added: 2, removed: 1 },
+      { path: "/repo/src/app.ts", kind: "update", added: 2, removed: 2 },
+      { path: "/repo/src/new.ts", kind: "create", added: 2, removed: 0 },
+    ]);
+  });
 });
