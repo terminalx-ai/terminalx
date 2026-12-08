@@ -20,13 +20,22 @@ RUN apt-get update \
         libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy Rust workspace manifests and source.
+# Copy Rust workspace manifests, source, and compile-time embedded assets
+# required by `src-tauri/build.rs`, `serve/Cargo.toml`, and `include_str!` calls.
 COPY rust-toolchain.toml ./
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
 COPY src-tauri/serve/Cargo.toml ./src-tauri/serve/
 COPY src-tauri/src ./src-tauri/src
 COPY src-tauri/serve/src ./src-tauri/serve/src
+COPY src-tauri/serve/tests ./src-tauri/serve/tests
 COPY src-tauri/build.rs ./src-tauri/build.rs
+COPY src-tauri/templates ./src-tauri/templates
+COPY src/lib/repo.ts src/lib/mediaTypes.json src/lib/reservedAttachmentNames.json src/lib/userPreferenceDefaults.json ./src/lib/
+COPY skill-guides ./skill-guides
+COPY skills ./skills
+COPY schemas/settings.schema.json schemas/settings-descriptions.json ./schemas/
+COPY packages/portable/src/platformProfiles.json packages/portable/src/sessionStatusRules.json ./packages/portable/src/
+COPY scripts/install/allowed_signers ./scripts/install/
 
 # Build only the headless `terminalx-serve` runtime (no WebView, GTK, or audio).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

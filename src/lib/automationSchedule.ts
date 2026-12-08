@@ -257,7 +257,109 @@ export function parseIntervalCron(expression: string | undefined): IntervalSched
   return null;
 }
 
+const ONCE_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ONCE_TIME = /^(\d{2}):(\d{2})$/;
+
+/** Strict calendar date validation for YYYY-MM-DD (rejects e.g. 2026-02-31). */
+export function isValidOnceDate(value: string | undefined): boolean {
+  const match = ONCE_DATE.exec((value ?? "").trim());
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+}
+
+/** Extract wall-clock YYYY-MM-DD and HH:MM for an ISO timestamp in an IANA timezone. */
+export function zonedWallParts(iso: string, timezone: string): { date: string; time: string } | null {
+  const parsed = new Date(iso);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(parsed);
+    const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+    const year = get("year");
+    const month = get("month");
+    const day = get("day");
+    const hour = get("hour") === "24" ? "00" : get("hour");
+    const minute = get("minute");
+    if (!year || !month || !day || !hour || !minute) return null;
+    return { date: `${year}-${month}-${day}`, time: `${hour}:${minute}` };
+  } catch {
+    return null;
+  }
+}
+
+function zonedOffsetMs(utcMs: number, timezone: string): number | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(utcMs));
+    const num = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+    const hour = num("hour") === 24 ? 0 : num("hour");
+    const asUtc = Date.UTC(num("year"), num("month") - 1, num("day"), hour, num("minute"), num("second"));
+    if (!Number.isFinite(asUtc)) return null;
+    return asUtc - utcMs;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve a wall-clock YYYY-MM-DD + HH:MM in an IANA timezone to a UTC RFC3339 ISO string. */
+export function utcIsoForZonedWallTime(date: string, time: string, timezone: string): string | null {
+  if (!isValidOnceDate(date) || !isValidTimezone(timezone)) return null;
+  const d = ONCE_DATE.exec(date.trim())!;
+  const t = ONCE_TIME.exec(time.trim());
+  if (!t) return null;
+  const hour = Number(t[1]);
+  const minute = Number(t[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  const naiveUtcMs = Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3]), hour, minute, 0);
+  const firstOffset = zonedOffsetMs(naiveUtcMs, timezone);
+  if (firstOffset === null) return null;
+  let candidate = naiveUtcMs - firstOffset;
+  const secondOffset = zonedOffsetMs(candidate, timezone);
+  if (secondOffset !== null && secondOffset !== firstOffset) {
+    candidate = naiveUtcMs - secondOffset;
+  }
+  return new Date(candidate).toISOString();
+}
+
 export function describeSchedule(schedule: AutomationSchedule): string {
+  if (schedule.kind === "once") {
+    const at = new Date(schedule.dtstart);
+    if (!Number.isFinite(at.getTime())) return "One-time schedule";
+    try {
+      const formatted = new Intl.DateTimeFormat("en-US", {
+        timeZone: isValidTimezone(schedule.timezone) ? schedule.timezone : "UTC",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(at);
+      return `Once · ${formatted}`;
+    } catch {
+      return `Once · ${at.toISOString().slice(0, 16).replace("T", " ")}`;
+    }
+  }
   if (schedule.kind === "cron") {
     const cron = schedule.cron?.trim() ?? "";
     const everyMinutes = cron.match(/^\*\/(\d+) \* \* \* \*$/);

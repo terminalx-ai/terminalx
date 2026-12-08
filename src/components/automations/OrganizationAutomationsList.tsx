@@ -257,8 +257,8 @@ function ScopedList({ organizationId, listVersion, locals, localLoading, onSelec
   const hasActiveCloud = cloudAllowed && cloud.some((row) => row.state === "active");
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-thin">
-      <div className="mx-auto max-w-5xl">
+    <div className="w-full min-w-0">
+      <div className="mx-auto w-full max-w-4xl">
         <div className="flex flex-wrap items-center gap-2.5">
           <Segmented<Scope> aria-label="Automation scope" className="h-8" value={scope} onChange={setScope} options={[
             { value: "all", label: "All" },

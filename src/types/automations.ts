@@ -1,4 +1,4 @@
-export type ScheduleKind = "preset" | "cron";
+export type ScheduleKind = "preset" | "cron" | "once";
 export type SchedulePreset = "hourly" | "daily" | "weekdays" | "weekly";
 
 export interface AutomationSchedule {

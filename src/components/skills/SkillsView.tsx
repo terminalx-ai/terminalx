@@ -211,10 +211,10 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
   const toggleCard = (dirPath: string) => setExpandedPath((current) => (current === dirPath ? null : dirPath));
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin" data-testid="customizations-view">
-      <div className="mx-auto flex w-full max-w-[780px] flex-col px-6 pb-16 pt-8">
+    <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin px-6 pt-6 pb-16" data-testid="customizations-view">
+      <div className="mx-auto flex w-full max-w-4xl flex-col" data-testid="customizations-column">
         {/* Top bar: Title on left, Marketplace | Installed pill toggle on right */}
-        <header className="flex flex-wrap items-center justify-between gap-3">
+        <header className="flex min-h-8 flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold tracking-tight text-foreground">Customizations</h1>
           </div>
@@ -223,7 +223,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
             role="tablist"
             aria-label="Customizations tabs"
             onKeyDown={handleTabKeyDown}
-            className="inline-flex items-center rounded-full border border-hairline bg-well p-0.5"
+            className="inline-flex h-8 items-center rounded-full border border-hairline bg-well p-0.5"
           >
             <button
               ref={(el) => { tabRefs.current.marketplace = el; }}
@@ -233,7 +233,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
               tabIndex={activeTab === "marketplace" ? 0 : -1}
               onClick={() => setActiveTab("marketplace")}
               className={cn(
-                "inline-flex h-7 items-center rounded-full px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                "inline-flex h-full items-center rounded-full px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                 activeTab === "marketplace"
                   ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
                   : "text-muted-foreground hover:text-foreground",
@@ -249,7 +249,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
               tabIndex={activeTab === "installed" ? 0 : -1}
               onClick={() => setActiveTab("installed")}
               className={cn(
-                "inline-flex h-7 items-center rounded-full px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                "inline-flex h-full items-center rounded-full px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                 activeTab === "installed"
                   ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
                   : "text-muted-foreground hover:text-foreground",

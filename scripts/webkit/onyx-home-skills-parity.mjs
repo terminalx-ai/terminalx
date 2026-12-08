@@ -313,6 +313,22 @@ try {
       await page.waitForSelector('[data-testid="skill-card"]', { timeout: 10000 });
       await assertCleanControlsAndOverflow(page, label);
 
+      // Verify unified max-w-4xl (896px) column width at wide viewports and 0px scrollbar shift on Installed <-> Marketplace
+      if (cfg.width >= 1280) {
+        const colBox = await page.getByTestId("customizations-column").boundingBox();
+        assert.ok(colBox && Math.abs(colBox.width - 896) <= 1, `${label}: expected max-w-4xl (896px) column, got ${colBox?.width}`);
+      }
+      const h1 = page.locator("h1").first();
+      const h1Installed = await h1.boundingBox();
+      await page.getByRole("tab", { name: "Marketplace" }).click();
+      await page.waitForSelector('[data-testid="customizations-marketplace"]', { timeout: 5000 });
+      const h1Marketplace = await h1.boundingBox();
+      assert.ok(h1Installed && h1Marketplace, `${label}: missing h1 boundingBox`);
+      assert.equal(Math.round((h1Marketplace.x - h1Installed.x) * 10) / 10, 0, `${label}: h1.x shifted on Installed -> Marketplace (${h1Installed.x} -> ${h1Marketplace.x})`);
+      assert.equal(Math.round((h1Marketplace.y - h1Installed.y) * 10) / 10, 0, `${label}: h1.y shifted on Installed -> Marketplace (${h1Installed.y} -> ${h1Marketplace.y})`);
+      await page.getByRole("tab", { name: "Installed" }).click();
+      await page.waitForSelector('[data-testid="skill-card"]', { timeout: 5000 });
+
       // Empty Plugins section auto-collapses when skills exist
       const pluginsBtn = page.locator('section[aria-label="Plugins"] button').first();
       assert.equal(await pluginsBtn.getAttribute("aria-expanded"), "false", `${label}: empty Plugins section should auto-collapse`);

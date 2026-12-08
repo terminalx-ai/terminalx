@@ -33,6 +33,9 @@ pub trait AutomationHost: Clone + Send + Sync + 'static {
             sessions.automation_deferred_status(session_id, tab_id, active);
         }
     }
+    fn stop_session_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        self.sessions()?.stop(session_id, tab_id)
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -72,6 +75,7 @@ pub mod precheck;
 pub enum ScheduleKind {
     Preset,
     Cron,
+    Once,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,10 +374,17 @@ pub fn definition_from_input(
     if let Some(trigger) = event_trigger.as_ref() {
         sources::validate(trigger, input.issue_trigger.is_some(), input.workspace)?;
     }
+    if let Some(minutes) = input.run_timeout_minutes {
+        if !(1..=1440).contains(&minutes) {
+            bail!("Run timeout must be between 1 and 1440 minutes.");
+        }
+    }
     let next = if let Some(trigger) = input.issue_trigger.as_ref() {
         now + chrono::TimeDelta::minutes(i64::from(trigger.poll_interval_minutes))
     } else if event_trigger.is_some() {
         sources::never()
+    } else if input.schedule.kind == ScheduleKind::Once {
+        once_run_at(&input.schedule)?
     } else {
         next_run_after(&input.schedule, now)?
     };
@@ -578,6 +589,20 @@ fn one() -> u32 {
     1
 }
 
+/// Validate a one-time schedule's timezone and RFC3339 start timestamp.
+fn once_run_at(schedule: &AutomationSchedule) -> Result<DateTime<Utc>> {
+    let _timezone: Tz = schedule
+        .timezone
+        .parse()
+        .with_context(|| format!("unknown timezone {}", schedule.timezone))?;
+    if schedule.dtstart.trim().is_empty() {
+        bail!("One-time schedule requires a start date and time.");
+    }
+    DateTime::parse_from_rfc3339(&schedule.dtstart)
+        .context("dtstart must be RFC3339")
+        .map(|value| value.with_timezone(&Utc))
+}
+
 /// The first occurrence strictly after `after`, observed in the stored IANA
 /// timezone and never before the schedule's own start.
 pub fn next_run_after(
@@ -591,6 +616,13 @@ pub fn next_run_after(
     let dtstart = DateTime::parse_from_rfc3339(&schedule.dtstart)
         .context("dtstart must be RFC3339")?
         .with_timezone(&Utc);
+    if schedule.kind == ScheduleKind::Once {
+        return if dtstart > after {
+            Ok(dtstart)
+        } else {
+            bail!("one-time schedule has no future occurrence")
+        };
+    }
     let after = after.max(dtstart - chrono::TimeDelta::nanoseconds(1));
     match (schedule.kind, schedule.preset) {
         (ScheduleKind::Preset, Some(preset)) => {
@@ -598,6 +630,7 @@ pub fn next_run_after(
         }
         (ScheduleKind::Preset, None) => bail!("schedule preset is required"),
         (ScheduleKind::Cron, _) => next_cron(schedule, timezone, after),
+        (ScheduleKind::Once, _) => unreachable!(),
     }
 }
 
@@ -618,6 +651,16 @@ pub fn occurrences_between(
     let dtstart = DateTime::parse_from_rfc3339(&schedule.dtstart)
         .context("dtstart must be RFC3339")?
         .with_timezone(&Utc);
+    if schedule.kind == ScheduleKind::Once {
+        if dtstart > after && dtstart <= until {
+            return if cap == 0 {
+                Ok((Vec::new(), true))
+            } else {
+                Ok((vec![dtstart], false))
+            };
+        }
+        return Ok((Vec::new(), false));
+    }
     let mut at = after.max(dtstart - chrono::TimeDelta::nanoseconds(1));
     let mut found = Vec::new();
     match (schedule.kind, schedule.preset) {
@@ -649,6 +692,7 @@ pub fn occurrences_between(
             at = next;
         },
         (ScheduleKind::Preset, None) => bail!("schedule preset is required"),
+        (ScheduleKind::Once, _) => unreachable!(),
     }
     Ok((found, false))
 }
@@ -2289,13 +2333,22 @@ fn evaluate_automation(app: &impl AutomationHost, automation: &Automation, now: 
     let Some(action) = due_action(automation, now)? else {
         return Ok(());
     };
-    let next = next_run_after(&automation.schedule, now)?
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    automation_store::update(&automation.id, |value| {
-        value.next_run_at = next;
-        value.modified = index::now();
-        Ok(())
-    })?;
+    if automation.schedule.kind == ScheduleKind::Once {
+        // One-time automations disable themselves before firing or skipping so they never re-fire.
+        automation_store::update(&automation.id, |value| {
+            value.enabled = false;
+            value.modified = index::now();
+            Ok(())
+        })?;
+    } else {
+        let next = next_run_after(&automation.schedule, now)?
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        automation_store::update(&automation.id, |value| {
+            value.next_run_at = next;
+            value.modified = index::now();
+            Ok(())
+        })?;
+    }
     emit_definitions(app);
     match action {
         DueAction::Dispatch { scheduled_for } => {
@@ -2363,6 +2416,61 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
     }
 }
 
+/// Stop active runs of local automations that have exceeded their configured
+/// `run_timeout_minutes` and mark them `TimedOut`. Bot duties enforce their
+/// own timeout in `crate::bots::duties`.
+pub(crate) fn enforce_run_timeouts(
+    app: &impl AutomationHost,
+    now: DateTime<Utc>,
+) -> Result<Vec<(String, String)>> {
+    let mut timed_out = Vec::new();
+    for automation in automation_store::list()? {
+        if crate::bots::duties::is_duty(&automation) {
+            continue;
+        }
+        let Some(limit) = automation.run_timeout_minutes.filter(|minutes| *minutes > 0) else {
+            continue;
+        };
+        let threshold = chrono::TimeDelta::minutes(i64::from(limit));
+        let Ok(runs) = automation_store::list_runs(&automation.id) else {
+            continue;
+        };
+        for run in runs.into_iter().filter(|run| !run.status.is_terminal()) {
+            let Some(started) = run
+                .started_at
+                .as_deref()
+                .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| at.with_timezone(&Utc))
+            else {
+                continue;
+            };
+            if now.signed_duration_since(started) < threshold {
+                continue;
+            }
+            let message = format!(
+                "Timed out after {limit} minute{}: the agent run was stopped.",
+                if limit == 1 { "" } else { "s" }
+            );
+            // Transition the run first so any stop hook sees it already TimedOut.
+            time_out_run(app, &automation.id, &run.run_id, &message);
+            if let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) {
+                if run.deferred_completion.is_some() {
+                    app.deferred_status(session, tab, false);
+                }
+                if let Err(error) = app.stop_session_tab(session, tab) {
+                    log::warn!(
+                        "automation {} run {}: stop timed-out session tab: {error:#}",
+                        automation.id,
+                        run.run_id
+                    );
+                }
+            }
+            timed_out.push((automation.id.clone(), run.run_id));
+        }
+    }
+    Ok(timed_out)
+}
+
 /// Local owners recover synchronously before accepting external commands.
 pub(crate) fn start_recovered_scheduler(app: impl AutomationHost) {
     std::thread::Builder::new()
@@ -2383,8 +2491,12 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost) {
                         }
                     }
                 }
-                if let Err(error) = reconcile_deferred(&app, Utc::now()) {
+                let now = Utc::now();
+                if let Err(error) = reconcile_deferred(&app, now) {
                     log::warn!("automation reconciliation: {error:#}");
+                }
+                if let Err(error) = enforce_run_timeouts(&app, now) {
+                    log::warn!("automation timeout enforcement: {error:#}");
                 }
                 ticks = (ticks + 1) % 6;
                 std::thread::sleep(std::time::Duration::from_secs(5));
@@ -2921,7 +3033,14 @@ mod tests {
     /// A host with an event sink and no session manager: ending a run needs
     /// only the first.
     #[derive(Clone)]
-    struct EndHost(Arc<crate::sink::BroadcastSink>, Arc<AtomicBool>, Arc<Mutex<Vec<bool>>>, Arc<AtomicBool>, Arc<std::sync::atomic::AtomicU64>);
+    struct EndHost(
+        Arc<crate::sink::BroadcastSink>,
+        Arc<AtomicBool>,
+        Arc<Mutex<Vec<bool>>>,
+        Arc<AtomicBool>,
+        Arc<std::sync::atomic::AtomicU64>,
+        Arc<Mutex<Vec<(String, String)>>>,
+    );
 
     impl AutomationHost for EndHost {
         fn sink(&self) -> Arc<dyn EventSink> {
@@ -2942,10 +3061,24 @@ mod tests {
         fn deferred_status(&self, _: &str, _: &str, active: bool) {
             self.2.lock().unwrap().push(active);
         }
+        fn stop_session_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
+            self.5
+                .lock()
+                .unwrap()
+                .push((session_id.to_owned(), tab_id.to_owned()));
+            Ok(())
+        }
     }
 
     fn end_host() -> EndHost {
-        EndHost(Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(AtomicBool::new(false)), Arc::default(), Arc::new(AtomicBool::new(false)), Arc::default())
+        EndHost(
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::default(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::default(),
+            Arc::default(),
+        )
     }
 
     /// PRO-490: the head a pull request run leaves is written with its ending,
@@ -3305,5 +3438,268 @@ mod tests {
 
     fn run_fixture() -> AutomationRun {
         new_run("auto-1", AutomationTrigger::Manual, None, AutomationRunStatus::Completed)
+    }
+
+    #[test]
+    fn definition_from_input_validates_run_timeout_minutes() {
+        let now = at("2026-12-08T10:00:00Z");
+        for valid in [None, Some(1), Some(30), Some(1440)] {
+            let mut input = automation_input(None, false);
+            input.run_timeout_minutes = valid;
+            let saved = definition_from_input(input, None, now).unwrap();
+            assert_eq!(saved.run_timeout_minutes, valid);
+        }
+        for invalid in [Some(0), Some(1441)] {
+            let mut input = automation_input(None, false);
+            input.run_timeout_minutes = invalid;
+            assert!(
+                definition_from_input(input, None, now)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Run timeout"),
+                "{invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enforce_run_timeouts_stops_expired_runs_and_keeps_active_and_unlimited_runs() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let now = at("2026-12-08T12:00:00Z");
+
+        let mut expired_auto = automation();
+        expired_auto.id = "auto-expired".into();
+        expired_auto.archive_on_complete = true;
+        expired_auto.run_timeout_minutes = Some(15);
+
+        let mut within_auto = automation();
+        within_auto.id = "auto-within".into();
+        within_auto.run_timeout_minutes = Some(15);
+
+        let mut unlimited_auto = automation();
+        unlimited_auto.id = "auto-unlimited".into();
+        unlimited_auto.run_timeout_minutes = None;
+
+        automation_store::save(&[
+            expired_auto.clone(),
+            within_auto.clone(),
+            unlimited_auto.clone(),
+        ])
+        .unwrap();
+
+        let (expired_run, expired_session, expired_tab) = running_run(&expired_auto);
+        automation_store::replace_run(&expired_auto.id, &expired_run.run_id, |run| {
+            run.started_at = Some((now - chrono::TimeDelta::minutes(16)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+
+        let (within_run, _, _) = running_run(&within_auto);
+        automation_store::replace_run(&within_auto.id, &within_run.run_id, |run| {
+            run.started_at = Some((now - chrono::TimeDelta::minutes(10)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+
+        let (unlimited_run, _, _) = running_run(&unlimited_auto);
+        automation_store::replace_run(&unlimited_auto.id, &unlimited_run.run_id, |run| {
+            run.started_at = Some((now - chrono::TimeDelta::minutes(180)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+
+        let timed_out = enforce_run_timeouts(&host, now).unwrap();
+        assert_eq!(
+            timed_out,
+            vec![(expired_auto.id.clone(), expired_run.run_id.clone())]
+        );
+
+        // Expired run transitioned to TimedOut, stopped its tab, and was NOT auto-archived.
+        let stored_expired = automation_store::list_runs(&expired_auto.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run_id == expired_run.run_id)
+            .unwrap();
+        assert_eq!(stored_expired.status, AutomationRunStatus::TimedOut);
+        assert!(stored_expired.ended_at.is_some());
+        assert!(
+            stored_expired
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("15 minutes")
+        );
+        assert!(!archived(&expired_session));
+        assert_eq!(
+            automation_store::get(&expired_auto.id).unwrap().last_outcome,
+            Some(AutomationRunStatus::TimedOut)
+        );
+        assert_eq!(
+            host.5.lock().unwrap().as_slice(),
+            &[(expired_session, expired_tab)]
+        );
+
+        // Active run within timeout and unlimited run remain Running.
+        let stored_within = automation_store::list_runs(&within_auto.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run_id == within_run.run_id)
+            .unwrap();
+        assert_eq!(stored_within.status, AutomationRunStatus::Running);
+
+        let stored_unlimited = automation_store::list_runs(&unlimited_auto.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run_id == unlimited_run.run_id)
+            .unwrap();
+        assert_eq!(stored_unlimited.status, AutomationRunStatus::Running);
+
+        // Running again is a no-op since the expired run is now terminal.
+        assert!(enforce_run_timeouts(&host, now + chrono::TimeDelta::minutes(1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn once_schedule_validates_dtstart_and_computes_single_occurrence() {
+        let now = at("2026-12-08T10:00:00Z");
+        let target = "2026-12-15T14:30:00Z";
+        let schedule = AutomationSchedule {
+            kind: ScheduleKind::Once,
+            preset: None,
+            cron: None,
+            hour: None,
+            minute: None,
+            weekdays: Vec::new(),
+            timezone: "America/New_York".into(),
+            dtstart: target.into(),
+            unknown: BTreeMap::new(),
+        };
+
+        // Serde round-trip uses camelCase "once".
+        let json = serde_json::to_value(&schedule).unwrap();
+        assert_eq!(json["kind"], "once");
+        assert_eq!(
+            serde_json::from_value::<AutomationSchedule>(json).unwrap(),
+            schedule
+        );
+
+        // Future occurrence is returned once, and never after dtstart.
+        assert_eq!(next_run_after(&schedule, now).unwrap(), at(target));
+        assert!(next_run_after(&schedule, at(target)).is_err());
+        assert!(next_run_after(&schedule, at("2026-12-15T14:30:01Z")).is_err());
+
+        // occurrences_between returns the single timestamp when inside (after, until].
+        assert_eq!(
+            occurrences_between(&schedule, now, at("2026-12-16T00:00:00Z"), 10).unwrap(),
+            (vec![at(target)], false)
+        );
+        assert_eq!(
+            occurrences_between(&schedule, now, at("2026-12-16T00:00:00Z"), 0).unwrap(),
+            (Vec::new(), true)
+        );
+        assert_eq!(
+            occurrences_between(&schedule, at(target), at("2026-12-16T00:00:00Z"), 10).unwrap(),
+            (Vec::new(), false)
+        );
+
+        // definition_from_input rejects invalid/empty dtstart for Once.
+        let mut bad = automation_input(None, false);
+        bad.schedule = AutomationSchedule {
+            dtstart: "not-a-timestamp".into(),
+            ..schedule.clone()
+        };
+        assert!(definition_from_input(bad, None, now).is_err());
+
+        let mut empty = automation_input(None, false);
+        empty.schedule = AutomationSchedule {
+            dtstart: "   ".into(),
+            ..schedule.clone()
+        };
+        assert!(definition_from_input(empty, None, now).is_err());
+    }
+
+    #[test]
+    fn once_schedule_dispatches_once_within_grace_and_auto_disables() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let now = at("2026-12-08T10:00:00Z");
+        let run_at = at("2026-12-08T12:00:00Z");
+
+        let mut input = automation_input(None, false);
+        input.missed_run_grace_minutes = 60;
+        input.schedule = AutomationSchedule {
+            kind: ScheduleKind::Once,
+            preset: None,
+            cron: None,
+            hour: None,
+            minute: None,
+            weekdays: Vec::new(),
+            timezone: "UTC".into(),
+            dtstart: run_at.to_rfc3339(),
+            unknown: BTreeMap::new(),
+        };
+        let saved = definition_from_input(input, None, now).unwrap();
+        assert_eq!(saved.next_run_at, "2026-12-08T12:00:00.000Z");
+        assert!(saved.enabled);
+
+        // Before run_at: nothing due.
+        assert_eq!(due_action(&saved, at("2026-12-08T11:59:59Z")).unwrap(), None);
+
+        // Within grace: due to dispatch once.
+        let dispatch_now = at("2026-12-08T12:05:00Z");
+        assert_eq!(
+            due_action(&saved, dispatch_now).unwrap(),
+            Some(DueAction::Dispatch {
+                scheduled_for: run_at
+            })
+        );
+
+        // Evaluating auto-disables the automation in store so it never re-fires.
+        automation_store::save(std::slice::from_ref(&saved)).unwrap();
+        evaluate_automation(&host, &saved, dispatch_now).unwrap();
+        let after = automation_store::get(&saved.id).unwrap();
+        assert!(!after.enabled, "Once automation must auto-disable after firing");
+        assert_eq!(due_action(&after, dispatch_now + chrono::TimeDelta::minutes(1)).unwrap(), None);
+    }
+
+    #[test]
+    fn once_schedule_skips_missed_past_grace_and_auto_disables() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let now = at("2026-12-08T10:00:00Z");
+        let run_at = at("2026-12-08T12:00:00Z");
+
+        let mut input = automation_input(None, false);
+        input.missed_run_grace_minutes = 30;
+        input.schedule = AutomationSchedule {
+            kind: ScheduleKind::Once,
+            preset: None,
+            cron: None,
+            hour: None,
+            minute: None,
+            weekdays: Vec::new(),
+            timezone: "UTC".into(),
+            dtstart: run_at.to_rfc3339(),
+            unknown: BTreeMap::new(),
+        };
+        let saved = definition_from_input(input, None, now).unwrap();
+        automation_store::save(std::slice::from_ref(&saved)).unwrap();
+
+        let past_grace = at("2026-12-08T12:31:00Z");
+        assert_eq!(
+            due_action(&saved, past_grace).unwrap(),
+            Some(DueAction::SkipMissed {
+                scheduled_for: run_at
+            })
+        );
+
+        evaluate_automation(&host, &saved, past_grace).unwrap();
+        let after = automation_store::get(&saved.id).unwrap();
+        assert!(!after.enabled, "Once automation must auto-disable after skipping missed");
+        assert_eq!(after.last_outcome, Some(AutomationRunStatus::SkippedMissed));
+        let runs = automation_store::list_runs(&saved.id).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, AutomationRunStatus::SkippedMissed);
+        assert_eq!(due_action(&after, past_grace + chrono::TimeDelta::minutes(5)).unwrap(), None);
     }
 }

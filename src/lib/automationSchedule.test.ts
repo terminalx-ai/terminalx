@@ -5,10 +5,13 @@ import {
   describeSchedule,
   INTERVAL_PRESETS,
   isValidFiveFieldCron,
+  isValidOnceDate,
   isValidTimezone,
   parseFiveFieldCron,
   parseIntervalCron,
   supportedTimezones,
+  utcIsoForZonedWallTime,
+  zonedWallParts,
 } from "@/lib/automationSchedule";
 import cronCases from "@/lib/fixtures/cronExpressions.json";
 import type { AutomationSchedule } from "@/types/automations";
@@ -57,6 +60,30 @@ describe("describeSchedule", () => {
     expect(cronForInterval({ unit: "hours", every: 6 })).toBe("0 */6 * * *");
     expect(cronForInterval({ unit: "hours", every: 1 })).toBe("0 * * * *");
     expect(parseIntervalCron("0 9 * * 1-5")).toBeNull();
+  });
+
+  it("validates calendar dates, resolves zoned wall times, and formats one-time schedules", () => {
+    expect(isValidOnceDate("2026-12-15")).toBe(true);
+    expect(isValidOnceDate("2028-02-29")).toBe(true);
+    expect(isValidOnceDate("2026-02-29")).toBe(false);
+    expect(isValidOnceDate("2026-02-31")).toBe(false);
+    expect(isValidOnceDate("2026-13-01")).toBe(false);
+    expect(isValidOnceDate("")).toBe(false);
+
+    expect(utcIsoForZonedWallTime("2026-12-15", "09:30", "UTC")).toBe("2026-12-15T09:30:00.000Z");
+    expect(utcIsoForZonedWallTime("2026-12-15", "09:30", "America/New_York")).toBe("2026-12-15T14:30:00.000Z");
+    expect(utcIsoForZonedWallTime("2026-07-15", "09:30", "America/New_York")).toBe("2026-07-15T13:30:00.000Z");
+    expect(utcIsoForZonedWallTime("2026-02-31", "09:30", "UTC")).toBeNull();
+
+    expect(zonedWallParts("2026-12-15T14:30:00.000Z", "America/New_York")).toEqual({ date: "2026-12-15", time: "09:30" });
+    expect(zonedWallParts("2026-12-15T09:30:00.000Z", "UTC")).toEqual({ date: "2026-12-15", time: "09:30" });
+
+    expect(
+      describeSchedule(schedule({ kind: "once", preset: undefined, timezone: "UTC", dtstart: "2026-12-15T09:30:00.000Z" })),
+    ).toMatch(/^Once · Dec 15, 2026.*09:30/);
+    expect(
+      describeSchedule(schedule({ kind: "once", preset: undefined, timezone: "UTC", dtstart: "" })),
+    ).toBe("One-time schedule");
   });
 });
 

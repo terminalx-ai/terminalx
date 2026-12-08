@@ -876,7 +876,7 @@ export function IssuesView({
         )}
 
         {workNote && !emptyReason && <div className="px-4 pb-1.5 text-2xs text-faint" data-testid="issues-work-note">{workNote}</div>}
-        <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
+        <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable scrollbar-thin">
           {sideError && (
             <div role="alert" className="mx-4 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {sideError}
@@ -1019,7 +1019,7 @@ export function IssuesView({
             </div>
           </EmptyView>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
+          <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable scrollbar-thin">
             <div className="flex flex-col gap-2 border-b border-hairline px-5 pb-3 pt-4">
               <div className="flex items-baseline gap-2">
                 <WithTooltip label={copied ? "Copied" : "Copy identifier"}>

@@ -332,7 +332,7 @@ describe("collapsible Projects sidebar group", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.getAttribute("aria-controls")).toBe("settings-projects-list");
     expect(toggle.textContent).toContain("3");
-    expect(document.getElementById("settings-projects-list")).toBeNull();
+    expect(document.getElementById("settings-projects-list")?.hidden).toBe(true);
     expect(group.queryByRole("button", { name: "One" })).toBeNull();
 
     fireEvent.click(toggle);
@@ -340,12 +340,13 @@ describe("collapsible Projects sidebar group", () => {
     expect(toggle.textContent).toBe("Projects");
     const list = document.getElementById("settings-projects-list");
     expect(list).toBeTruthy();
+    expect(list?.hidden).toBe(false);
     expect(within(list!).getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.textContent).toContain("3");
-    expect(document.getElementById("settings-projects-list")).toBeNull();
+    expect(document.getElementById("settings-projects-list")?.hidden).toBe(true);
     expect(group.queryByRole("button", { name: "One" })).toBeNull();
   });
 
@@ -360,6 +361,7 @@ describe("collapsible Projects sidebar group", () => {
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById("settings-projects-list")?.hidden).toBe(true);
     expect(group.queryByRole("button", { name: "Two" })).toBeNull();
   });
 
