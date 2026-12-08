@@ -34,6 +34,7 @@ import {
 } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
+import { ResidentPersonasSection } from "./ResidentPersonasSection";
 import { AutomationEditor } from "@/components/automations/AutomationEditor";
 import { openSchedulesDialog } from "@/components/cloud/CloudSchedulesDialog";
 import { shownOnAutomations } from "@/lib/botDuties";
@@ -1130,6 +1131,7 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                 )}
               </div>
             )}
+            <ResidentPersonasSection />
             </div>
           )}
         </div>
