@@ -160,7 +160,21 @@ pub fn handle(rt: &Arc<BrowserRuntime>, command: &str, params: Value) -> Result<
         "tab.create" => {
             let workspace = require_workspace(&params)?;
             let profile = opt(&params, "profile").unwrap_or_else(|| super::profiles::DEFAULT_PROFILE_ID.into());
-            ops::tab_create(rt, &workspace, opt(&params, "url").as_deref(), &profile)
+            let created = ops::tab_create(rt, &workspace, opt(&params, "url").as_deref(), &profile)?;
+            let page_id = created
+                .get("browserPageId")
+                .or_else(|| created.get("page"))
+                .or_else(|| created.get("tab").and_then(|t| t.get("id")))
+                .and_then(Value::as_str);
+            rt.emit(
+                "browser_ui_focus",
+                serde_json::json!({
+                    "sessionId": opt(&params, "callerSession").or_else(|| opt(&params, "session")),
+                    "pageId": page_id,
+                    "url": opt(&params, "url"),
+                }),
+            );
+            Ok(created)
         }
         "tab.show" | "tab.current" => ops::tab_show(rt, &resolve_target(rt, &params)?),
         "tab.switch" => ops::tab_switch(rt, &resolve_target(rt, &params)?, params.get("focus").and_then(Value::as_bool).unwrap_or(false)),

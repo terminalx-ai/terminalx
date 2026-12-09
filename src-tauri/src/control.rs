@@ -295,14 +295,20 @@ pub(crate) struct WindowControl {
     pairing: Option<Arc<crate::pairing::PairingManager>>,
     computer: Arc<crate::computer::ComputerService>,
     browser: std::sync::Arc<crate::browser::BrowserRuntime>,
+    simulator: std::sync::Arc<crate::simulator::SimulatorRuntime>,
     /// Paired machines, for `machine.*` (PRO-356).
     machines: Option<Arc<crate::machines::connect::MachineConnections>>,
 }
 
 #[cfg(feature = "desktop")]
 impl WindowControl {
-    pub(crate) fn new(sink: Arc<dyn EventSink>, computer: Arc<crate::computer::ComputerService>, browser: Arc<crate::browser::BrowserRuntime>) -> Self {
-        Self { sink, computer, browser, pairing: None, questions: None, machines: None }
+    pub(crate) fn new(
+        sink: Arc<dyn EventSink>,
+        computer: Arc<crate::computer::ComputerService>,
+        browser: Arc<crate::browser::BrowserRuntime>,
+        simulator: Arc<crate::simulator::SimulatorRuntime>,
+    ) -> Self {
+        Self { sink, computer, browser, simulator, pairing: None, questions: None, machines: None }
     }
 
     pub(crate) fn serve(mut self, app: tauri::AppHandle, endpoint: ControlEndpoint, pairing: Arc<crate::pairing::PairingManager>, ask: crate::issue_control::Ask) -> anyhow::Result<()> {
@@ -382,6 +388,7 @@ impl WindowControl {
             return self.computer.call(method, params, request_id).map_err(computer_error);
         }
         if command.starts_with("browser.") { return crate::browser::control::handle(&self.browser, command, params); }
+        if command.starts_with("simulator.") { return crate::simulator::control::handle(&self.simulator, command, params); }
         // Paired machines (PRO-356): resolved and checked here, run over the
         // machine's connection in the window.
         if let Some(action) = command.strip_prefix("machine.") {
@@ -836,6 +843,9 @@ impl ControlService {
             if command.starts_with("browser.") {
                 return crate::browser::control::handle(&desktop.browser, command, params);
             }
+            if command.starts_with("simulator.") {
+                return crate::simulator::control::handle(&desktop.simulator, command, params);
+            }
         }
         #[cfg(not(feature = "desktop"))]
         let _ = request_id;
@@ -898,10 +908,10 @@ impl ControlService {
             }
             return result;
         }
-        if command.starts_with("computer.") || command.starts_with("browser.") {
+        if command.starts_with("computer.") || command.starts_with("browser.") || command.starts_with("simulator.") {
             return Err(ControlError::new(
                 "unsupported",
-                format!("{command} needs the TerminalX desktop app; terminalx-serve has no browser or computer use."),
+                format!("{command} needs the TerminalX desktop app; terminalx-serve has no browser, simulator, or computer use."),
                 None::<String>,
             ));
         }

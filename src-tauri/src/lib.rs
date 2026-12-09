@@ -63,6 +63,8 @@ mod cloud_grants;
 #[cfg(feature = "desktop")]
 pub mod browser;
 #[cfg(feature = "desktop")]
+pub mod simulator;
+#[cfg(feature = "desktop")]
 pub mod cli;
 #[cfg(feature = "desktop")]
 mod commands;
@@ -364,6 +366,8 @@ pub struct AppState {
     pub computer: Arc<computer::ComputerService>,
     /// The built-in browser: agent-browser sessions, pages and profiles.
     pub browser: Arc<browser::BrowserRuntime>,
+    /// Native iOS Simulator and Android Emulator runtime with adaptive screencasting.
+    pub simulator: Arc<simulator::SimulatorRuntime>,
     /// Unified pure-Rust structured chat engine (PRO-606).
     pub structured_chat: Arc<structured_chat::StructuredChatEngine>,
     manager: std::sync::Mutex<Option<session::SessionManager>>,
@@ -499,6 +503,7 @@ pub fn run() {
     // resolves the helper lazily, so it can be built before `setup`.
     let computer = Arc::new(computer::ComputerService::new(None));
     let browser = Arc::new(browser::BrowserRuntime::open().unwrap_or_else(|error| startup_error::exit("open its browser stores", error)));
+    let simulator = Arc::new(simulator::SimulatorRuntime::new());
     let state = AppState {
         account: account.clone(),
         cloud_workspaces,
@@ -522,6 +527,7 @@ pub fn run() {
         stats_usage: Arc::new(stats::StatsUsageStore::default()),
         computer: computer.clone(),
         browser: browser.clone(),
+        simulator: simulator.clone(),
         structured_chat: Arc::new(structured_chat::StructuredChatEngine::new()),
         manager: std::sync::Mutex::new(None),
         runtime: std::sync::Mutex::new(None),
@@ -719,7 +725,7 @@ pub fn run() {
             let ask: issue_control::Ask = Arc::new(move |question: issue_control::Question| {
                 tauri::async_runtime::block_on(issue_confirmation::ask(asking.clone(), question))
             });
-            control::WindowControl::new(sink, computer.clone(), browser.clone())
+            control::WindowControl::new(sink, computer.clone(), browser.clone(), simulator.clone())
                 .serve(app.handle().clone(), endpoint.clone(), pairing.clone(), ask)?;
             let _ = app.state::<AppState>().window_endpoint.set(endpoint);
             // Install window services before publishing their attachment. The
@@ -728,6 +734,7 @@ pub fn run() {
             browser.attach(app.handle().clone());
             browser.sweep_orphans();
             browser.start_keepalive();
+            simulator.attach_app(app.handle().clone());
             floating::install(app.handle());
             store::settings::file::install(app.handle())?;
             let state = app.state::<AppState>();
@@ -1667,6 +1674,14 @@ pub fn run() {
             browser::ui::browser_import_cookies,
             browser::ui::browser_element_at,
             browser::ui::browser_element_info,
+            simulator::ui::simulator_status,
+            simulator::ui::simulator_list,
+            simulator::ui::simulator_boot,
+            simulator::ui::simulator_shutdown,
+            simulator::ui::simulator_stream,
+            simulator::ui::simulator_input,
+            simulator::ui::simulator_action,
+            simulator::ui::simulator_screenshot,
             installation::cli_tool_status,
             installation::install_cli_tool,
             installation::cli_skill_status,
@@ -1811,6 +1826,7 @@ pub fn run() {
                         }
                         state.computer.shutdown();
                         state.browser.shutdown();
+                        state.simulator.shutdown_all_streams();
                     }
                 }
             }
@@ -1850,6 +1866,7 @@ pub fn run() {
                 state.keep_awake.stop();
                 if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                 state.browser.shutdown();
+                state.simulator.shutdown_all_streams();
                 state.structured_chat.shutdown_all();
             }
         });

@@ -208,6 +208,7 @@ Usage:
 Computer use (desktop apps on macOS, Linux and Windows):
 COMPUTER_HELP
 BROWSER_HELP
+SIMULATOR_HELP
 
 Use `terminalx skills get terminalx-cli` for the complete guide and
 `terminalx skills get computer-use` for desktop automation, and
@@ -219,6 +220,7 @@ Use `terminalx skills get terminalx-cli` for the complete guide and
 fn help_text() -> String {
     HELP.replace("COMPUTER_HELP", crate::computer::cli::HELP)
         .replace("BROWSER_HELP", crate::browser::cli::HELP)
+        .replace("SIMULATOR_HELP", crate::simulator::cli::HELP)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -379,6 +381,7 @@ fn execute(args: &[String], out: &mut Output) -> (i32, io::Result<()>) {
                         response.result.as_ref().and_then(|result| {
                             crate::computer::cli::format_result(&command, &params, result)
                                 .or_else(|| crate::browser::cli::format(&command, result))
+                                .or_else(|| crate::simulator::cli::format(&command, result))
                         })
                     })
                     .flatten();
@@ -707,6 +710,7 @@ fn parse_with_stdin(
             tokens.finish()?;
             Ok(Action::Guide { name, guide })
         }
+        "simulator" => crate::simulator::cli::parse(&mut tokens),
         other => match crate::browser::cli::parse(other, &mut tokens) {
             Some(action) => action,
             None => Err(invalid(format!("Unknown command group {other}."))),

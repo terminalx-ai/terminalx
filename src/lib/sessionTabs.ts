@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { closeEditor, getEditors, isReviewEditor, isTabEditor, setActiveEditor, setLastFocused, useEditors, type AttachmentEditorEntry, type FileEditorEntry, type ReviewEditorEntry, type TabEditorEntry } from "@/lib/editors";
-import { activateBrowserPage, closeBrowserPage, getBrowserState, pagesFor, useBrowser } from "@/lib/browser";
+import { activateBrowserPage, closeBrowserPage, getBrowserState, isPanelBrowserPage, pagesFor, useBrowser } from "@/lib/browser";
 import { lastRunning, offerCloseUndo } from "@/lib/closeUndo";
 import type { BrowserPage, TabLayout, TabState } from "@/lib/api";
 import { getPrefs, usePrefs } from "@/lib/prefs";
@@ -227,7 +227,8 @@ function rowOf(session: SessionEntry, all: readonly SessionEntry[], chatsPath: s
   const workspace = workspaceKey(session, chatsPath);
   const sessions = shared ? workspaceSessions(all, session, chatsPath, workspaces) : [session];
   const layout = followedLayout(layoutOf(saved, workspace), sessions);
-  return { session, sessions, workspace, layout, tabs: workspaceTabs(sessions, panes, pagesFor(pages, session.cwd), layout, agents, reviews) };
+  const stripPages = pagesFor(pages, session.cwd).filter((page) => !isPanelBrowserPage(page.id));
+  return { session, sessions, workspace, layout, tabs: workspaceTabs(sessions, panes, stripPages, layout, agents, reviews) };
 }
 
 /**

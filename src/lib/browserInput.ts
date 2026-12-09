@@ -145,7 +145,7 @@ export function insertText(text: string): PageInputEvent {
 }
 
 /** The largest frame side the stream sends; the view's scale keeps under it. */
-export const MAX_FRAME_SIDE = 2048;
+export const MAX_FRAME_SIDE = 3840;
 
 /**
  * Lay the page out at the view's size, at the screen's pixel ratio, so it

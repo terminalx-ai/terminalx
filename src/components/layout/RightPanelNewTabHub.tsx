@@ -44,6 +44,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Smartphone,
   Sparkles,
   SquareTerminal,
   Terminal,
@@ -421,6 +422,15 @@ export function RightPanelNewTabHub({
           icon: Globe,
           disabled: !hasBrowser,
           onSelect: () => onOpenCoreTab("browser"),
+        },
+        {
+          id: "simulator",
+          testId: "hub-open-simulator",
+          label: "Simulator",
+          keywords: "simulator emulator ios iphone ipad android mobile device phone",
+          icon: Smartphone,
+          disabled: !hasBrowser,
+          onSelect: () => onOpenCoreTab("simulator"),
         },
         {
           id: "side-question",
