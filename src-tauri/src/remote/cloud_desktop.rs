@@ -1819,6 +1819,9 @@ mod tests {
         let chrome = files.path().join("chrome-fixture");
         std::fs::write(&chrome, b"#!/bin/sh\ncase \"$*\" in *--remote-debugging-pipe*) exit 1;; esac\nexec /bin/sleep 15\n").unwrap();
         std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Warm up the newly written fixture script once so macOS first-exec
+        // trust checks under parallel test load do not outlast STARTUP_GRACE.
+        let _ = std::process::Command::new(&chrome).arg("--remote-debugging-pipe").status();
         let idle = || Process::spawn(command(Path::new("/bin/sleep")).arg("15"), None).unwrap();
         let mut desktop = Desktop {
             chrome: idle(),
