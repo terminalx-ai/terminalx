@@ -372,7 +372,7 @@ try {
       await page.close();
     }
 
-    // ---- 21.07: the new-session form's Where it runs, listing this Mac and each machine.
+    // ---- 21.07: the new-session form's Where it runs, listing This Computer, Remote and the SSH Host submenu with each machine.
     {
       const page = await world(false);
       await sidebar(page);
@@ -381,12 +381,14 @@ try {
       await page.getByTestId("where-it-runs").first().click();
       const where = page.getByTestId("where-menu");
       await where.waitFor();
-      await where.getByText("dev-server").first().waitFor();
+      // Paired machines sit in the SSH Host submenu, after This Computer and Remote.
+      await where.getByTestId("where-ssh-host").hover();
+      await page.getByTestId("where-ssh-menu").getByText("dev-server").first().waitFor();
       await page.waitForTimeout(300);
       await take(page, "21.07-new-session-where", "21.07.png");
       const m = await measure(page);
       failed += report(`21.07 new session, Where it runs (${mode})`, {
-        ...common(m, [/this mac/i, "Mac mini", "dev-server", /Add a machine/]),
+        ...common(m, [/this (mac|computer)/i, "Runs on this machine", "Remote", "SSH Host", "Mac mini", "dev-server", /Add SSH host/]),
       }, { small: m.small });
       await page.close();
     }

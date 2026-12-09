@@ -62,3 +62,66 @@ describe("buildSlashPickerItems", () => {
     expect(items.map((item) => item.id)).toEqual(["clear", "restart", "plan", "compact"]);
   });
 });
+
+describe("slash command icons", () => {
+  it("gives app commands, swarm and common agent built-ins their own icon, not the generic one", async () => {
+    const { SlashSquare } = await import("@/icons");
+    const { slashCommandIcon } = await import("./slashCommands");
+    const names = ["clear", "restart", "plan", "compact", "fast", "add-dir", "swarm", "mcp", "agents", "hooks", "memory", "permissions", "plugins", "model", "review", "init", "cost", "status", "config", "help"];
+    for (const name of names) expect(slashCommandIcon(name, "builtin"), name).not.toBe(SlashSquare);
+    // clear and compact read differently.
+    expect(slashCommandIcon("clear", "builtin")).not.toBe(slashCommandIcon("compact", "builtin"));
+  });
+
+  it("falls back to a type icon for skills, plugins and unknown commands", async () => {
+    const { Puzzle, SlashSquare, Sparkles, UserRound } = await import("@/icons");
+    const { slashCommandIcon } = await import("./slashCommands");
+    expect(slashCommandIcon("deploy", "skill")).toBe(Sparkles);
+    // A skill keeps the skill icon even when its name matches a built-in.
+    expect(slashCommandIcon("review", "skill")).toBe(Sparkles);
+    expect(slashCommandIcon("ship-it", "plugin")).toBe(Puzzle);
+    expect(slashCommandIcon("my-own", "user")).toBe(UserRound);
+    expect(slashCommandIcon("unheard-of", "builtin")).toBe(SlashSquare);
+  });
+
+  it("uses the same icons in the picker rows", async () => {
+    const { slashCommandIcon } = await import("./slashCommands");
+    const items = buildSlashPickerItems({
+      harness: "claude",
+      query: "",
+      commands: [
+        { name: "model", description: "Pick a model", source: "builtin" },
+        { name: "deploy", description: "Deploy service", source: "skill" },
+      ],
+      snippets: [],
+      includeSwarmCommand: true,
+    });
+    const iconOf = (id: string) => (items.find((item) => item.id === id)?.icon as { type?: unknown } | undefined)?.type;
+    expect(iconOf("model")).toBe(slashCommandIcon("model", "builtin"));
+    expect(iconOf("deploy")).toBe(slashCommandIcon("deploy", "skill"));
+    expect(iconOf("swarm")).toBe(slashCommandIcon("swarm", "app"));
+    expect(iconOf("clear")).toBe(slashCommandIcon("clear", "app"));
+  });
+});
+
+describe("leadingCommandChip", () => {
+  it("finds a known command followed by a space at the very start", async () => {
+    const { leadingCommandChip } = await import("./slashCommands");
+    const known = new Set(["review", "add-dir"]);
+    expect(leadingCommandChip("/review fix the bug", known)).toEqual({ name: "review", length: 8 });
+    expect(leadingCommandChip("/review ", known)).toEqual({ name: "review", length: 8 });
+    expect(leadingCommandChip("/Review x", known)).toEqual({ name: "Review", length: 8 });
+    expect(leadingCommandChip("/add-dir ~/code", known)).toEqual({ name: "add-dir", length: 9 });
+  });
+
+  it("is null while the name is still being typed, unknown, or not at the start", async () => {
+    const { leadingCommandChip } = await import("./slashCommands");
+    const known = new Set(["review"]);
+    expect(leadingCommandChip("/review", known)).toBeNull();
+    expect(leadingCommandChip("/revie w", known)).toBeNull();
+    expect(leadingCommandChip(" /review x", known)).toBeNull();
+    expect(leadingCommandChip("please /review x", known)).toBeNull();
+    expect(leadingCommandChip("/review\nnext", known)).toBeNull();
+    expect(leadingCommandChip("", known)).toBeNull();
+  });
+});

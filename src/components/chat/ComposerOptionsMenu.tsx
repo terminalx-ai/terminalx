@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
-import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, Check, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles } from "@/icons";
+import { Archive, ArchiveRestore, AtSign, AudioLines, Bookmark, BookmarkPlus, Check, History, Link2, MessageCircleQuestion, Mic, Plus, Shield, Slash, Sparkles, SpellCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 
@@ -21,6 +21,11 @@ export function ComposerOptionsMenu({
   hasSnippets = false,
   snippetsShortcut,
   onOpenSnippets,
+  onCreateSnippet,
+  onSearchHistory,
+  historySearchShortcut,
+  autocorrect = false,
+  onToggleAutocorrect,
   onSlashCommand,
   onMentionFile,
   mentionLabel = "Mention a file",
@@ -57,6 +62,14 @@ export function ComposerOptionsMenu({
   hasSnippets?: boolean;
   snippetsShortcut?: string;
   onOpenSnippets?: () => void;
+  /** With no snippets saved, the Snippets row creates the first one instead of opening an empty picker. */
+  onCreateSnippet?: () => void;
+  /** Opens the search over this chat's sent messages. */
+  onSearchHistory?: () => void;
+  historySearchShortcut?: string;
+  /** Settings → Autocorrect, toggled here as well. */
+  autocorrect?: boolean;
+  onToggleAutocorrect?: () => void;
   onSlashCommand?: () => void;
   onMentionFile?: () => void;
   mentionLabel?: string;
@@ -102,6 +115,9 @@ export function ComposerOptionsMenu({
     onLinkIssue ||
       (canPlanMode && onTogglePlanMode) ||
       (hasSnippets && onOpenSnippets) ||
+      (!hasSnippets && onCreateSnippet) ||
+      onSearchHistory ||
+      onToggleAutocorrect ||
       onStashDraft ||
       (stashedCount > 0 && onRestoreStash) ||
       onToggleSideQuestion,
@@ -282,8 +298,46 @@ export function ComposerOptionsMenu({
                     className={rowClass}
                   >
                     <Bookmark aria-hidden className="text-muted-foreground" />
-                    <span className="flex-1">Add snippet</span>
+                    <span className="flex-1">Snippets</span>
                     {snippetsShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{snippetsShortcut}</span>}
+                  </button>
+                )}
+                {!hasSnippets && onCreateSnippet && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={runAndClose(onCreateSnippet)}
+                    data-testid="composer-option-create-snippet"
+                    className={rowClass}
+                  >
+                    <BookmarkPlus aria-hidden className="text-muted-foreground" />
+                    <span className="flex-1">Create snippet…</span>
+                  </button>
+                )}
+                {onSearchHistory && (
+                  <button
+                    type="button"
+                    onClick={runAndClose(onSearchHistory)}
+                    data-testid="composer-option-search-history"
+                    className={rowClass}
+                  >
+                    <History aria-hidden className="text-muted-foreground" />
+                    <span className="flex-1">Search history</span>
+                    {historySearchShortcut && <span className="ml-auto pl-3 font-mono text-2xs text-faint">{historySearchShortcut}</span>}
+                  </button>
+                )}
+                {onToggleAutocorrect && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={autocorrect}
+                    onClick={onToggleAutocorrect}
+                    data-testid="composer-option-autocorrect"
+                    className={rowClass}
+                  >
+                    <SpellCheck aria-hidden className={autocorrect ? "text-accent" : "text-muted-foreground"} />
+                    <span className="flex-1">Autocorrect</span>
+                    <Check aria-hidden className={autocorrect ? "size-3.5 text-accent" : "size-3.5 invisible"} />
                   </button>
                 )}
                 {onStashDraft && (

@@ -2181,3 +2181,74 @@ describe("the composer's model picker (PRO-397)", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("/compact focus on auth", []));
   });
 });
+
+describe("the command chip", () => {
+  const list = { commands: [{ name: "review", description: "Review a pull request", source: "builtin" as const }], note: null };
+  function ChipComposer({ onSend }: { onSend: (text: string) => void }) {
+    const [draft, setDraft] = useState("");
+    return <Composer tab={tab} commands={{ key: "chip", known: () => list, load: async () => list }} busy={false} draft={draft} onDraftChange={setDraft} onSend={onSend} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+  }
+
+  it("shows a chip for a known leading command and sends the text unchanged", async () => {
+    const onSend = vi.fn();
+    render(<ChipComposer onSend={onSend} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/review the open PR", selectionStart: 19 } });
+    const chip = await screen.findByTestId("composer-command-chip");
+    expect(chip.getAttribute("data-command-chip")).toBe("review");
+    expect(chip.textContent).toBe("review");
+    expect(box.value).toBe("/review the open PR");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+    expect(onSend).toHaveBeenCalledWith("/review the open PR", []);
+  });
+
+  it("appears once a command is picked from the / menu", async () => {
+    render(<ChipComposer onSend={vi.fn()} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/rev", selectionStart: 4 } });
+    fireEvent.mouseDown(await screen.findByRole("option", { name: /\/review/ }));
+    await waitFor(() => expect(box.value).toBe("/review "));
+    expect(screen.getByTestId("composer-command-chip").getAttribute("data-command-chip")).toBe("review");
+  });
+
+  it("marks the typed query in the / menu", async () => {
+    render(<ChipComposer onSend={vi.fn()} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/rev", selectionStart: 4 } });
+    const option = await screen.findByRole("option", { name: /\/review/ });
+    expect(option.querySelector("mark[data-picker-match]")?.textContent).toBe("rev");
+  });
+
+  it("is removed by Backspace right after it, leaving the rest of the text", async () => {
+    render(<ChipComposer onSend={vi.fn()} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/review the PR", selectionStart: 14 } });
+    await screen.findByTestId("composer-command-chip");
+    box.setSelectionRange(8, 8);
+    fireEvent.keyDown(box, { key: "Backspace" });
+    await waitFor(() => expect(box.value).toBe("the PR"));
+    expect(screen.queryByTestId("composer-command-chip")).toBeNull();
+  });
+
+  it("shows the swarm's bee on a /swarm chip", async () => {
+    function SwarmChipComposer() {
+      const [draft, setDraft] = useState("");
+      return <Composer tab={tab} allowSwarm commands={{ key: "chip", known: () => list, load: async () => list }} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    render(<SwarmChipComposer />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/swarm ship it", selectionStart: 14 } });
+    const chip = await screen.findByTestId("composer-command-chip");
+    expect(chip.getAttribute("data-command-chip")).toBe("swarm");
+    expect(chip.querySelector("[data-testid='slash-icon-swarm-bee']")).not.toBeNull();
+  });
+
+  it("is not shown for an unknown command or a name still being typed", async () => {
+    render(<ChipComposer onSend={vi.fn()} />);
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/nope later", selectionStart: 11 } });
+    fireEvent.change(box, { target: { value: "/review", selectionStart: 7 } });
+    await act(async () => {});
+    expect(screen.queryByTestId("composer-command-chip")).toBeNull();
+  });
+});
