@@ -344,6 +344,216 @@ it("clamps lifted clearance inside short viewports so error toasts never clip of
   expect(Number.parseInt(bottom.style.maxHeight, 10)).toBeGreaterThanOrEqual(72);
 });
 
+it("ignores hidden inactive-tab held trays so plain status toasts keep the bottom-right anchor", () => {
+  composer({ left: 483, right: 1215, top: 756, bottom: 850 });
+  // Inactive tab keeps its held tray mounted with display:none -> 0x0 bounding rect.
+  heldTray({ left: 0, right: 0, top: 0, bottom: 0 });
+  render(
+    <NoticeColumn>
+      <div role="status">Claude Code finished</div>
+    </NoticeColumn>,
+  );
+
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  expect(bottom.dataset.noticeLifted).toBeUndefined();
+  expect(bottom.style.bottom).toBe("");
+});
+
+it("re-measures when an enclosing panel container resizes and translates a fixed-width composer under the toast corner", () => {
+  const observed = new Map<Element, ResizeObserverCallback>();
+  class MockResizeObserver {
+    private readonly cb: ResizeObserverCallback;
+    constructor(cb: ResizeObserverCallback) { this.cb = cb; }
+    observe(target: Element) { observed.set(target, this.cb); }
+    unobserve(target: Element) { observed.delete(target); }
+    disconnect() {
+      for (const [el, fn] of observed) if (fn === this.cb) observed.delete(el);
+    }
+  }
+  vi.stubGlobal("ResizeObserver", MockResizeObserver);
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 1; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+
+  const main = document.createElement("main");
+  const panel = document.createElement("div");
+  panel.setAttribute("role", "tabpanel");
+  const boxEl = document.createElement("div");
+  boxEl.setAttribute("data-composer-box", "");
+  // Right panel initially open: fixed 732px composer sits left of the 1044..1424 toast zone.
+  let boxRect = { left: 264, right: 996, top: 756, bottom: 850 };
+  boxEl.getBoundingClientRect = () => rect(boxRect);
+  panel.append(boxEl);
+  main.append(panel);
+  document.body.append(main);
+
+  render(
+    <NoticeColumn>
+      <div role="alert" data-error-toast="">Couldn't send message</div>
+    </NoticeColumn>,
+  );
+
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  expect(bottom.dataset.noticeLifted).toBeUndefined();
+  expect(observed.has(panel)).toBe(true);
+  expect(observed.has(main)).toBe(true);
+
+  // Right panel closes: composer keeps exact 732px width and height, but shifts right into the toast zone.
+  boxRect = { left: 474, right: 1206, top: 756, bottom: 850 };
+  act(() => {
+    observed.get(panel)?.([], {} as ResizeObserver);
+  });
+
+  expect(bottom.dataset.noticeLifted).toBe("true");
+  // Clears composer.top (756) by 12px -> bottom edge at y=744 -> bottom = 900 - 744 = 156px.
+  expect(bottom.style.bottom).toBe("156px");
+});
+
+it("lifts an expanded scrollable error stack clear of a tall held tray and preserves the 60dvh cap", () => {
+  composer({ left: 483, right: 1215, top: 756, bottom: 850 });
+  const tray = heldTray({ left: 483, right: 1215, top: 400, bottom: 740 });
+  render(
+    <NoticeColumn>
+      {Array.from({ length: 5 }, (_, i) => (
+        <div key={i} role="alert" data-error-toast="">Error {i + 1}</div>
+      ))}
+    </NoticeColumn>,
+  );
+
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  // Simulate a tall expanded stack (540px rendered, 620px scrollHeight) before clamping.
+  stack.getBoundingClientRect = () => rect({ left: 1044, right: 1424, top: 200, bottom: 740 });
+  Object.defineProperty(stack, "scrollHeight", { value: 620, configurable: true });
+
+  fireEvent.mouseEnter(stack);
+  expect(stack.dataset.noticeStackState).toBe("expanded");
+  // Must stay clear of heldTray.top (400) by 12px -> bottom edge at 388 -> bottom = 900 - 388 = 512px, maxHeight = 372px.
+  expect(bottom.dataset.noticeLifted).toBe("true");
+  expect(bottom.style.bottom).toBe("512px");
+  expect(bottom.style.maxHeight).toBe("372px");
+  expect(stack.style.maxHeight).toBe("min(60dvh, 372px)");
+
+  // Without a held tray (only composer at top=756), maxHeight still respects the 60dvh ceiling.
+  tray.getBoundingClientRect = () => rect({ left: 0, right: 0, top: 0, bottom: 0 });
+  fireEvent(window, new Event("resize"));
+  return waitFor(() => {
+    expect(bottom.style.bottom).toBe("156px");
+    expect(stack.style.maxHeight).toBe("min(60dvh, 728px)");
+  });
+});
+
+it("keeps collapsed +N more stacks stable without ratcheting or negative top clipping in short viewports", () => {
+  vi.stubGlobal("innerWidth", 760);
+  vi.stubGlobal("innerHeight", 480);
+  const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+  class MockResizeObserver {
+    private readonly entry: { cb: ResizeObserverCallback; targets: Set<Element> };
+    constructor(cb: ResizeObserverCallback) {
+      this.entry = { cb, targets: new Set() };
+      observers.push(this.entry);
+    }
+    observe(target: Element) { this.entry.targets.add(target); }
+    unobserve(target: Element) { this.entry.targets.delete(target); }
+    disconnect() { this.entry.targets.clear(); }
+  }
+  vi.stubGlobal("ResizeObserver", MockResizeObserver);
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 1; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+
+  composer({ left: 120, right: 700, top: 360, bottom: 450 });
+  heldTray({ left: 120, right: 700, top: 60, bottom: 350 });
+
+  render(
+    <NoticeColumn>
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i} role="alert" data-error-toast="">Collapsed error {i + 1}</div>
+      ))}
+    </NoticeColumn>,
+  );
+
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  const hoverRegion = document.querySelector<HTMLElement>("[data-notice-hover-region]")!;
+  const badge = document.querySelector<HTMLElement>("[data-notice-overflow-badge]")!;
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+
+  // Collapsed deck has 140px stack + 20px badge + 8px gap = 168px total.
+  stack.getBoundingClientRect = () => rect({ left: 364, right: 744, top: 200, bottom: 340 });
+  badge.getBoundingClientRect = () => rect({ left: 680, right: 744, top: 172, bottom: 192 });
+  hoverRegion.getBoundingClientRect = () => rect({ left: 364, right: 744, top: 172, bottom: 340 });
+
+  expect(hoverRegion.className).toContain("shrink-0");
+  expect(stack.className).toContain("shrink-0");
+
+  // Trigger multiple resize observer passes and assert the position stabilizes without shrinking.
+  for (let i = 0; i < 3; i++) {
+    act(() => {
+      for (const observer of observers) {
+        if (observer.targets.has(stack)) observer.cb([], {} as ResizeObserver);
+      }
+    });
+  }
+
+  // Clamped to TOP_SAFE_MARGIN (16) + hoverRegion height (168) = 184 -> bottom = 480 - 184 = 296px, maxHeight = 168px.
+  expect(bottom.style.bottom).toBe("296px");
+  expect(bottom.style.maxHeight).toBe("168px");
+  const bottomEdgeY = 480 - Number.parseInt(bottom.style.bottom, 10);
+  const topEdgeY = bottomEdgeY - Number.parseInt(bottom.style.maxHeight, 10);
+  expect(topEdgeY).toBeGreaterThanOrEqual(16);
+});
+
+it("respects a visible top-column waiting notice when vertical space permits and cleans up observers on unmount", () => {
+  const disconnectRo = vi.fn();
+  const disconnectMo = vi.fn();
+  const roCtor = vi.fn();
+  const moCtor = vi.fn();
+  class SpyResizeObserver {
+    constructor() { roCtor(); }
+    observe() {}
+    unobserve() {}
+    disconnect() { disconnectRo(); }
+  }
+  class SpyMutationObserver {
+    constructor() { moCtor(); }
+    observe() {}
+    disconnect() { disconnectMo(); }
+  }
+  vi.stubGlobal("ResizeObserver", SpyResizeObserver);
+  vi.stubGlobal("MutationObserver", SpyMutationObserver);
+  const removeListenerSpy = vi.spyOn(window, "removeEventListener");
+
+  composer({ left: 483, right: 1215, top: 756, bottom: 850 });
+  heldTray({ left: 483, right: 1215, top: 574, bottom: 740 });
+  const { unmount } = render(
+    <NoticeColumn waiting={<div>Update ready</div>}>
+      <div role="alert" data-error-toast="">Error 1</div>
+      <div role="alert" data-error-toast="">Error 2</div>
+    </NoticeColumn>,
+  );
+
+  const topCol = document.querySelector<HTMLElement>('[data-notice-column="top"]')!;
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  topCol.getBoundingClientRect = () => rect({ left: 1044, right: 1424, top: 88, bottom: 168 });
+
+  const moCountBeforeHover = moCtor.mock.calls.length;
+  const roCountBeforeHover = roCtor.mock.calls.length;
+
+  // Hovering expands and re-measures against topCol (bottom=168 -> topLimitY=180 -> maxHeight=562-180=382px)
+  // without tearing down and re-creating useBottomClearance's body MutationObserver or ResizeObserver.
+  fireEvent.mouseEnter(stack);
+  expect(bottom.style.bottom).toBe("338px");
+  expect(bottom.style.maxHeight).toBe("382px");
+  expect(stack.style.maxHeight).toBe("min(60dvh, 382px)");
+  // Deck effect re-runs on expanded (1 MO), but useBottomClearance does not churn its body MO or RO.
+  expect(moCtor.mock.calls.length).toBeLessThanOrEqual(moCountBeforeHover + 1);
+  expect(roCtor.mock.calls.length).toBe(roCountBeforeHover);
+
+  unmount();
+  expect(disconnectRo).toHaveBeenCalled();
+  expect(disconnectMo).toHaveBeenCalled();
+  expect(removeListenerSpy).toHaveBeenCalledWith("resize", expect.any(Function));
+});
+
 it("does not run forced-layout polling intervals when idle", () => {
   vi.useFakeTimers();
   const setIntervalSpy = vi.spyOn(window, "setInterval");
