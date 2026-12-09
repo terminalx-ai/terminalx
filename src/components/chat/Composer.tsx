@@ -124,7 +124,7 @@ import {
   type UnifiedModelChoice,
 } from "@/lib/modelLoadouts";
 import { ModelLoadoutsPicker } from "./ModelLoadoutsPicker";
-import { formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
+import { cancelSideQuestionThread, formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
 
 const NO_COMMANDS: ComposerCommandList = { commands: [], note: null };
@@ -259,6 +259,7 @@ export function Composer({
   onApplyModelLoadout,
   unifiedModels,
   onAskSideQuestion,
+  onCancelSideQuestion,
 }: {
   attachmentDraft?: AttachmentDraft;
   /** Optional MCP status popover trigger rendered in the toolbar (PRO-224). */
@@ -303,6 +304,8 @@ export function Composer({
   unifiedModels?: readonly UnifiedModelChoice[];
   /** Responder powering the ephemeral Side Question drawer without interrupting the main turn (PRO-611). */
   onAskSideQuestion?: SideQuestionResponder;
+  /** Best-effort cancel hook for an in-flight side question when the drawer closes or cancels. */
+  onCancelSideQuestion?: () => void;
   tab: TabEntry;
   /** Stable backend/tab identity; pending sends survive view replacement. */
   sendScope?: string;
@@ -913,6 +916,15 @@ export function Composer({
   const [expandedPasteId, setExpandedPasteId] = useState<string | null>(null);
   const sessionStashes = useSessionStashes(tab.id);
   const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
+  const toggleSideQuestion = useCallback(() => {
+    setSideQuestionOpen((prev) => {
+      if (prev) {
+        onCancelSideQuestion?.();
+        cancelSideQuestionThread(tab.id);
+      }
+      return !prev;
+    });
+  }, [onCancelSideQuestion, tab.id]);
   const [localTurnTrackOverride, setLocalTurnTrackOverride] = useState<TurnTrackMode | null>(null);
   useEffect(() => {
     setLocalTurnTrackOverride(null);
@@ -1311,6 +1323,11 @@ export function Composer({
       setAiEditorOpen(true);
       return;
     }
+    if (onAskSideQuestion && !disabled && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.sideQuestion")) {
+      e.preventDefault();
+      toggleSideQuestion();
+      return;
+    }
     if (!dictation.dictating && matchesShortcut(e.nativeEvent, "composer.historySearch")) {
       e.preventDefault();
       setHistoryOpen(true);
@@ -1432,6 +1449,7 @@ export function Composer({
   );
   const hasOtherProviders = otherProviderChoices.length > 0;
   const modelSearchHint = joinKeycaps(keysOf("composer.openModelPicker"));
+  const sideQuestionShortcutHint = joinKeycaps(keysOf("composer.sideQuestion"));
   const cycleEffortHint = joinKeycaps(keysOf("composer.cycleEffort"));
   const snippetsShortcutHint = joinKeycaps(keysOf("composer.snippets"));
   const canPlanMode = PERMISSION_MODES.some((m) => m.id === "plan");
@@ -1567,9 +1585,14 @@ export function Composer({
         <SideQuestionDrawer
           sessionId={tab.id}
           open={sideQuestionOpen}
-          onClose={() => setSideQuestionOpen(false)}
+          onClose={() => {
+            onCancelSideQuestion?.();
+            setSideQuestionOpen(false);
+            requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+          }}
           turns={turns}
           onAsk={onAskSideQuestion}
+          onCancel={onCancelSideQuestion}
           mainTurnBusy={busy}
           onInsertIntoDraft={(answer) => {
             onDraftChange(formatSideAnswerForDraft(answer, draft));
@@ -1895,8 +1918,9 @@ export function Composer({
             canStashDraft={Boolean(draft.trim() || pasteChips.length > 0)}
             stashedCount={sessionStashes.length}
             onRestoreStash={restoreLatestStash}
-            onToggleSideQuestion={onAskSideQuestion ? () => setSideQuestionOpen((prev) => !prev) : undefined}
+            onToggleSideQuestion={onAskSideQuestion ? toggleSideQuestion : undefined}
             sideQuestionOpen={sideQuestionOpen}
+            sideQuestionShortcut={sideQuestionShortcutHint}
             onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
             voiceModeActive={voiceMode.state.enabled}
             voiceBarOpen={voiceMode.open}

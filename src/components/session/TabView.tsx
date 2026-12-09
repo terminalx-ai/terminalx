@@ -7,6 +7,8 @@ import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueCha
 import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { localAiEditor } from "@/lib/aiEdit";
+import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
+import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, pty, type FileInput, type ImageInput } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
@@ -1492,6 +1494,49 @@ export function TabView({
     () => handoffsFor(transcript, isGit && changes.files.length > 0, deleteWorkspace, !local || (forge !== "localOnly" && !isGitlab(forge)), session.id),
     [transcript, isGit, changes.files.length, deleteWorkspace, local, forge, session.id],
   );
+  const activeSideQuestionRef = useRef<string | null>(null);
+  const cancelActiveSideQuestion = useCallback(() => {
+    const id = activeSideQuestionRef.current;
+    if (id) {
+      activeSideQuestionRef.current = null;
+      cancelSideQuestion(id);
+    }
+    cancelSideQuestionThread(tab.id);
+  }, [tab.id]);
+  useEffect(() => {
+    if (!active) {
+      cancelActiveSideQuestion();
+    }
+  }, [active, cancelActiveSideQuestion]);
+  useEffect(() => {
+    return () => {
+      cancelActiveSideQuestion();
+    };
+  }, [session.id, tab.id, cancelActiveSideQuestion]);
+  // Only wire local desktop side questions for local Claude Code / Codex tabs (matching AI Editor):
+  // remote/cloud session transcripts must never be sent to the user's local personal CLIs.
+  const canAskSideQuestion = local && (tab.harness === "claude" || tab.harness === "codex");
+  const askSideQuestionResponder = useMemo(
+    () =>
+      canAskSideQuestion
+        ? createSideQuestionResponder({
+            sessionId: session.id,
+            tabId: tab.id,
+            cwd: session.cwd,
+            harness: tab.harness,
+            model: tab.model,
+            onActiveRequestChange: (requestId, settledRequestId) => {
+              if (requestId !== null) {
+                activeSideQuestionRef.current = requestId;
+              } else if (!settledRequestId || activeSideQuestionRef.current === settledRequestId) {
+                activeSideQuestionRef.current = null;
+              }
+            },
+          })
+        : undefined,
+    [canAskSideQuestion, session.id, session.cwd, tab.id, tab.harness, tab.model],
+  );
+
   const composerCanSteer = !!(backend.caps.steer && backend.caps.write && !gate?.blocked && live);
   const canSteer = !!(composerCanSteer && (!backend.changeHeldQueue || followUps === "hold"));
 
@@ -1631,6 +1676,8 @@ export function TabView({
             canSteer: composerCanSteer,
             queuedCount: heldQueue.items.length,
             onSendWithTrack: sendWithTrack,
+            onAskSideQuestion: askSideQuestionResponder,
+            onCancelSideQuestion: canAskSideQuestion ? cancelActiveSideQuestion : undefined,
             onDraftChange,
             onSend: send,
             sentAfter,
