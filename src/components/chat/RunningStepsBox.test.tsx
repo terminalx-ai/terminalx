@@ -191,21 +191,42 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(body.textContent).not.toContain("update_focus");
   });
 
-  it("renders RunningStepsBox cleanly for TodoWrite and update_plan items without strikethrough on done steps", () => {
-    render(
-      <RunningStepsBox
-        steps={[
-          { title: "Done step", status: "done" },
-          { title: "Active step", activeTitle: "Running active step", status: "in_progress" },
-          { title: "Pending step", status: "pending" },
-        ]}
-      />,
-    );
+  it("renders RunningStepsBox cleanly with contextual headers for Steps, Tasks (TodoWrite), and Plan (update_plan)", () => {
+    const items = [
+      { title: "Done step", status: "done" as const },
+      { title: "Active step", activeTitle: "Running active step", status: "in_progress" as const },
+      { title: "Pending step", status: "pending" as const },
+    ];
+    const { rerender } = render(<RunningStepsBox steps={items} />);
     const doneEl = screen.getByText("Done step");
     expect(doneEl.className).not.toContain("line-through");
     expect(screen.getByRole("region", { name: "Running steps" })).toBeTruthy();
+    expect(screen.getByTestId("running-steps-header").textContent).toContain("Steps");
+    expect(screen.getByTestId("running-steps-progress").textContent).toBe("1/3 done");
     expect(screen.getByText("Running active step")).toBeTruthy();
     expect(screen.getByText("Pending step")).toBeTruthy();
+
+    rerender(<RunningStepsBox steps={items} kind="tasks" />);
+    expect(screen.getByTestId("running-steps-header").textContent).toContain("Tasks");
+
+    rerender(<RunningStepsBox steps={items} kind="plan" />);
+    expect(screen.getByTestId("running-steps-header").textContent).toContain("Plan");
+
+    expect(
+      extractTurnSteps([
+        { kind: "tool", key: "t1", call: { seq: 1, callId: "c1", name: "TodoWrite", toolType: "other", input: { todos: [{ content: "A", status: "in_progress" }] } } },
+      ])?.kind,
+    ).toBe("tasks");
+    expect(
+      extractTurnSteps([
+        { kind: "tool", key: "t2", call: { seq: 2, callId: "c2", name: "update_plan", toolType: "other", input: { plan: [{ step: "B", status: "in_progress" }] } } },
+      ])?.kind,
+    ).toBe("plan");
+    expect(
+      extractTurnSteps([
+        { kind: "tool", key: "t3", call: { seq: 3, callId: "c3", name: "update_steps", toolType: "other", input: { steps: [{ title: "C", status: "in_progress" }] } } },
+      ])?.kind,
+    ).toBe("steps");
   });
 
   it("exposes accessible list/status semantics and wraps long unbreakable step labels", () => {

@@ -100,7 +100,7 @@ export function TranscriptionInputPicker({ compact = false }: { compact?: boolea
   const { open, setOpen } = menu;
   useEffect(() => { if (busy) setOpen(false); }, [busy]);
   return (
-    <DropdownMenu open={open && !busy} onOpenChange={setOpen}>
+    <DropdownMenu modal={!compact} open={open && !busy} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild {...menu.trigger}>
         <Button type="button" variant={compact ? "ghost" : "outline"} size="sm"
           disabled={busy}

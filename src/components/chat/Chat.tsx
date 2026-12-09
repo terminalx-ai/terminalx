@@ -816,7 +816,7 @@ export const Chat = memo(function Chat({
   );
 
   return (
-    <div ref={root} data-find-scope="chat" tabIndex={-1} className="relative flex min-h-0 flex-1 flex-col outline-none"
+    <div ref={root} data-find-scope="chat" tabIndex={-1} className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col outline-none"
       onPointerDown={(event) => {
         // Plain transcript text is not focusable. Clicking it gives this region Cmd+F,
         // while links, controls and the composer retain their normal focus behavior.
@@ -826,9 +826,13 @@ export const Chat = memo(function Chat({
         }
       }}>
       {find.bar}
-      {transcript.goal && <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />}
-      <div className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight + FOOTER_FADE_PX } : undefined} className={cn("min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", promptMapClearance)}>
+      {transcript.goal && (
+        <div className={cn("shrink-0 pr-(--scrollbar-size)", promptMapClearance)}>
+          <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />
+        </div>
+      )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight + FOOTER_FADE_PX } : undefined} className={cn("min-h-0 flex-1 overflow-y-scroll overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", promptMapClearance)}>
         {screenReaderMode && (
           <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="screen-reader-announcer">
             {srAnnouncement}
@@ -978,12 +982,14 @@ export const Chat = memo(function Chat({
           It stops short of the scrollbar's gutter, so its fade never paints over the thumb at the end (#1287).
           Never taller than the chat: a short window (760×600 at 150% zoom) shrinks what stands above the composer, which
           scrolls, rather than running it up under the tab strip. Where it fits, the column changes nothing. */}
-      <div ref={footerRef} className="pointer-events-none absolute bottom-0 left-0 right-(--scrollbar-size) z-20 flex max-h-full flex-col justify-end [&>*]:pointer-events-auto">
+      <div ref={footerRef} className={cn("pointer-events-none absolute bottom-0 left-0 right-(--scrollbar-size) z-20 flex max-h-full flex-col justify-end [&>*]:pointer-events-auto", promptMapClearance)}>
         <div aria-hidden className="pointer-events-none! absolute inset-x-0 -top-6 bottom-0 -z-10 bg-[linear-gradient(to_bottom,transparent,var(--color-chat)_70%)]" />
         {/* Above the composer, never behind it: the composer is see-through. */}
         <div
+          data-testid="latest-button-wrap"
           className={cn(
-            "pointer-events-none absolute bottom-full left-1/2 z-10 mb-3 -translate-x-1/2 transition-[opacity,visibility]",
+            "pointer-events-none! absolute bottom-full inset-x-0 z-10 mb-3 flex justify-center transition-[opacity,visibility]",
+            promptMapClearance,
             atBottom ? "invisible opacity-0" : "opacity-100",
           )}
         >

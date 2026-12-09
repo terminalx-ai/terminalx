@@ -487,7 +487,7 @@ function TurnBody({
   const showWorkingLine =
     working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveToolSpinner;
   const runningStepsNode = turnSteps ? (
-    <RunningStepsBox steps={turnSteps.items} active={turn.live && isLiveActivelyWorking} />
+    <RunningStepsBox steps={turnSteps.items} active={turn.live && isLiveActivelyWorking} kind={turnSteps.kind} />
   ) : null;
 
   // Collapse the live timeline automatically when steps finish and the reply starts streaming, or when the turn completes.
@@ -559,7 +559,7 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="mt-1 mb-2.5 space-y-1.5 pl-3" data-testid="turn-fold-body">
+              <div className="mt-1 mb-2.5 space-y-1.5" data-testid="turn-fold-body">
                 {renderTimelineSteps(liveInnerSteps, streamingToolNode)}
                 {streamingThinkingNodes}
               </div>
@@ -608,7 +608,7 @@ function TurnBody({
               <div className="mt-1 mb-3 space-y-1.5" data-testid="turn-fold-body">
                 {runningStepsNode}
                 {foldedSteps.length > 0 ? (
-                  <div className="space-y-1.5 pl-3">
+                  <div className="space-y-1.5">
                     {renderTimelineSteps(foldedSteps)}
                   </div>
                 ) : !runningStepsNode ? (

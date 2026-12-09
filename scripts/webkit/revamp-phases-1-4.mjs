@@ -204,7 +204,7 @@ try {
 
     failed += report("Phases 1–4 — Live Session (Tab Strip, Loadouts, Voice Mode, /swarm)", {
       "Workspace tab strip renders agent tabs cleanly (PRO-606)": /claude tab/i.test(tablistText ?? ""),
-      "Model picker exposes Phase 2 Loadouts (1–5) (PRO-611)": (menuText ?? "").includes("Loadouts"),
+      "Model picker exposes Phase 2 Quick Slots (1–5) (PRO-611)": (menuText ?? "").includes("Quick Slots"),
       "Voice Mode toggle is mounted & interactive (PRO-617)": voiceBarVisible,
       "Slash menu exposes /swarm command (PRO-616)": /swarm/i.test(bodyText ?? ""),
       "no browser page errors": errors.length === 0,

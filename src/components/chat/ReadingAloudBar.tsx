@@ -36,7 +36,7 @@ export function ReadingAloudBar({ sessionId, tabId }: { sessionId: string; tabId
   const elapsed = state.status === "playing" && state.startedAt != null ? Math.max(0, Math.floor((now - state.startedAt) / 1000)) : 0;
 
   return (
-    <div className="mx-auto mb-2 w-full max-w-3xl px-6">
+    <div className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5">
       <div
         role="status"
         data-testid="reading-aloud-bar"

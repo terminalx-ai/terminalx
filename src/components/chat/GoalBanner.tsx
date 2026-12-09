@@ -45,7 +45,7 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
   const toggle = goal.status === "active" ? "pause" : goal.status === "paused" ? "resume" : null;
 
   return (
-    <div className="mx-auto w-full max-w-3xl shrink-0 px-6 pt-3 pb-1">
+    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 px-6 pt-3 pb-1 @max-[520px]:px-3.5">
       <section aria-label="Codex goal" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-pill-working-border bg-pill-working-bg/50 px-4 py-3">
         <Target aria-hidden className="size-[15px] shrink-0 text-info" />
         <div className="min-w-0 flex-1">

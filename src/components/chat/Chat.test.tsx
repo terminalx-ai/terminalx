@@ -1054,20 +1054,39 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     );
 
     const chatScroller = container.querySelector<HTMLElement>("[data-chat-scroller]")!;
+    const chatFooter = container.querySelector<HTMLElement>("[data-find-scope='chat'] > div:last-child")!;
+    const latestWrap = container.querySelector<HTMLElement>("[data-testid='latest-button-wrap']")!;
+    expect(chatScroller.className).toContain("overflow-y-scroll");
+    expect(chatScroller.className).toContain("scrollbar-visible");
     expect(chatScroller.className).toContain("@max-[860px]/chat-scroll:pr-5");
+    expect(chatFooter.className).toContain("right-(--scrollbar-size)");
+    expect(chatFooter.className).toContain("@max-[860px]/chat-scroll:pr-5");
+    expect(latestWrap.className).toContain("inset-x-0");
+    expect(latestWrap.className).toContain("justify-center");
+    expect(latestWrap.className).toContain("@max-[860px]/chat-scroll:pr-5");
 
     act(() => setPrefs({ conversationWidth: "full" }));
     expect(chatScroller.className).toContain("pr-7");
     expect(chatScroller.className).not.toContain("@max-[860px]/chat-scroll:pr-5");
+    expect(chatFooter.className).toContain("pr-7");
+    expect(chatFooter.className).not.toContain("@max-[860px]/chat-scroll:pr-5");
+    expect(latestWrap.className).toContain("pr-7");
+    expect(latestWrap.className).not.toContain("@max-[860px]/chat-scroll:pr-5");
 
     act(() => setPrefs({ conversationWidth: "wide" }));
     expect(chatScroller.className).toContain("@max-[1040px]/chat-scroll:pr-6");
+    expect(chatFooter.className).toContain("@max-[1040px]/chat-scroll:pr-6");
+    expect(latestWrap.className).toContain("@max-[1040px]/chat-scroll:pr-6");
 
     act(() => setPrefs({ conversationWidth: "compact" }));
     expect(chatScroller.className).toContain("@max-[760px]/chat-scroll:pr-5");
+    expect(chatFooter.className).toContain("@max-[760px]/chat-scroll:pr-5");
+    expect(latestWrap.className).toContain("@max-[760px]/chat-scroll:pr-5");
 
     act(() => setPrefs({ promptMap: false, conversationWidth: "full" }));
     expect(chatScroller.className).not.toContain("pr-7");
+    expect(chatFooter.className).not.toContain("pr-7");
+    expect(latestWrap.className).not.toContain("pr-7");
   });
 
   it("shows running background task count below the last reply and expands to list running tasks", () => {

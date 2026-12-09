@@ -66,6 +66,8 @@ export function ModelLoadoutsPicker({
   const [query, setQuery] = useState("");
 
   const activeSlotNumber = findLoadoutSlotFor(currentProvider, currentModel, currentEffort);
+  const filledSlotIndices = LOADOUT_SLOT_INDICES.filter((idx) => slots[idx - 1] !== null);
+  const emptySlotIndices = LOADOUT_SLOT_INDICES.filter((idx) => slots[idx - 1] === null);
 
   const currentAsSlot: ModelLoadoutSlot | null =
     currentProvider && currentModel
@@ -107,99 +109,129 @@ export function ModelLoadoutsPicker({
       tabIndex={-1}
       className={cn("flex flex-col gap-2 outline-none", className)}
     >
-      {/* 5-Slot Keyboard Loadouts (1..5) */}
-      <div className="space-y-1" role="region" aria-label="Model loadout slots 1 to 5">
-        <div className="flex items-center justify-between px-1 text-2xs font-medium text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <Keyboard aria-hidden className="size-3" />
-            Loadouts (1–5)
-          </span>
-          <span className="font-mono text-2xs text-faint">Alt+1–5</span>
+      {/* 5-Slot Keyboard Quick Slots (1..5) */}
+      <div className="space-y-1.5" role="region" aria-label="Model quick slots 1 to 5">
+        <div className="space-y-0.5 px-1">
+          <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
+            <span className="inline-flex items-center gap-1 text-foreground">
+              <Keyboard aria-hidden className="size-3 text-muted-foreground" />
+              Quick Slots (1–5)
+            </span>
+            <span className="font-mono text-2xs text-faint">Alt+1–5</span>
+          </div>
+          <p className="text-2xs text-muted-foreground">
+            Bind provider + model + effort presets to Alt+1–5.
+          </p>
         </div>
-        <div className="flex flex-col gap-0.5">
-          {LOADOUT_SLOT_INDICES.map((slotNumber) => {
-            const slot = slots[slotNumber - 1];
-            const isActive = activeSlotNumber === slotNumber;
-            return (
-              <div
-                key={slotNumber}
-                data-testid={`loadout-slot-${slotNumber}`}
-                data-active={isActive ? "true" : "false"}
-                className={cn(
-                  "group flex items-center gap-1.5 rounded-control px-1.5 py-1 text-xs transition-colors",
-                  isActive
-                    ? "bg-accent/12 text-foreground ring-1 ring-inset ring-accent/30"
-                    : "hover:bg-surface-hover",
-                )}
-              >
-                <kbd
-                  aria-hidden
+
+        {filledSlotIndices.length > 0 && (
+          <div className="flex flex-col gap-0.5">
+            {filledSlotIndices.map((slotNumber) => {
+              const slot = slots[slotNumber - 1]!;
+              const isActive = activeSlotNumber === slotNumber;
+              return (
+                <div
+                  key={slotNumber}
+                  data-testid={`loadout-slot-${slotNumber}`}
+                  data-active={isActive ? "true" : "false"}
                   className={cn(
-                    "inline-flex size-4.5 shrink-0 items-center justify-center rounded border font-mono text-2xs font-medium",
+                    "group flex items-center gap-1.5 rounded-control px-1.5 py-1 text-xs transition-colors",
                     isActive
-                      ? "border-accent/40 bg-accent/15 text-accent"
-                      : "border-border-control bg-surface-subtle text-muted-foreground",
+                      ? "bg-accent/12 text-foreground ring-1 ring-inset ring-accent/30"
+                      : "hover:bg-surface-hover",
                   )}
                 >
-                  {slotNumber}
-                </kbd>
+                  <kbd
+                    aria-hidden
+                    className={cn(
+                      "inline-flex size-4.5 shrink-0 items-center justify-center rounded border font-mono text-2xs font-medium",
+                      isActive
+                        ? "border-accent/40 bg-accent/15 text-accent"
+                        : "border-border-control bg-surface-subtle text-muted-foreground",
+                    )}
+                  >
+                    {slotNumber}
+                  </kbd>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onApplySlot(slot, slotNumber)}
+                    data-testid={`loadout-slot-apply-${slotNumber}`}
+                    title={`Apply Slot ${slotNumber}: ${formatLoadoutSummary(slot)}`}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+                  >
+                    <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs font-medium text-muted-foreground">
+                      {providerDisplayName(slot.provider)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                      {slot.label}
+                    </span>
+                    {slot.effort && (
+                      <span className="shrink-0 text-2xs text-muted-foreground">
+                        {EFFORT_LABEL[slot.effort] ?? slot.effort}
+                      </span>
+                    )}
+                    {isActive && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label={`Clear slot ${slotNumber}`}
+                    data-testid={`loadout-slot-clear-${slotNumber}`}
+                    onClick={() => clearModelLoadoutSlot(slotNumber)}
+                    className="inline-flex size-4 shrink-0 items-center justify-center rounded text-faint opacity-70 transition-opacity outline-none hover:bg-veil-strong hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
+                  >
+                    <X aria-hidden className="size-2.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
-                {slot ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => onApplySlot(slot, slotNumber)}
-                      data-testid={`loadout-slot-apply-${slotNumber}`}
-                      title={`Apply Slot ${slotNumber}: ${formatLoadoutSummary(slot)}`}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
-                    >
-                      <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs font-medium text-muted-foreground">
-                        {providerDisplayName(slot.provider)}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                        {slot.label}
-                      </span>
-                      {slot.effort && (
-                        <span className="shrink-0 text-2xs text-muted-foreground">
-                          {EFFORT_LABEL[slot.effort] ?? slot.effort}
-                        </span>
-                      )}
-                      {isActive && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      aria-label={`Clear slot ${slotNumber}`}
-                      data-testid={`loadout-slot-clear-${slotNumber}`}
-                      onClick={() => clearModelLoadoutSlot(slotNumber)}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-faint opacity-70 transition-opacity outline-none hover:bg-veil-strong hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
-                    >
-                      <X aria-hidden className="size-2.5" />
-                    </button>
-                  </>
-                ) : (
+        {emptySlotIndices.length > 0 && (
+          <div
+            data-testid="loadout-empty-slots-bar"
+            className="flex flex-wrap items-center justify-between gap-1.5 rounded-control border border-border-subtle bg-surface-subtle/40 px-2 py-1.5"
+          >
+            <span className="min-w-0 truncate text-2xs text-muted-foreground">
+              {currentAsSlot ? `Save ${currentAsSlot.label} to:` : "Empty slots:"}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              {emptySlotIndices.map((slotNumber) => (
+                <div
+                  key={slotNumber}
+                  data-testid={`loadout-slot-${slotNumber}`}
+                  data-active="false"
+                  className="inline-flex"
+                >
                   <button
                     type="button"
                     disabled={disabled || !currentAsSlot}
                     data-testid={`loadout-slot-assign-${slotNumber}`}
+                    aria-label={
+                      currentAsSlot
+                        ? `Save ${currentAsSlot.label} to Slot ${slotNumber}`
+                        : `Slot ${slotNumber} empty`
+                    }
+                    title={
+                      currentAsSlot
+                        ? `Save ${currentAsSlot.label} to Slot ${slotNumber}`
+                        : `Slot ${slotNumber} empty`
+                    }
                     onClick={() => {
                       if (currentAsSlot) setModelLoadoutSlot(slotNumber, currentAsSlot);
                     }}
-                    className="flex min-w-0 flex-1 items-center gap-1 rounded text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-45"
+                    className="inline-flex h-6 min-w-7 items-center justify-center gap-0.5 rounded-md border border-border-control bg-background/70 px-1.5 font-mono text-2xs font-medium text-muted-foreground transition-colors outline-none hover:border-foreground/25 hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-45"
                   >
-                    <Plus aria-hidden className="size-3 shrink-0" />
-                    <span className="truncate">
-                      {currentAsSlot
-                        ? `Save ${currentAsSlot.label} to Slot ${slotNumber}`
-                        : `Slot ${slotNumber} empty`}
-                    </span>
+                    <Plus aria-hidden className="size-2.5 shrink-0" />
+                    <span>{slotNumber}</span>
                   </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Unified Provider-Agnostic Model List & Favorites */}
