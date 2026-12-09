@@ -985,8 +985,10 @@ export const Chat = memo(function Chat({
         <div aria-hidden className="pointer-events-none! absolute inset-x-0 -top-6 bottom-0 -z-10 bg-[linear-gradient(to_bottom,transparent,var(--color-chat)_70%)]" />
         {/* Above the composer, never behind it: the composer is see-through. */}
         <div
+          data-testid="latest-button-wrap"
           className={cn(
-            "pointer-events-none absolute bottom-full left-1/2 z-10 mb-3 -translate-x-1/2 transition-[opacity,visibility]",
+            "pointer-events-none! absolute bottom-full inset-x-0 z-10 mb-3 flex justify-center transition-[opacity,visibility]",
+            promptMapClearance,
             atBottom ? "invisible opacity-0" : "opacity-100",
           )}
         >

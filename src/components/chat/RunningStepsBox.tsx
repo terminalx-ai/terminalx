@@ -10,10 +10,13 @@ export interface RunningStepItem {
   status: RunningStepStatus;
 }
 
+export type RunningStepsKind = "plan" | "tasks" | "steps";
+
 export interface TurnStepsState {
   items: RunningStepItem[];
   latestKey: string;
   allKeys: Set<string>;
+  kind: RunningStepsKind;
 }
 
 export interface TurnFocusState {
@@ -56,6 +59,13 @@ function normalizeToolName(name: string): string {
 
 export function isStepListToolName(name: string): boolean {
   return STEP_TOOL_NAMES.has(normalizeToolName(name));
+}
+
+export function stepListKindForToolName(name: string): RunningStepsKind {
+  const normalized = normalizeToolName(name);
+  if (normalized === "update_plan" || normalized === "plan") return "plan";
+  if (normalized === "TodoWrite") return "tasks";
+  return "steps";
 }
 
 export function isFocusToolName(name: string): boolean {
@@ -118,6 +128,7 @@ export function extractTurnSteps(work: WorkItem[]): TurnStepsState | null {
   const allKeys = new Set<string>();
   let latestItems: RunningStepItem[] | null = null;
   let latestKey: string | null = null;
+  let latestKind: RunningStepsKind = "steps";
 
   for (const item of work) {
     if (item.kind !== "tool") continue;
@@ -126,10 +137,11 @@ export function extractTurnSteps(work: WorkItem[]): TurnStepsState | null {
     allKeys.add(item.key);
     latestItems = extracted;
     latestKey = item.key;
+    latestKind = stepListKindForToolName(item.call.name);
   }
 
   if (!latestItems || !latestKey) return null;
-  return { items: latestItems, latestKey, allKeys };
+  return { items: latestItems, latestKey, allKeys, kind: latestKind };
 }
 
 /** Extract the latest `update_focus` label in a turn so the live activity header shows it cleanly. */
@@ -179,14 +191,19 @@ export function RunningDotsIcon({ active = true, className }: { active?: boolean
 export function RunningStepsBox({
   steps,
   active = true,
+  kind = "steps",
+  label,
   className,
 }: {
   steps: RunningStepItem[];
   active?: boolean;
+  kind?: RunningStepsKind;
+  label?: string;
   className?: string;
 }) {
   if (!steps.length) return null;
   const summary = summarizeTurnSteps(steps);
+  const heading = label ?? (kind === "plan" ? "Plan" : kind === "tasks" ? "Tasks" : "Steps");
   return (
     <div
       role="region"
@@ -202,7 +219,7 @@ export function RunningStepsBox({
           className="mb-2.5 flex items-center justify-between gap-2 border-b border-border-subtle/70 pb-2 text-xs"
           data-testid="running-steps-header"
         >
-          <span className="font-medium text-foreground/85">Plan</span>
+          <span className="font-medium text-foreground/85">{heading}</span>
           <span className="tabular-nums text-faint" data-testid="running-steps-progress">
             {summary.done}/{summary.total} done
           </span>

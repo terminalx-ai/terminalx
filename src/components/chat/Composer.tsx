@@ -7,7 +7,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, CircleAlert, Eye, FileText, FolderOpen, Maximize2, MessageSquare, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowRight, Bookmark, Check, ChevronDown, ChevronRight, CircleAlert, Eye, FileText, FolderOpen, Maximize2, MessageSquare, Square, Star, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -113,7 +113,12 @@ import {
 } from "./TurnTrackPill";
 import {
   applyModelLoadoutSlot,
+  filterUnifiedModels,
+  isFavoriteModel,
   parseLoadoutHotkey,
+  providerDisplayName,
+  toggleFavoriteModel,
+  useFavoriteModels,
   type LoadoutSlotIndex,
   type ModelLoadoutSlot,
   type UnifiedModelChoice,
@@ -467,6 +472,8 @@ export function Composer({
   }, []);
   // The model and permission pickers open on a click and an accessibility press too.
   const [modelQuery, setModelQuery] = useState("");
+  const [allProvidersOpen, setAllProvidersOpen] = useState(false);
+  const favoriteModels = useFavoriteModels();
   const modelSearchRef = useRef<HTMLInputElement>(null);
   const modelMenu = useRowMenu({
     onOpenChange: (open) => {
@@ -474,6 +481,7 @@ export function Composer({
         void refreshPickerModels();
       } else {
         setModelQuery("");
+        setAllProvidersOpen(false);
       }
     },
   });
@@ -495,11 +503,20 @@ export function Composer({
   }, []);
   const measuredNarrow = containerWidth > 0 && containerWidth < 460;
   const isNarrow = narrowOverride ?? measuredNarrow;
-  const lastNonPlanMode = useRef<string>("auto");
+  const initialNonPlanMode = pickerMode(tab.permissionMode)?.id;
+  const lastNonPlanMode = useRef<string | null>(
+    initialNonPlanMode && initialNonPlanMode !== "plan" ? initialNonPlanMode : null,
+  );
+  const lastTabIdForMode = useRef(tab.id);
   useEffect(() => {
     const currentMode = pickerMode(tab.permissionMode)?.id;
+    if (lastTabIdForMode.current !== tab.id) {
+      lastTabIdForMode.current = tab.id;
+      lastNonPlanMode.current = currentMode && currentMode !== "plan" ? currentMode : null;
+      return;
+    }
     if (currentMode && currentMode !== "plan") lastNonPlanMode.current = currentMode;
-  }, [tab.permissionMode]);
+  }, [tab.id, tab.permissionMode]);
   // A model picked mid-chat waits for the reader's word (the prompt cache is rebuilt); once given, it can be undone.
   const [confirmModel, setConfirmModel] = useState<string | null>(null);
   const [switched, setSwitched] = useState<{ to: string; from: string } | null>(null);
@@ -1275,10 +1292,12 @@ export function Composer({
     if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !dictation.dictating && recall.onKeyDown(e)) return;
     if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !disabled && !modeLock && (onCycleMode || canPlanMode) && matchesShortcut(e.nativeEvent, "composer.togglePlanMode")) {
       e.preventDefault();
-      if (onCycleMode) {
+      if (isPlanMode) {
+        exitPlanMode();
+      } else if (onCycleMode) {
         onCycleMode();
       } else {
-        chooseMode(tab.harness, pickedMode === "plan" ? lastNonPlanMode.current : "plan", onSetMode);
+        chooseMode(tab.harness, "plan", onSetMode);
       }
       return;
     }
@@ -1396,6 +1415,22 @@ export function Composer({
     editingHeldIndex,
   });
   const filteredModels = useMemo(() => filterModels(models, modelQuery), [models, modelQuery]);
+  const otherProviderChoices = useMemo(
+    () =>
+      unifiedModelChoices.filter(
+        (choice) => choice.provider.toLowerCase() !== tab.harness.toLowerCase(),
+      ),
+    [unifiedModelChoices, tab.harness],
+  );
+  const filteredOtherProviderChoices = useMemo(
+    () => filterUnifiedModels(otherProviderChoices, modelQuery, favoriteModels),
+    [otherProviderChoices, modelQuery, favoriteModels],
+  );
+  const sortedUnifiedModelChoices = useMemo(
+    () => filterUnifiedModels(unifiedModelChoices, "", favoriteModels),
+    [unifiedModelChoices, favoriteModels],
+  );
+  const hasOtherProviders = otherProviderChoices.length > 0;
   const modelSearchHint = joinKeycaps(keysOf("composer.openModelPicker"));
   const cycleEffortHint = joinKeycaps(keysOf("composer.cycleEffort"));
   const snippetsShortcutHint = joinKeycaps(keysOf("composer.snippets"));
@@ -1440,15 +1475,12 @@ export function Composer({
   const modeLock = settingsLockedReason ?? modeLockedReason;
   // The picker's own id for the tab's mode; none when the agent reported one the picker does not offer (#417).
   const pickedMode = pickerMode(tab.permissionMode)?.id;
-  const isPlanMode = !disabled && !modeLock && (pickedMode === "plan" || tab.permissionMode === "plan");
+  const isPlanMode = pickedMode === "plan" || tab.permissionMode === "plan";
+  const canExitPlanMode = !disabled && !modeLock;
   const planShortcut = onCycleMode || canPlanMode ? keysOf("composer.togglePlanMode") : undefined;
   const planShortcutHint = joinKeycaps(planShortcut ?? []);
   const exitPlanMode = () => {
-    if (onCycleMode) {
-      onCycleMode();
-      return;
-    }
-    chooseMode(tab.harness, "manual", onSetMode);
+    chooseMode(tab.harness, lastNonPlanMode.current ?? "manual", onSetMode);
   };
   const placeholder =
     isPlanMode &&
@@ -1469,6 +1501,22 @@ export function Composer({
     if (id === model?.id) return;
     if (midChat) setConfirmModel(id);
     else onSetModel(id);
+  };
+  const selectUnifiedModel = (choice: UnifiedModelChoice) => {
+    if (choice.provider.toLowerCase() === tab.harness.toLowerCase()) {
+      pickModel(choice.model);
+    } else {
+      handleApplyModelLoadout(
+        {
+          provider: choice.provider.toLowerCase(),
+          model: choice.model,
+          effort: choice.defaultEffort ?? null,
+          label: choice.label,
+        },
+        1,
+      );
+    }
+    modelMenu.root.onOpenChange(false);
   };
   const confirmSwitch = () => {
     if (!confirmModel) return;
@@ -1555,8 +1603,10 @@ export function Composer({
             <button
               type="button"
               data-testid="composer-exit-plan-mode"
+              disabled={!canExitPlanMode}
+              title={modeLock ?? undefined}
               onClick={exitPlanMode}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
             >
               <span>Exit plan mode</span>
               {planShortcutHint && <span className="font-mono text-2xs text-info/75">{planShortcutHint}</span>}
@@ -1829,7 +1879,7 @@ export function Composer({
             canPlanMode={canPlanMode}
             planModeActive={pickedMode === "plan"}
             planModeLocked={modeLock}
-            onTogglePlanMode={() => chooseMode(tab.harness, pickedMode === "plan" ? lastNonPlanMode.current : "plan", onSetMode)}
+            onTogglePlanMode={() => (isPlanMode ? exitPlanMode() : chooseMode(tab.harness, "plan", onSetMode))}
             hasSnippets={snippets.length > 0}
             snippetsShortcut={snippetsShortcutHint}
             onOpenSnippets={() => setSnippetsOpen(true)}
@@ -1894,8 +1944,11 @@ export function Composer({
                 <ChevronDown className="size-3 text-faint" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-[15rem]">
-              {!noModels && (
+            <DropdownMenuContent
+              align="start"
+              className="max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] min-w-[15rem] max-w-[20rem] overflow-y-auto overscroll-contain scrollbar-thin"
+            >
+              {(!noModels || hasOtherProviders) && (
                 <ModelSearchInput
                   value={modelQuery}
                   onChange={setModelQuery}
@@ -1904,23 +1957,107 @@ export function Composer({
                 />
               )}
               {modelQuery.trim() ? (
-                filteredModels.length === 0 ? (
+                filteredModels.length === 0 && filteredOtherProviderChoices.length === 0 ? (
                   <div className="px-2.5 py-3 text-xs text-muted-foreground" data-testid="model-picker-no-match">
                     No models match “{modelQuery.trim()}”
                   </div>
                 ) : (
-                  <div className="max-h-60 overflow-y-auto overscroll-contain scrollbar-thin py-1">
-                    <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={(id) => { pickModel(id); modelMenu.root.onOpenChange(false); }}>
-                      {filteredModels.map((m) => {
-                        const note = m.id === tab.requestedModel ? "switching…" : m.id === model?.id && runs ? `latest · ${prettyModelId(runs)}` : modelNote(m, models);
-                        return (
-                          <DropdownMenuRadioItem key={m.id} value={m.id} disabled={!modelsAreLocal && !listed.some((choice) => choice.id === m.id)}>
-                            {m.label}
-                            {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
-                          </DropdownMenuRadioItem>
-                        );
-                      })}
-                    </DropdownMenuRadioGroup>
+                  <div className="max-h-64 overflow-y-auto overscroll-contain scrollbar-thin py-1">
+                    {filteredModels.length > 0 && (
+                      <DropdownMenuRadioGroup value={model?.id ?? ""} onValueChange={(id) => { pickModel(id); modelMenu.root.onOpenChange(false); }}>
+                        {filteredModels.map((m) => {
+                          const note = m.id === tab.requestedModel ? "switching…" : m.id === model?.id && runs ? `latest · ${prettyModelId(runs)}` : modelNote(m, models);
+                          const starred = isFavoriteModel(tab.harness, m.id);
+                          return (
+                            <div key={m.id} className="flex items-center gap-0.5 pr-1">
+                              <DropdownMenuRadioItem
+                                value={m.id}
+                                data-testid={`unified-model-${tab.harness}-${m.id}`}
+                                disabled={!modelsAreLocal && !listed.some((choice) => choice.id === m.id)}
+                                className="min-w-0 flex-1"
+                              >
+                                {m.label}
+                                {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
+                              </DropdownMenuRadioItem>
+                              <button
+                                type="button"
+                                disabled={!!modelLock}
+                                aria-pressed={starred}
+                                aria-label={starred ? `Unstar ${m.label}` : `Star ${m.label}`}
+                                data-testid={`favorite-toggle-${tab.harness}-${m.id}`}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  toggleFavoriteModel({ provider: tab.harness, model: m.id, label: m.label });
+                                }}
+                                className={cn(
+                                  "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                                  starred ? "text-warning" : "text-faint hover:text-muted-foreground",
+                                )}
+                              >
+                                <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </DropdownMenuRadioGroup>
+                    )}
+                    {filteredOtherProviderChoices.length > 0 && (
+                      <div
+                        data-testid="model-picker-all-providers"
+                        className={cn("space-y-0.5 px-1", filteredModels.length > 0 && "mt-1 border-t border-hairline pt-1.5")}
+                      >
+                        <div className="px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                          All providers
+                        </div>
+                        {filteredOtherProviderChoices.map((choice) => {
+                          const starred = isFavoriteModel(choice.provider, choice.model);
+                          return (
+                            <div
+                              key={`${choice.provider}::${choice.model}`}
+                              className="flex items-center gap-1 rounded-control px-1 py-0.5 text-xs transition-colors hover:bg-surface-hover"
+                            >
+                              <button
+                                type="button"
+                                disabled={!!modelLock}
+                                data-testid={`unified-model-${choice.provider}-${choice.model}`}
+                                onClick={() => selectUnifiedModel(choice)}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+                              >
+                                <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-muted-foreground">
+                                  {providerDisplayName(choice.provider)}
+                                </span>
+                                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                                  {choice.label}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!!modelLock}
+                                aria-pressed={starred}
+                                aria-label={starred ? `Unstar ${choice.label}` : `Star ${choice.label}`}
+                                data-testid={`favorite-toggle-${choice.provider}-${choice.model}`}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  toggleFavoriteModel({
+                                    provider: choice.provider,
+                                    model: choice.model,
+                                    label: choice.label,
+                                  });
+                                }}
+                                className={cn(
+                                  "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                                  starred ? "text-warning" : "text-faint hover:text-muted-foreground",
+                                )}
+                              >
+                                <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )
               ) : (
@@ -1934,6 +2071,80 @@ export function Composer({
                   disabled={!!modelLock}
                   onApplySlot={onApplyFavouriteSlot}
                 />
+              )}
+              {favoriteModels.length > 0 && (
+                <>
+                  <div data-testid="model-picker-favorites" className="px-1 py-1">
+                    <div className="flex items-center gap-1 px-1.5 pb-1 text-2xs font-medium text-muted-foreground">
+                      <Star aria-hidden className="size-3 fill-current text-warning" />
+                      <span>Favorites</span>
+                    </div>
+                    <div className="max-h-28 space-y-0.5 overflow-y-auto overscroll-contain scrollbar-thin">
+                      {favoriteModels.map((fav) => {
+                        const matchedChoice = unifiedModelChoices.find(
+                          (c) => c.provider.toLowerCase() === fav.provider.toLowerCase() && c.model === fav.model,
+                        );
+                        const favLabel = matchedChoice?.label ?? fav.label ?? prettyModelId(fav.model);
+                        const isCurrent =
+                          fav.provider.toLowerCase() === tab.harness.toLowerCase() &&
+                          fav.model === (model?.id ?? tab.model);
+                        return (
+                          <div
+                            key={`${fav.provider}::${fav.model}`}
+                            className={cn(
+                              "flex items-center gap-1 rounded-control px-1 py-0.5 text-xs transition-colors",
+                              isCurrent ? "bg-veil-strong text-foreground" : "hover:bg-surface-hover",
+                            )}
+                          >
+                            <button
+                              type="button"
+                              disabled={!!modelLock}
+                              data-testid={`model-picker-favorite-${fav.provider}-${fav.model}`}
+                              onClick={() =>
+                                selectUnifiedModel(
+                                  matchedChoice ?? {
+                                    provider: fav.provider,
+                                    model: fav.model,
+                                    label: favLabel,
+                                  },
+                                )
+                              }
+                              className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+                            >
+                              <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-muted-foreground">
+                                {providerDisplayName(fav.provider)}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                                {favLabel}
+                              </span>
+                              {isCurrent && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!!modelLock}
+                              aria-pressed
+                              aria-label={`Unstar ${favLabel}`}
+                              data-testid={`model-picker-favorite-unstar-${fav.provider}-${fav.model}`}
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                toggleFavoriteModel({
+                                  provider: fav.provider,
+                                  model: fav.model,
+                                  label: favLabel,
+                                });
+                              }}
+                              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-warning transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                            >
+                              <Star aria-hidden className="size-3 fill-current" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <DropdownMenuSeparator />
+                </>
               )}
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-agent">
@@ -1977,11 +2188,36 @@ export function Composer({
                           {group.models.map((m) => {
                             // The ticked alias says what this session reported; the rest, what the CLI listed.
                             const note = m.id === tab.requestedModel ? "switching…" : m.id === model?.id && runs ? `latest · ${prettyModelId(runs)}` : modelNote(m, models);
+                            const starred = isFavoriteModel(tab.harness, m.id);
                             return (
-                              <DropdownMenuRadioItem key={m.id} value={m.id} disabled={!modelsAreLocal && !listed.some((choice) => choice.id === m.id)}>
-                                {m.label}
-                                {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
-                              </DropdownMenuRadioItem>
+                              <div key={m.id} className="flex items-center gap-0.5 pr-1">
+                                <DropdownMenuRadioItem
+                                  value={m.id}
+                                  disabled={!modelsAreLocal && !listed.some((choice) => choice.id === m.id)}
+                                  className="min-w-0 flex-1"
+                                >
+                                  {m.label}
+                                  {note ? <span className="ml-1.5 text-faint">{note}</span> : null}
+                                </DropdownMenuRadioItem>
+                                <button
+                                  type="button"
+                                  disabled={!!modelLock}
+                                  aria-pressed={starred}
+                                  aria-label={starred ? `Unstar ${m.label}` : `Star ${m.label}`}
+                                  data-testid={`favorite-toggle-${tab.harness}-${m.id}`}
+                                  onClick={(event) => {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    toggleFavoriteModel({ provider: tab.harness, model: m.id, label: m.label });
+                                  }}
+                                  className={cn(
+                                    "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                                    starred ? "text-warning" : "text-faint hover:text-muted-foreground",
+                                  )}
+                                >
+                                  <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
+                                </button>
+                              </div>
                             );
                           })}
                         </Fragment>
@@ -2028,6 +2264,88 @@ export function Composer({
                   onToggle={onSetFastMode}
                 />
               )}
+              {hasOtherProviders && (
+                <>
+                  <DropdownMenuSeparator />
+                  <div className="px-1 py-0.5">
+                    <button
+                      type="button"
+                      aria-expanded={allProvidersOpen}
+                      data-testid="model-picker-all-providers-toggle"
+                      onClick={() => setAllProvidersOpen((prev) => !prev)}
+                      className="flex w-full items-center gap-1.5 rounded-control px-1.5 py-1 text-left text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    >
+                      {allProvidersOpen ? (
+                        <ChevronDown aria-hidden className="size-3 shrink-0" />
+                      ) : (
+                        <ChevronRight aria-hidden className="size-3 shrink-0" />
+                      )}
+                      <span className="flex-1">All providers</span>
+                      <span className="text-2xs tabular-nums text-faint">{sortedUnifiedModelChoices.length}</span>
+                    </button>
+                    {allProvidersOpen && (
+                      <div
+                        data-testid="model-picker-all-providers"
+                        className="mt-1 max-h-40 space-y-0.5 overflow-y-auto overscroll-contain scrollbar-thin"
+                      >
+                        {sortedUnifiedModelChoices.map((choice) => {
+                          const starred = isFavoriteModel(choice.provider, choice.model);
+                          const isCurrent =
+                            choice.provider.toLowerCase() === tab.harness.toLowerCase() &&
+                            choice.model === (model?.id ?? tab.model);
+                          return (
+                            <div
+                              key={`${choice.provider}::${choice.model}`}
+                              className={cn(
+                                "flex items-center gap-1 rounded-control px-1 py-0.5 text-xs transition-colors",
+                                isCurrent ? "bg-veil-strong text-foreground" : "hover:bg-surface-hover",
+                              )}
+                            >
+                              <button
+                                type="button"
+                                disabled={!!modelLock}
+                                data-testid={`unified-model-${choice.provider}-${choice.model}`}
+                                onClick={() => selectUnifiedModel(choice)}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+                              >
+                                <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-muted-foreground">
+                                  {providerDisplayName(choice.provider)}
+                                </span>
+                                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                                  {choice.label}
+                                </span>
+                                {isCurrent && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!!modelLock}
+                                aria-pressed={starred}
+                                aria-label={starred ? `Unstar ${choice.label}` : `Star ${choice.label}`}
+                                data-testid={`favorite-toggle-${choice.provider}-${choice.model}`}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  toggleFavoriteModel({
+                                    provider: choice.provider,
+                                    model: choice.model,
+                                    label: choice.label,
+                                  });
+                                }}
+                                className={cn(
+                                  "inline-flex size-5 shrink-0 items-center justify-center rounded transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                                  starred ? "text-warning" : "text-faint hover:text-muted-foreground",
+                                )}
+                              >
+                                <Star aria-hidden className={cn("size-3", starred && "fill-current")} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-loadouts">
@@ -2041,26 +2359,9 @@ export function Composer({
                     currentModel={model?.id ?? tab.model}
                     currentEffort={tab.effort ?? model?.defaultEffort ?? null}
                     currentLabel={modelName}
-                    models={unifiedModelChoices}
                     disabled={!!modelLock}
                     onApplySlot={(slot, slotNumber) => {
                       handleApplyModelLoadout(slot, slotNumber);
-                      modelMenu.root.onOpenChange(false);
-                    }}
-                    onSelectModel={(choice) => {
-                      if (choice.provider === tab.harness) {
-                        pickModel(choice.model);
-                      } else {
-                        handleApplyModelLoadout(
-                          {
-                            provider: choice.provider,
-                            model: choice.model,
-                            effort: choice.defaultEffort ?? null,
-                            label: choice.label,
-                          },
-                          1,
-                        );
-                      }
                       modelMenu.root.onOpenChange(false);
                     }}
                   />

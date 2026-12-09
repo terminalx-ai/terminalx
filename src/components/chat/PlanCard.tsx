@@ -362,12 +362,15 @@ export function ReadOnlyPlanCard({
   input,
   label = "Plan",
   active = false,
+  planKey,
   linkContext,
 }: {
   input: unknown;
   label?: string;
   /** Whether an in-progress Codex step should animate its dot indicator. Defaults to false for historical plans. */
   active?: boolean;
+  /** Stable plan identity (e.g. tool call id) so switching plans resets collapse state without collapsing mid-read. */
+  planKey?: string;
   linkContext?: ChatLinkContext;
 }) {
   const codexPlan = useMemo(() => extractCodexPlan(input), [input]);
@@ -378,10 +381,25 @@ export function ReadOnlyPlanCard({
   );
   const [copied, setCopied] = useState(false);
   const [collapsed, setCollapsed] = useState(isLongMarkdown);
+  const userToggledRef = useRef(false);
+  const prevPlanKeyRef = useRef(planKey);
+  const initializedMarkdownRef = useRef(Boolean(markdownPlan.trim()));
 
   useEffect(() => {
-    setCollapsed(isLongMarkdown);
-  }, [isLongMarkdown]);
+    if (prevPlanKeyRef.current !== planKey) {
+      prevPlanKeyRef.current = planKey;
+      userToggledRef.current = false;
+      initializedMarkdownRef.current = Boolean(markdownPlan.trim());
+      setCollapsed(isLongMarkdown);
+      return;
+    }
+    if (!initializedMarkdownRef.current && markdownPlan.trim()) {
+      initializedMarkdownRef.current = true;
+      if (!userToggledRef.current) {
+        setCollapsed(isLongMarkdown);
+      }
+    }
+  }, [planKey, markdownPlan, isLongMarkdown]);
 
   useEffect(() => {
     if (!copied) return;
@@ -429,7 +447,10 @@ export function ReadOnlyPlanCard({
               aria-expanded={!collapsed}
               data-testid="readonly-plan-toggle"
               className="text-muted-foreground hover:text-foreground"
-              onClick={() => setCollapsed((value) => !value)}
+              onClick={() => {
+                userToggledRef.current = true;
+                setCollapsed((value) => !value);
+              }}
             >
               {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
               {collapsed ? "Expand" : "Collapse"}

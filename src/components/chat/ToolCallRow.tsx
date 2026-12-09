@@ -348,10 +348,25 @@ export function ToolCallRow({
     );
   }
   if (call.name === "update_plan" && extractCodexPlan(call.input)) {
-    return <ReadOnlyPlanCard input={call.input} label="Plan" linkContext={linkContext} />;
+    return (
+      <ReadOnlyPlanCard
+        input={call.input}
+        label="Plan"
+        active={!call.result && !call.abandoned && !paused}
+        planKey={call.callId || `seq-${call.seq}`}
+        linkContext={linkContext}
+      />
+    );
   }
   if (call.name === "ExitPlanMode" && extractPlanText(call.input).trim()) {
-    return <ReadOnlyPlanCard input={call.input} label="Proposed plan" linkContext={linkContext} />;
+    return (
+      <ReadOnlyPlanCard
+        input={call.input}
+        label="Proposed plan"
+        planKey={call.callId || `seq-${call.seq}`}
+        linkContext={linkContext}
+      />
+    );
   }
 
   const Renderer = resolveToolRenderer(call);

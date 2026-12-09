@@ -1,12 +1,13 @@
 import "@testing-library/dom";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PendingAsk } from "@/lib/transcript";
+import type { PendingAsk, ToolCall } from "@/lib/transcript";
 
 const copyTextMock = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("@/lib/clipboard", () => ({ copyText: copyTextMock }));
 
 import { PlanCard, ReadOnlyPlanCard, isLongPlanMarkdown } from "./PlanCard";
+import { ToolCallRow } from "./ToolCallRow";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -94,6 +95,68 @@ describe("ReadOnlyPlanCard cohesion and collapsible markdown", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("readonly-plan-body").textContent).toContain("Step 18");
+  });
+
+  it("never snaps shut mid-read when a plan streams across the long threshold, and resets cleanly on planKey change", () => {
+    const shortPlan = "## Streaming plan\n\n- Step 1\n- Step 2";
+    const longPlan = Array.from({ length: 18 }, (_, i) => `- Step ${i + 1}: detailed work ${i + 1}`).join("\n");
+    const anotherLongPlan = Array.from({ length: 16 }, (_, i) => `- Other step ${i + 1}: more details ${i + 1}`).join("\n");
+
+    const { rerender } = render(
+      <ReadOnlyPlanCard input={{ plan: shortPlan }} label="Proposed plan" planKey="call-1" />,
+    );
+    expect(screen.getByTestId("readonly-plan-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("readonly-plan-body")).toBeTruthy();
+
+    // Growing across the 12-line / 600-char threshold must not collapse the plan mid-read.
+    rerender(<ReadOnlyPlanCard input={{ plan: longPlan }} label="Proposed plan" planKey="call-1" />);
+    expect(screen.getByTestId("readonly-plan-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("readonly-plan-body").textContent).toContain("Step 18");
+
+    // Switching to a different plan identity resets collapse state to the new plan's default.
+    rerender(<ReadOnlyPlanCard input={{ plan: anotherLongPlan }} label="Proposed plan" planKey="call-2" />);
+    expect(screen.getByTestId("readonly-plan-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("readonly-plan-body")).toBeNull();
+
+    // Manually expanding a long plan persists across updates for the same planKey.
+    fireEvent.click(screen.getByTestId("readonly-plan-toggle"));
+    expect(screen.getByTestId("readonly-plan-toggle").getAttribute("aria-expanded")).toBe("true");
+    rerender(
+      <ReadOnlyPlanCard
+        input={{ plan: `${anotherLongPlan}\n- Step 17: appended` }}
+        label="Proposed plan"
+        planKey="call-2"
+      />,
+    );
+    expect(screen.getByTestId("readonly-plan-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("readonly-plan-body").textContent).toContain("Step 17: appended");
+  });
+
+  it("wires live active state from ToolCallRow update_plan into ReadOnlyPlanCard RunningDotsIcon", () => {
+    const liveCall: ToolCall = {
+      seq: 10,
+      callId: "plan-call-1",
+      name: "update_plan",
+      toolType: "other",
+      input: {
+        explanation: "Working through changes",
+        plan: [
+          { step: "Inspect", status: "completed" },
+          { step: "Apply fix", status: "in_progress" },
+        ],
+      },
+    };
+
+    const { rerender } = render(<ToolCallRow call={liveCall} />);
+    expect(screen.getByTestId("running-dots-icon").querySelector(".running-dot-1")).toBeTruthy();
+
+    // Paused suppresses dot animation.
+    rerender(<ToolCallRow call={liveCall} paused />);
+    expect(screen.getByTestId("running-dots-icon").querySelector(".running-dot-1")).toBeNull();
+
+    // Completed call (with result) suppresses dot animation.
+    rerender(<ToolCallRow call={{ ...liveCall, result: { text: "Updated plan", isError: false } }} />);
+    expect(screen.getByTestId("running-dots-icon").querySelector(".running-dot-1")).toBeNull();
   });
 });
 

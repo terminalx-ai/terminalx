@@ -134,6 +134,14 @@ export function ComposerOptionsMenu({
           // dismisses non-modal panels opened from this menu (such as AI Editor) and
           // re-opens the trigger's Radix tooltip right over the composer placeholder.
           onCloseAutoFocus={(event) => event.preventDefault()}
+          // Keep the `+` popover open while interacting with nested portaled menus/popovers
+          // (such as Microphone input picker, Context popover, or TurnTrack menu).
+          onInteractOutside={(event) => {
+            const target = (event.detail?.originalEvent?.target ?? event.target) as HTMLElement | null;
+            if (target?.closest?.('[data-radix-popper-content-wrapper], [role="menu"]')) {
+              event.preventDefault();
+            }
+          }}
           side="top"
           align="start"
           sideOffset={8}
