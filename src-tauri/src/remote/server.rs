@@ -344,6 +344,27 @@ impl Peer {
         let _ = self.enqueue(frame, accounted);
     }
 
+    /// Enqueue a sized stream notification only while within [`MAX_QUEUED_OUTPUT`].
+    /// Returns `false` when over budget (or hung up) without disconnecting the peer,
+    /// so callers can end just the lagging stream with `pty.lagged`.
+    fn try_notify_sized(&self, event: &str, params: Value, size: usize) -> bool {
+        if self.hung_up() {
+            return false;
+        }
+        let frame = json!({ "event": event, "params": params });
+        let accounted = serialized_bytes(&frame).max(size).max(64);
+        let previous = self.queued.fetch_add(accounted, Ordering::SeqCst);
+        if previous.saturating_add(accounted) > MAX_QUEUED_OUTPUT {
+            self.queued.fetch_sub(accounted, Ordering::SeqCst);
+            return false;
+        }
+        if self.outbound.send((frame, accounted)).is_err() {
+            self.queued.fetch_sub(accounted, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
     /// Send a small control notification (e.g. `pty.lagged`) without tearing
     /// down the connection, so the client can resume its stream from the offset.
     fn notify_control(&self, event: &str, params: Value) {
@@ -3543,16 +3564,12 @@ impl WorkspaceRpc {
                 // its stream ends here and it resumes from this offset,
                 // replayed from the ring (or marked truncated past it).
                 let estimated = data.data.len().max(256);
-                if peer.queued.load(Ordering::SeqCst).saturating_add(estimated) > MAX_QUEUED_OUTPUT {
+                let event = if bytes.is_empty() && data.size.is_some() { "pty.resize-complete" } else { "pty.output" };
+                let params = json!({ "subscriptionId": subscription_id, "ptyId": data.id, "offset": offset, "data": data.data, "size": data.size });
+                if !peer.try_notify_sized(event, params, estimated) {
                     peer.notify_control("pty.lagged", json!({ "subscriptionId": subscription_id, "ptyId": data.id, "offset": offset }));
                     lagged.push(subscription_id.clone());
-                    continue;
                 }
-                peer.notify_sized(
-                    if bytes.is_empty() && data.size.is_some() { "pty.resize-complete" } else { "pty.output" },
-                    json!({ "subscriptionId": subscription_id, "ptyId": data.id, "offset": offset, "data": data.data, "size": data.size }),
-                    estimated, // Size-only completions also consume the slow-peer budget.
-                );
             }
             for subscription_id in &lagged {
                 pty.subscribers.remove(subscription_id);

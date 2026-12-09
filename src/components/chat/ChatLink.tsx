@@ -300,6 +300,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
               <Button tabIndex={0} variant="ghost" className="justify-start text-popover-foreground" onClick={() => chooseBrowser("system")}>Open in system browser</Button>
               <Button tabIndex={0} variant="ghost" className="justify-start text-popover-foreground" onClick={() => chooseBrowser("terminalx")}>Open in TerminalX browser</Button>
               <Checkbox
+                tabIndex={0}
                 checked={rememberChoice}
                 onChange={setRememberChoice}
                 label="Remember my choice"

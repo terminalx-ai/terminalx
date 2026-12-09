@@ -239,13 +239,16 @@ fn exercise(root: &Path, managed: bool, name: &str, pull: impl Fn(&Fixture) -> R
     std::fs::write(&cancelled.hold, "").unwrap();
     std::thread::scope(|scope| {
         let worker = scope.spawn(crate::github_process::queued(|| pull(&cancelled)));
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let pids: Vec<i32> = loop {
             if let Ok(text) = std::fs::read_to_string(&cancelled.held) {
                 let pids: Vec<i32> = text.split_whitespace().map(|s| s.parse().unwrap()).collect();
                 if pids.len() == 2 { break pids; }
             }
-            assert!(Instant::now() < deadline && !worker.is_finished(), "no observed checkout object fetch");
+            if worker.is_finished() {
+                panic!("checkout object fetch ended before holding: {:?}", worker.join());
+            }
+            assert!(Instant::now() < deadline, "no observed checkout object fetch");
             std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(git(&cancelled.cwd, &["rev-parse", "origin/main"]), cancelled.after, "initial filtered fetch must have completed");

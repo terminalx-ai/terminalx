@@ -1142,7 +1142,18 @@ mod tests {
         // The terminal records where it opened, then its window is closed.
         fixture(tools.path(), "xterm", &format!("pwd > '{}'; echo \"$DISPLAY\" >> '{}'", opened.display(), opened.display()));
         let mut desktop = Desktop::start_in(&dirs, Some(workspace.path())).await.unwrap();
-        let recorded = std::fs::read_to_string(&opened).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let recorded = loop {
+            if let Ok(content) = std::fs::read_to_string(&opened) {
+                if content.lines().count() >= 2 {
+                    break content;
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("timed out waiting for xterm fixture output at {}", opened.display());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
         let mut lines = recorded.lines();
         assert_eq!(Path::new(lines.next().unwrap()).canonicalize().unwrap(), workspace.path().canonicalize().unwrap());
         assert_eq!(lines.next(), Some(":42"));
@@ -1808,6 +1819,9 @@ mod tests {
         let chrome = files.path().join("chrome-fixture");
         std::fs::write(&chrome, b"#!/bin/sh\ncase \"$*\" in *--remote-debugging-pipe*) exit 1;; esac\nexec /bin/sleep 15\n").unwrap();
         std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Warm up the newly written fixture script once so macOS first-exec
+        // trust checks under parallel test load do not outlast STARTUP_GRACE.
+        let _ = std::process::Command::new(&chrome).arg("--remote-debugging-pipe").status();
         let idle = || Process::spawn(command(Path::new("/bin/sleep")).arg("15"), None).unwrap();
         let mut desktop = Desktop {
             chrome: idle(),

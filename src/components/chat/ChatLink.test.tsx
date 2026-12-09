@@ -99,6 +99,7 @@ describe("chat link actions", () => {
     const system = await screen.findByRole("button", { name: "Open in system browser" });
     await waitFor(() => expect(document.activeElement).toBe(system));
     expect(link.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("checkbox", { name: "Remember my choice" }).getAttribute("tabindex")).toBe("0");
     fireEvent.click(screen.getByRole("checkbox", { name: "Remember my choice" }));
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

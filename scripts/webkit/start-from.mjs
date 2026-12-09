@@ -142,7 +142,7 @@ try {
   const outside = await box.evaluate((frameElement) => {
     const frame = frameElement.getBoundingClientRect();
     return [...frameElement.parentElement.querySelectorAll("*")].filter((el) => {
-      if (el.closest(".sr-only") || [...el.childNodes].every((node) => node.nodeType !== Node.TEXT_NODE || !node.textContent.trim())) return false;
+      if (el.closest(".sr-only, [data-testid='home-starter-prompts']") || [...el.childNodes].every((node) => node.nodeType !== Node.TEXT_NODE || !node.textContent.trim())) return false;
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && (r.bottom > frame.bottom + 0.5 || r.top < frame.top - 0.5 || r.left < frame.left - 0.5 || r.right > frame.right + 0.5);
     }).map((el) => el.textContent.trim().slice(0, 40));

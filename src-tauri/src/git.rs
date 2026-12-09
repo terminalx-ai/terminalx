@@ -29,6 +29,8 @@ pub(crate) fn git() -> Command {
     let mut c = Command::new(crate::binpath::resolve("git").unwrap_or_else(|| PathBuf::from("git")));
     c.env("PATH", crate::binpath::login_path());
     c.env("GIT_TERMINAL_PROMPT", "0");
+    // Host/test shells may export GIT_EDITOR=false, which overrides git -c core.editor=...
+    c.env_remove("GIT_EDITOR");
     // Inspection must not turn a missing partial-clone object into a transfer.
     // Explicit fetches still use their admission boundary. This environment is
     // scoped to our Git child, never the application or an agent's process.

@@ -836,10 +836,14 @@ fn build_id_map(sessions: &[SessionEntry]) -> std::collections::HashMap<String, 
 type IndexLookup = (std::sync::Arc<IndexFile>, std::sync::Arc<std::collections::HashMap<String, usize>>);
 
 fn load_cached() -> Result<IndexLookup> {
+    let path = file_path()?;
+    load_cached_at(&path)
+}
+
+fn load_cached_at(path: &Path) -> Result<IndexLookup> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
-    let path = file_path()?;
-    let stamp = super::file_stamp(&path).ok().flatten();
+    let stamp = super::file_stamp(path).ok().flatten();
     {
         let guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
@@ -848,14 +852,14 @@ fn load_cached() -> Result<IndexLookup> {
             }
         }
     }
-    let parsed = super::read_json::<IndexFile>(&path)?.unwrap_or_default();
+    let parsed = super::read_json::<IndexFile>(path)?.unwrap_or_default();
     let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
     let file = std::sync::Arc::new(parsed);
-    let post_stamp = super::file_stamp(&path).ok().flatten();
+    let post_stamp = super::file_stamp(path).ok().flatten();
     if post_stamp.is_some() {
         let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(CachedIndex {
-            path,
+            path: path.to_path_buf(),
             stamp: post_stamp,
             file: std::sync::Arc::clone(&file),
             by_id: std::sync::Arc::clone(&by_id),
@@ -865,13 +869,17 @@ fn load_cached() -> Result<IndexLookup> {
 }
 
 fn load_file() -> Result<IndexFile> {
-    Ok((*load_cached()?.0).clone())
+    load_file_at(&file_path()?)
 }
 
-fn load_file_uncached() -> Result<IndexFile> {
+fn load_file_at(path: &Path) -> Result<IndexFile> {
+    Ok((*load_cached_at(path)?.0).clone())
+}
+
+fn load_file_uncached_at(path: &Path) -> Result<IndexFile> {
     #[cfg(test)]
     TEST_READS.with(|reads| reads.set(reads.get() + 1));
-    Ok(super::read_json::<IndexFile>(&file_path()?)?.unwrap_or_default())
+    Ok(super::read_json::<IndexFile>(path)?.unwrap_or_default())
 }
 
 /// Counts the index's writes in this process, so a watcher (the work status
@@ -882,7 +890,7 @@ pub fn revision() -> u64 {
     REVISION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn save_file(file: &mut IndexFile) -> Result<()> {
+fn save_file_at(path: &Path, file: &mut IndexFile) -> Result<()> {
     if let Some(order) = &mut file.sidebar_order {
         reconcile_sidebar_sessions(&mut order.sessions, &file.sessions);
     }
@@ -890,15 +898,14 @@ fn save_file(file: &mut IndexFile) -> Result<()> {
     // A closed tab goes with its session: there is nothing left to reopen it into.
     let IndexFile { sessions, closed_tabs, .. } = file;
     closed_tabs.retain(|closed| sessions.iter().any(|session| session.id == closed.session_id));
-    let path = file_path()?;
-    super::write_json(&path, &*file)?;
-    let post_stamp = super::file_stamp(&path).ok().flatten();
+    super::write_json(path, &*file)?;
+    let post_stamp = super::file_stamp(path).ok().flatten();
     {
         let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         *guard = post_stamp.map(|stamp| {
             let by_id = std::sync::Arc::new(build_id_map(&file.sessions));
             CachedIndex {
-                path,
+                path: path.to_path_buf(),
                 stamp: Some(stamp),
                 file: std::sync::Arc::new(file.clone()),
                 by_id,
@@ -909,17 +916,25 @@ fn save_file(file: &mut IndexFile) -> Result<()> {
     Ok(())
 }
 
+// Pin the index path across lock, read, and write so a background writer
+// outliving a test cannot commit to a subsequent test's TERMINALX_HOME.
+fn with_locked_path<R>(f: impl FnOnce(&Path) -> Result<R>) -> Result<R> {
+    let path = file_path()?;
+    transaction::run(&path.with_extension("lock"), TRANSACTION_TIMEOUT, || f(&path))
+}
+
+#[cfg(test)]
 fn with_file_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
-    transaction::run(&file_path()?.with_extension("lock"), TRANSACTION_TIMEOUT, f)
+    with_locked_path(|_| f())
 }
 
 fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
-    with_file_lock(|| {
-        let mut file = load_file_uncached()?;
+    with_locked_path(|path| {
+        let mut file = load_file_uncached_at(path)?;
         let previous = workspace_ports::locations(&file.sessions);
         let r = f(&mut file)?;
         workspace_ports::relocate(&mut file, &previous);
-        save_file(&mut file)?;
+        save_file_at(path, &mut file)?;
         Ok(r)
     })
 }
@@ -936,10 +951,10 @@ pub fn load() -> Result<Vec<SessionEntry>> {
 #[cfg(test)]
 pub fn save(sessions: &[SessionEntry]) -> Result<()> {
     // The sessions are written whatever the file held before, as they always were.
-    with_file_lock(|| {
-        let mut file = load_file().unwrap_or_default();
+    with_locked_path(|path| {
+        let mut file = load_file_at(path).unwrap_or_default();
         file.sessions = sessions.to_vec();
-        save_file(&mut file)
+        save_file_at(path, &mut file)
     })
 }
 
@@ -1128,8 +1143,8 @@ pub fn set_tab_layout(workspace: &str, mut layout: TabLayout) -> Result<Vec<Sess
 /// Explicit legacy layout cleanup. Window startup must retain owner shells.
 #[cfg_attr(not(test), expect(dead_code, reason = "Preserve the explicit layout maintenance API; desktop attachment must not call it."))]
 pub fn forget_shell_tabs() -> Result<()> {
-    with_file_lock(|| {
-        let mut file = load_file()?;
+    with_locked_path(|path| {
+        let mut file = load_file_at(path)?;
         let mut changed = false;
         for layout in file.workspace_tabs.values_mut() {
             let before = layout.order.len() + layout.pinned.len() + layout.muted.len() + layout.titles.len();
@@ -1144,7 +1159,7 @@ pub fn forget_shell_tabs() -> Result<()> {
             return Ok(());
         }
         file.workspace_tabs.retain(|_, layout| !layout.is_empty());
-        save_file(&mut file)
+        save_file_at(path, &mut file)
     })
 }
 
@@ -1152,15 +1167,15 @@ pub fn forget_shell_tabs() -> Result<()> {
 /// reader arranged for the shell (its place in the row, a pin, a mute, a
 /// title) is the tab's from here on. Returns whether any layout named it.
 pub fn shell_became_tab(pane: &str, tab_id: &str) -> Result<bool> {
-    with_file_lock(|| {
+    with_locked_path(|path| {
         let (shell, tab) = (format!("{SHELL_TAB}{pane}"), format!("{AGENT_TAB}{tab_id}"));
-        let mut file = load_file()?;
+        let mut file = load_file_at(path)?;
         let mut renamed = false;
         for layout in file.workspace_tabs.values_mut() {
             renamed |= layout.rename(&shell, &tab);
         }
         if renamed {
-            save_file(&mut file)?;
+            save_file_at(path, &mut file)?;
         }
         Ok(renamed)
     })

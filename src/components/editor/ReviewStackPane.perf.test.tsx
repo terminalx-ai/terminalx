@@ -129,13 +129,13 @@ describe("ReviewStackPane off-screen editor recycling (P-41)", () => {
     // Scroll sectionA into view -> mounts DiffPane and fetches content once.
     act(() => emitIntersection(sectionA, true));
     await screen.findByTestId("diff-pane-a.ts");
-    expect(mocks.diffPaneMounts).toBe(1);
+    await waitFor(() => expect(mocks.diffPaneMounts).toBe(1));
     const fetches = mocks.fileContentsAt.mock.calls.length;
 
     // Scroll sectionA far off-screen -> unmounts DiffPane and renders height placeholder.
     act(() => emitIntersection(sectionA, false));
     await waitFor(() => expect(screen.queryByTestId("diff-pane-a.ts")).toBeNull());
-    expect(mocks.diffPaneUnmounts).toBe(1);
+    await waitFor(() => expect(mocks.diffPaneUnmounts).toBe(1));
 
     // Scroll sectionA back into view -> remounts DiffPane immediately without refetching.
     act(() => emitIntersection(sectionA, true));

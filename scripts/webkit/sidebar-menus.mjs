@@ -148,13 +148,17 @@ try {
     await page.waitForTimeout(400);
     const clear = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('[data-notice-column="bottom"] [data-error-toast], [data-notice-column="bottom"] [data-testid=archive-notice]')].map((node) => node.getBoundingClientRect());
+      const composer = document.querySelector("[data-composer-box]")?.getBoundingClientRect();
+      const send = document.querySelector('[data-composer-box] button[type="submit"], [data-composer-box] button[aria-label*="Send" i]')?.getBoundingClientRect();
+      const overlaps = (a, b) => !!b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
       return {
         count: cards.length,
         inWindow: cards.length > 0 && cards.every((box) => box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight),
-        bottomRight: cards.length > 0 && cards.every((box) => box.top > innerHeight / 2 && innerWidth - box.right <= 24),
+        rightEdge: cards.length > 0 && cards.every((box) => innerWidth - box.right <= 24),
+        clearsComposer: cards.length > 0 && cards.every((box) => !overlaps(box, composer) && !overlaps(box, send)),
       };
     });
-    checks["no toast covers the composer or Send at 1440×900 with the panel closed"] = clear.inWindow && clear.bottomRight;
+    checks["no toast covers the composer or Send at 1440×900 with the panel closed"] = clear.inWindow && clear.rightEdge && clear.clearsComposer;
     // Nor the permission card above the composer: its Allow stays clickable.
     const allow = await page.getByRole("button", { name: /^Allow/ }).first().evaluate((node) => {
       const box = node.getBoundingClientRect();

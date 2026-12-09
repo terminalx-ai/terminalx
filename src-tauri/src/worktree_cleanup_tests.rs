@@ -512,6 +512,9 @@ fn the_declared_list_is_never_read_from_a_branch_that_is_not_known_to_be_the_def
     // No origin/HEAD and no local main or master: the main directory has an
     // unreviewed branch checked out that declares the folder disposable.
     sh(&alpha, &["branch", "-m", "main", "trunk"]);
+    // Git 2.49+ may auto-set origin/HEAD during fetch; clear it so this branch
+    // tests an unknown default branch.
+    let _ = git::run(&alpha, &["remote", "set-head", "origin", "--delete"]);
     sh(&alpha, &["checkout", "-q", "-b", "feature"]);
     let declared = alpha.join(DECLARED_FILE);
     std::fs::create_dir_all(declared.parent().unwrap()).unwrap();

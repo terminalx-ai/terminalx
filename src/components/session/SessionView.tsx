@@ -7,6 +7,7 @@ import { showRunView, useRun, useRunViewShown } from "@/lib/orchestration";
 import { openWorkspaceRestore } from "@/lib/dialogs";
 import { EnvironmentNotice } from "@/components/terminal/EnvironmentNotice";
 import { LocalShareButton } from "./ShareSessionDialog";
+import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
@@ -810,6 +811,7 @@ export const SessionView = memo(function SessionView({
   const project = store.projects.find((p) => p.path === session.projectPath);
   const calmHeader = !compact && !showLegacyHeaderActions;
   const calmLocalHeader = local && !cloud && calmHeader;
+  const localShare = useLocalShare(session.id);
   // A chat's linked repository has its own identity even when its working folder has no Git panels.
   // A cloud session's account is not this computer's to say; calm headers hide the badge so skip the IPC.
   const identityPath = cloud || calmHeader || optimistic ? null : (session.link?.path ?? (isGit ? session.cwd : null));
@@ -1329,8 +1331,8 @@ export const SessionView = memo(function SessionView({
             {/* The Git keys and palette rows live here; the calm header mounts them without the pill. */}
             {local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} keysOnly={calmLocalHeader} />}
             {!calmHeader && machine && !compact && <MachineBranchButton key={`machine-branch:${session.id}`} branch={machineBranch} workspace={cloud?.removableWorkspace} />}
-            {/* Local Share button tucked behind showLegacyHeaderActions (still accessible inside SessionMenu). */}
-            {!calmHeader && local && !compact && <LocalShareButton sessionId={session.id} />}
+            {/* Local Share button stays in SessionMenu in the calm header until a share is active or guests wait. */}
+            {local && !compact && (!calmHeader || localShare.active || localShare.people.length > 0) && <LocalShareButton sessionId={session.id} />}
             {/* A cloud workspace session's Run, Git and Share (#1289), tucked behind showLegacyHeaderActions (accessible via location chip & Session Overview). */}
             {!calmHeader && cloud && !start && !machine && !compact && <CloudHeaderActions cloud={cloud} runMenuReason={backend.unavailable?.runMenu ?? null} />}
             {/* The "+" that opens a tab, and the tab keys, where no row of tabs ends with them (quiet in the calm header; yields on narrow cloud headers so title keeps room). */}

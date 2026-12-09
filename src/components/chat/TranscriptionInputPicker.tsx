@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { ChevronDown, Mic } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -95,6 +95,7 @@ export function TranscriptionInputSubmenu() {
 export function TranscriptionInputPicker({ compact = false }: { compact?: boolean }) {
   const choice = useInputChoice();
   const { input, busy, label, detail } = choice;
+  const triggerRef = useRef<HTMLButtonElement>(null);
   // Opens on a click and an accessibility press too; the list is re-read each time it opens.
   const menu = useRowMenu({ onOpenChange: (next) => { if (next && !busy) void refreshTranscriptionInputs(); } });
   const { open, setOpen } = menu;
@@ -102,7 +103,7 @@ export function TranscriptionInputPicker({ compact = false }: { compact?: boolea
   return (
     <DropdownMenu modal={!compact} open={open && !busy} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild {...menu.trigger}>
-        <Button type="button" variant={compact ? "ghost" : "outline"} size="sm"
+        <Button ref={triggerRef} type="button" variant={compact ? "ghost" : "outline"} size="sm"
           disabled={busy}
           aria-label={`Transcription audio input: ${label}`}
           title={busy ? `${detail} Device changes are disabled until recording and saving finish.` : detail}
@@ -112,7 +113,15 @@ export function TranscriptionInputPicker({ compact = false }: { compact?: boolea
           <ChevronDown className="size-3 shrink-0 text-faint" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] w-72 max-w-[calc(100vw-2rem)]">
+      <DropdownMenuContent
+        align="end"
+        onFocusOutside={(event) => {
+          // A non-modal compact dropdown can receive deferred close-focus back on its trigger
+          // when reopened immediately after Escape; do not dismiss it for its own trigger.
+          if (compact && triggerRef.current?.contains(event.target as Node)) event.preventDefault();
+        }}
+        className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] w-72 max-w-[calc(100vw-2rem)]"
+      >
         <InputChoices choice={choice} onPicked={() => setOpen(false)} />
       </DropdownMenuContent>
       {input.error && !open && <span role="alert" className="max-w-36 text-xs text-destructive" title={input.error}>Input error. Reopen to retry.</span>}
