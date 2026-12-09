@@ -1,5 +1,4 @@
 import { SettingsDescription } from "./SettingsDescription";
-import { openSupportReport } from "@/components/SupportReportDialog";
 import { bindingText } from "@/lib/shortcuts";
 import { SettingsLeaveBoundaryContext, SettingsLeaveGuardContext, useSettingsLeaveBoundary } from "./settingsLeaveGuard";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -8,13 +7,12 @@ import { useSharedSetupsOrg } from "@/lib/sharedSetups";
 import { mcpSettingsOffered } from "@/lib/mcpServers";
 import { SettingsFileError } from "./SettingsFile";
 import { useInvites } from "@/lib/myInvites";
-import { BadgeLegend, CantSaveToast, OpenSettingsFileButton } from "./SettingSources";
-import { useSettingsFile } from "@/lib/settingsFile";
-import type { SourceBadgeKind } from "@/lib/settingSources";
+import { CantSaveToast, OpenSettingsFileButton } from "./SettingSources";
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AppWindow,
   BarChart3,
+  Bell,
   Bot,
   Building2,
   ChevronRight,
@@ -58,7 +56,6 @@ import { userFileKeys } from "@/lib/settingSources";
 import {
   isRowLink,
   resolveSetting,
-  sectionShowsUserValues,
   settingById,
   SETTINGS_ROWS,
   SettingControlSlots,
@@ -80,6 +77,7 @@ import {
 } from "./OrganizationSettings";
 import { BrowserSettingsTab } from "./BrowserSettingsTab";
 import { ConversationsSettingsTab } from "./ConversationsSettingsTab";
+import { GiveFeedbackSettingsTab } from "./GiveFeedbackSettingsTab";
 import { AGENTS_SUBTITLE } from "./SettingsSections";
 import { signIn, useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -96,23 +94,26 @@ import { HighlightedText } from "@/components/ui/HighlightedText";
 import { movePaletteSelection, type PaletteNavigationKey } from "@/lib/commandPalette";
 import { groupSettingsByPage, searchSettings, settingsSearchSummary, type SettingSearchMatch } from "@/lib/settingsSearch";
 
-/** The 9 primary tabs in the centered Onyx Settings modal left navigation rail. */
+/** Primary tabs in the centered Onyx Settings modal left navigation rail. */
 export type PrimarySettingsTab =
   | "general"
   | "application"
   | "appearance"
   | "shortcuts"
+  | "notifications"
   | "models"
+  | "environment"
   | "browser"
   | "project"
   | "conversations"
+  | "feedback"
   | "account";
 
 /** Legacy section names, primary tab names, and stable row ids are all accepted by every entry point. */
 export type SettingsTab = SettingsSection | SettingId | PrimarySettingsTab;
 export const DEFAULT_SETTINGS_TAB: SettingsTab = "general";
 
-type DedicatedView = "browser" | "conversations" | null;
+type DedicatedView = "browser" | "conversations" | "feedback" | null;
 
 export interface PrimarySettingsTabSpec {
   id: PrimarySettingsTab;
@@ -128,14 +129,17 @@ export const PRIMARY_SETTINGS_TABS: readonly PrimarySettingsTabSpec[] = [
   { id: "application", label: "Application", icon: AppWindow, defaultSection: "about", sections: ["about", "machines", "devices", "storage"] },
   { id: "appearance", label: "Appearance", icon: Palette, defaultSection: "appearance", sections: ["appearance"] },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard, defaultSection: "shortcuts", sections: ["shortcuts"] },
-  { id: "models", label: "Models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "stats", "environment", "transcription", "mcp", "orchestrator", "localVms"] },
+  { id: "notifications", label: "Notifications", icon: Bell, defaultSection: "notifications", sections: ["notifications"] },
+  { id: "models", label: "Models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "stats", "transcription", "mcp", "orchestrator", "localVms"] },
+  { id: "environment", label: "Environment", icon: KeyRound, defaultSection: "environment", sections: ["environment"] },
   { id: "browser", label: "Browser", icon: Globe, defaultSection: "general", dedicated: "browser", sections: [] },
   { id: "project", label: "Project", icon: FolderGit2, defaultSection: "repositories", sections: ["repositories", "git", "projects"] },
   { id: "conversations", label: "Conversations", icon: MessageSquare, defaultSection: "general", dedicated: "conversations", sections: ["prompts"] },
+  { id: "feedback", label: "Give Feedback", icon: MessageSquare, defaultSection: "general", dedicated: "feedback", sections: [] },
   { id: "account", label: "Account", icon: UserRound, defaultSection: "account", sections: ["account", "integrations", "organizations"] },
 ];
 
-const DEDICATED_COPY: Record<Exclude<DedicatedView, null>, { title: string; subtitle: string }> = {
+const DEDICATED_COPY: Record<Exclude<DedicatedView, null>, { title: string; subtitle?: string }> = {
   browser: {
     title: "Browser",
     subtitle: "Built-in browser runtime, website link routing, link actions, and preview defaults.",
@@ -143,6 +147,9 @@ const DEDICATED_COPY: Record<Exclude<DedicatedView, null>, { title: string; subt
   conversations: {
     title: "Conversations",
     subtitle: "Defaults for standalone and project conversations, transcript layout, and worktree behavior.",
+  },
+  feedback: {
+    title: "Give Feedback",
   },
 };
 
@@ -168,6 +175,7 @@ const SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
   machines: Laptop,
   stats: BarChart3,
   general: Settings,
+  notifications: Bell,
   appearance: Palette,
   agents: Bot,
   defaultModels: Sparkles,
@@ -233,7 +241,7 @@ export const SETTING_HIGHLIGHT_FADE_MS = 700;
  * Only pages whose mount reads local settings and nothing more: a page that scans disk or the network on mount
  * (Storage's leftover scan, Agents' install checks, Account, Machines…) is not started by typing a query.
  */
-const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["general", "appearance", "orchestrator", "experimental"]);
+const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["general", "notifications", "appearance", "orchestrator", "experimental"]);
 
 /** The row kept at a user-file key, for the Can't save toast to name. */
 const userKeySettingTitle = (key: string) => SETTINGS_ROWS.find((row) => row.layout !== "content" && userFileKeys(row.storage.location).includes(key))?.title;
@@ -255,7 +263,9 @@ const MAIN_SETTINGS_TAB_IDS: readonly PrimarySettingsTab[] = [
   "application",
   "appearance",
   "shortcuts",
+  "notifications",
   "models",
+  "environment",
   "browser",
 ];
 
@@ -665,6 +675,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const mainSettingsTabs = MAIN_SETTINGS_TAB_IDS.map((id) => PRIMARY_SETTINGS_TABS.find((tab) => tab.id === id)!);
   const projectTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "project")!;
   const conversationsTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "conversations")!;
+  const feedbackTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "feedback")!;
   const accountTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "account")!;
   const accountInitial = account.state === "signed-in"
     ? (account.identity?.name?.trim() || account.identity?.email?.trim() || "A")[0]?.toUpperCase()
@@ -961,13 +972,16 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               </div>
 
               <div className="mt-auto flex shrink-0 flex-col">
-                <button
-                  type="button"
-                  onClick={openSupportReport}
-                  className="flex h-10 w-full items-center px-5 text-left text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-                >
-                  Give Feedback
-                </button>
+                <div className="px-3 py-1.5">
+                  <button
+                    type="button"
+                    aria-current={!searching && primaryTab === "feedback" ? "page" : undefined}
+                    onClick={() => choosePrimaryTab(feedbackTabSpec)}
+                    className={navClass(!searching && primaryTab === "feedback")}
+                  >
+                    <span className="truncate">Give Feedback</span>
+                  </button>
+                </div>
                 <div className="border-t border-hairline px-3 py-2">
                   <button
                     type="button"
@@ -1088,12 +1102,14 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   )}>
                     {dedicated ? (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby={DEDICATED_COPY[dedicated].subtitle ? "settings-section-subtitle" : undefined} className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
                           {DEDICATED_COPY[dedicated].title}
                         </h2>
-                        <p id="settings-section-subtitle" className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                          {DEDICATED_COPY[dedicated].subtitle}
-                        </p>
+                        {DEDICATED_COPY[dedicated].subtitle && (
+                          <p id="settings-section-subtitle" className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                            {DEDICATED_COPY[dedicated].subtitle}
+                          </p>
+                        )}
                       </div>
                     ) : section === "repositories" && project ? (
                       <div className="min-w-0 flex-1 basis-48">
@@ -1268,6 +1284,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           />
                         ) : dedicated === "conversations" ? (
                           <ConversationsSettingsTab />
+                        ) : dedicated === "feedback" ? (
+                          <GiveFeedbackSettingsTab />
                         ) : (
                           settingsSectionRenderers[section]({
                             onOpenSkills,
@@ -1301,7 +1319,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     </details>
                   )}
 
-                  {!dedicated && <SectionBadgeLegend section={section} />}
                   </div>
                 </div>
               </section>
@@ -1363,12 +1380,4 @@ function SearchPageAlerts({ root, pages }: { root: RefObject<HTMLElement | null>
       {alerts.map((alert) => <p key={alert.key} role="alert" className="text-xs text-destructive">{alert.title}: {alert.text}</p>)}
     </div>
   );
-}
-
-/** The badges a page can show: selected value badge on rows kept in the user file. */
-function SectionBadgeLegend({ section }: { section: SettingsSection }) {
-  const { file } = useSettingsFile();
-  if (section === "general") return null;
-  const kinds: readonly SourceBadgeKind[] = file && sectionShowsUserValues(section) ? ["yours"] : [];
-  return <BadgeLegend kinds={kinds} />;
 }

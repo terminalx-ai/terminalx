@@ -5,6 +5,7 @@ import { AccountTab } from "./AccountTab";
 import { OrganizationsTab } from "./OrganizationsTab";
 import type { OrganizationPage } from "./OrganizationSettings";
 import { GeneralTab, AppearanceTab, AgentsTab, IntegrationsTab, AboutTab } from "./SettingsSections";
+import { NotificationsSettingsTab } from "./NotificationsSettingsTab";
 import { RepositoriesTab, type ProjectPage } from "./RepositoriesTab";
 import { ExperimentalTab } from "./ExperimentalSettings";
 import { RegisteredSetting } from "./settingsRegistry";
@@ -47,6 +48,7 @@ export const settingsSectionRenderers: Record<SettingsSection, (context: Section
   machines: () => <MachinesSettings showIntroduction={false} />,
   stats: () => <StatsUsageView />,
   general: () => <GeneralTab />,
+  notifications: () => <NotificationsSettingsTab />,
   appearance: ({ onOpenSearch }) => <AppearanceTab onOpenSearch={onOpenSearch} />,
   organizations: ({ organizationId, organizationPage, onOpenOrganization }) => <OrganizationsTab organizationId={organizationId} page={organizationPage} onOpenOrganization={onOpenOrganization} />,
   agents: ({ onOpenSkills }) => <AgentsTab onOpenSkills={onOpenSkills} showIntroduction={false} />,

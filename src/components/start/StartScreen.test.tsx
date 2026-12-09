@@ -122,7 +122,7 @@ describe("the unified Home / Start screen", () => {
     expect(screen.getByTestId("start-screen")).toBeTruthy();
     expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
     expect(screen.getByTestId("home-emblem")).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 1, name: "Welcome back. Where should we pick up?" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "What should we build today?" })).toBeTruthy();
     expect(screen.getByTestId("project-chip").textContent).toContain("Add project");
     expect(screen.getByPlaceholderText("Ask anything, @ to mention, / for actions")).toBeTruthy();
     expect(screen.queryByTestId("new-session-footer")).toBeNull();

@@ -234,7 +234,7 @@ async function localEnvironment() {
       answers.environment_save = log("environment_save", () => true);
       answers.environment_reveal = log("environment_reveal", () => "hidden");
     }, rows);
-    await openSettingsSection(page, "Models", { subTab: "Environment" });
+    await openSettingsSection(page, "Environment");
     await page.getByRole("button", { name: "Reveal ANTHROPIC_API_KEY" }).first().waitFor();
     await page.getByRole("combobox", { name: "Scope" }).selectOption("/repos/p0");
     const repository = page.getByRole("region", { name: "Environment of local-0" });
@@ -288,7 +288,7 @@ async function localEnvironment() {
       answers.environment_list = ({ projectPath }) => structuredClone(rows[projectPath ?? "user"] ?? []);
       answers.environment_save = () => true;
     }, { ...rows, user: [...rows.user, { name: "PNPM_HOME", scope: "user", overridden: false, secret: false, value: "/Users/alex/Library/pnpm/a/rather/long/path/that/must/not/wrap/anywhere" }] });
-    await openSettingsSection(page, "Models", { subTab: "Environment" });
+    await openSettingsSection(page, "Environment");
     const table = page.getByRole("table", { name: "Environment variables" }).first();
     await table.getByRole("button", { name: "Reveal ANTHROPIC_API_KEY" }).waitFor();
     const personal = await table.evaluate((root) => {

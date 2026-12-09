@@ -77,7 +77,7 @@ try {
     await settings.getByRole("heading", { level: 2, name: "General" }).waitFor();
     checks["opens on General"] = await nav.getByRole("button", { name: "General", exact: true }).getAttribute("aria-current") === "page";
     const primary = await nav.getByRole("group", { name: "Settings", exact: true }).getByRole("button").allTextContents();
-    checks["Settings: General, Application, Appearance, Shortcuts, Models, Browser"] = JSON.stringify(primary) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Models", "Browser"]);
+    checks["Settings: General, Application, Appearance, Shortcuts, Notifications, Models, Environment, Browser"] = JSON.stringify(primary) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Browser"]);
     const closeBtn = settings.getByRole("button", { name: "Close Settings", exact: true });
     checks["Close Settings button with Escape shortcut"] = (await closeBtn.isVisible()) && (await closeBtn.getAttribute("aria-keyshortcuts")) === "Escape";
 
@@ -163,7 +163,7 @@ try {
     checks["Reset is outlined"] = await reset.evaluate((node) => getComputedStyle(node).boxShadow !== "none" || getComputedStyle(node).borderTopWidth !== "0px");
     await shoot("09.32-where-this-value-comes-from");
     await page.keyboard.press("Escape");
-    checks["badge legend beside Layered configuration"] = await editor.getByRole("region", { name: "Badges" }).count() === 1;
+    checks["no badge legend beside Layered configuration"] = await editor.getByRole("region", { name: "Badges" }).count() === 0;
 
     // Experimental: sub-tab of General, subtitle, short descriptions, dividers.
     await settings.getByRole("tab", { name: "Experimental", exact: true }).click();

@@ -133,33 +133,107 @@ const HOME_GLOW_STYLE = {
 function TerminalXEmblem({ className }: { className?: string }) {
   return (
     <svg
-      viewBox="0 0 48 48"
+      viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
       data-testid="home-emblem"
-      className={cn("size-12 text-foreground opacity-20", className)}
+      className={cn("size-16 text-foreground", className)}
     >
+      <defs>
+        <linearGradient id="tx-home-emblem-grad" x1="32" y1="8" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.34" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.1" />
+        </linearGradient>
+      </defs>
       <path
-        d="M9 14L20 24L9 34"
-        stroke="currentColor"
-        strokeWidth="4.25"
+        d="M12 19L27 32L12 45"
+        stroke="url(#tx-home-emblem-grad)"
+        strokeWidth="5.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
       <path
-        d="M27 16L39 28M39 16L27 28"
-        stroke="currentColor"
-        strokeWidth="4"
+        d="M36 21L52 37M52 21L36 37"
+        stroke="url(#tx-home-emblem-grad)"
+        strokeWidth="5"
         strokeLinecap="round"
       />
       <path
-        d="M27 34H39"
-        stroke="currentColor"
-        strokeWidth="3.5"
+        d="M36 45H52"
+        stroke="url(#tx-home-emblem-grad)"
+        strokeWidth="4.5"
         strokeLinecap="round"
       />
     </svg>
   );
+}
+
+/** Deterministic subtle starry particle field rising above the full-screen Home composer. */
+const HOME_STAR_POINTS: readonly [number, number, number, number][] = [
+  [8, 72, 1.1, 0.35], [14, 58, 0.8, 0.22], [19, 84, 1.3, 0.4], [24, 66, 0.9, 0.25],
+  [29, 78, 1.0, 0.3], [33, 52, 0.8, 0.2], [38, 88, 1.4, 0.45], [42, 62, 1.0, 0.28],
+  [47, 74, 1.2, 0.38], [51, 48, 0.8, 0.18], [55, 82, 1.3, 0.42], [60, 68, 0.9, 0.26],
+  [64, 90, 1.5, 0.48], [68, 56, 1.0, 0.3], [73, 76, 1.2, 0.38], [77, 64, 0.9, 0.24],
+  [82, 86, 1.3, 0.42], [86, 54, 0.8, 0.2], [91, 70, 1.1, 0.32], [95, 80, 1.0, 0.28],
+  [12, 92, 1.0, 0.3], [27, 94, 1.2, 0.36], [45, 95, 1.1, 0.34], [58, 93, 1.4, 0.44],
+  [71, 91, 1.2, 0.36], [84, 94, 1.0, 0.3], [22, 44, 0.7, 0.16], [49, 40, 0.8, 0.16],
+  [75, 42, 0.7, 0.16], [62, 46, 0.9, 0.18], [36, 70, 0.8, 0.22], [66, 79, 1.1, 0.35],
+];
+
+function HomeStarfieldBackdrop() {
+  return (
+    <svg
+      aria-hidden="true"
+      data-testid="home-starfield"
+      viewBox="0 0 1000 320"
+      preserveAspectRatio="xMidYMax slice"
+      className="pointer-events-none absolute inset-x-0 bottom-0 h-80 w-full text-foreground opacity-80"
+    >
+      {HOME_STAR_POINTS.map(([cx, cy, r, opacity], idx) => (
+        <circle key={idx} cx={cx * 10} cy={cy * 3.2} r={r * 1.15} fill="currentColor" fillOpacity={opacity} />
+      ))}
+    </svg>
+  );
+}
+
+interface HomeStarterPrompt {
+  id: string;
+  label: string;
+  prompt: string;
+  icon: "webapp" | "explore" | "review";
+  selectToken?: string;
+}
+
+const HOME_STARTER_PROMPTS: readonly HomeStarterPrompt[] = [
+  {
+    id: "web-app",
+    label: "Build me a web app",
+    prompt: "Build me a web app that does <describe your app>",
+    icon: "webapp",
+    selectToken: "<describe your app>",
+  },
+  {
+    id: "explore-codebase",
+    label: "Explore and explain this codebase",
+    prompt: "Walk me through this repository's architecture, key entry points, and how to run tests",
+    icon: "explore",
+  },
+  {
+    id: "review-changes",
+    label: "Review my recent changes",
+    prompt: "Review my current branch changes for bugs, regressions, and missing tests",
+    icon: "review",
+  },
+];
+
+function HomeStarterIcon({ kind }: { kind: HomeStarterPrompt["icon"] }) {
+  if (kind === "webapp") {
+    return <FileCode2 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />;
+  }
+  if (kind === "explore") {
+    return <FolderGit2 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />;
+  }
+  return <GitPullRequest aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />;
 }
 
 /** The dialog's unsent prompt (see `modal`). */
@@ -709,7 +783,16 @@ export function NewSessionView({
   // Refused chips are never sent, and alone make no prompt.
   const hasImages = attach.images.length + attach.files.length > 0;
   const currentSwarmProblem = swarmError ? swarmCommandProblem(text, hasImages) : null;
+  const starterRafRef = useRef<number | null>(null);
+  const cancelStarterSelection = () => {
+    if (starterRafRef.current !== null) {
+      cancelAnimationFrame(starterRafRef.current);
+      starterRafRef.current = null;
+    }
+  };
+  useEffect(() => cancelStarterSelection, []);
   const updateText = (next: string) => {
+    cancelStarterSelection();
     setText(next);
     if (swarmError && !swarmCommandProblem(next, hasImages)) setSwarmError(null);
   };
@@ -1488,6 +1571,28 @@ export function NewSessionView({
   const modeText = permission?.label ?? menuSelection.mode;
   const bypass = modeIsUnguarded(menuSelection.mode);
 
+  const firstName = account.state === "signed-in"
+    ? (account.identity?.name?.trim().split(/\s+/)[0] || null)
+    : null;
+  const homeGreeting = firstName
+    ? `Hey ${firstName}, what should we build today?`
+    : "What should we build today?";
+
+  const pickStarterPrompt = (item: HomeStarterPrompt) => {
+    updateText(item.prompt);
+    const tokenStart = item.selectToken ? item.prompt.indexOf(item.selectToken) : -1;
+    const start = tokenStart >= 0 ? tokenStart : item.prompt.length;
+    const end = tokenStart >= 0 && item.selectToken ? tokenStart + item.selectToken.length : item.prompt.length;
+    setCaret(end);
+    starterRafRef.current = requestAnimationFrame(() => {
+      starterRafRef.current = null;
+      const el = ref.current;
+      if (!el || el.value !== item.prompt) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(start, end);
+    });
+  };
+
   if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
   return (
@@ -1500,6 +1605,7 @@ export function NewSessionView({
           style={HOME_GLOW_STYLE}
         />
       )}
+      {!compact && !modal && <HomeStarfieldBackdrop />}
       <div
         className={cn(
           "@container relative flex min-h-0 flex-1 flex-col",
@@ -1507,23 +1613,44 @@ export function NewSessionView({
           modal ? "" : compact ? "justify-center p-3" : "",
         )}
       >
-        {/* Vertically centered monochrome emblem + calm heading in full-screen Home / New Session view. */}
+        {/* Vertically centered monochrome emblem + personalized greeting in full-screen Home / New Session view. */}
         {!compact && !modal && (
           <header className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center @max-[520px]:px-3.5" data-testid="new-session-heading">
             <TerminalXEmblem className="mb-5" />
-            <h1 className="text-2xl font-medium tracking-tight text-foreground">
-              Welcome back. Where should we pick up?
+            <h1 className="text-3xl font-medium leading-tight tracking-tight text-foreground">
+              {homeGreeting}
             </h1>
           </header>
         )}
 
         <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && "mt-auto px-6 pb-6 @max-[520px]:px-3.5")}>
+          {!compact && !modal && !(machine && !machine.project) && (
+            <div
+              className="mb-4 flex flex-col items-start gap-1"
+              data-testid="home-starter-prompts"
+            >
+              {HOME_STARTER_PROMPTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={busy}
+                  data-testid={`home-starter-${item.id}`}
+                  onClick={() => pickStarterPrompt(item)}
+                  className="inline-flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm text-foreground/85 outline-none transition-colors hover:bg-surface-hover/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
+                >
+                  <HomeStarterIcon kind={item.icon} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <DictationStatus dictation={dictation} />
 
-          {/* Two-layer quiet composer card: outer subtle tray (20px) wrapping the inner rounded textarea box (16px). */}
+          {/* Two-layer quiet composer card: outer subtle tray (20px) with subtle top-edge highlight wrapping the inner rounded textarea box (16px). */}
           <div
             className={cn(
               "relative overflow-hidden rounded-[20px] border-[0.5px] border-hairline-strong bg-frame p-1 shadow-surface",
+              !modal && "border-t-foreground/20 shadow-[inset_0_1px_0_0_color-mix(in_oklab,var(--foreground)_14%,transparent)]",
               modal && "border-border shadow-2xl",
               attach.dragging && "ring-2 ring-accent/60",
             )}

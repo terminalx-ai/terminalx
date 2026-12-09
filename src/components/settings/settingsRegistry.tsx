@@ -30,6 +30,7 @@ export type SettingsGroup = (typeof SETTINGS_GROUPS)[number];
 // PRO-374: Personal is ordered as designed (General first, Settings opens there); each page has one introductory description.
 export const SETTINGS_SECTIONS = {
   general: { title: "General", group: "Personal", entry: "general.websiteLinks", subtitle: "How TerminalX opens links, shows its work, and where your settings live." },
+  notifications: { title: "Notifications", group: "Personal", entry: "general.notifications", subtitle: "Manage your notification preferences." },
   account: { title: "Account", group: "Personal", entry: "account.identity", subtitle: `Your TerminalX account, ${thisComputer}’s name and what it shares.` },
   appearance: { title: "Appearance", group: "Personal", entry: "appearance.theme", subtitle: "Theme, text size, the sidebar and the status bar." },
   shortcuts: { title: "Keyboard shortcuts", group: "Personal", entry: "shortcuts.systemWide", subtitle: "Keys for every action. Change one by recording a new key." },
@@ -943,23 +944,23 @@ export const SETTINGS_ROWS = [
     storage: { kind: "localStorage", location: "raccoon.prefs#followUps" },
   }),
   defineSetting({
-    id: "general.notifications", section: "general", title: "Desktop notifications",
+    id: "general.notifications", section: "notifications", title: "Desktop notifications",
     description: "Show a desktop notification when an agent needs your attention or hits a problem while another app has focus.",
-    searchTerms: ["general", "desktop", "notifications", "banners", "alerts"], scope: "user",
+    searchTerms: ["notifications", "general", "desktop", "banners", "alerts"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#notifications" },
     // Linkable (design 09.04/09.33): local desktop notification switch; reversible with the same switch.
     linkable: { enable: async () => { await setDesktopNotifications(true); } },
   }),
   defineSetting({
-    id: "general.mentionNotifications", section: "general", title: "Mention notifications",
+    id: "general.mentionNotifications", section: "notifications", title: "Mention notifications",
     description: "When a teammate @mentions you in a shared session.",
-    searchTerms: ["general", "mention", "notifications", "@"], scope: "user",
+    searchTerms: ["notifications", "general", "mention", "@"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.mentionNotifications" },
   }),
   defineSetting({
-    id: "general.sounds", section: "general", title: "Sounds",
+    id: "general.sounds", section: "notifications", title: "Sounds",
     description: "A short tone when a session finishes or asks for you. Silent while another app has focus; the desktop notification makes its own noise there.",
-    searchTerms: ["general", "sounds", "completion", "sound", "chime", "audio", "bell"], scope: "user",
+    searchTerms: ["notifications", "general", "sounds", "completion", "sound", "volume", "chime", "audio", "bell"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.sounds" },
     // Linkable: an in-app tone on this Mac; off again with the same switch.
     linkable: { enable: async () => setPrefs({ sounds: true, completionSound: DEFAULT_COMPLETION_SOUND }) },

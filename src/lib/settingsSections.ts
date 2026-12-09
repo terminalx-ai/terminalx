@@ -15,6 +15,7 @@ export const SETTINGS_SECTIONS = [
   { id: "account", title: "Account", description: "Sign in, profile and account diagnostics", terms: ["login email subscription"] },
   { id: "appearance", title: "Appearance", description: "Theme, light or dark mode and colored sidebar diffs", terms: ["light dark mode theme colors colours sidebar diffs line counts"] },
   { id: "shortcuts", title: "Shortcuts", description: "Customize keyboard shortcuts", terms: ["key bindings hotkeys"] },
+  { id: "notifications", title: "Notifications", description: "System notifications, agent sounds, volume and @mention alerts", terms: ["desktop notifications banners alerts sounds volume completion chime audio bell mention"] },
   { id: "integrations", title: "Connections", description: "Connect GitHub, Linear, and configure cloud port forwarding", terms: ["integrations token api key login oauth port forwarding range fixed mappings"] },
   { id: "devices", title: "Devices", description: "Pair a phone and manage connected devices", terms: ["mobile pairing remote revoke"] },
   { id: "machines", title: "Machines", description: `Let other computers operate ${thisComputer}, and add machines to operate`, terms: ["operate remote computer pairing code fingerprint revoke mac mini server"] },

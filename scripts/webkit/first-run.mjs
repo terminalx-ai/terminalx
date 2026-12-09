@@ -71,7 +71,7 @@ try {
     {
       const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, viewport, { colorScheme, extra: bridge(false, prefs) });
       const start = page.getByTestId("start-screen");
-      const heading = start.getByRole("heading", { level: 1, name: "Welcome back. Where should we pick up?" });
+      const heading = start.getByRole("heading", { level: 1, name: "What should we build today?" });
       await heading.waitFor();
       await page.evaluate(() => document.fonts.ready);
       const title = await box(heading);
@@ -93,7 +93,7 @@ try {
     {
       const page = await open(browser, server.url, { cloud: false, localProjects: 0 }, viewport, { colorScheme, extra: bridge(true, prefs) });
       const start = page.getByTestId("start-screen");
-      await start.getByRole("heading", { level: 1, name: "Welcome back. Where should we pick up?" }).waitFor();
+      await start.getByRole("heading", { level: 1, name: "What should we build today?" }).waitFor();
       await page.evaluate(() => document.fonts.ready);
       failures += report(`${colorScheme} first run, agents ready`, {
         "the unified Home emblem and composer render": (await start.getByTestId("home-emblem").isVisible()) && (await start.locator("[data-composer-box]").isVisible()),

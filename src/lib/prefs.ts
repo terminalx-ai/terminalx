@@ -106,6 +106,8 @@ export interface Prefs {
   /** Install and relaunch a downloaded update once no tab is working or holding a queued message (PRO-147 / PRO-304). */
   restartToUpdateWhenIdle: boolean;
   sounds: boolean;
+  /** Agent sound volume percentage (0–100). */
+  soundVolume: number;
   /** Automatically sync files for new cloud workspaces when opening a local terminal or running a local task (PRO-143). */
   syncFilesInNewCloudWorkspaces: boolean;
   /** Completion tone played when a turn finishes (PRO-147). */
@@ -344,6 +346,7 @@ const DEFAULTS: Prefs = {
   updateChannel: "stable",
   restartToUpdateWhenIdle: false,
   sounds: true,
+  soundVolume: 100,
   syncFilesInNewCloudWorkspaces: false,
   completionSound: DEFAULT_COMPLETION_SOUND,
   sendKey: "enter",
@@ -569,6 +572,9 @@ function load(legacyOnly = false): Prefs {
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
     prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
     prefs.completionSound = isCompletionSoundId(prefs.completionSound) ? prefs.completionSound : (prefs.sounds === false ? "none" : DEFAULT_COMPLETION_SOUND);
+    prefs.soundVolume = typeof prefs.soundVolume === "number" && Number.isFinite(prefs.soundVolume)
+      ? Math.max(0, Math.min(100, Math.round(prefs.soundVolume)))
+      : 100;
     prefs.hideSycophanticOpener = prefs.hideSycophanticOpener === true;
     prefs.promptMap = prefs.promptMap !== false;
     prefs.restartToUpdateWhenIdle = prefs.restartToUpdateWhenIdle === true;

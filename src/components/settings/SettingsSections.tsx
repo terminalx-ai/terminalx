@@ -50,11 +50,12 @@ import { AppearanceAccessibilityRows } from "./AppearanceAccessibilityRows";
 import { AppearanceTypographyRows } from "./AppearanceTypographyRows";
 import { AppearanceCodeMarkdownRows } from "./AppearanceCodeMarkdownRows";
 import {
-  GeneralBehaviorRows,
+  FollowUpsRow,
   HideSycophanticOpenerRow,
   LongPasteAsAttachmentRow,
   RestartWhenIdleRow,
   RichComposerRow,
+  SendKeyRow,
 } from "./GeneralBehaviorSettings";
 import { AboutHelpSection, AboutUpdatesSection } from "./AboutUpdateSection";
 import { LocalDiagnosticsPage } from "./LocalDiagnosticsPage";
@@ -106,11 +107,9 @@ export function GeneralTab() {
         <BrowserRuntimeRow />
       </SettingsCardGroup>
 
-      <SettingsCardGroup title="Input & Notifications">
-        <GeneralBehaviorRows />
-        <RegisteredSetting setting="general.mentionNotifications"
-          control={<Switch checked={prefs.mentionNotifications} onCheckedChange={(v) => setPrefs({ mentionNotifications: v })} />}
-        />
+      <SettingsCardGroup title="Input">
+        <SendKeyRow />
+        <FollowUpsRow />
         <LongPasteAsAttachmentRow />
         <RichComposerRow />
       </SettingsCardGroup>

@@ -291,11 +291,18 @@ function sendsBanner(): boolean {
 
 // ---- sounds, synthesised and coalesced per slot so rapid bursts never clip
 
-/** Play a specific bundled completion sound through WebAudio (used by Settings → General → Test and at turn end). */
+function soundVolumeScale(): number {
+  const raw = getPrefs().soundVolume;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return 1;
+  return Math.max(0, Math.min(100, raw)) / 100;
+}
+
+/** Play a specific bundled completion sound through WebAudio (used by Settings → Notifications → Test and at turn end). */
 export function playCompletionSound(id: CompletionSoundId, options?: CoalescedChimeOptions): boolean {
   const recipe = completionSoundNotes(id);
-  if (!recipe) return false;
-  return playCoalescedTone("done", recipe.notes, recipe.gain, options);
+  const scale = soundVolumeScale();
+  if (!recipe || scale <= 0) return false;
+  return playCoalescedTone("done", recipe.notes, recipe.gain * scale, options);
 }
 
 /**
@@ -305,12 +312,14 @@ export function playCompletionSound(id: CompletionSoundId, options?: CoalescedCh
 export function playSound(kind: AttentionKind, options?: CoalescedChimeOptions): boolean {
   const prefs = getPrefs();
   if (!prefs.sounds) return false;
+  const scale = soundVolumeScale();
+  if (scale <= 0) return false;
   if (kind === "done") {
     return playCompletionSound(resolveCompletionSound(prefs), options);
   } else if (kind === "waiting") {
-    return playCoalescedTone("waiting", [{ f: 880, at: 0, len: 0.16 }, { f: 880, at: 0.22, len: 0.24 }], 0.06, options);
+    return playCoalescedTone("waiting", [{ f: 880, at: 0, len: 0.16 }, { f: 880, at: 0.22, len: 0.24 }], 0.06 * scale, options);
   } else {
-    return playCoalescedTone("failed", [{ f: 440, at: 0, len: 0.3 }, { f: 349.2, at: 0.2, len: 0.4 }], 0.06, options);
+    return playCoalescedTone("failed", [{ f: 440, at: 0, len: 0.3 }, { f: 349.2, at: 0.2, len: 0.4 }], 0.06 * scale, options);
   }
 }
 

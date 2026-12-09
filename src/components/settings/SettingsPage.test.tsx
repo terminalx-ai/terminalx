@@ -591,7 +591,9 @@ describe("Centered Onyx Settings modal and row links", () => {
       "Application",
       "Appearance",
       "Shortcuts",
+      "Notifications",
       "Models",
+      "Environment",
       "Browser",
     ]);
     const projectsGroup = within(nav.getByRole("group", { name: "Projects" }));
@@ -603,7 +605,28 @@ describe("Centered Onyx Settings modal and row links", () => {
     // The search input lives in the nav rail and is always ready to type into.
     expect((nav.getByRole("combobox", { name: "Search settings" }) as HTMLInputElement).value).toBe("");
 
-    // Switching to Browser and Conversations renders their dedicated calm settings panes.
+    // Switching to Notifications, Environment, Browser, Conversations, and Give Feedback renders their dedicated panes.
+    fireEvent.click(nav.getByRole("button", { name: "Notifications" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Notifications" })).toBeTruthy();
+    expect(screen.getByTestId("notifications-settings-tab")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Enable notifications for agent" })).toBeTruthy();
+    const soundsSwitch = screen.getByRole("switch", { name: "Enable sounds for agent" });
+    expect(soundsSwitch).toBeTruthy();
+    expect(document.querySelectorAll('[data-setting-id="general.sounds"]')).toHaveLength(1);
+    const volumeSlider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
+    expect(volumeSlider.value).toBe("100");
+    expect(volumeSlider.disabled).toBe(false);
+    fireEvent.change(volumeSlider, { target: { value: "65" } });
+    expect(getPrefs().soundVolume).toBe(65);
+    expect(screen.getByTestId("notification-volume-value").textContent).toBe("65%");
+    fireEvent.click(soundsSwitch);
+    expect(volumeSlider.disabled).toBe(true);
+    fireEvent.click(soundsSwitch);
+    expect(volumeSlider.disabled).toBe(false);
+
+    fireEvent.click(nav.getByRole("button", { name: "Environment" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Environment" })).toBeTruthy();
+
     fireEvent.click(nav.getByRole("button", { name: "Browser" }));
     expect(screen.getByRole("heading", { level: 2, name: "Browser" })).toBeTruthy();
     expect(screen.getByTestId("browser-settings-tab")).toBeTruthy();
@@ -611,6 +634,18 @@ describe("Centered Onyx Settings modal and row links", () => {
     fireEvent.click(nav.getByRole("button", { name: "Conversations" }));
     expect(screen.getByRole("heading", { level: 2, name: "Conversations" })).toBeTruthy();
     expect(screen.getByTestId("conversations-settings-tab")).toBeTruthy();
+
+    fireEvent.click(nav.getByRole("button", { name: "Give Feedback" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Give Feedback" })).toBeTruthy();
+    expect(screen.getByTestId("give-feedback-settings-tab")).toBeTruthy();
+    const feedbackGroup = within(screen.getByRole("radiogroup", { name: "Feedback Type" }));
+    expect(feedbackGroup.getByRole("radio", { name: "Bug Report" })).toBeTruthy();
+    expect(feedbackGroup.getByRole("radio", { name: "Feature Request" })).toBeTruthy();
+    expect(feedbackGroup.queryByRole("radio", { name: "Auth and Billing" })).toBeNull();
+    expect(feedbackGroup.getByRole("radio", { name: "Remote Control Issue" })).toBeTruthy();
+    expect(feedbackGroup.getByRole("radio", { name: "General Feedback" })).toBeTruthy();
+    expect(screen.getByLabelText("Description")).toBeTruthy();
+    expect(screen.getByLabelText("Steps to Reproduce")).toBeTruthy();
 
     // Switching to Appearance renders grouped pill-row cards and collapsed Advanced Settings fold.
     fireEvent.click(nav.getByRole("button", { name: "Appearance" }));
@@ -848,5 +883,21 @@ describe("Settings modal dialog semantics, focus trap & visibility toggles", () 
     expect(getSidebarVisibilityOverrides().showRowExtras).toBe(true);
 
     setSidebarVisibilityOverrides(null);
+  });
+
+  it("groups Notifications search results under Notifications with live controls and opens deep links", () => {
+    render(<TooltipProvider><SettingsPage initialTab="general" onBack={vi.fn()} /></TooltipProvider>);
+    const input = screen.getByRole("combobox", { name: "Search settings" });
+    fireEvent.change(input, { target: { value: "sounds" } });
+
+    const notificationsGroup = screen.getByRole("rowgroup", { name: "Notifications" });
+    const soundsRow = within(notificationsGroup).getByRole("row", { name: /Sounds/ });
+    const liveSwitch = within(soundsRow).getByRole("switch", { name: "Enable sounds for agent" });
+    expect(liveSwitch).toBeTruthy();
+
+    fireEvent.click(soundsRow);
+    expect(screen.getByRole("heading", { level: 2, name: "Notifications" })).toBeTruthy();
+    expect(document.querySelectorAll('[data-setting-id="general.sounds"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(document.querySelector('[data-setting-id="general.sounds"]'));
   });
 });
