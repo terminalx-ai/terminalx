@@ -112,9 +112,13 @@ function engineBadgeMeta(engine: VoiceEngineKind, state: VoiceModeState) {
     };
   }
   const missingDetails = !state.modelReadiness.localOnnxReady
-    ? state.modelReadiness.modelsRoot
-      ? `OS Speech fallback · local ONNX models not installed in ${state.modelReadiness.modelsRoot}`
-      : "OS Speech fallback · local ONNX models not installed"
+    ? state.modelReadiness.vadReady &&
+      state.modelReadiness.sttReady &&
+      state.modelReadiness.runnerAvailable === false
+      ? "OS Speech fallback · ONNX weights installed, but sherpa-onnx-offline binary not found"
+      : state.modelReadiness.modelsRoot
+        ? `OS Speech fallback · local ONNX models not installed in ${state.modelReadiness.modelsRoot}`
+        : "OS Speech fallback · local ONNX models not installed"
     : "Operating system speech recognition engine";
   return {
     label: "OS Speech",

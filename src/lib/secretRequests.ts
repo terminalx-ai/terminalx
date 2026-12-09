@@ -6,7 +6,7 @@
  * - `parse_op_secret_ref` — strict `op://<vault>/<item>[/<section>]/<field>` parsing
  * - `evaluate_dpop_scope_narrowing` — monotonic RFC 9449 DPoP scope attenuation check
  * - `resolve_approved_secret_env` — on-demand 1Password resolution into an isolated child env handle
- * - `scrub_secret_output` / `revoke_secret_handle` / `check_secret_provider_status`
+ * - `revoke_secret_handle` / `check_secret_provider_status`
  *
  * Security invariant: raw secret values (`secret`, `value`, `rawSecret`, `plaintext`,
  * `token`, `password`, etc.) are NEVER returned over IPC or copied into UI metadata, DOM, or transcripts.
@@ -59,17 +59,12 @@ export interface ResolvedSecretHandleMetadata {
   readonly injectedIntoChildEnv: boolean;
 }
 
-export interface ScrubbedSecretOutput {
-  scrubbedText: string;
-  redactionsApplied: boolean;
-}
-
 export type SecretApprovalValidationResult =
   | {
       ok: true;
       parsedRef: OpSecretRef | null;
       scopeDecision: ScopeNarrowingDecision | null;
-      resolvedHandle?: ResolvedSecretHandleMetadata | null;
+      resolvedHandle: ResolvedSecretHandleMetadata;
     }
   | {
       ok: false;
@@ -263,16 +258,6 @@ export async function invokeResolveApprovedSecretEnv(
   return sanitizeResolvedHandleMetadata(raw);
 }
 
-export async function invokeScrubSecretOutput(
-  text: string,
-  handleId?: string | null,
-): Promise<ScrubbedSecretOutput> {
-  return invoke<ScrubbedSecretOutput>("scrub_secret_output", {
-    text,
-    handleId: handleId ?? null,
-  });
-}
-
 export async function invokeRevokeSecretHandle(handleId: string): Promise<boolean> {
   return invoke<boolean>("revoke_secret_handle", { handleId });
 }
@@ -359,6 +344,14 @@ export async function validateSecretApproval(
           : error instanceof Error
             ? error.message
             : "Failed to resolve secret from 1Password into an isolated child environment.",
+    };
+  }
+
+  if (!resolvedHandle) {
+    return {
+      ok: false,
+      error:
+        "1Password did not return a valid isolated secret handle. Ensure 1Password is unlocked and try again.",
     };
   }
 

@@ -133,6 +133,7 @@ export function useVoiceModeSession({
 }: UseVoiceModeSessionOptions = {}): VoiceModeSession {
   const [open, setOpen] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
+  const setupBusyRef = useRef(false);
   const [setupNote, setSetupNote] = useState<string | null>(null);
   const submitRef = useRef(onSubmitTranscript);
   submitRef.current = onSubmitTranscript;
@@ -309,6 +310,9 @@ export function useVoiceModeSession({
   }, [disabled, controller]);
 
   const refreshModelStatus = useCallback(async () => {
+    if (setupBusyRef.current) return;
+    setupBusyRef.current = true;
+    setSetupBusy(true);
     try {
       const readiness = await invokeVoiceModelStatus(modelsDir);
       if (!mountedRef.current || !readiness || typeof readiness !== "object") return;
@@ -322,11 +326,17 @@ export function useVoiceModeSession({
       }
     } catch {
       // Keep OS Speech fallback when desktop voice model inspection is unavailable.
+    } finally {
+      setupBusyRef.current = false;
+      if (mountedRef.current) {
+        setSetupBusy(false);
+      }
     }
   }, [controller, modelsDir]);
 
   const setupModels = useCallback(async () => {
-    if (setupBusy) return;
+    if (setupBusyRef.current) return;
+    setupBusyRef.current = true;
     setSetupBusy(true);
     try {
       const result = await invokePrepareVoiceModelsDirectory(modelsDir);
@@ -337,7 +347,11 @@ export function useVoiceModeSession({
         readiness: summary,
       });
       if (summary.localOnnxReady) {
-        setSetupNote("Local ONNX models verified and active.");
+        setSetupNote("Local ONNX models and runtime verified and active.");
+      } else if (summary.vadReady && summary.sttReady && summary.runnerAvailable === false) {
+        setSetupNote(
+          "ONNX weights verified, but `sherpa-onnx-offline` runtime binary was not found — using OS Speech fallback.",
+        );
       } else {
         setSetupNote(
           `Models folder ready (${result.modelsRoot}) — using OS Speech fallback until ONNX weights are installed.`,
@@ -353,11 +367,12 @@ export function useVoiceModeSession({
             : "Could not prepare local ONNX models folder.";
       setSetupNote(message);
     } finally {
+      setupBusyRef.current = false;
       if (mountedRef.current) {
         setSetupBusy(false);
       }
     }
-  }, [controller, modelsDir, setupBusy]);
+  }, [controller, modelsDir]);
 
   const transcribePcmChunk = useCallback(
     async (

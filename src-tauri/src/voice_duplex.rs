@@ -15,12 +15,14 @@
 //! pure Rust for TerminalX. Compiles cleanly in both desktop (`desktop` feature) and
 //! headless `terminalx-serve` (`--no-default-features`) workspace builds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
 
+use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -192,6 +194,8 @@ pub struct VoiceRuntimeReadiness {
     pub vad_ready: bool,
     pub stt_ready: bool,
     pub tts_ready: bool,
+    #[serde(default)]
+    pub runner_available: bool,
     pub active_vad_model_id: Option<String>,
     pub active_stt_model_id: Option<String>,
     pub active_tts_model_id: Option<String>,
@@ -476,6 +480,84 @@ pub fn sha256_file(path: &Path) -> Result<(String, u64), std::io::Error> {
     Ok((encode_hex_lower(&hasher.finalize()), total_bytes))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedFileDigest {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    sha256: String,
+}
+
+const MAX_SHA256_CACHE_ENTRIES: usize = 256;
+
+fn file_sha256_cache() -> &'static Mutex<HashMap<PathBuf, CachedFileDigest>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFileDigest>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn invalidate_file_sha256_cache(path: &Path) {
+    let mut cache = file_sha256_cache().lock();
+    cache.remove(path);
+    if let Ok(canonical) = path.canonicalize() {
+        cache.remove(&canonical);
+    }
+}
+
+/// Computes a file's SHA-256 digest using a metadata-keyed `(path, len, mtime, inode)` cache
+/// so repeated readiness checks and utterances do not re-hash multi-hundred-MB ONNX weights.
+pub fn sha256_file_cached(path: &Path) -> Result<(String, u64), std::io::Error> {
+    let meta = std::fs::metadata(path)?;
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+
+    {
+        let cache = file_sha256_cache().lock();
+        if let Some(entry) = cache.get(&key) {
+            let same_identity = {
+                #[cfg(unix)]
+                {
+                    entry.dev == dev && entry.ino == ino
+                }
+                #[cfg(not(unix))]
+                {
+                    true
+                }
+            };
+            if entry.len == len && entry.modified == modified && same_identity {
+                return Ok((entry.sha256.clone(), len));
+            }
+        }
+    }
+
+    let (digest, total_bytes) = sha256_file(path)?;
+    let mut cache = file_sha256_cache().lock();
+    if cache.len() >= MAX_SHA256_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(
+        key,
+        CachedFileDigest {
+            len: total_bytes,
+            modified,
+            #[cfg(unix)]
+            dev,
+            #[cfg(unix)]
+            ino,
+            sha256: digest.clone(),
+        },
+    );
+    Ok((digest, total_bytes))
+}
+
 fn encode_hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -581,7 +663,7 @@ pub fn verify_model_manifest(
             .or(spec.expected_sha256.as_ref())
             .map(|s| s.trim().to_ascii_lowercase());
 
-        match sha256_file(&target) {
+        match sha256_file_cached(&target) {
             Ok((actual_sha256, size_bytes)) => {
                 if size_bytes < spec.min_size_bytes {
                     if spec.required {
@@ -670,11 +752,32 @@ pub fn verify_model_manifest(
     }
 }
 
-/// Inspects the entire local voice model directory and computes aggregate ONNX readiness.
+/// Inspects the entire local voice model directory and computes aggregate ONNX weight readiness.
 pub fn inspect_voice_models(
     models_root: &Path,
     catalog: &[VoiceModelCatalogEntry],
     manifest_override: Option<&VoiceModelManifest>,
+) -> VoiceRuntimeReadiness {
+    inspect_voice_models_internal(models_root, catalog, manifest_override, None)
+}
+
+/// Inspects local voice model weights AND checks whether the `sherpa-onnx-offline` runtime binary
+/// is available, so `local_onnx_ready` is true only when both verified weights and runtime exist.
+pub fn inspect_voice_runtime(
+    models_root: &Path,
+    catalog: &[VoiceModelCatalogEntry],
+    manifest_override: Option<&VoiceModelManifest>,
+    runner_override: Option<&Path>,
+) -> VoiceRuntimeReadiness {
+    let runner_available = resolve_sherpa_onnx_runner(runner_override).is_some();
+    inspect_voice_models_internal(models_root, catalog, manifest_override, Some(runner_available))
+}
+
+fn inspect_voice_models_internal(
+    models_root: &Path,
+    catalog: &[VoiceModelCatalogEntry],
+    manifest_override: Option<&VoiceModelManifest>,
+    runner_check: Option<bool>,
 ) -> VoiceRuntimeReadiness {
     let disk_manifest = if manifest_override.is_none() {
         load_voice_manifest(models_root)
@@ -698,13 +801,18 @@ pub fn inspect_voice_models(
     let vad_ready = active_vad_model_id.is_some();
     let stt_ready = active_stt_model_id.is_some();
     let tts_ready = active_tts_model_id.is_some();
+    let (local_onnx_ready, runner_available) = match runner_check {
+        Some(avail) => (vad_ready && stt_ready && avail, avail),
+        None => (vad_ready && stt_ready, false),
+    };
 
     VoiceRuntimeReadiness {
         models_root: models_root.display().to_string(),
-        local_onnx_ready: vad_ready && stt_ready,
+        local_onnx_ready,
         vad_ready,
         stt_ready,
         tts_ready,
+        runner_available,
         active_vad_model_id,
         active_stt_model_id,
         active_tts_model_id,
@@ -1587,6 +1695,121 @@ pub const VOICE_DOWNLOAD_PROGRESS_EVENT: &str = "voice:model-download-progress";
 /// Maximum accepted raw audio payload per utterance bridge call (20 MiB).
 pub const MAX_VOICE_AUDIO_BYTES: usize = 20 * 1024 * 1024;
 
+/// Maximum accepted base64-encoded audio payload length before decoding.
+pub const MAX_VOICE_AUDIO_BASE64_BYTES: usize = (MAX_VOICE_AUDIO_BYTES / 3 + 2) * 4;
+
+/// Hard upper bound on a single downloaded ONNX model asset (1 GiB).
+pub const MAX_MODEL_ASSET_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Maximum HTTP redirect hops followed during model asset download.
+pub const MAX_MODEL_DOWNLOAD_REDIRECTS: usize = 5;
+
+/// Default connect timeout for model asset downloads.
+pub const VOICE_DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Default read timeout for model asset downloads.
+pub const VOICE_DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Default timeout for `sherpa-onnx-offline` subprocess transcription.
+pub const DEFAULT_SHERPA_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Minimum interval between non-terminal download progress IPC events.
+const PROGRESS_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Minimum byte delta between non-terminal download progress IPC events.
+const PROGRESS_EMIT_MIN_BYTES: u64 = 512 * 1024;
+
+/// Explicit allowlist of trusted HTTPS hosts for downloading ONNX voice model weights.
+pub const ALLOWED_VOICE_MODEL_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "huggingface.co",
+    "cdn-lfs.huggingface.co",
+    "cdn-lfs-us-1.huggingface.co",
+    "cdn-lfs-eu-1.huggingface.co",
+];
+
+fn manifest_write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Returns TerminalX's managed local voice models root (`<store::root()>/voice-models`).
+pub fn managed_voice_models_root() -> Result<PathBuf, String> {
+    crate::store::root()
+        .map(|root| root.join("voice-models"))
+        .map_err(|err| format!("failed to resolve managed voice models root: {err}"))
+}
+
+/// Confines any optional IPC `models_dir` parameter strictly inside `managed_root`
+/// (rejecting `..`, NUL bytes, arbitrary absolute paths, and symlink escapes).
+pub fn resolve_confined_models_root(
+    managed_root: &Path,
+    models_dir: Option<&str>,
+) -> Result<PathBuf, String> {
+    let Some(raw) = models_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(managed_root.to_path_buf());
+    };
+    if raw.contains('\0') {
+        return Err("modelsDir contains invalid NUL byte".into());
+    }
+    let candidate = Path::new(raw);
+    if candidate.is_absolute() || raw.starts_with('/') || raw.starts_with('\\') || raw.contains(":\\")
+    {
+        for component in candidate.components() {
+            if matches!(component, Component::ParentDir) {
+                return Err("modelsDir must not contain parent traversal (`..`)".into());
+            }
+        }
+        // Only permit an absolute path if it is identical to or strictly inside `managed_root`.
+        let canonical_root = managed_root
+            .canonicalize()
+            .unwrap_or_else(|_| managed_root.to_path_buf());
+        let canonical_candidate = if candidate.exists() {
+            candidate
+                .canonicalize()
+                .map_err(|err| format!("invalid modelsDir path: {err}"))?
+        } else {
+            // Walk up to the nearest existing ancestor to catch symlink escapes before creation.
+            let mut ancestor = candidate;
+            let mut suffix = Vec::new();
+            while !ancestor.exists() {
+                if let Some(name) = ancestor.file_name() {
+                    suffix.push(name.to_os_string());
+                } else {
+                    break;
+                }
+                match ancestor.parent() {
+                    Some(parent) => ancestor = parent,
+                    None => break,
+                }
+            }
+            let mut rebuilt = ancestor
+                .canonicalize()
+                .unwrap_or_else(|_| ancestor.to_path_buf());
+            for part in suffix.into_iter().rev() {
+                rebuilt.push(part);
+            }
+            rebuilt
+        };
+        if canonical_candidate == canonical_root || canonical_candidate.starts_with(&canonical_root)
+        {
+            return Ok(canonical_candidate);
+        }
+        return Err(format!(
+            "modelsDir `{raw}` escapes TerminalX's managed voice models directory"
+        ));
+    }
+    resolve_safe_model_path(managed_root, raw).map_err(|err| err.to_string())
+}
+
+/// Resolves an optional IPC `models_dir` strictly inside `<store::root()>/voice-models`.
+pub fn resolve_managed_models_root(models_dir: Option<&str>) -> Result<PathBuf, String> {
+    let managed_root = managed_voice_models_root()?;
+    resolve_confined_models_root(&managed_root, models_dir)
+}
+
 /// Result of preparing the local ONNX voice models root and manifest file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1659,22 +1882,18 @@ pub fn prepare_voice_models_dir(
     }
 
     let manifest_path = models_root.join(VOICE_MANIFEST_FILENAME);
-    if !manifest_path.exists() {
-        let manifest = VoiceModelManifest {
-            version: 1,
-            checksums: BTreeMap::new(),
-        };
-        let encoded = serde_json::to_string_pretty(&manifest)
-            .map_err(|err| format!("failed to serialize voice manifest: {err}"))?;
-        std::fs::write(&manifest_path, encoded).map_err(|err| {
-            format!(
-                "failed to write voice manifest `{}`: {err}",
-                manifest_path.display()
-            )
-        })?;
+    {
+        let _guard = manifest_write_lock().lock();
+        if !manifest_path.exists() {
+            let manifest = VoiceModelManifest {
+                version: 1,
+                checksums: BTreeMap::new(),
+            };
+            write_voice_manifest_atomic(models_root, &manifest)?;
+        }
     }
 
-    let readiness = inspect_voice_models(models_root, catalog, None);
+    let readiness = inspect_voice_runtime(models_root, catalog, None, None);
     Ok(VoiceModelSetupResult {
         models_root: models_root.display().to_string(),
         created_dirs,
@@ -1683,25 +1902,152 @@ pub fn prepare_voice_models_dir(
     })
 }
 
-fn validate_model_download_url(raw_url: &str) -> Result<url::Url, String> {
+fn write_voice_manifest_atomic(
+    models_root: &Path,
+    manifest: &VoiceModelManifest,
+) -> Result<(), String> {
+    let encoded = serde_json::to_string_pretty(manifest)
+        .map_err(|err| format!("failed to serialize voice manifest: {err}"))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".voice-manifest-")
+        .suffix(".tmp")
+        .tempfile_in(models_root)
+        .map_err(|err| format!("failed to create temporary voice manifest: {err}"))?;
+    temp.write_all(encoded.as_bytes())
+        .and_then(|_| temp.flush())
+        .map_err(|err| format!("failed to write temporary voice manifest: {err}"))?;
+    let manifest_path = models_root.join(VOICE_MANIFEST_FILENAME);
+    temp.persist(&manifest_path)
+        .map_err(|err| format!("failed to persist voice manifest `{}`: {}", manifest_path.display(), err.error))?;
+    Ok(())
+}
+
+/// Validates a model asset download URL strictly: `https://` only, no embedded credentials,
+/// standard port 443 only, no IP literals/localhost/private hosts, and exact match on
+/// [`ALLOWED_VOICE_MODEL_HOSTS`].
+pub fn validate_model_download_url(raw_url: &str) -> Result<url::Url, String> {
     let parsed = url::Url::parse(raw_url.trim())
         .map_err(|err| format!("invalid model download URL: {err}"))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "model download URL must include a host".to_string())?;
-    let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
-    match parsed.scheme() {
-        "https" => Ok(parsed),
-        "http" if is_loopback => Ok(parsed),
-        other => Err(format!(
-            "model download URL scheme `{other}` is disallowed for non-loopback host `{host}`; use `https`"
-        )),
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "model download URL scheme `{}` is disallowed; only `https` is permitted",
+            parsed.scheme()
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("model download URL must not contain embedded credentials".into());
+    }
+    if let Some(port) = parsed.port() {
+        if port != 443 {
+            return Err(format!(
+                "model download URL port `{port}` is disallowed; only standard HTTPS port 443 is permitted"
+            ));
+        }
+    }
+    let domain = match parsed.host() {
+        Some(url::Host::Domain(d)) => d.trim_end_matches('.').to_ascii_lowercase(),
+        Some(url::Host::Ipv4(ip)) => {
+            return Err(format!(
+                "model download URL IPv4 host `{ip}` is disallowed; use a trusted HTTPS model host"
+            ));
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            return Err(format!(
+                "model download URL IPv6 host `{ip}` is disallowed; use a trusted HTTPS model host"
+            ));
+        }
+        None => return Err("model download URL must include a host".into()),
+    };
+    if domain == "localhost"
+        || domain.ends_with(".localhost")
+        || domain.ends_with(".local")
+        || domain.ends_with(".internal")
+    {
+        return Err(format!(
+            "model download URL host `{domain}` is disallowed (local/internal host)"
+        ));
+    }
+    if !ALLOWED_VOICE_MODEL_HOSTS.contains(&domain.as_str()) {
+        return Err(format!(
+            "model download URL host `{domain}` is not in the trusted model host allowlist"
+        ));
+    }
+    Ok(parsed)
+}
+
+#[derive(Clone, Copy)]
+enum DownloadUrlPolicy {
+    StrictHttpsAllowlist,
+    #[cfg(test)]
+    TestLoopbackOnly,
+}
+
+impl DownloadUrlPolicy {
+    fn validate(&self, raw_url: &str) -> Result<url::Url, String> {
+        match self {
+            Self::StrictHttpsAllowlist => validate_model_download_url(raw_url),
+            #[cfg(test)]
+            Self::TestLoopbackOnly => {
+                let parsed = url::Url::parse(raw_url.trim())
+                    .map_err(|err| format!("invalid test URL: {err}"))?;
+                let host = parsed
+                    .host_str()
+                    .ok_or_else(|| "test URL missing host".to_string())?;
+                if parsed.scheme() == "http" && matches!(host, "127.0.0.1" | "[::1]" | "::1") {
+                    Ok(parsed)
+                } else {
+                    validate_model_download_url(raw_url)
+                }
+            }
+        }
     }
 }
 
-/// Downloads a catalog model asset into a `.part` file, verifies minimum size and optional
-/// SHA-256 checksum, atomically renames it into place, updates `manifest.json`, and returns
-/// the re-verified [`VoiceModelStatus`].
+fn fetch_validated_model_response(
+    initial_url: url::Url,
+    policy: DownloadUrlPolicy,
+) -> Result<ureq::Response, String> {
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(VOICE_DOWNLOAD_CONNECT_TIMEOUT)
+        .timeout_read(VOICE_DOWNLOAD_READ_TIMEOUT)
+        .build();
+
+    let mut current_url = initial_url;
+    for hop in 0..=MAX_MODEL_DOWNLOAD_REDIRECTS {
+        let response = agent
+            .get(current_url.as_str())
+            .call()
+            .map_err(|err| format!("HTTP download error: {err}"))?;
+        let status = response.status();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_MODEL_DOWNLOAD_REDIRECTS {
+                return Err(format!(
+                    "download exceeded maximum of {MAX_MODEL_DOWNLOAD_REDIRECTS} redirects"
+                ));
+            }
+            let location = response
+                .header("location")
+                .ok_or_else(|| format!("redirect status {status} missing Location header"))?;
+            let next_url = current_url
+                .join(location)
+                .map_err(|err| format!("invalid redirect Location `{location}`: {err}"))?;
+            current_url = policy.validate(next_url.as_str()).map_err(|err| {
+                format!("redirect target rejected by security policy: {err}")
+            })?;
+            continue;
+        }
+        if status != 200 {
+            return Err(format!("unexpected HTTP status {status}"));
+        }
+        return Ok(response);
+    }
+    Err("download redirect loop terminated unexpectedly".into())
+}
+
+/// Downloads a catalog model asset into a unique staging temp file, requires and verifies a
+/// pinned SHA-256 checksum and size bounds, atomically renames it into place, updates
+/// `manifest.json` under a lock, and returns the re-verified [`VoiceModelStatus`].
 #[allow(clippy::too_many_arguments)]
 pub fn download_and_verify_model_asset<F>(
     models_root: &Path,
@@ -1710,6 +2056,34 @@ pub fn download_and_verify_model_asset<F>(
     relative_path: &str,
     raw_url: &str,
     expected_sha256: Option<&str>,
+    on_progress: F,
+) -> Result<VoiceModelStatus, String>
+where
+    F: FnMut(VoiceModelDownloadProgress),
+{
+    download_and_verify_model_asset_with_policy(
+        models_root,
+        catalog,
+        model_id,
+        relative_path,
+        raw_url,
+        expected_sha256,
+        DownloadUrlPolicy::StrictHttpsAllowlist,
+        MAX_MODEL_ASSET_DOWNLOAD_BYTES,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_and_verify_model_asset_with_policy<F>(
+    models_root: &Path,
+    catalog: &[VoiceModelCatalogEntry],
+    model_id: &str,
+    relative_path: &str,
+    raw_url: &str,
+    expected_sha256: Option<&str>,
+    url_policy: DownloadUrlPolicy,
+    hard_max_bytes: u64,
     mut on_progress: F,
 ) -> Result<VoiceModelStatus, String>
 where
@@ -1727,16 +2101,24 @@ where
             format!("model `{model_id}` does not declare asset `{relative_path}`")
         })?;
 
-    let parsed_url = validate_model_download_url(raw_url)?;
+    let parsed_url = url_policy.validate(raw_url)?;
     let pinned_sha = expected_sha256
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
-        .or_else(|| spec.expected_sha256.as_ref().map(|s| s.trim().to_ascii_lowercase()));
-    if let Some(ref digest) = pinned_sha {
-        if !is_valid_sha256_hex(digest) {
-            return Err("expectedSha256 must be a valid 64-character hex digest".into());
-        }
+        .or_else(|| spec.expected_sha256.as_ref().map(|s| s.trim().to_ascii_lowercase()))
+        .ok_or_else(|| {
+            "a pinned 64-character SHA-256 checksum (`expectedSha256`) is required to download and verify model assets"
+                .to_string()
+        })?;
+    if !is_valid_sha256_hex(&pinned_sha) {
+        return Err("expectedSha256 must be a valid 64-character hex digest".into());
     }
+
+    let max_bytes = entry
+        .download_size_bytes
+        .saturating_mul(2)
+        .max(16 * 1024 * 1024)
+        .min(hard_max_bytes);
 
     std::fs::create_dir_all(models_root)
         .map_err(|err| format!("failed to create models root: {err}"))?;
@@ -1746,125 +2128,219 @@ where
         .map_err(|err| format!("failed to create model directory: {err}"))?;
     let target_path = resolve_safe_model_path(&model_dir, &spec.relative_path)
         .map_err(|err| err.to_string())?;
-    if let Some(parent) = target_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create parent directory: {err}"))?;
-    }
+    let parent_dir = target_path
+        .parent()
+        .ok_or_else(|| "resolved target path has no parent directory".to_string())?;
+    std::fs::create_dir_all(parent_dir)
+        .map_err(|err| format!("failed to create parent directory: {err}"))?;
 
-    let part_path = target_path.with_extension("part");
-    let response = ureq::get(parsed_url.as_str()).call().map_err(|err| {
-        let msg = format!("download failed for `{relative_path}`: {err}");
+    fn emit_download_error<F: FnMut(VoiceModelDownloadProgress)>(
+        on_progress: &mut F,
+        model_id: &str,
+        relative_path: &str,
+        received_bytes: u64,
+        total_bytes: Option<u64>,
+        msg: String,
+    ) -> String {
         on_progress(VoiceModelDownloadProgress {
             model_id: model_id.to_string(),
             file_path: relative_path.to_string(),
-            received_bytes: 0,
-            total_bytes: None,
+            received_bytes,
+            total_bytes,
             done: true,
             error: Some(msg.clone()),
         });
         msg
+    }
+
+    let response = fetch_validated_model_response(parsed_url, url_policy).map_err(|err| {
+        emit_download_error(
+            &mut on_progress,
+            model_id,
+            relative_path,
+            0,
+            None,
+            format!("download failed for `{relative_path}`: {err}"),
+        )
     })?;
 
     let total_bytes = response
         .header("content-length")
         .and_then(|v| v.parse::<u64>().ok());
+    if let Some(declared) = total_bytes {
+        if declared > max_bytes {
+            return Err(emit_download_error(
+                &mut on_progress,
+                model_id,
+                relative_path,
+                0,
+                total_bytes,
+                format!(
+                    "remote asset `{relative_path}` declares {declared} bytes, exceeding maximum allowed {max_bytes} bytes"
+                ),
+            ));
+        }
+    }
+
+    let mut staging = tempfile::Builder::new()
+        .prefix(".voice-dl-")
+        .suffix(".part")
+        .tempfile_in(parent_dir)
+        .map_err(|err| {
+            emit_download_error(
+                &mut on_progress,
+                model_id,
+                relative_path,
+                0,
+                total_bytes,
+                format!(
+                    "failed to create staging file in `{}`: {err}",
+                    parent_dir.display()
+                ),
+            )
+        })?;
 
     let mut reader = response.into_reader();
-    let mut part_file = File::create(&part_path)
-        .map_err(|err| format!("failed to create staging file `{}`: {err}", part_path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut received: u64 = 0;
+    let mut last_emitted_at = Instant::now();
+    let mut last_emitted_bytes: u64 = 0;
 
     loop {
         let n = reader.read(&mut buf).map_err(|err| {
-            let _ = std::fs::remove_file(&part_path);
-            format!("stream read error for `{relative_path}`: {err}")
+            emit_download_error(
+                &mut on_progress,
+                model_id,
+                relative_path,
+                received,
+                total_bytes,
+                format!("stream read error for `{relative_path}`: {err}"),
+            )
         })?;
         if n == 0 {
             break;
         }
-        part_file.write_all(&buf[..n]).map_err(|err| {
-            let _ = std::fs::remove_file(&part_path);
-            format!("disk write error for `{relative_path}`: {err}")
+        received = received.saturating_add(n as u64);
+        if received > max_bytes {
+            return Err(emit_download_error(
+                &mut on_progress,
+                model_id,
+                relative_path,
+                received,
+                total_bytes,
+                format!(
+                    "downloaded asset `{relative_path}` exceeded maximum allowed size of {max_bytes} bytes"
+                ),
+            ));
+        }
+        staging.write_all(&buf[..n]).map_err(|err| {
+            emit_download_error(
+                &mut on_progress,
+                model_id,
+                relative_path,
+                received,
+                total_bytes,
+                format!("disk write error for `{relative_path}`: {err}"),
+            )
         })?;
         hasher.update(&buf[..n]);
-        received = received.saturating_add(n as u64);
-        on_progress(VoiceModelDownloadProgress {
-            model_id: model_id.to_string(),
-            file_path: relative_path.to_string(),
-            received_bytes: received,
-            total_bytes,
-            done: false,
-            error: None,
-        });
-    }
-    part_file.flush().map_err(|err| {
-        let _ = std::fs::remove_file(&part_path);
-        format!("flush error for `{relative_path}`: {err}")
-    })?;
-    drop(part_file);
 
-    if received < spec.min_size_bytes {
-        let _ = std::fs::remove_file(&part_path);
-        let msg = format!(
-            "downloaded file `{relative_path}` is too small ({received} bytes < minimum {} bytes)",
-            spec.min_size_bytes
-        );
-        on_progress(VoiceModelDownloadProgress {
-            model_id: model_id.to_string(),
-            file_path: relative_path.to_string(),
-            received_bytes: received,
-            total_bytes,
-            done: true,
-            error: Some(msg.clone()),
-        });
-        return Err(msg);
-    }
-
-    let actual_sha = encode_hex_lower(&hasher.finalize());
-    if let Some(expected) = pinned_sha {
-        if actual_sha != expected {
-            let _ = std::fs::remove_file(&part_path);
-            let msg = format!(
-                "SHA-256 mismatch for `{relative_path}`: expected {expected}, got {actual_sha}"
-            );
+        let now = Instant::now();
+        if received.saturating_sub(last_emitted_bytes) >= PROGRESS_EMIT_MIN_BYTES
+            || now.duration_since(last_emitted_at) >= PROGRESS_EMIT_MIN_INTERVAL
+        {
+            last_emitted_at = now;
+            last_emitted_bytes = received;
             on_progress(VoiceModelDownloadProgress {
                 model_id: model_id.to_string(),
                 file_path: relative_path.to_string(),
                 received_bytes: received,
                 total_bytes,
-                done: true,
-                error: Some(msg.clone()),
+                done: false,
+                error: None,
             });
-            return Err(msg);
         }
     }
-
-    if target_path.exists() {
-        let _ = std::fs::remove_file(&target_path);
-    }
-    std::fs::rename(&part_path, &target_path).map_err(|err| {
-        let _ = std::fs::remove_file(&part_path);
-        format!("failed to move verified asset into place: {err}")
+    staging.flush().map_err(|err| {
+        emit_download_error(
+            &mut on_progress,
+            model_id,
+            relative_path,
+            received,
+            total_bytes,
+            format!("flush error for `{relative_path}`: {err}"),
+        )
     })?;
 
-    // Record the verified digest in manifest.json so future readiness checks verify integrity.
-    let mut manifest = load_voice_manifest(models_root).unwrap_or(VoiceModelManifest {
-        version: 1,
-        checksums: BTreeMap::new(),
-    });
-    if manifest.version == 0 {
-        manifest.version = 1;
+    if received < spec.min_size_bytes {
+        return Err(emit_download_error(
+            &mut on_progress,
+            model_id,
+            relative_path,
+            received,
+            total_bytes,
+            format!(
+                "downloaded file `{relative_path}` is too small ({received} bytes < minimum {} bytes)",
+                spec.min_size_bytes
+            ),
+        ));
     }
-    manifest
-        .checksums
-        .entry(entry.id.clone())
-        .or_default()
-        .insert(spec.relative_path.clone(), actual_sha);
-    if let Ok(serialized) = serde_json::to_string_pretty(&manifest) {
-        let _ = std::fs::write(models_root.join(VOICE_MANIFEST_FILENAME), serialized);
+
+    let actual_sha = encode_hex_lower(&hasher.finalize());
+    if actual_sha != pinned_sha {
+        return Err(emit_download_error(
+            &mut on_progress,
+            model_id,
+            relative_path,
+            received,
+            total_bytes,
+            format!(
+                "SHA-256 mismatch for `{relative_path}`: expected {pinned_sha}, got {actual_sha}"
+            ),
+        ));
     }
+
+    // Atomically replace target_path without pre-deleting an existing verified file.
+    staging.persist(&target_path).map_err(|err| {
+        emit_download_error(
+            &mut on_progress,
+            model_id,
+            relative_path,
+            received,
+            total_bytes,
+            format!("failed to move verified asset into place: {}", err.error),
+        )
+    })?;
+    invalidate_file_sha256_cache(&target_path);
+
+    // Record the verified digest in manifest.json atomically under a process lock.
+    let updated_overrides = {
+        let _guard = manifest_write_lock().lock();
+        let mut manifest = load_voice_manifest(models_root).unwrap_or(VoiceModelManifest {
+            version: 1,
+            checksums: BTreeMap::new(),
+        });
+        if manifest.version == 0 {
+            manifest.version = 1;
+        }
+        manifest
+            .checksums
+            .entry(entry.id.clone())
+            .or_default()
+            .insert(spec.relative_path.clone(), actual_sha);
+        write_voice_manifest_atomic(models_root, &manifest).map_err(|err| {
+            emit_download_error(
+                &mut on_progress,
+                model_id,
+                relative_path,
+                received,
+                total_bytes,
+                err,
+            )
+        })?;
+        manifest.checksums.get(&entry.id).cloned()
+    };
 
     on_progress(VoiceModelDownloadProgress {
         model_id: model_id.to_string(),
@@ -1875,8 +2351,11 @@ where
         error: None,
     });
 
-    let overrides = manifest.checksums.get(&entry.id);
-    Ok(verify_model_manifest(models_root, entry, overrides))
+    Ok(verify_model_manifest(
+        models_root,
+        entry,
+        updated_overrides.as_ref(),
+    ))
 }
 
 /// Decodes either a RIFF/WAVE PCM16 buffer or raw little-endian PCM16 mono bytes into `i16`
@@ -1941,8 +2420,10 @@ pub fn decode_pcm16_or_wav(
         }
         let pcm_bytes = data_slice.ok_or_else(|| "WAV file missing `data` chunk".to_string())?;
         let raw_samples: Vec<i16> = pcm_bytes
-            .chunks_exact(2)
-            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&chunk| i16::from_le_bytes(chunk))
             .collect();
         let mono = if channels <= 1 {
             raw_samples
@@ -1959,12 +2440,14 @@ pub fn decode_pcm16_or_wav(
         return Ok((mono, sample_rate.max(8_000)));
     }
 
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err("raw PCM16 audio payload must have an even byte length".into());
     }
     let samples = bytes
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| i16::from_le_bytes(chunk))
         .collect();
     Ok((samples, fallback_sample_rate_hz.max(8_000)))
 }
@@ -2012,6 +2495,7 @@ pub fn build_sherpa_onnx_cli_args(
             let tokens =
                 resolve_safe_model_path(model_dir, "tokens.txt").map_err(|e| e.to_string())?;
             Ok(vec![
+                "--model-type=nemo_transducer".to_string(),
                 format!("--tokens={}", tokens.display()),
                 format!("--encoder={}", encoder.display()),
                 format!("--decoder={}", decoder.display()),
@@ -2049,27 +2533,134 @@ fn resolve_sherpa_onnx_runner(runner_override: Option<&Path>) -> Option<PathBuf>
             return Some(PathBuf::from(trimmed));
         }
     }
-    which::which("sherpa-onnx-offline").ok()
+    crate::binpath::resolve("sherpa-onnx-offline")
 }
 
-fn parse_sherpa_runner_transcript(stdout: &str) -> Option<String> {
-    // sherpa-onnx-offline outputs lines like `{"text": "..."}` or plain transcript lines.
+fn is_sherpa_diagnostic_line(trimmed: &str) -> bool {
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed
+        .chars()
+        .all(|c| matches!(c, '-' | '=' | '_' | '*' | ' '))
+    {
+        return true;
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with(".wav")
+        || lower.starts_with("elapsed seconds")
+        || lower.starts_with("audio duration")
+        || lower.starts_with("real time factor")
+        || lower.starts_with("rtf")
+        || lower.starts_with("num_threads")
+        || lower.starts_with("creating recognizer")
+        || lower.starts_with("started")
+        || lower == "done!"
+        || lower.starts_with("decoding")
+}
+
+/// Parses transcript text from `sherpa-onnx-offline` stdout.
+///
+/// Prefers JSON objects carrying a `"text"` field (returning `None` for empty `{"text": ""}`
+/// instead of leaking raw JSON), and ignores diagnostic/separator lines so non-speech output
+/// is never auto-submitted as a prompt.
+pub fn parse_sherpa_runner_transcript(stdout: &str) -> Option<String> {
+    // Pass 1: Look for JSON result lines emitted by `sherpa-onnx-offline`.
     for line in stdout.lines().rev() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if !trimmed.starts_with('{') {
             continue;
         }
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            if let Some(text) = value.get("text").and_then(|v| v.as_str()) {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed)
+        {
+            if let Some(text) = map.get("text").and_then(|v| v.as_str()) {
                 let cleaned = text.trim();
-                if !cleaned.is_empty() {
-                    return Some(cleaned.to_string());
-                }
+                return if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned.to_string())
+                };
             }
+        }
+    }
+
+    // Pass 2: Fall back to plain-text runner output, skipping diagnostics and separators.
+    for line in stdout.lines().rev() {
+        let trimmed = line.trim();
+        if is_sherpa_diagnostic_line(trimmed) {
+            continue;
         }
         return Some(trimmed.to_string());
     }
     None
+}
+
+const MAX_RUNNER_PIPE_BYTES: usize = 2 * 1024 * 1024;
+
+fn read_runner_pipe<R: Read + Send + 'static>(mut reader: R) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8 * 1024];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let remaining = MAX_RUNNER_PIPE_BYTES.saturating_sub(buf.len());
+                    if remaining > 0 {
+                        buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                    }
+                }
+            }
+        }
+        buf
+    })
+}
+
+fn run_runner_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: Duration,
+) -> Result<std::process::Output, std::io::Error> {
+    let mut child = cmd.spawn()?;
+    let stdout_handle = child.stdout.take().map(read_runner_pipe);
+    let stderr_handle = child.stderr.take().map(read_runner_pipe);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stdout_handle {
+                let _ = h.join();
+            }
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("local ONNX runner timed out after {}s", timeout.as_secs()),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Processes a PCM16 or WAV utterance chunk through the Rust VAD endpoint detector and, when
@@ -2083,6 +2674,26 @@ pub fn process_voice_utterance_audio(
     agent_speaking: bool,
     runner_override: Option<&Path>,
 ) -> Result<VoiceUtteranceBridgeResult, String> {
+    process_voice_utterance_audio_with_timeout(
+        models_root,
+        catalog,
+        audio_bytes,
+        sample_rate_hz,
+        agent_speaking,
+        runner_override,
+        DEFAULT_SHERPA_TIMEOUT,
+    )
+}
+
+fn process_voice_utterance_audio_with_timeout(
+    models_root: &Path,
+    catalog: &[VoiceModelCatalogEntry],
+    audio_bytes: &[u8],
+    sample_rate_hz: u32,
+    agent_speaking: bool,
+    runner_override: Option<&Path>,
+    runner_timeout: Duration,
+) -> Result<VoiceUtteranceBridgeResult, String> {
     let (samples, effective_rate) = decode_pcm16_or_wav(audio_bytes, sample_rate_hz)?;
     let rms_level = pcm16_rms(&samples).clamp(0.0, 1.0);
     let duration_ms = if effective_rate == 0 {
@@ -2091,8 +2702,10 @@ pub fn process_voice_utterance_audio(
         (samples.len() as u64).saturating_mul(1_000) / effective_rate as u64
     };
 
-    let mut config = VadConfig::default();
-    config.sample_rate_hz = effective_rate;
+    let config = VadConfig {
+        sample_rate_hz: effective_rate,
+        ..VadConfig::default()
+    };
     let mut detector = VadEndpointDetector::new(config);
     detector.set_agent_speaking(agent_speaking);
     let mut vad_events = detector.process_pcm16(&samples, None);
@@ -2110,7 +2723,7 @@ pub fn process_voice_utterance_audio(
         .iter()
         .any(|ev| matches!(ev, VadEvent::BargeInDetected { .. }));
 
-    let readiness = inspect_voice_models(models_root, catalog, None);
+    let readiness = inspect_voice_runtime(models_root, catalog, None, runner_override);
     let active_stt_id = readiness.active_stt_model_id.clone();
 
     if !readiness.stt_ready {
@@ -2195,7 +2808,7 @@ pub fn process_voice_utterance_audio(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = match cmd.output() {
+    let output = match run_runner_with_timeout(&mut cmd, runner_timeout) {
         Ok(out) => out,
         Err(err) => {
             return Ok(VoiceUtteranceBridgeResult {
@@ -2203,7 +2816,7 @@ pub fn process_voice_utterance_audio(
                 transcript: None,
                 fallback_to_browser: true,
                 fallback_reason: Some(format!(
-                    "Failed to launch local ONNX runner `{}` ({err}); falling back to browser speech recognition.",
+                    "Failed to run local ONNX runner `{}` ({err}); falling back to browser speech recognition.",
                     runner_bin.display()
                 )),
                 speech_detected,
@@ -2261,25 +2874,17 @@ pub fn process_voice_utterance_audio(
 
 #[cfg(feature = "desktop")]
 pub mod commands {
-    use std::path::PathBuf;
-
     use base64::Engine as _;
     use tauri::Emitter;
 
     use super::{
-        default_voice_model_catalog, default_voice_models_root, download_and_verify_model_asset,
-        format_for_speech, inspect_voice_models, prepare_voice_models_dir,
-        process_voice_utterance_audio, FormattedSpeechOutput, SpeechFormatOptions,
+        default_voice_model_catalog, download_and_verify_model_asset, format_for_speech,
+        inspect_voice_runtime, prepare_voice_models_dir, process_voice_utterance_audio,
+        resolve_managed_models_root, FormattedSpeechOutput, SpeechFormatOptions,
         VoiceModelCatalogEntry, VoiceModelSetupResult, VoiceModelStatus, VoiceRuntimeReadiness,
-        VoiceUtteranceBridgeResult, DEFAULT_VOICE_SAMPLE_RATE_HZ, VOICE_DOWNLOAD_PROGRESS_EVENT,
+        VoiceUtteranceBridgeResult, DEFAULT_VOICE_SAMPLE_RATE_HZ, MAX_VOICE_AUDIO_BASE64_BYTES,
+        MAX_VOICE_AUDIO_BYTES, VOICE_DOWNLOAD_PROGRESS_EVENT,
     };
-
-    fn resolve_models_root(models_dir: Option<String>) -> PathBuf {
-        match models_dir {
-            Some(raw) if !raw.trim().is_empty() => PathBuf::from(raw.trim()),
-            _ => default_voice_models_root(),
-        }
-    }
 
     /// Returns the built-in catalog of supported local ONNX VAD, STT, and TTS model bundles.
     #[tauri::command]
@@ -2287,27 +2892,39 @@ pub mod commands {
         default_voice_model_catalog()
     }
 
-    /// Inspects local ONNX VAD/STT/TTS model installation and SHA-256 verification status.
+    /// Inspects local ONNX VAD/STT/TTS model installation, SHA-256 verification status,
+    /// and runtime binary availability off the main thread.
     #[tauri::command]
-    pub fn voice_model_status(models_dir: Option<String>) -> Result<VoiceRuntimeReadiness, String> {
-        let root = resolve_models_root(models_dir);
-        let catalog = default_voice_model_catalog();
-        Ok(inspect_voice_models(&root, &catalog, None))
+    pub async fn voice_model_status(
+        models_dir: Option<String>,
+    ) -> Result<VoiceRuntimeReadiness, String> {
+        let root = resolve_managed_models_root(models_dir.as_deref())?;
+        tokio::task::spawn_blocking(move || {
+            let catalog = default_voice_model_catalog();
+            inspect_voice_runtime(&root, &catalog, None, None)
+        })
+        .await
+        .map_err(|err| format!("voice model inspection task failed: {err}"))
     }
 
-    /// Creates the local ONNX models root, per-model folders, and initial `manifest.json`,
-    /// returning the updated runtime readiness snapshot.
+    /// Creates the managed local ONNX models root, per-model folders, and initial `manifest.json`
+    /// off the main thread, returning the updated runtime readiness snapshot.
     #[tauri::command]
-    pub fn prepare_voice_models_directory(
+    pub async fn prepare_voice_models_directory(
         models_dir: Option<String>,
     ) -> Result<VoiceModelSetupResult, String> {
-        let root = resolve_models_root(models_dir);
-        let catalog = default_voice_model_catalog();
-        prepare_voice_models_dir(&root, &catalog)
+        let root = resolve_managed_models_root(models_dir.as_deref())?;
+        tokio::task::spawn_blocking(move || {
+            let catalog = default_voice_model_catalog();
+            prepare_voice_models_dir(&root, &catalog)
+        })
+        .await
+        .map_err(|err| format!("voice model directory setup task failed: {err}"))?
     }
 
-    /// Downloads and SHA-256 verifies a single local ONNX model asset, emitting progress
-    /// updates on `voice:model-download-progress`.
+    /// Downloads and SHA-256 verifies a single local ONNX model asset from an allowlisted HTTPS
+    /// host into TerminalX's managed models directory, emitting throttled progress updates on
+    /// `voice:model-download-progress`.
     #[tauri::command]
     pub async fn download_voice_model_asset(
         app: tauri::AppHandle,
@@ -2317,7 +2934,7 @@ pub mod commands {
         expected_sha256: Option<String>,
         models_dir: Option<String>,
     ) -> Result<VoiceModelStatus, String> {
-        let root = resolve_models_root(models_dir);
+        let root = resolve_managed_models_root(models_dir.as_deref())?;
         tokio::task::spawn_blocking(move || {
             let catalog = default_voice_model_catalog();
             download_and_verify_model_asset(
@@ -2346,12 +2963,18 @@ pub mod commands {
         agent_speaking: Option<bool>,
         models_dir: Option<String>,
     ) -> Result<VoiceUtteranceBridgeResult, String> {
-        let root = resolve_models_root(models_dir);
+        let root = resolve_managed_models_root(models_dir.as_deref())?;
         let rate = sample_rate_hz.unwrap_or(DEFAULT_VOICE_SAMPLE_RATE_HZ);
         let speaking = agent_speaking.unwrap_or(false);
         tokio::task::spawn_blocking(move || {
+            let trimmed = audio_base64.trim();
+            if trimmed.len() > MAX_VOICE_AUDIO_BASE64_BYTES {
+                return Err(format!(
+                    "audio payload exceeds maximum size of {MAX_VOICE_AUDIO_BYTES} bytes"
+                ));
+            }
             let decoded = base64::engine::general_purpose::STANDARD
-                .decode(audio_base64.trim())
+                .decode(trimmed)
                 .map_err(|err| format!("invalid base64 audio payload: {err}"))?;
             let catalog = default_voice_model_catalog();
             process_voice_utterance_audio(&root, &catalog, &decoded, rate, speaking, None)
@@ -2667,7 +3290,72 @@ See details at [the release notes](https://example.com/docs/release) or https://
     }
 
     #[test]
-    fn download_and_verify_model_asset_streams_verifies_sha256_and_updates_manifest() {
+    fn confined_models_root_blocks_arbitrary_paths_traversal_and_escapes() {
+        let base = TempDir::new().unwrap();
+        let managed = base.path().join("voice-models");
+        fs::create_dir_all(&managed).unwrap();
+
+        // None / blank resolves to managed root.
+        assert_eq!(resolve_confined_models_root(&managed, None).unwrap(), managed);
+        assert_eq!(resolve_confined_models_root(&managed, Some("   ")).unwrap(), managed);
+
+        // Relative subdirectory inside managed root is permitted.
+        let sub = resolve_confined_models_root(&managed, Some("custom-profile")).unwrap();
+        assert!(sub.starts_with(&managed));
+
+        // Exact managed root (or child inside managed root) passed back as absolute path is allowed.
+        let same = resolve_confined_models_root(&managed, Some(managed.to_str().unwrap())).unwrap();
+        assert_eq!(same, managed.canonicalize().unwrap());
+
+        // Arbitrary outside absolute paths and traversal are strictly rejected.
+        for bad in [
+            "../outside",
+            "a/../../outside",
+            "/etc",
+            "/tmp/evil-voice-models",
+            "bad\0path",
+        ] {
+            assert!(
+                resolve_confined_models_root(&managed, Some(bad)).is_err(),
+                "expected `{bad}` to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn model_download_url_policy_enforces_https_allowlist_and_blocks_ssrf() {
+        assert!(validate_model_download_url(
+            "https://huggingface.co/csukuangfj/sherpa-onnx/resolve/main/silero_vad.onnx"
+        )
+        .is_ok());
+        assert!(validate_model_download_url(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1/model.onnx"
+        )
+        .is_ok());
+
+        for bad in [
+            "http://github.com/k2-fsa/sherpa-onnx/model.onnx",
+            "http://127.0.0.1:8080/model.onnx",
+            "https://127.0.0.1/model.onnx",
+            "http://localhost/model.onnx",
+            "https://localhost/model.onnx",
+            "https://[::1]/model.onnx",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.1/model.onnx",
+            "https://evil.example/model.onnx",
+            "https://github.com:8443/model.onnx",
+            "https://user:pass@github.com/model.onnx",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_model_download_url(bad).is_err(),
+                "expected URL `{bad}` to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn download_and_verify_model_asset_streams_verifies_sha256_blocks_redirects_and_updates_manifest() {
         use std::net::TcpListener;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2675,27 +3363,47 @@ See details at [the release notes](https://example.com/docs/release) or https://
         let payload = vec![0x42u8; 4096];
         let expected_sha = sha256_bytes(&payload);
 
-        // Reject insecure non-loopback HTTP URLs.
-        let insecure = download_and_verify_model_asset(
+        // Production API rejects HTTP/loopback/untrusted hosts and missing pinned SHA-256.
+        assert!(download_and_verify_model_asset(
             tmp.path(),
             &catalog,
             "silero-vad-v5",
             "silero_vad.onnx",
-            "http://example.com/silero_vad.onnx",
+            "http://127.0.0.1:1/silero_vad.onnx",
             Some(&expected_sha),
             |_| {},
-        );
-        assert!(insecure.is_err());
+        )
+        .is_err());
+        assert!(download_and_verify_model_asset(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1/silero_vad.onnx",
+            None,
+            |_| {},
+        )
+        .is_err());
 
-        // Serve the payload over a local loopback HTTP listener.
+        // Serve 4 test scenarios over a local loopback HTTP listener (test-only policy):
+        // 1. Redirect to disallowed external HTTP host -> rejected
+        // 2. Oversized body (> cap) -> rejected with terminal error progress
+        // 3. Valid body with mismatched SHA-256 -> rejected
+        // 4. Valid body with matching SHA-256 -> succeeds & updates manifest.json
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let body = payload.clone();
         let handle = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for step in 0..4 {
                 if let Ok((mut stream, _)) = listener.accept() {
                     let mut req_buf = [0u8; 1024];
                     let _ = stream.read(&mut req_buf);
+                    if step == 0 {
+                        let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                        continue;
+                    }
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
@@ -2709,28 +3417,69 @@ See details at [the release notes](https://example.com/docs/release) or https://
 
         let url = format!("http://{addr}/silero_vad.onnx");
 
-        // Mismatched SHA-256 is rejected and staging file is cleaned up.
-        let wrong_sha = "0".repeat(64);
-        let mismatch = download_and_verify_model_asset(
-            tmp.path(),
-            &catalog,
-            "silero-vad-v5",
-            "silero_vad.onnx",
-            &url,
-            Some(&wrong_sha),
-            |_| {},
-        );
-        assert!(mismatch.is_err());
-
-        // Matching SHA-256 succeeds, marks silero-vad-v5 Ready, and persists checksum in manifest.json.
-        let mut progress_events = Vec::new();
-        let status = download_and_verify_model_asset(
+        // 1. Disallowed redirect target is rejected.
+        let mut redirect_progress = Vec::new();
+        let redirect_err = download_and_verify_model_asset_with_policy(
             tmp.path(),
             &catalog,
             "silero-vad-v5",
             "silero_vad.onnx",
             &url,
             Some(&expected_sha),
+            DownloadUrlPolicy::TestLoopbackOnly,
+            MAX_MODEL_ASSET_DOWNLOAD_BYTES,
+            |ev| redirect_progress.push(ev),
+        )
+        .unwrap_err();
+        assert!(
+            redirect_err.contains("redirect target rejected"),
+            "unexpected redirect error: {redirect_err}"
+        );
+        assert!(redirect_progress.iter().any(|ev| ev.done && ev.error.is_some()));
+
+        // 2. Oversized payload exceeding hard byte cap is rejected.
+        let mut cap_progress = Vec::new();
+        let cap_err = download_and_verify_model_asset_with_policy(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            &url,
+            Some(&expected_sha),
+            DownloadUrlPolicy::TestLoopbackOnly,
+            2048,
+            |ev| cap_progress.push(ev),
+        )
+        .unwrap_err();
+        assert!(cap_err.contains("exceeding maximum"), "unexpected cap error: {cap_err}");
+        assert!(cap_progress.iter().any(|ev| ev.done && ev.error.is_some()));
+
+        // 3. Mismatched SHA-256 is rejected and staging file is cleaned up.
+        let wrong_sha = "0".repeat(64);
+        let mismatch = download_and_verify_model_asset_with_policy(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            &url,
+            Some(&wrong_sha),
+            DownloadUrlPolicy::TestLoopbackOnly,
+            MAX_MODEL_ASSET_DOWNLOAD_BYTES,
+            |_| {},
+        );
+        assert!(mismatch.is_err());
+
+        // 4. Matching SHA-256 succeeds, marks silero-vad-v5 Ready, and persists checksum in manifest.json.
+        let mut progress_events = Vec::new();
+        let status = download_and_verify_model_asset_with_policy(
+            tmp.path(),
+            &catalog,
+            "silero-vad-v5",
+            "silero_vad.onnx",
+            &url,
+            Some(&expected_sha),
+            DownloadUrlPolicy::TestLoopbackOnly,
+            MAX_MODEL_ASSET_DOWNLOAD_BYTES,
             |ev| progress_events.push(ev),
         )
         .unwrap();
@@ -2750,6 +3499,36 @@ See details at [the release notes](https://example.com/docs/release) or https://
     }
 
     #[test]
+    fn parse_sherpa_runner_transcript_handles_empty_json_and_ignores_diagnostics() {
+        // Empty JSON text MUST return None (never literal `{"text": ""}`).
+        assert_eq!(parse_sherpa_runner_transcript(r#"{"text": ""}"#), None);
+        assert_eq!(
+            parse_sherpa_runner_transcript("----\n{\"text\": \"   \"}\n----\nElapsed seconds: 0.42\nReal time factor (RTF): 0.12\n"),
+            None
+        );
+
+        // Extracts valid JSON transcript even when trailing diagnostic lines follow.
+        assert_eq!(
+            parse_sherpa_runner_transcript(
+                "/tmp/terminalx-voice-1.wav\n{\"text\": \"Check deployment health\", \"timestamps\": [0.1]}\n----\nElapsed seconds: 0.31\nReal time factor (RTF): 0.09\n"
+            ),
+            Some("Check deployment health".into())
+        );
+
+        // Pure diagnostic/separator output yields None.
+        assert_eq!(
+            parse_sherpa_runner_transcript("----\nElapsed seconds: 0.5\nDone!\n"),
+            None
+        );
+
+        // Plain-text runner output without JSON still parses cleanly.
+        assert_eq!(
+            parse_sherpa_runner_transcript("Deploy to staging\n"),
+            Some("Deploy to staging".into())
+        );
+    }
+
+    #[test]
     fn wav_roundtrip_and_utterance_bridge_barge_in_and_honest_fallback() {
         let tmp = tempfile::tempdir().unwrap();
         let catalog = default_voice_model_catalog();
@@ -2760,7 +3539,7 @@ See details at [the release notes](https://example.com/docs/release) or https://
             let angle = 2.0 * std::f32::consts::PI * 300.0 * (i as f32) / 16_000.0;
             samples.push((angle.sin() * 14_000.0) as i16);
         }
-        samples.extend(std::iter::repeat(0i16).take(4_800));
+        samples.extend(std::iter::repeat_n(0i16, 4_800));
 
         let wav = encode_wav_pcm16_mono(&samples, 16_000);
         let (decoded, rate) = decode_pcm16_or_wav(&wav, 16_000).unwrap();
@@ -2795,6 +3574,7 @@ See details at [the release notes](https://example.com/docs/release) or https://
             .find(|c| c.family == VoiceEngineFamily::Transducer)
             .unwrap();
         let t_args = build_sherpa_onnx_cli_args(transducer, tmp.path(), &wav).unwrap();
+        assert!(t_args.iter().any(|a| a == "--model-type=nemo_transducer"));
         assert!(t_args.iter().any(|a| a.starts_with("--encoder=")));
         assert!(t_args.iter().any(|a| a.starts_with("--decoder=")));
         assert!(t_args.iter().any(|a| a.starts_with("--joiner=")));

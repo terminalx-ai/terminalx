@@ -27,6 +27,7 @@ export interface VoiceModelReadinessSummary {
   vadReady: boolean;
   sttReady: boolean;
   ttsReady?: boolean;
+  runnerAvailable?: boolean;
   activeVadModelId?: string | null;
   activeSttModelId?: string | null;
   activeTtsModelId?: string | null;
@@ -794,6 +795,13 @@ export interface VoiceModelStatusEntry {
   error?: string | null;
 }
 
+export interface VoiceModelFileSpec {
+  relativePath: string;
+  expectedSha256?: string | null;
+  minSizeBytes: number;
+  required: boolean;
+}
+
 export interface VoiceModelCatalogEntry {
   id: string;
   label: string;
@@ -803,6 +811,7 @@ export interface VoiceModelCatalogEntry {
   languages: string[];
   downloadSizeBytes: number;
   extractedDir: string;
+  files: VoiceModelFileSpec[];
   defaultForRole: boolean;
 }
 
@@ -812,6 +821,7 @@ export interface VoiceRuntimeReadiness {
   vadReady: boolean;
   sttReady: boolean;
   ttsReady: boolean;
+  runnerAvailable?: boolean;
   activeVadModelId: string | null;
   activeSttModelId: string | null;
   activeTtsModelId: string | null;
@@ -858,6 +868,7 @@ export function toVoiceModelReadinessSummary(
     vadReady: Boolean(status.vadReady),
     sttReady: Boolean(status.sttReady),
     ttsReady: Boolean(status.ttsReady),
+    runnerAvailable: status.runnerAvailable,
     activeVadModelId: status.activeVadModelId ?? null,
     activeSttModelId: status.activeSttModelId ?? null,
     activeTtsModelId: status.activeTtsModelId ?? null,
