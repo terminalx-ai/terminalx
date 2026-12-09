@@ -291,6 +291,12 @@ pub struct ClaudeStreamParser {
     pending_controls: HashMap<String, PendingClaudeControl>,
     auth_retry_attempts: u32,
     begun_current_turn: bool,
+    /// Set when the host sent an interrupt for the current turn. An error
+    /// `result` that follows is the interrupt landing, not a real failure.
+    interrupt_requested: bool,
+    /// Prompts sent whose `result` frame has not arrived yet. A follow-up can be
+    /// sent before a stopped turn's result lands, so this is a count, not a flag.
+    prompts_in_flight: u32,
 }
 
 impl ClaudeStreamParser {
@@ -312,6 +318,8 @@ impl ClaudeStreamParser {
             pending_controls: HashMap::new(),
             auth_retry_attempts: 0,
             begun_current_turn: false,
+            interrupt_requested: false,
+            prompts_in_flight: 0,
         }
     }
 
@@ -334,7 +342,46 @@ impl ClaudeStreamParser {
     pub fn reset_for_new_turn(&mut self) {
         self.auth_retry_attempts = 0;
         self.begun_current_turn = false;
+        self.interrupt_requested = false;
         self.streaming_tools.clear();
+    }
+
+    /// Record that the host asked the provider to interrupt the current turn.
+    /// A Stop with nothing in flight (idle, or just after the last result landed)
+    /// is ignored so it cannot relabel the next turn's real error as stopped. A
+    /// turn the provider started on its own still counts once it streams.
+    pub fn mark_interrupt_requested(&mut self) {
+        if self.prompts_in_flight > 0 || self.begun_current_turn {
+            self.interrupt_requested = true;
+        }
+    }
+
+    /// Prepare for a prompt the host is about to send. A Stop still waiting for
+    /// its `result` survives a follow-up sent right after it.
+    pub fn begin_prompt(&mut self) {
+        let interrupt_pending = self.interrupt_requested;
+        self.reset_for_new_turn();
+        self.interrupt_requested = interrupt_pending;
+        self.prompts_in_flight = self.prompts_in_flight.saturating_add(1);
+    }
+
+    /// Undo [`Self::begin_prompt`] for a prompt that never reached the provider
+    /// (the stdin write failed), so it cannot keep Stop armed while idle.
+    pub fn abandon_prompt(&mut self) {
+        self.prompts_in_flight = self.prompts_in_flight.saturating_sub(1);
+        if self.prompts_in_flight == 0 {
+            self.interrupt_requested = false;
+        }
+    }
+
+    /// The provider process ended: no prompt can still produce a `result`.
+    pub fn process_exited(&mut self) {
+        self.reset_for_new_turn();
+        self.prompts_in_flight = 0;
+    }
+
+    pub fn interrupt_requested(&self) -> bool {
+        self.interrupt_requested
     }
 
     /// Parse one NDJSON line from Claude stdout.
@@ -671,6 +718,19 @@ impl ClaudeStreamParser {
                             message,
                             retry_attempts: self.auth_retry_attempts.max(1),
                         });
+                    } else if self.interrupt_requested {
+                        // The user stopped this turn; the provider reports the
+                        // interrupt as an execution error. Show it as stopped.
+                        log::debug!(
+                            "claude turn interrupted by host (subtype={:?}): {message}",
+                            v["subtype"].as_str()
+                        );
+                        out.events.push(StructuredEvent::TurnCompleted {
+                            turn_id: None,
+                            status: StructuredTurnStatus::Interrupted,
+                            final_text: None,
+                            usage,
+                        });
                     } else {
                         out.events.push(StructuredEvent::TurnFailed {
                             turn_id: None,
@@ -703,6 +763,7 @@ impl ClaudeStreamParser {
                     });
                 }
                 self.reset_for_new_turn();
+                self.prompts_in_flight = self.prompts_in_flight.saturating_sub(1);
             }
             _ => {}
         }
@@ -818,6 +879,7 @@ impl ClaudeStdioDriver {
 
         let mut cmd = build_claude_command(config);
         let parser_for_reader = Arc::clone(&parser);
+        let parser_for_exit = Arc::clone(&parser);
         let alive_for_exit = Arc::clone(&alive);
         let on_event_for_reader = Arc::clone(&on_event);
 
@@ -861,6 +923,10 @@ impl ClaudeStdioDriver {
             },
             move |code, stderr| {
                 alive_for_exit.store(false, Ordering::SeqCst);
+                parser_for_exit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .process_exited();
                 on_exit(code, stderr);
             },
         )?;
@@ -919,9 +985,15 @@ impl StructuredProvider for ClaudeStdioDriver {
         self.parser
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .reset_for_new_turn();
+            .begin_prompt();
         let frame = build_user_message_frame_with_images(prompt, images);
-        self.child.stdin.write_json(&frame)?;
+        if let Err(err) = self.child.stdin.write_json(&frame) {
+            self.parser
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .abandon_prompt();
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -948,6 +1020,10 @@ impl StructuredProvider for ClaudeStdioDriver {
         if !self.is_alive() {
             return Ok(false);
         }
+        self.parser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mark_interrupt_requested();
         let seq = self.interrupt_seq.fetch_add(1, Ordering::Relaxed);
         let frame = build_interrupt_control_request(&format!("tx-interrupt-{seq}"));
         if self.child.stdin.write_json(&frame).is_ok() {
@@ -1372,5 +1448,198 @@ mod tests {
         let ctrl = build_set_permission_mode_control_request("tx-perm-1", "bypass-permissions");
         assert_eq!(ctrl["request"]["subtype"], "set_permission_mode");
         assert_eq!(ctrl["request"]["mode"], "bypassPermissions");
+    }
+
+    #[test]
+    fn claude_parser_maps_error_result_after_host_interrupt_to_interrupted() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        parser.mark_interrupt_requested();
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] request aborted"]}"#,
+            10,
+        );
+        assert_eq!(out.events.len(), 1);
+        match &out.events[0] {
+            StructuredEvent::TurnCompleted { status, .. } => {
+                assert_eq!(*status, StructuredTurnStatus::Interrupted);
+            }
+            other => panic!("expected interrupted TurnCompleted, got {other:?}"),
+        }
+        assert!(!out
+            .events
+            .iter()
+            .any(|e| matches!(e, StructuredEvent::TurnFailed { .. })));
+        // The flag is consumed by the result and does not leak into the next turn.
+        assert!(!parser.interrupt_requested());
+    }
+
+    #[test]
+    fn claude_parser_error_result_without_interrupt_still_fails() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] request aborted"]}"#,
+            10,
+        );
+        assert_eq!(out.events.len(), 1);
+        assert!(matches!(
+            out.events[0],
+            StructuredEvent::TurnFailed { .. }
+        ));
+    }
+
+    #[test]
+    fn claude_parser_auth_error_after_interrupt_still_requires_auth() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        parser.mark_interrupt_requested();
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Invalid API key · Please run /login"}"#,
+            10,
+        );
+        assert!(!out
+            .events
+            .iter()
+            .any(|e| matches!(e, StructuredEvent::TurnCompleted { .. })));
+    }
+
+    #[test]
+    fn claude_parser_ignores_stop_while_idle() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.mark_interrupt_requested();
+        assert!(!parser.interrupt_requested());
+    }
+
+    #[test]
+    fn claude_parser_stop_after_result_does_not_relabel_next_turn_error() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        let _ = parser.parse_line(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#,
+            10,
+        );
+        // Stop pressed after the result already landed.
+        parser.mark_interrupt_requested();
+        parser.begin_prompt();
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limit reached"}"#,
+            20,
+        );
+        assert!(matches!(
+            out.events.as_slice(),
+            [StructuredEvent::TurnFailed { .. }]
+        ));
+    }
+
+    #[test]
+    fn claude_parser_second_stop_during_follow_up_after_stopped_result_is_interrupted() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        parser.mark_interrupt_requested();
+        // A follow-up goes out before the stopped turn's result arrives.
+        parser.begin_prompt();
+        let first = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] request aborted"]}"#,
+            10,
+        );
+        assert!(matches!(
+            first.events.as_slice(),
+            [StructuredEvent::TurnCompleted { status: StructuredTurnStatus::Interrupted, .. }]
+        ));
+        // The follow-up is still running: a second Stop must be honoured.
+        parser.mark_interrupt_requested();
+        assert!(parser.interrupt_requested());
+        let second = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] request aborted"]}"#,
+            20,
+        );
+        assert!(matches!(
+            second.events.as_slice(),
+            [StructuredEvent::TurnCompleted { status: StructuredTurnStatus::Interrupted, .. }]
+        ));
+    }
+
+    #[test]
+    fn claude_parser_stop_while_idle_then_next_turn_error_fails() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        // Stop with nothing running sets nothing.
+        parser.mark_interrupt_requested();
+        parser.begin_prompt();
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"overloaded"}"#,
+            10,
+        );
+        assert!(matches!(
+            out.events.as_slice(),
+            [StructuredEvent::TurnFailed { .. }]
+        ));
+    }
+
+    #[test]
+    fn claude_parser_abandoned_prompt_does_not_arm_stop() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        // The stdin write failed: the prompt never reached the provider.
+        parser.abandon_prompt();
+        parser.mark_interrupt_requested();
+        assert!(!parser.interrupt_requested());
+        parser.begin_prompt();
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"overloaded"}"#,
+            10,
+        );
+        assert!(matches!(
+            out.events.as_slice(),
+            [StructuredEvent::TurnFailed { .. }]
+        ));
+    }
+
+    #[test]
+    fn claude_parser_abandoned_follow_up_keeps_stop_for_the_running_turn() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        parser.mark_interrupt_requested();
+        parser.begin_prompt();
+        parser.abandon_prompt();
+        assert!(parser.interrupt_requested());
+    }
+
+    #[test]
+    fn claude_parser_process_exit_clears_prompts_in_flight() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        parser.begin_prompt();
+        parser.mark_interrupt_requested();
+        // The process died before either result arrived.
+        parser.process_exited();
+        assert!(!parser.interrupt_requested());
+        parser.mark_interrupt_requested();
+        assert!(!parser.interrupt_requested());
+        parser.begin_prompt();
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"overloaded"}"#,
+            10,
+        );
+        assert!(matches!(
+            out.events.as_slice(),
+            [StructuredEvent::TurnFailed { .. }]
+        ));
+    }
+
+    #[test]
+    fn claude_parser_stop_then_quick_follow_up_still_reports_stopped() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        parser.begin_prompt();
+        parser.mark_interrupt_requested();
+        // A follow-up goes out before the stopped turn's result arrives.
+        parser.begin_prompt();
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] request aborted"]}"#,
+            10,
+        );
+        assert!(matches!(
+            out.events.as_slice(),
+            [StructuredEvent::TurnCompleted { status: StructuredTurnStatus::Interrupted, .. }]
+        ));
     }
 }

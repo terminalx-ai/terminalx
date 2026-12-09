@@ -18,8 +18,13 @@ import {
   deriveSwarmTitle,
   parseMachineTargetToken,
   parseSwarmCommand,
+  registerSwarmSnapshot,
+  resetSwarmSessionCache,
+  resolveEffectiveSwarmId,
+  setActiveSwarmId,
   swarmCommandProblem,
 } from "@/lib/swarmCommand";
+import type { SwarmSnapshot } from "@/lib/swarmClient";
 
 beforeEach(() => {
   mocks.invoke.mockReset();
@@ -193,5 +198,62 @@ describe("buildSwarmCoordinatorPrompt", () => {
       tabModel: null,
     });
     expect(minimal).not.toMatch(/claude-opus|claude-sonnet|gpt-5/i);
+  });
+});
+
+describe("resolveEffectiveSwarmId", () => {
+  function snapshot(
+    swarmId: string,
+    updatedAt: string,
+    coordinatorState: string,
+    tabId = "tab-1",
+  ): SwarmSnapshot {
+    return {
+      swarmId,
+      title: swarmId,
+      goal: "goal",
+      rootDir: "/repo",
+      createdAt: updatedAt,
+      updatedAt,
+      tasks: [],
+      messages: [],
+      workers: [
+        { name: "coordinator", state: coordinatorState, sessionId: "sess-1", tabId },
+      ],
+    } as unknown as SwarmSnapshot;
+  }
+
+  beforeEach(() => {
+    setActiveSwarmId(null);
+    resetSwarmSessionCache();
+  });
+
+  it("follows the tab's live swarm when the implicitly active swarm was replaced for the same tab", () => {
+    registerSwarmSnapshot(snapshot("old", "2026-01-01T00:00:00Z", "killed"));
+    registerSwarmSnapshot(snapshot("new", "2026-01-02T00:00:00Z", "waiting"));
+    setActiveSwarmId("old");
+    expect(resolveEffectiveSwarmId("old", "sess-1", "new")).toBe("new");
+  });
+
+  it("never redirects an older swarm the user opened explicitly", () => {
+    registerSwarmSnapshot(snapshot("old", "2026-01-01T00:00:00Z", "killed"));
+    registerSwarmSnapshot(snapshot("new", "2026-01-02T00:00:00Z", "waiting"));
+    setActiveSwarmId("old", { explicit: true });
+    expect(resolveEffectiveSwarmId("old", "sess-1", "new")).toBe("old");
+    // A later implicit activation of the same swarm drops the explicit mark.
+    setActiveSwarmId("old");
+    expect(resolveEffectiveSwarmId("old", "sess-1", "new")).toBe("new");
+  });
+
+  it("keeps an explicitly selected swarm whose coordinator is still live", () => {
+    registerSwarmSnapshot(snapshot("a", "2026-01-01T00:00:00Z", "waiting", "tab-a"));
+    registerSwarmSnapshot(snapshot("b", "2026-01-02T00:00:00Z", "waiting", "tab-b"));
+    expect(resolveEffectiveSwarmId("a", "sess-1", "b")).toBe("a");
+  });
+
+  it("keeps a finished swarm from another tab of the same session", () => {
+    registerSwarmSnapshot(snapshot("a", "2026-01-01T00:00:00Z", "killed", "tab-a"));
+    registerSwarmSnapshot(snapshot("b", "2026-01-02T00:00:00Z", "waiting", "tab-b"));
+    expect(resolveEffectiveSwarmId("a", "sess-1", "b")).toBe("a");
   });
 });

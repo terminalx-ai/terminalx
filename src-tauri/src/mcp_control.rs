@@ -5,7 +5,6 @@
 //! workspace state outside the authenticated control plane.
 
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -16,7 +15,35 @@ use crate::store::review_comments::{self, Action};
 const MAX_DIFF_BYTES: usize = 256 * 1024;
 const MAX_TERMINAL_LINES: usize = 2000;
 const DEFAULT_TERMINAL_LINES: usize = 100;
-const QUESTION_TIMEOUT: Duration = Duration::from_secs(600);
+use crate::mcp_server::QUESTION_TIMEOUT;
+
+/// The `ask_user_question` tool result: `status` says how the question ended, and
+/// `answered` is true only when the person chose an answer.
+fn question_outcome_reply(
+    question: &str,
+    header: &str,
+    outcome: crate::session::McpQuestionOutcome,
+) -> Value {
+    use crate::session::McpQuestionOutcome;
+    let (status, answers) = match outcome {
+        McpQuestionOutcome::Answered(answers) => ("answered", answers),
+        McpQuestionOutcome::Skipped => ("skipped", Default::default()),
+        McpQuestionOutcome::TimedOut => ("timed_out", Default::default()),
+        McpQuestionOutcome::Cancelled => ("cancelled", Default::default()),
+    };
+    let answer = answers
+        .get(question)
+        .cloned()
+        .or_else(|| answers.values().next().cloned());
+    json!({
+        "question": question,
+        "header": header,
+        "status": status,
+        "answer": answer,
+        "answers": answers,
+        "answered": status == "answered",
+    })
+}
 
 fn caller_field<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
     params
@@ -657,18 +684,11 @@ impl ControlService {
                 "multiSelect": multi_select,
             }]
         });
-        let answers = self
+        let outcome = self
             .manager
             .ask_mcp_question(session_id, tab_id, structured_input, QUESTION_TIMEOUT)
             .map_err(|err| ControlError::new("question_unanswered", format!("{err:#}"), None::<String>))?;
-        let answer = answers.get(&question).cloned().or_else(|| answers.values().next().cloned());
-        Ok(json!({
-            "question": question,
-            "header": header,
-            "answer": answer,
-            "answers": answers,
-            "answered": true,
-        }))
+        Ok(question_outcome_reply(&question, header, outcome))
     }
 
     fn verified_swarm_caller(params: &Value) -> Result<(&str, &str), ControlError> {
@@ -1054,6 +1074,40 @@ impl ControlService {
                 let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&msg));
                 Err(ControlError::invalid(msg))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod question_outcome_tests {
+    use std::collections::HashMap;
+
+    use super::question_outcome_reply;
+    use crate::session::McpQuestionOutcome;
+
+    #[test]
+    fn empty_answers_are_reported_as_skipped() {
+        let reply = question_outcome_reply("Ship it?", "Release", McpQuestionOutcome::Skipped);
+        assert_eq!(reply["status"], "skipped");
+        assert_eq!(reply["answered"], false);
+        assert!(reply["answer"].is_null());
+    }
+
+    #[test]
+    fn each_outcome_has_an_explicit_status_and_only_an_answer_counts_as_answered() {
+        let answers = HashMap::from([("Ship it?".to_string(), "Yes".to_string())]);
+        let reply = question_outcome_reply("Ship it?", "Release", McpQuestionOutcome::Answered(answers));
+        assert_eq!(reply["status"], "answered");
+        assert_eq!(reply["answered"], true);
+        assert_eq!(reply["answer"], "Yes");
+
+        for (outcome, status) in [
+            (McpQuestionOutcome::TimedOut, "timed_out"),
+            (McpQuestionOutcome::Cancelled, "cancelled"),
+        ] {
+            let reply = question_outcome_reply("Ship it?", "Release", outcome);
+            assert_eq!(reply["status"], status);
+            assert_eq!(reply["answered"], false);
         }
     }
 }

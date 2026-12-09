@@ -1482,6 +1482,18 @@ impl Drop for AutomationCompletionGuard {
     }
 }
 
+/// How a question from the built-in MCP server's `ask_user_question` ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum McpQuestionOutcome {
+    Answered(HashMap<String, String>),
+    /// The person pressed Skip: the card sends no answers.
+    Skipped,
+    /// Nobody answered in time; the card shows Lapsed.
+    TimedOut,
+    /// The question was withdrawn (the tab closed or reset) before an answer.
+    Cancelled,
+}
+
 /// The transcript boundary and automation notification consume the same checked reply.
 struct PtyCompletion {
     result: Result<Option<String>, RecoveryKind>,
@@ -2655,7 +2667,7 @@ impl SessionManager {
             }
             return;
         }
-        let mut closed_turn_err: Option<Option<String>> = None;
+        let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
         let mut next_queued: Option<PendingMessage> = None;
         {
             let mut rt = rt_arc.lock().unwrap();
@@ -2820,15 +2832,25 @@ impl SessionManager {
                     ..
                 } = payload
                 {
-                    let err = if matches!(status, TurnStatus::Error | TurnStatus::Aborted) {
+                    // A stopped turn arrives as `Aborted`: the person's choice, not a
+                    // failure for the coordinator. Workers still see it as the error it
+                    // was reported as before.
+                    let error_text = || {
                         detail
                             .clone()
                             .or_else(|| final_text.clone())
-                            .or_else(|| Some("turn failed".to_string()))
-                    } else {
-                        None
+                            .unwrap_or_else(|| "turn failed".to_string())
                     };
-                    closed_turn_err = Some(err);
+                    let outcome = match status {
+                        TurnStatus::Aborted => crate::swarm_board::SwarmTurnOutcome::Stopped {
+                            as_error: Some(error_text()),
+                        },
+                        TurnStatus::Error => {
+                            crate::swarm_board::SwarmTurnOutcome::Failed(error_text())
+                        }
+                        _ => crate::swarm_board::SwarmTurnOutcome::Completed,
+                    };
+                    closed_turn_outcome = Some(outcome);
                 }
                 self.publish(&mut rt, payload, None);
                 if closes_turn {
@@ -2898,13 +2920,8 @@ impl SessionManager {
                 self.set_status(&mut rt, TabStatus::Completed);
             }
         }
-        if let Some(swarm_err) = closed_turn_err {
-            crate::swarm_host::on_turn_completed(
-                self,
-                session_id,
-                tab_id,
-                swarm_err.as_deref(),
-            );
+        if let Some(outcome) = closed_turn_outcome {
+            crate::swarm_host::on_turn_completed(self, session_id, tab_id, outcome);
         }
     }
 
@@ -6827,6 +6844,11 @@ impl SessionManager {
         let asks: Vec<String> = rt.pending.drain().map(|(id, _)| id).collect();
         let mut actions = Vec::new();
         for request_id in &asks {
+            // A question from the built-in MCP server: dropping its sender tells the
+            // asker at once that it was cancelled, instead of leaving it to time out.
+            if rt.mcp_questions.remove(request_id).is_some() {
+                continue;
+            }
             match &mut rt.engine {
                 // Dropping the sender wakes the hook, which finds its request
                 // gone and answers the CLI with a denial (`ask_permission`).
@@ -7719,9 +7741,11 @@ impl SessionManager {
         let tool_use_id = ask.tool_use_id.clone();
         let mut input = ask.input.clone();
         if let Some(tx) = rt.mcp_questions.remove(request_id) {
+            // Skip sends no answers: the card says so, and the agent is told `skipped`.
+            let label = if answers.is_empty() { "Skipped" } else { "Answered" };
             tx.send(answers).map_err(|_| anyhow!("the agent stopped waiting for that question"))?;
             rt.pending.remove(request_id);
-            self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(tool_use_id), allowed: true, label: "Answered".into(), automatic: false }, None);
+            self.publish(&mut rt, Payload::PermissionDecided { request_id: request_id.into(), tool_use_id: Some(tool_use_id), allowed: true, label: label.into(), automatic: false }, None);
             if rt.pending.is_empty() {
                 rt.last_activity = Instant::now();
                 self.set_status(&mut rt, TabStatus::InProgress);
@@ -7764,14 +7788,15 @@ impl SessionManager {
     }
 
     /// Ask a structured question from the built-in TerminalX MCP server
-    /// (`ask_user_question`, PRO-229) and park until answered, cancelled, or timed out.
+    /// (`ask_user_question`, PRO-229) and park until answered, skipped, cancelled, or
+    /// timed out. Only a missing tab is an error; how the question ended is the outcome.
     pub(crate) fn ask_mcp_question(
         &self,
         session_id: &str,
         tab_id: &str,
         input: serde_json::Value,
         timeout: std::time::Duration,
-    ) -> Result<HashMap<String, String>> {
+    ) -> Result<McpQuestionOutcome> {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let request_id = format!("mcp-q:{}", uuid::Uuid::now_v7());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -7799,9 +7824,19 @@ impl SessionManager {
             );
         }
         match rx.recv_timeout(timeout) {
-            Ok(answers) => Ok(answers),
+            Ok(answers) if answers.is_empty() => Ok(McpQuestionOutcome::Skipped),
+            Ok(answers) => Ok(McpQuestionOutcome::Answered(answers)),
             Err(err) => {
                 let mut rt = rt_arc.lock().unwrap();
+                // An answer can land between the wait running out and this lock: it was
+                // sent, and the card already says Answered, so it is the outcome.
+                if let Ok(answers) = rx.try_recv() {
+                    return Ok(if answers.is_empty() {
+                        McpQuestionOutcome::Skipped
+                    } else {
+                        McpQuestionOutcome::Answered(answers)
+                    });
+                }
                 rt.mcp_questions.remove(&request_id);
                 if rt.pending.remove(&request_id).is_some() {
                     let label = match err {
@@ -7823,7 +7858,10 @@ impl SessionManager {
                         self.set_status(&mut rt, TabStatus::InProgress);
                     }
                 }
-                bail!("question was not answered ({err})")
+                Ok(match err {
+                    std::sync::mpsc::RecvTimeoutError::Timeout => McpQuestionOutcome::TimedOut,
+                    std::sync::mpsc::RecvTimeoutError::Disconnected => McpQuestionOutcome::Cancelled,
+                })
             }
         }
     }
@@ -11537,9 +11575,9 @@ impl SessionManager {
         rt.automation_completions_in_flight += 1;
         let completion = AutomationCompletionGuard(rt_arc.clone());
         drop(rt);
-        let swarm_err = match &result {
-            Ok(_) => None,
-            Err(kind) => Some(kind.message()),
+        let swarm_outcome = match &result {
+            Ok(_) => crate::swarm_board::SwarmTurnOutcome::Completed,
+            Err(kind) => crate::swarm_board::SwarmTurnOutcome::Failed(kind.message().to_string()),
         };
         match result {
             Ok(final_message) => {
@@ -11549,7 +11587,7 @@ impl SessionManager {
             Err(kind) => self.observer.automation_failed(&session, &tab, kind.message()),
         }
         drop(completion);
-        crate::swarm_host::on_turn_completed(self, &session, &tab, swarm_err);
+        crate::swarm_host::on_turn_completed(self, &session, &tab, swarm_outcome);
         self.restart_if_due(rt_arc, &session, &tab, tail.as_deref());
     }
 
@@ -12565,15 +12603,18 @@ impl SessionManager {
         let main = subagent.is_none();
         let sign_in_refused = main && matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
         let worked = main && matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
-        let swarm_turn_err = if main {
+        let swarm_turn_outcome = if main {
+            use crate::swarm_board::SwarmTurnOutcome;
             match &payload {
                 Payload::TurnCompleted { status: TurnStatus::Error, detail, .. } => {
-                    Some(detail.clone().unwrap_or_else(|| "turn failed".to_string()))
+                    Some(SwarmTurnOutcome::Failed(detail.clone().unwrap_or_else(|| "turn failed".to_string())))
                 }
                 Payload::TurnCompleted { auth_failed: true, detail, .. } => {
-                    Some(detail.clone().unwrap_or_else(|| "authentication failed".to_string()))
+                    Some(SwarmTurnOutcome::Failed(detail.clone().unwrap_or_else(|| "authentication failed".to_string())))
                 }
-                _ => None,
+                // A stopped turn is the person's choice, not a failure.
+                Payload::TurnCompleted { status: TurnStatus::Aborted, .. } => Some(SwarmTurnOutcome::Stopped { as_error: None }),
+                _ => Some(SwarmTurnOutcome::Completed),
             }
         } else {
             None
@@ -12631,7 +12672,9 @@ impl SessionManager {
             self.set_status(rt, if rt.recovery.is_some() { TabStatus::Waiting } else if aborted { TabStatus::Idle } else { TabStatus::Completed });
             if main && (worked || (aborted && rt.held_queue.next.is_some())) { self.schedule_held(rt); }
             if main && !matches!(rt.engine, Engine::Cli(_)) {
-                crate::swarm_host::on_turn_completed(self, &rt.session_id, &rt.tab_id, swarm_turn_err.as_deref());
+                if let Some(outcome) = swarm_turn_outcome {
+                    crate::swarm_host::on_turn_completed(self, &rt.session_id, &rt.tab_id, outcome);
+                }
             }
         }
     }

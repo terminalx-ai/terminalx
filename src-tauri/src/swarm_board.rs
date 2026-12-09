@@ -40,9 +40,10 @@ pub const SWARM_OVERVIEW_VERSION: u32 = 1;
 /// Schema version for `SwarmCheckpoint`.
 pub const SWARM_CHECKPOINT_VERSION: u32 = 1;
 
-/// Allowed task states for structured `SwarmOverviewTask`.
+/// Allowed task states for structured `SwarmOverviewTask`. `needs_you` is a task
+/// waiting on the person (a decision, an approval or an answer), not a fault.
 pub const VALID_OVERVIEW_TASK_STATES: &[&str] = &[
-    "queued", "active", "blocked", "review", "done", "failed",
+    "queued", "active", "blocked", "needs_you", "review", "done", "failed",
 ];
 
 /// Error returned when a member attempts to park without reading a delivered wake.
@@ -1015,7 +1016,35 @@ pub struct SwarmInstance {
     pub active_channels: HashSet<String>,
     pub archived_channels: HashSet<String>,
     pub uncertain_deliveries: Vec<SwarmWake>,
+    /// Consecutive failed wake turns per member handle (in memory only).
+    failed_turns: HashMap<String, u32>,
+    /// Members whose current turn was started by a delivered (acknowledged) wake.
+    wake_turns: HashSet<String>,
     tx: broadcast::Sender<SwarmBoardEvent>,
+}
+
+/// How a member's agent turn ended, as seen by the swarm board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwarmTurnOutcome {
+    Completed,
+    /// The person stopped the turn. For the coordinator this is not a failure.
+    /// `as_error` is how the stop was reported before stops were told apart, and
+    /// workers keep that behaviour: `Some` kills them like a failure, `None` parks them
+    /// like a clean turn.
+    Stopped { as_error: Option<String> },
+    Failed(String),
+}
+
+/// After this many failed wake turns in a row the coordinator is treated as dead.
+pub const COORDINATOR_MAX_FAILED_TURNS: u32 = 3;
+/// Most recent host errors kept in `host.json`; older ones are dropped.
+pub const MAX_HOST_ERRORS: usize = 50;
+
+fn cap_host_errors(stats: &mut SwarmHostStats) {
+    let len = stats.errors.len();
+    if len > MAX_HOST_ERRORS {
+        stats.errors.drain(..len - MAX_HOST_ERRORS);
+    }
 }
 
 impl SwarmInstance {
@@ -1033,6 +1062,8 @@ impl SwarmInstance {
             active_channels: HashSet::new(),
             archived_channels: HashSet::new(),
             uncertain_deliveries: Vec::new(),
+            failed_turns: HashMap::new(),
+            wake_turns: HashSet::new(),
             tx,
         }
     }
@@ -1179,6 +1210,43 @@ impl SwarmInstance {
             .members
             .iter()
             .any(|m| m.is_live() && m.wake_mode == SwarmWakeMode::Working);
+    }
+
+    fn push_host_error(&mut self, error: String) {
+        self.host_stats.errors.push(error);
+        cap_host_errors(&mut self.host_stats);
+    }
+
+    /// Park a member after a stopped, failed or unread turn without re-waking it.
+    /// The wake prompt carries only a sequence number, so nothing past the real
+    /// read cursor counts as seen. There is no immediate rescan (that would re-wake
+    /// the tab at once and loop on a stop or an outage). A wake already queued but
+    /// not delivered is kept, and is not pumped straight away by the host; unread
+    /// messages reach the member with the next post that concerns it, the next
+    /// pump, or the next clean turn (which rescans).
+    fn park_member_quietly(&mut self, member_idx: usize, now: &str) {
+        {
+            let m = &mut self.plan.members[member_idx];
+            m.wait_since = m.wait_since.max(m.last_read_seq);
+            // `Working` is the in-turn mode and never wakes; any parked mode is kept.
+            if m.wake_mode == SwarmWakeMode::Working {
+                m.wake_mode = SwarmWakeMode::Mentions;
+            }
+            m.state = SwarmMemberState::Waiting;
+            m.last_active_at = Some(now.to_string());
+        }
+    }
+
+    fn kill_member_after_turn(&mut self, member_idx: usize, now: &str) {
+        let handle = {
+            let m = &mut self.plan.members[member_idx];
+            m.mark_killed();
+            m.last_active_at = Some(now.to_string());
+            m.name.clone()
+        };
+        self.pending.remove(&handle);
+        self.leased.remove(&handle);
+        self.failed_turns.remove(&handle);
     }
 
     fn rescan_pending_for_member(&mut self, handle: &str) {
@@ -2186,6 +2254,7 @@ impl SwarmManager {
             None => visible_iter.collect(),
         };
 
+        inst.failed_turns.remove(&handle);
         let prev_read = inst.plan.members[member_idx].last_read_seq;
         let next_read = prev_read.max(head);
         if next_read > prev_read {
@@ -2303,6 +2372,7 @@ impl SwarmManager {
                 m.last_active_at = Some(now.clone());
             }
 
+            inst.failed_turns.remove(&handle);
             // Clear stale pending wake and immediately re-scan messages so posts before park
             // are never missed.
             inst.pending.remove(&handle);
@@ -2435,6 +2505,7 @@ impl SwarmManager {
                         member.state = SwarmMemberState::Working;
                         member.last_active_at = Some(now.clone());
                         inst.pending.remove(&handle);
+                        inst.wake_turns.insert(handle.clone());
                         emit_state_change =
                             Some((inst.tx.clone(), handle.clone(), SwarmMemberState::Working));
                     }
@@ -2472,10 +2543,11 @@ impl SwarmManager {
 
     /// Handle completion of a member's agent turn.
     ///
-    /// - On `Some(err)`: records the error in `host_stats.errors` and kills the member.
+    /// - On `Some(err)`: records the error in `host_stats.errors` and kills a worker. The
+    ///   coordinator is parked instead; see [`Self::on_turn_finished`].
     /// - On `None` while `wake_mode == Working`:
     ///   - If `last_read_seq < last_nudged_seq`, records [`ERR_TURN_ENDED_WITHOUT_READ`] in
-    ///     `host_stats.errors` and kills the member to prevent repeated execution.
+    ///     `host_stats.errors` and kills a worker to prevent repeated execution.
     ///   - Otherwise auto-parks the member in `SwarmWakeMode::Mentions` at `last_read_seq`
     ///     and re-scans messages.
     pub fn on_turn_completed(
@@ -2484,10 +2556,54 @@ impl SwarmManager {
         name: &str,
         err_msg: Option<&str>,
     ) -> Result<SwarmMember> {
+        let outcome = match err_msg {
+            Some(err) => SwarmTurnOutcome::Failed(err.to_string()),
+            None => SwarmTurnOutcome::Completed,
+        };
+        self.on_turn_finished(swarm_id, name, outcome)
+    }
+
+    /// [`Self::on_turn_completed`] with the full outcome.
+    ///
+    /// - `Stopped`: never a failure. Nothing is recorded or counted, the failure count
+    ///   resets, and the member is parked without a rescan, keeping its parked wake mode;
+    ///   unread messages stay unread and reach it with the next post that concerns it.
+    /// - Coordinator failures never unbind its tab on the first error. Failed turns that a
+    ///   delivered wake started (or that ended with a wake unread) are counted and park it
+    ///   without a rescan; after [`COORDINATOR_MAX_FAILED_TURNS`] in a row it is killed. A
+    ///   failed turn the person typed is not counted. A read or a clean turn resets the count.
+    pub fn on_turn_finished(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        outcome: SwarmTurnOutcome,
+    ) -> Result<SwarmMember> {
+        self.on_turn_finished_detailed(swarm_id, name, outcome)
+            .map(|(member, _)| member)
+    }
+
+    /// [`Self::on_turn_finished`], also returning whether the member was parked quietly
+    /// (after a stop or a failed wake turn). The host must not pump that member's wakes
+    /// straight away, or an idle tab would be re-woken in a tight loop.
+    pub fn on_turn_finished_detailed(
+        &self,
+        swarm_id: &str,
+        name: &str,
+        outcome: SwarmTurnOutcome,
+    ) -> Result<(SwarmMember, bool)> {
         let handle = normalize_handle(name);
         let now = Utc::now().to_rfc3339();
+        let is_coordinator = handle == "coordinator";
+        // Workers keep the behaviour they had before stops were told apart.
+        let outcome = match outcome {
+            SwarmTurnOutcome::Stopped { as_error } if !is_coordinator => match as_error {
+                Some(err) => SwarmTurnOutcome::Failed(err),
+                None => SwarmTurnOutcome::Completed,
+            },
+            other => other,
+        };
 
-        let (updated, tx, killed, state_changed, stats_updated) = {
+        let (updated, tx, killed, state_changed, stats_updated, parked_quietly) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get_mut(swarm_id)
@@ -2502,50 +2618,99 @@ impl SwarmManager {
             let mut killed = false;
             let mut state_changed = false;
             let mut stats_updated = false;
+            let mut parked_quietly = false;
+            // The coordinator owns the user's tab. Killing it unbinds the tab, so the
+            // next `manage_swarm` call would create a brand-new swarm. Park it instead,
+            // unless the turns its wakes start keep failing.
+            let live = inst.plan.members[member_idx].is_live();
+            let wake_turn = inst.wake_turns.remove(&handle);
+            let ended_unread = live
+                && inst.plan.members[member_idx].wake_mode == SwarmWakeMode::Working
+                && inst.plan.members[member_idx].last_read_seq
+                    < inst.plan.members[member_idx].last_nudged_seq;
+            let failure = match &outcome {
+                SwarmTurnOutcome::Failed(err) if err.trim().is_empty() => {
+                    Some(format!("@{handle}: turn failed"))
+                }
+                SwarmTurnOutcome::Failed(err) => Some(err.trim().to_string()),
+                SwarmTurnOutcome::Completed if ended_unread => {
+                    Some(ERR_TURN_ENDED_WITHOUT_READ.to_string())
+                }
+                _ => None,
+            };
 
-            if let Some(err) = err_msg {
-                let msg = err.trim();
-                inst.host_stats.errors.push(if msg.is_empty() {
-                    format!("@{handle}: turn failed")
-                } else {
-                    msg.to_string()
-                });
-                inst.plan.members[member_idx].mark_killed();
-                inst.plan.members[member_idx].last_active_at = Some(now.clone());
-                inst.pending.remove(&handle);
-                inst.leased.remove(&handle);
-                killed = true;
+            if matches!(outcome, SwarmTurnOutcome::Stopped { .. }) {
+                // Only the coordinator gets here. A stop is the person's choice, not a
+                // failure: no error, no count, no immediate re-wake, nothing unread lost.
+                if live {
+                    inst.failed_turns.remove(&handle);
+                    inst.park_member_quietly(member_idx, &now);
+                    parked_quietly = true;
+                    state_changed = true;
+                }
+            } else if let Some(error) = failure {
+                inst.push_host_error(error);
                 stats_updated = true;
-            } else if inst.plan.members[member_idx].is_live() {
-                if inst.plan.members[member_idx].wake_mode == SwarmWakeMode::Working {
-                    if inst.plan.members[member_idx].last_read_seq
-                        < inst.plan.members[member_idx].last_nudged_seq
-                    {
-                        inst.host_stats
-                            .errors
-                            .push(ERR_TURN_ENDED_WITHOUT_READ.to_string());
-                        inst.plan.members[member_idx].mark_killed();
-                        inst.plan.members[member_idx].last_active_at = Some(now.clone());
-                        inst.pending.remove(&handle);
-                        inst.leased.remove(&handle);
+                if !is_coordinator {
+                    inst.kill_member_after_turn(member_idx, &now);
+                    killed = true;
+                } else if live && (wake_turn || ended_unread) {
+                    // Only turns started by a delivered wake count. After one fails the
+                    // coordinator is parked without a rescan and the host does not pump
+                    // it, so an idle tab is not re-woken in a tight loop; what it missed
+                    // arrives with the next post that concerns it or its next clean turn.
+                    let failures = {
+                        let count = inst.failed_turns.entry(handle.clone()).or_insert(0);
+                        *count += 1;
+                        *count
+                    };
+                    if failures >= COORDINATOR_MAX_FAILED_TURNS {
+                        inst.push_host_error(format!(
+                            "@{handle}: stopped after {failures} failed wake turns in a row"
+                        ));
+                        inst.kill_member_after_turn(member_idx, &now);
                         killed = true;
-                        stats_updated = true;
                     } else {
-                        {
-                            let m = &mut inst.plan.members[member_idx];
-                            m.wait_since = m.wait_since.max(m.last_read_seq);
-                            m.wake_mode = SwarmWakeMode::Mentions;
-                            m.state = SwarmMemberState::Waiting;
-                            m.last_active_at = Some(now.clone());
-                        }
-                        inst.pending.remove(&handle);
-                        inst.rescan_pending_for_member(&handle);
+                        inst.park_member_quietly(member_idx, &now);
+                        parked_quietly = true;
                         state_changed = true;
                     }
-                } else if inst.plan.members[member_idx].state != SwarmMemberState::Waiting {
-                    inst.plan.members[member_idx].state = SwarmMemberState::Waiting;
-                    inst.plan.members[member_idx].last_active_at = Some(now.clone());
+                } else if live {
+                    // A turn the person typed failing says nothing about the wake loop:
+                    // it is not counted, and the coordinator parks like after a clean turn
+                    // so mentions posted while it worked are queued.
+                    inst.park_member_quietly(member_idx, &now);
+                    inst.rescan_pending_for_member(&handle);
                     state_changed = true;
+                }
+                // A coordinator already stopped on purpose stays stopped.
+            } else if live {
+                inst.failed_turns.remove(&handle);
+                if inst.plan.members[member_idx].wake_mode == SwarmWakeMode::Working {
+                    {
+                        let m = &mut inst.plan.members[member_idx];
+                        m.wait_since = m.wait_since.max(m.last_read_seq);
+                        m.wake_mode = SwarmWakeMode::Mentions;
+                        m.state = SwarmMemberState::Waiting;
+                        m.last_active_at = Some(now.clone());
+                    }
+                    inst.pending.remove(&handle);
+                    inst.rescan_pending_for_member(&handle);
+                    state_changed = true;
+                } else {
+                    if inst.plan.members[member_idx].state != SwarmMemberState::Waiting {
+                        inst.plan.members[member_idx].state = SwarmMemberState::Waiting;
+                        inst.plan.members[member_idx].last_active_at = Some(now.clone());
+                        state_changed = true;
+                    }
+                    if is_coordinator {
+                        // A clean turn the person typed: queue anything still unread above
+                        // the read cursor (a wake kept after a stop, or the message of a
+                        // failed wake turn) so the host delivers it now.
+                        let m = &mut inst.plan.members[member_idx];
+                        m.wait_since = m.wait_since.max(m.last_read_seq);
+                        inst.rescan_pending_for_member(&handle);
+                    }
                 }
             }
 
@@ -2559,7 +2724,14 @@ impl SwarmManager {
             };
             inst.persist_state_files()?;
             inst.persist_host_stats()?;
-            (updated, inst.tx.clone(), killed, state_changed, stats_snapshot)
+            (
+                updated,
+                inst.tx.clone(),
+                killed,
+                state_changed,
+                stats_snapshot,
+                parked_quietly,
+            )
         };
 
         if killed {
@@ -2590,7 +2762,7 @@ impl SwarmManager {
             );
         }
 
-        Ok(updated)
+        Ok((updated, parked_quietly))
     }
 
     /// Validate and atomically publish a coordinator-authored structured overview.
@@ -2818,6 +2990,7 @@ impl SwarmManager {
                 .get_mut(swarm_id)
                 .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
             f(&mut inst.host_stats);
+            cap_host_errors(&mut inst.host_stats);
             inst.persist_host_stats()?;
             (inst.host_stats.clone(), inst.tx.clone())
         };
@@ -4095,6 +4268,38 @@ mod tests {
     }
 
     #[test]
+    fn publish_overview_accepts_the_needs_you_task_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Overview Swarm", "Test overview", "").unwrap();
+        let input = SwarmOverviewInput {
+            version: 1,
+            goal: None,
+            tasks: vec![SwarmOverviewTask {
+                id: "t1".into(),
+                title: "Pick a release date".into(),
+                owners: vec![],
+                state: Some("needs_you".into()),
+                progress: None,
+                note: Some("Waiting on your decision".into()),
+            }],
+            threads: vec![],
+        };
+        let published = mgr.publish_overview(&swarm.swarm_id, input).unwrap();
+        assert_eq!(
+            published.overview.tasks[0].state.as_deref(),
+            Some("needs_you")
+        );
+
+        // The wire value is exact: other spellings are still rejected.
+        for bad in ["needs-you", "needsYou", "needs you"] {
+            let mut wrong = published.overview.clone();
+            wrong.tasks[0].state = Some(bad.into());
+            assert!(mgr.publish_overview(&swarm.swarm_id, wrong).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn publish_overview_validates_and_preserves_prior_on_rejection() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
@@ -4287,6 +4492,477 @@ mod tests {
             mgr.lookup_member_by_tab("sess-1", "tab-1"),
             Some((first.swarm_id.clone(), "coordinator".to_string()))
         );
+    }
+
+    #[test]
+    fn coordinator_turn_error_keeps_the_tab_bound_to_the_same_swarm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let first = mgr
+            .register_or_get_coordinator("sess-1", "tab-1", "/repo", "Swarm", "Goal", None)
+            .unwrap();
+
+        let after = mgr
+            .on_turn_completed(&first.swarm_id, "coordinator", Some("x"))
+            .unwrap();
+        assert!(after.is_live());
+        assert_eq!(after.state, SwarmMemberState::Waiting);
+        assert!(mgr
+            .get_host_stats(&first.swarm_id)
+            .unwrap()
+            .errors
+            .iter()
+            .any(|e| e == "x"));
+        assert_eq!(
+            mgr.lookup_member_by_tab("sess-1", "tab-1"),
+            Some((first.swarm_id.clone(), "coordinator".to_string()))
+        );
+
+        // The next manage_swarm call for the same tab reuses the swarm.
+        let again = mgr
+            .register_or_get_coordinator("sess-1", "tab-1", "/repo", "Swarm", "Goal", None)
+            .unwrap();
+        assert_eq!(again.swarm_id, first.swarm_id);
+        assert_eq!(mgr.list_swarms().len(), 1);
+    }
+
+    #[test]
+    fn coordinator_turn_ending_with_unread_nudge_is_parked_not_killed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let first = mgr
+            .register_or_get_coordinator("sess-1", "tab-1", "/repo", "Swarm", "Goal", None)
+            .unwrap();
+        {
+            let mut swarms = mgr.swarms.write().unwrap();
+            let inst = swarms.get_mut(&first.swarm_id).unwrap();
+            let coord = inst
+                .plan
+                .members
+                .iter_mut()
+                .find(|m| m.name == "coordinator")
+                .unwrap();
+            coord.wake_mode = SwarmWakeMode::Working;
+            coord.wait_since = 0;
+            coord.last_read_seq = 0;
+            coord.last_nudged_seq = 3;
+        }
+
+        let after = mgr
+            .on_turn_completed(&first.swarm_id, "coordinator", None)
+            .unwrap();
+        assert!(after.is_live());
+        assert_eq!(after.state, SwarmMemberState::Waiting);
+        assert_eq!(after.wake_mode, SwarmWakeMode::Mentions);
+        // The wake prompt carries only a seq: the unread messages are not counted as seen.
+        assert_eq!(after.wait_since, 0);
+        assert!(mgr
+            .get_host_stats(&first.swarm_id)
+            .unwrap()
+            .errors
+            .iter()
+            .any(|e| e == ERR_TURN_ENDED_WITHOUT_READ));
+        assert_eq!(
+            mgr.lookup_member_by_tab("sess-1", "tab-1"),
+            Some((first.swarm_id.clone(), "coordinator".to_string()))
+        );
+        let again = mgr
+            .register_or_get_coordinator("sess-1", "tab-1", "/repo", "Swarm", "Goal", None)
+            .unwrap();
+        assert_eq!(again.swarm_id, first.swarm_id);
+        assert_eq!(mgr.list_swarms().len(), 1);
+    }
+
+    /// A coordinator bound to a tab plus one worker, with the coordinator mid-turn.
+    fn swarm_with_working_coordinator(mgr: &SwarmManager) -> String {
+        let snap = mgr
+            .register_or_get_coordinator("sess-1", "tab-1", "/repo", "Swarm", "Goal", None)
+            .unwrap();
+        mgr.add_worker(
+            &snap.swarm_id,
+            "alpha",
+            "Worker",
+            "m1",
+            SwarmWorkspaceMode::Inherit,
+            "Alpha slice",
+            None,
+        )
+        .unwrap();
+        set_coordinator_mode(mgr, &snap.swarm_id, SwarmWakeMode::Working);
+        snap.swarm_id
+    }
+
+    fn set_coordinator_mode(mgr: &SwarmManager, swarm_id: &str, mode: SwarmWakeMode) {
+        let mut swarms = mgr.swarms.write().unwrap();
+        let inst = swarms.get_mut(swarm_id).unwrap();
+        let coord = inst
+            .plan
+            .members
+            .iter_mut()
+            .find(|m| m.name == "coordinator")
+            .unwrap();
+        coord.wake_mode = mode;
+        coord.state = SwarmMemberState::Working;
+    }
+
+    #[test]
+    fn coordinator_turn_error_requeues_mentions_posted_while_working() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+        let mention = mgr
+            .post_message(&swarm_id, "alpha", "@coordinator need a decision")
+            .unwrap();
+
+        mgr.on_turn_completed(&swarm_id, "coordinator", Some("rate limited"))
+            .unwrap();
+
+        let wake = mgr
+            .take_wake_if(&swarm_id, |m| m.name == "coordinator")
+            .expect("the unread mention must be queued for the coordinator");
+        assert_eq!(wake.member, "coordinator");
+        assert!(wake.through >= mention.seq);
+    }
+
+    #[test]
+    fn coordinator_turn_error_keeps_its_parked_wake_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+        set_coordinator_mode(&mgr, &swarm_id, SwarmWakeMode::Anything);
+
+        let after = mgr
+            .on_turn_completed(&swarm_id, "coordinator", Some("x"))
+            .unwrap();
+        assert_eq!(after.wake_mode, SwarmWakeMode::Anything);
+        assert_eq!(after.state, SwarmMemberState::Waiting);
+    }
+
+    /// Post a mention from `@alpha` and deliver the resulting wake to the parked coordinator,
+    /// so its next turn counts as one a wake started.
+    fn deliver_coordinator_wake(mgr: &SwarmManager, swarm_id: &str) -> SwarmWake {
+        {
+            let mut swarms = mgr.swarms.write().unwrap();
+            let inst = swarms.get_mut(swarm_id).unwrap();
+            let coord = inst
+                .plan
+                .members
+                .iter_mut()
+                .find(|m| m.name == "coordinator")
+                .unwrap();
+            if coord.wake_mode == SwarmWakeMode::Working {
+                coord.wake_mode = SwarmWakeMode::Mentions;
+                coord.state = SwarmMemberState::Waiting;
+            }
+        }
+        mgr.post_message(swarm_id, "alpha", "@coordinator status?")
+            .unwrap();
+        let wake = mgr
+            .take_wake_if(swarm_id, |m| m.name == "coordinator")
+            .expect("the mention must wake the parked coordinator");
+        mgr.ack_wake(swarm_id, &wake, true).unwrap();
+        wake
+    }
+
+    fn coordinator_of(mgr: &SwarmManager, swarm_id: &str) -> SwarmMember {
+        mgr.get_swarm_snapshot(swarm_id)
+            .unwrap()
+            .workers
+            .into_iter()
+            .find(|m| m.name == "coordinator")
+            .unwrap()
+    }
+
+    #[test]
+    fn coordinator_is_reaped_after_consecutive_failed_turns_and_a_read_resets_the_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+
+        for _ in 0..COORDINATOR_MAX_FAILED_TURNS - 1 {
+            deliver_coordinator_wake(&mgr, &swarm_id);
+            let m = mgr.on_turn_completed(&swarm_id, "coordinator", Some("x")).unwrap();
+            assert!(m.is_live());
+        }
+        // A successful read proves the coordinator is alive and resets the count.
+        mgr.read_for_member(&swarm_id, "coordinator", 0, None).unwrap();
+        for _ in 0..COORDINATOR_MAX_FAILED_TURNS - 1 {
+            deliver_coordinator_wake(&mgr, &swarm_id);
+            let m = mgr.on_turn_completed(&swarm_id, "coordinator", Some("x")).unwrap();
+            assert!(m.is_live());
+        }
+        deliver_coordinator_wake(&mgr, &swarm_id);
+        let dead = mgr
+            .on_turn_completed(&swarm_id, "coordinator", Some("x"))
+            .unwrap();
+        assert_eq!(dead.state, SwarmMemberState::Killed);
+        assert!(mgr.lookup_member_by_tab("sess-1", "tab-1").is_none());
+    }
+
+    #[test]
+    fn coordinator_failed_wake_turn_is_not_rewoken_until_the_next_post() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+        let first = deliver_coordinator_wake(&mgr, &swarm_id);
+
+        let after = mgr
+            .on_turn_completed(&swarm_id, "coordinator", Some("overloaded"))
+            .unwrap();
+        assert!(after.is_live());
+        assert_eq!(after.wake_mode, SwarmWakeMode::Mentions);
+        assert!(after.wait_since < first.through);
+        // No immediate re-wake: an idle tab would otherwise loop on an outage.
+        assert!(mgr
+            .take_wake_if(&swarm_id, |m| m.name == "coordinator")
+            .is_none());
+
+        let next = mgr
+            .post_message(&swarm_id, "alpha", "@coordinator still there?")
+            .unwrap();
+        let wake = mgr
+            .take_wake_if(&swarm_id, |m| m.name == "coordinator")
+            .expect("the next mention wakes the coordinator");
+        assert_eq!(wake.through, next.seq);
+        let read = mgr.read_for_member(&swarm_id, "coordinator", after.last_read_seq, None).unwrap();
+        assert!(read.messages.iter().any(|m| m.seq == first.through));
+    }
+
+    #[test]
+    fn coordinator_stop_after_wake_is_not_rewoken_and_keeps_unread_for_next_post() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+        let first = deliver_coordinator_wake(&mgr, &swarm_id);
+        let errors_before = mgr.get_host_stats(&swarm_id).unwrap().errors.len();
+
+        let after = mgr
+            .on_turn_finished(&swarm_id, "coordinator", SwarmTurnOutcome::Stopped { as_error: None })
+            .unwrap();
+        assert!(after.is_live());
+        assert_eq!(after.state, SwarmMemberState::Waiting);
+        assert_eq!(after.wake_mode, SwarmWakeMode::Mentions);
+        // Parked at the read cursor, not at the nudge: the wake was never read.
+        assert_eq!(after.wait_since, after.last_read_seq);
+        assert!(after.wait_since < after.last_nudged_seq);
+        // A stop is not an error and does not re-wake the tab.
+        assert_eq!(
+            mgr.get_host_stats(&swarm_id).unwrap().errors.len(),
+            errors_before
+        );
+        assert!(mgr
+            .take_wake_if(&swarm_id, |m| m.name == "coordinator")
+            .is_none());
+
+        // The next mention wakes it, and the unread message is still there to read.
+        let next = mgr
+            .post_message(&swarm_id, "alpha", "@coordinator one more thing")
+            .unwrap();
+        let wake = mgr
+            .take_wake_if(&swarm_id, |m| m.name == "coordinator")
+            .expect("the next mention wakes the coordinator");
+        assert_eq!(wake.through, next.seq);
+        let read = mgr
+            .read_for_member(&swarm_id, "coordinator", after.last_read_seq, None)
+            .unwrap();
+        assert!(read.messages.iter().any(|m| m.seq == first.through));
+    }
+
+    #[test]
+    fn coordinator_stop_keeps_its_parked_wake_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+        set_coordinator_mode(&mgr, &swarm_id, SwarmWakeMode::Anything);
+
+        let after = mgr
+            .on_turn_finished(&swarm_id, "coordinator", SwarmTurnOutcome::Stopped { as_error: None })
+            .unwrap();
+        assert_eq!(after.wake_mode, SwarmWakeMode::Anything);
+        assert_eq!(after.state, SwarmMemberState::Waiting);
+    }
+
+    #[test]
+    fn coordinator_user_stops_never_reap_and_reset_the_failure_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+
+        for _ in 0..COORDINATOR_MAX_FAILED_TURNS {
+            deliver_coordinator_wake(&mgr, &swarm_id);
+            let m = mgr
+                .on_turn_finished(&swarm_id, "coordinator", SwarmTurnOutcome::Stopped { as_error: None })
+                .unwrap();
+            assert!(m.is_live());
+        }
+        assert!(mgr.get_host_stats(&swarm_id).unwrap().errors.is_empty());
+
+        // Two failed wake turns, then a stop: the count starts again.
+        for _ in 0..COORDINATOR_MAX_FAILED_TURNS - 1 {
+            deliver_coordinator_wake(&mgr, &swarm_id);
+            mgr.on_turn_completed(&swarm_id, "coordinator", Some("x")).unwrap();
+        }
+        deliver_coordinator_wake(&mgr, &swarm_id);
+        mgr.on_turn_finished(&swarm_id, "coordinator", SwarmTurnOutcome::Stopped { as_error: None })
+            .unwrap();
+        for _ in 0..COORDINATOR_MAX_FAILED_TURNS - 1 {
+            deliver_coordinator_wake(&mgr, &swarm_id);
+            let m = mgr.on_turn_completed(&swarm_id, "coordinator", Some("x")).unwrap();
+            assert!(m.is_live());
+        }
+        assert!(coordinator_of(&mgr, &swarm_id).is_live());
+        assert_eq!(
+            mgr.lookup_member_by_tab("sess-1", "tab-1"),
+            Some((swarm_id.clone(), "coordinator".to_string()))
+        );
+    }
+
+    #[test]
+    fn coordinator_stop_keeps_a_wake_queued_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+        // The person's own turn: the coordinator is parked, so a mention queues a wake.
+        set_coordinator_mode(&mgr, &swarm_id, SwarmWakeMode::Mentions);
+        let report = mgr
+            .post_message(&swarm_id, "alpha", "@coordinator done")
+            .unwrap();
+
+        mgr.on_turn_finished(
+            &swarm_id,
+            "coordinator",
+            SwarmTurnOutcome::Stopped { as_error: None },
+        )
+        .unwrap();
+        let wake = mgr
+            .take_wake_if(&swarm_id, |m| m.name == "coordinator")
+            .expect("a stop must not drop a wake that was never delivered");
+        assert_eq!(wake.through, report.seq);
+    }
+
+    #[test]
+    fn coordinator_clean_typed_turn_requeues_the_message_of_a_failed_wake() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+        let first = deliver_coordinator_wake(&mgr, &swarm_id);
+        mgr.on_turn_completed(&swarm_id, "coordinator", Some("overloaded"))
+            .unwrap();
+        assert!(mgr
+            .take_wake_if(&swarm_id, |m| m.name == "coordinator")
+            .is_none());
+
+        // A turn the person typed ends cleanly (the coordinator stays parked in Mentions).
+        let after = mgr
+            .on_turn_completed(&swarm_id, "coordinator", None)
+            .unwrap();
+        assert_eq!(after.wake_mode, SwarmWakeMode::Mentions);
+        let wake = mgr
+            .take_wake_if(&swarm_id, |m| m.name == "coordinator")
+            .expect("the unread report must be queued again");
+        assert_eq!(wake.through, first.through);
+    }
+
+    #[test]
+    fn worker_stop_keeps_the_old_behaviour() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Swarm", "Goal", "").unwrap();
+        for name in ["alpha", "beta"] {
+            mgr.add_worker(
+                &swarm.swarm_id,
+                name,
+                "Worker",
+                "m1",
+                SwarmWorkspaceMode::Inherit,
+                "Slice",
+                None,
+            )
+            .unwrap();
+        }
+        // Reported as an error before stops were told apart: still killed.
+        let alpha = mgr
+            .on_turn_finished(
+                &swarm.swarm_id,
+                "alpha",
+                SwarmTurnOutcome::Stopped {
+                    as_error: Some("request aborted".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(alpha.state, SwarmMemberState::Killed);
+        // Reported as a plain end of turn: still parked.
+        let beta = mgr
+            .on_turn_finished(
+                &swarm.swarm_id,
+                "beta",
+                SwarmTurnOutcome::Stopped { as_error: None },
+            )
+            .unwrap();
+        assert!(beta.is_live());
+        assert_eq!(beta.state, SwarmMemberState::Waiting);
+    }
+
+    #[test]
+    fn coordinator_user_typed_failures_are_not_counted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+
+        // Turns the person typed: no wake was delivered for any of them.
+        for _ in 0..(COORDINATOR_MAX_FAILED_TURNS + 2) {
+            let m = mgr.on_turn_completed(&swarm_id, "coordinator", Some("x")).unwrap();
+            assert!(m.is_live());
+        }
+        // Only two failed wake turns follow, so the coordinator is still live.
+        for _ in 0..COORDINATOR_MAX_FAILED_TURNS - 1 {
+            deliver_coordinator_wake(&mgr, &swarm_id);
+            let m = mgr.on_turn_completed(&swarm_id, "coordinator", Some("x")).unwrap();
+            assert!(m.is_live());
+        }
+    }
+
+    #[test]
+    fn host_errors_keep_only_the_most_recent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm_id = swarm_with_working_coordinator(&mgr);
+        for i in 0..(MAX_HOST_ERRORS + 10) {
+            mgr.update_host_stats(&swarm_id, |stats| stats.errors.push(format!("e{i}")))
+                .unwrap();
+        }
+        let errors = mgr.get_host_stats(&swarm_id).unwrap().errors;
+        assert_eq!(errors.len(), MAX_HOST_ERRORS);
+        assert_eq!(errors.last().map(String::as_str), Some("e59"));
+        assert_eq!(errors.first().map(String::as_str), Some("e10"));
+
+        // Turn failures go through the same cap.
+        mgr.on_turn_completed(&swarm_id, "coordinator", Some("late")).unwrap();
+        let errors = mgr.get_host_stats(&swarm_id).unwrap().errors;
+        assert_eq!(errors.len(), MAX_HOST_ERRORS);
+        assert_eq!(errors.last().map(String::as_str), Some("late"));
+    }
+
+    #[test]
+    fn worker_turn_error_still_kills_the_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().join("swarms")).unwrap();
+        let swarm = mgr.create_swarm("Swarm", "Goal", "").unwrap();
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "alpha",
+            "Worker",
+            "m1",
+            SwarmWorkspaceMode::Inherit,
+            "Alpha slice",
+            None,
+        )
+        .unwrap();
+        let killed = mgr
+            .on_turn_completed(&swarm.swarm_id, "alpha", Some("boom"))
+            .unwrap();
+        assert_eq!(killed.state, SwarmMemberState::Killed);
+        assert!(!killed.is_live());
     }
 
     #[test]

@@ -293,6 +293,7 @@ try {
           tasks: [
             { id: "task-1", title: "Wake queue & cursors", owners: ["backend"], state: "done", progress: { done: 3, total: 3 }, note: "13/13 tests pass" },
             { id: "task-2", title: "Live board UI", owners: ["coordinator"], state: "active", progress: { done: 1, total: 2 } },
+            { id: "task-3", title: "Schema sign-off", owners: ["backend"], state: "blocked", note: "Waiting on host ID schema" },
           ],
           threads: [{ id: "th-1", title: "Swarm Host", goal: "Zero-polling wake loop", tasks: ["task-1", "task-2"] }],
         },
@@ -363,6 +364,12 @@ try {
     const boardRoot = page.getByTestId("swarm-board-view");
     await boardRoot.waitFor();
     const overviewText = await boardRoot.textContent();
+    // A blocked task is its own Blocked group, never counted or listed under Running.
+    const runningCard = boardRoot.getByTestId("swarm-overview-running");
+    const blockedCard = boardRoot.getByTestId("swarm-overview-blocked");
+    const runningText = (await runningCard.count()) ? await runningCard.textContent() : "";
+    const blockedText = (await blockedCard.count()) ? await blockedCard.textContent() : "";
+    const blockedCount = (await blockedCard.count()) ? await boardRoot.getByTestId("swarm-overview-blocked-count").textContent() : "";
     if (shots) await page.screenshot({ path: join(shots, "pro624-swarm-panel-overview.png") });
 
     // Clicking a worker opens its right-panel @worker tab without adding a top workspace tab
@@ -392,6 +399,8 @@ try {
       "Overview renders published Goal, Tasks, Owners & Revision": /AntiMatter Swarm Parity/.test(overviewText ?? "") && /Wake queue & cursors/.test(overviewText ?? ""),
       "Board renders live @mention messages between coordinator & worker": /@backend implement the wake queue/.test(boardTabText ?? "") && /@coordinator Wake queue/.test(boardTabText ?? ""),
       "Hive tab renders SVG mention graph": hiveSvgCount >= 1,
+      "Blocked tasks sit in their own Blocked group with a correct count, not under Running":
+        /Schema sign-off/.test(blockedText ?? "") && !/Schema sign-off/.test(runningText ?? "") && blockedCount === "1",
       "no browser page errors": errors.length === 0,
     }, { swarmAutoOpened, swarmTabActive, workspaceTabsBefore, workspaceTabsAfter, hiveSvgCount, errors });
 

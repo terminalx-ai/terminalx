@@ -113,11 +113,51 @@ function fallbackEditsFromInput(call: ToolCall): FileEdit[] {
   return [];
 }
 
+const WINDOWS_ABSOLUTE_RE = /^(?:[a-zA-Z]:\/|\/\/)/;
+
+/** Forward slashes, `.`/`..` resolved, no trailing slash. A `..` that climbs above the start is kept. */
+function normalizeSlashPath(path: string): string {
+  const unified = path.replace(/\\/g, "/");
+  const leading = unified.startsWith("//") ? "//" : unified.startsWith("/") ? "/" : "";
+  const parts: string[] = [];
+  for (const part of unified.slice(leading.length).split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === ".." && parts.length > 0 && parts[parts.length - 1] !== "..") {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return leading + parts.join("/");
+}
+
+function isAbsoluteLike(path: string): boolean {
+  return path.startsWith("/") || path.startsWith("\\") || path.startsWith("~") || /^[a-zA-Z]:[\\/]/.test(path);
+}
+
+/**
+ * Whether `path` lies inside the workspace `root`. Relative paths count as inside unless
+ * they climb out with `..`. Windows paths compare case-insensitively.
+ */
+export function isPathInsideRoot(path: string, root: string): boolean {
+  const target = normalizeSlashPath(path.trim());
+  if (!target) return false;
+  if (!isAbsoluteLike(path.trim())) return target !== ".." && !target.startsWith("../");
+  const base = normalizeSlashPath(root.trim());
+  if (!base) return true;
+  const windows = WINDOWS_ABSOLUTE_RE.test(base) || WINDOWS_ABSOLUTE_RE.test(target);
+  const a = windows ? target.toLowerCase() : target;
+  const b = windows ? base.toLowerCase() : base;
+  if (a === b) return true;
+  return a.startsWith(b.endsWith("/") ? b : `${b}/`);
+}
+
 /**
  * The files a turn's tool calls changed, in the order it first touched them.
  * A file created and then edited stays "create"; one deleted in the end is "delete".
+ * With a workspace `root`, files outside it are left out.
  */
-export function turnFileChanges(turn: Turn): TurnFileChange[] {
+export function turnFileChanges(turn: Turn, root?: string): TurnFileChange[] {
   const byPath = new Map<string, TurnFileChange>();
   for (const item of turn.work) {
     const calls = item.kind === "tool" ? [item.call] : item.kind === "tool_group" ? item.calls : [];
@@ -125,6 +165,7 @@ export function turnFileChanges(turn: Turn): TurnFileChange[] {
       if (call.result?.isError) continue;
       const edits = call.edits && call.edits.length > 0 ? call.edits : fallbackEditsFromInput(call);
       for (const edit of edits) {
+        if (root && !isPathInsideRoot(edit.path, root)) continue;
         const { added, removed } = editLineCounts(edit);
         const seen = byPath.get(edit.path);
         if (!seen) {
