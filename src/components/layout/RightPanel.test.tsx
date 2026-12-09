@@ -8,6 +8,7 @@ const {
   ptySpawn,
   ptyKill,
   gitPanelMounted,
+  changesPanelProps,
   filesMounted,
   liveSwarmMounted,
   setActiveTabMock,
@@ -23,6 +24,7 @@ const {
   ptySpawn: vi.fn(async () => {}),
   ptyKill: vi.fn(async () => {}),
   gitPanelMounted: vi.fn(),
+  changesPanelProps: vi.fn(),
   filesMounted: vi.fn(),
   liveSwarmMounted: vi.fn(),
   setActiveTabMock: vi.fn(async () => {}),
@@ -59,7 +61,13 @@ vi.mock("@/lib/hotkeys", () => ({ useHotkey: vi.fn(), keycaps: () => [], useShor
 vi.mock("@/lib/dialogs", () => ({ openSettle: vi.fn(), openWorkspaceDelete: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({ setActiveTab: setActiveTabMock, openTarget: openTargetMock }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
-vi.mock("@/components/changes/ChangesPanel", () => ({ ChangesPanel: () => { gitPanelMounted(); return <div>Commit changes</div>; } }));
+vi.mock("@/components/changes/ChangesPanel", () => ({
+  ChangesPanel: (props: Record<string, unknown>) => {
+    gitPanelMounted();
+    changesPanelProps(props);
+    return <div>Commit changes</div>;
+  },
+}));
 vi.mock("@/components/changes/BranchTab", () => ({ BranchTab: ({ branch }: { branch: unknown }) => { gitPanelMounted(); return <div>{branch ? "Branch overview" : "Pull request only"}</div>; } }));
 vi.mock("@/components/files/FileTree", () => ({
   FileTree: (props: {
@@ -144,6 +152,7 @@ const { rememberPanelTab, resetPanelTabs, showPanelTab } = await import("@/lib/p
 const { dropEditors, getEditors, isPanelEditor, isTabEditor } = await import("@/lib/editors");
 const { dropSessionTerminals, getTerminalState, renameTerminal } = await import("@/lib/terminal");
 const { RightPanel, resetRightPanelDockInit } = await import("./RightPanel");
+const { getDraft, onDraftInjected, setDraft } = await import("@/lib/drafts");
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -983,6 +992,90 @@ it("includes file and terminal tabs in Close other tabs and Close all tabs conte
   });
   expect(ptyKill).toHaveBeenCalledWith(pane2.id);
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
+});
+
+it("wires onSendImageAnnotationsToChat and onSendCommentsToChat into ChangesPanel and suppresses them in read-only mode", () => {
+  setDraft("tab-img-chat", "Existing context");
+  const injectedSpy = vi.fn();
+  const off = onDraftInjected("tab-img-chat", injectedSpy);
+  try {
+    render(
+      <RightPanel
+        cwd="/repo"
+        isGit
+        branch="main"
+        sessionId="sess-img-wire"
+        mentionTabId="tab-img-chat"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("hub-open-changes"));
+
+    const lastProps = changesPanelProps.mock.calls.at(-1)?.[0] as {
+      reviewTabId?: string | null;
+      onSendCommentsToChat?: (prompt: string) => void;
+      onSendImageAnnotationsToChat?: (prompt: string) => void;
+    };
+    expect(lastProps.reviewTabId).toBe("tab-img-chat");
+    expect(typeof lastProps.onSendCommentsToChat).toBe("function");
+    expect(typeof lastProps.onSendImageAnnotationsToChat).toBe("function");
+
+    lastProps.onSendImageAnnotationsToChat?.("Image region #1: tighten spacing");
+    expect(getDraft("tab-img-chat")).toBe("Existing context\n\nImage region #1: tighten spacing");
+    expect(injectedSpy).toHaveBeenCalledTimes(1);
+
+    // Explicit callbacks override the default draft injection and readOnlyReason disables both.
+    cleanup();
+    changesPanelProps.mockClear();
+    const customImageSend = vi.fn();
+    const customCommentSend = vi.fn();
+    render(
+      <RightPanel
+        cwd="/repo"
+        isGit
+        branch="main"
+        sessionId="sess-img-wire-2"
+        mentionTabId="tab-img-chat"
+        onSendCommentsToChat={customCommentSend}
+        onSendImageAnnotationsToChat={customImageSend}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("hub-open-changes"));
+    const customProps = changesPanelProps.mock.calls.at(-1)?.[0] as {
+      onSendCommentsToChat?: (prompt: string) => void;
+      onSendImageAnnotationsToChat?: (prompt: string) => void;
+    };
+    customProps.onSendImageAnnotationsToChat?.("Annotated frame");
+    customProps.onSendCommentsToChat?.("Inline comment");
+    expect(customImageSend).toHaveBeenCalledWith("Annotated frame");
+    expect(customCommentSend).toHaveBeenCalledWith("Inline comment");
+
+    cleanup();
+    changesPanelProps.mockClear();
+    render(
+      <RightPanel
+        cwd="/repo"
+        isGit
+        branch="main"
+        sessionId="sess-img-ro"
+        mentionTabId="tab-img-chat"
+        readOnlyReason="Read-only preview"
+        onSendCommentsToChat={customCommentSend}
+        onSendImageAnnotationsToChat={customImageSend}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("hub-open-changes"));
+    const roProps = changesPanelProps.mock.calls.at(-1)?.[0] as {
+      reviewTabId?: string | null;
+      onSendCommentsToChat?: (prompt: string) => void;
+      onSendImageAnnotationsToChat?: (prompt: string) => void;
+    };
+    expect(roProps.reviewTabId).toBeNull();
+    expect(roProps.onSendCommentsToChat).toBeUndefined();
+    expect(roProps.onSendImageAnnotationsToChat).toBeUndefined();
+  } finally {
+    off();
+    setDraft("tab-img-chat", "");
+  }
 });
 
 it("uses OnyxSelect for multi-repository switching with zero native <select> elements", async () => {

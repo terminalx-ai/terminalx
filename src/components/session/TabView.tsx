@@ -43,6 +43,13 @@ import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavouriteSlots, type FavouriteModelSlot } from "@/lib/favouriteModels";
+import {
+  buildUnifiedModelChoices,
+  getModelLoadoutSlot,
+  providerDisplayName,
+  type LoadoutSlotIndex,
+  type ModelLoadoutSlot,
+} from "@/lib/modelLoadouts";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
@@ -78,7 +85,7 @@ import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
 import type { ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
-import { MODE_SET_IN_TERMINAL, modeLabel, modelLabel, useModels } from "@/lib/models";
+import { MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
 import { openAgentHandoff, openLinkIssue, openWorkspaceDelete } from "@/lib/dialogs";
 import { offersWorkspaceDelete, turnLive, useWorkspaceDisposition, type RemovableWorkspace } from "@/lib/workspaceRemoval";
 import { usePickerModels, useRuntimeModels } from "@/lib/cloudModels";
@@ -288,6 +295,7 @@ export function TabView({
   useEffect(() => {
     if (!terminalMode) setTerminalCommand(null);
   }, [terminalMode]);
+  const allLocalModels = useModels();
   const { models, refresh: refreshPickerModels } = usePickerModels(useModels(tab.harness), !local, backend.modelClient, tab.harness);
   // The tab's log holds every conversation it has held; the chat is one of them.
   const conversation = viewing ? (viewing.id ?? null) : (tab.conversation ?? null);
@@ -319,7 +327,24 @@ export function TabView({
   const counterpart = local && mayHandOff ? otherAgent(tab.harness, harnesses) : undefined;
   // A remote session hands off on its runtime (#1327), to an agent installed there: the other one, named
   // even when the handoff is off so the composer can say why, and offered once the runtime lists it.
-  const runtimeAgents = useRuntimeModels(local ? null : backend.modelClient)?.agents ?? null;
+  const runtimeModels = useRuntimeModels(local ? null : backend.modelClient);
+  const runtimeAgents = runtimeModels?.agents ?? null;
+  const unifiedModels = useMemo(() => {
+    const availableHarnesses = local
+      ? harnesses.filter((h) => h.available).map((h) => h.id)
+      : runtimeAgents !== null
+        ? runtimeAgents.map((agent) => agent.id)
+        : undefined;
+    const sourceModels = local
+      ? [...models, ...allLocalModels]
+      : (runtimeModels?.models ?? models);
+    return buildUnifiedModelChoices(sourceModels, {
+      availableHarnesses,
+      currentHarness: tab.harness,
+      currentModel: tab.model,
+      currentModelLabel: tab.model ? modelLabel(tab.harness, tab.model) : null,
+    });
+  }, [allLocalModels, harnesses, local, models, runtimeAgents, runtimeModels, tab.harness, tab.model]);
   const remoteOther = !local && !readOnly ? otherAgent(tab.harness, harnesses.map((harness) => ({ ...harness, available: true }))) : undefined;
   const handoff = !local && mayHandOff ? backend.handoff : undefined;
   const remoteCounterpart = handoff && remoteOther && runtimeAgents?.some((agent) => agent.id === remoteOther.id) ? remoteOther : undefined;
@@ -1031,12 +1056,98 @@ export function TabView({
     }
   }, [backend, gate, local, openRemoteAgentTab, optimistic, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
 
+  const retryRef = useRef(retry);
+  retryRef.current = retry;
+  // What cannot be changed from the chat for a CLI the reader started by hand, and why: said under the pickers too,
+  // since a disabled picker's own reason is only a tooltip.
+  const handLock = useMemo(() => byHandLock(tab, agentLabel), [tab, agentLabel]);
+
+  // Apply a cross-provider 5-slot model loadout (PRO-611): switches model + effort live on the
+  // active provider, or opens a new agent tab when targeting another provider.
+  const applyModelLoadout = useCallback(async (slot: ModelLoadoutSlot, _slotNumber: LoadoutSlotIndex) => {
+    if (blockedRef.current || optimistic || readOnly) return;
+    if (!local && !backend.caps.write) return;
+    if (gate && !gate.mayConfigure) return;
+    const provider = slot.provider.trim().toLowerCase();
+    if (!provider || !slot.model) return;
+    const currentProvider = tab.harness.trim().toLowerCase();
+    if (provider === currentProvider) {
+      if (handLock.model) return;
+      if (recovery) {
+        await retryRef.current(slot.model, "chat");
+        return;
+      }
+      const targetModelInfo = models.find((m) => m.id === slot.model);
+      const supportsEffort = targetModelInfo
+        ? targetModelInfo.efforts.length > 0
+        : models.some((m) => m.efforts.length > 0) || provider === "claude" || provider === "codex";
+      let modelUpdated = false;
+      try {
+        if (slot.model !== tab.model) {
+          await backend.setModel(tab.id, slot.model);
+          modelUpdated = true;
+        }
+      } catch (e) {
+        setError(local ? safeError(e) : commandError(e));
+        return;
+      }
+      const nextEffort = slot.effort ?? null;
+      if (nextEffort !== (tab.effort ?? null) && (nextEffort === null || supportsEffort)) {
+        try {
+          await backend.setEffort(tab.id, nextEffort);
+        } catch (e) {
+          if (!modelUpdated || !/no effort setting/i.test(String(e))) {
+            setError(local ? safeError(e) : commandError(e));
+          }
+        }
+      }
+      return;
+    }
+    const mode = pickerMode(tab.permissionMode)?.id ?? getPrefs().lastMode;
+    const catalog = local ? allLocalModels : (runtimeModels?.models ?? []);
+    const targetModelInfo = catalog.find(
+      (m) => m.harness?.trim().toLowerCase() === provider && m.id === slot.model,
+    );
+    const targetEffort =
+      targetModelInfo && targetModelInfo.efforts.length === 0 ? null : (slot.effort ?? null);
+    try {
+      if (local) {
+        const available = harnesses.some(
+          (h) => h.id.trim().toLowerCase() === provider && h.available,
+        );
+        if (!available) {
+          setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
+          return;
+        }
+        await addTab(session.id, provider, slot.model, targetEffort, mode);
+      } else {
+        const opened = await openRemoteAgentTab({
+          agent: provider,
+          model: slot.model,
+          effort: targetEffort,
+          mode,
+        });
+        if (!opened) {
+          setError(`Cannot switch to ${providerDisplayName(provider)} in this remote workspace.`);
+        }
+      }
+    } catch (e) {
+      setError(local ? safeError(e) : commandError(e));
+    }
+  }, [allLocalModels, backend, gate, handLock.model, harnesses, local, models, openRemoteAgentTab, optimistic, readOnly, recovery, runtimeModels, session.id, tab.effort, tab.harness, tab.id, tab.model, tab.permissionMode]);
+
   const applyFavouriteByIndex = useCallback((index: number) => {
     const slot = getFavouriteSlots()[index];
-    if (!slot) return false;
-    void applyFavouriteSlot(slot);
+    if (slot) {
+      void applyFavouriteSlot(slot);
+      return true;
+    }
+    const slotNumber = (index + 1) as LoadoutSlotIndex;
+    const loadout = getModelLoadoutSlot(slotNumber);
+    if (!loadout) return false;
+    void applyModelLoadout(loadout, slotNumber);
     return true;
-  }, [applyFavouriteSlot]);
+  }, [applyFavouriteSlot, applyModelLoadout]);
 
   const canConfigureTab = !optimistic && !readOnly && !gate?.blocked && (!gate || gate.mayConfigure) && (backend.caps.write || !!backend.sendHeldReason);
   const canAppSlashCommands = (local && ptyFirst) || (!local && canConfigureTab);
@@ -1167,9 +1278,6 @@ export function TabView({
       setError(commandError(e));
     }
   }, [backend, tab.id]);
-  // What cannot be changed from the chat for a CLI the reader started by hand, and why: said under the pickers too,
-  // since a disabled picker's own reason is only a tooltip.
-  const handLock = useMemo(() => byHandLock(tab, agentLabel), [tab, agentLabel]);
   const byHandNote = byHand
     ? `${agentLabel} was started by hand in this tab's terminal. ${handLock.model ? "Its model, effort and permission mode are" : "Its permission mode is"} changed there: TerminalX only restarts an agent it launched.`
     : null;
@@ -1718,6 +1826,8 @@ export function TabView({
               void backend.dismissFastModeNotice!(tab.id).catch((e) => setError(local ? safeError(e) : commandError(e)));
             } : undefined,
             onApplyFavouriteSlot: local || canConfigureTab ? (slot) => { void applyFavouriteSlot(slot); } : undefined,
+            onApplyModelLoadout: local || canConfigureTab ? (slot, slotNumber) => { void applyModelLoadout(slot, slotNumber); } : undefined,
+            unifiedModels,
             reportedModel: transcript.model,
             turns: transcript.turns,
             compacting: transcript.compacting,

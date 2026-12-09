@@ -551,17 +551,27 @@ export function Composer({
   useLayoutEffect(fit, [fit, draft, autoFocus]);
 
   // Focus and place caret at the end when external review comments or image annotations inject into this tab's draft (PRO-612).
-  useEffect(() => onDraftInjected(tab.id, () => {
-    requestAnimationFrame(() => {
-      const el = ref.current;
-      if (!el || !(el instanceof HTMLTextAreaElement) || el.disabled) return;
-      el.focus({ preventScroll: true });
-      const end = el.value.length;
-      el.setSelectionRange(end, end);
-      setCaret(end);
-      fit();
+  useEffect(() => {
+    let rafId = 0;
+    const off = onDraftInjected(tab.id, () => {
+      if (disabled) return;
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const el = ref.current;
+        if (!el || disabled || ("disabled" in el && el.disabled)) return;
+        el.focus({ preventScroll: true });
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
+        setCaret(end);
+        fit();
+      });
     });
-  }), [tab.id, fit]);
+    return () => {
+      cancelAnimationFrame(rafId);
+      off();
+    };
+  }, [tab.id, disabled, fit]);
 
   // A hidden textarea is laid out at 0×0. The observer fires when it gains a
   // box and when its width changes (lines re-wrap). Resizing the observed
@@ -1431,13 +1441,14 @@ export function Composer({
     planOpen,
     editingHeldIndex,
   });
+  const currentHarnessLower = tab.harness.trim().toLowerCase();
   const filteredModels = useMemo(() => filterModels(models, modelQuery), [models, modelQuery]);
   const otherProviderChoices = useMemo(
     () =>
       unifiedModelChoices.filter(
-        (choice) => choice.provider.toLowerCase() !== tab.harness.toLowerCase(),
+        (choice) => choice.provider.trim().toLowerCase() !== currentHarnessLower,
       ),
-    [unifiedModelChoices, tab.harness],
+    [unifiedModelChoices, currentHarnessLower],
   );
   const filteredOtherProviderChoices = useMemo(
     () => filterUnifiedModels(otherProviderChoices, modelQuery, favoriteModels),
@@ -1521,12 +1532,13 @@ export function Composer({
     else onSetModel(id);
   };
   const selectUnifiedModel = (choice: UnifiedModelChoice) => {
-    if (choice.provider.toLowerCase() === tab.harness.toLowerCase()) {
+    const normalizedProvider = choice.provider.trim().toLowerCase();
+    if (normalizedProvider === currentHarnessLower) {
       pickModel(choice.model);
     } else {
       handleApplyModelLoadout(
         {
-          provider: choice.provider.toLowerCase(),
+          provider: normalizedProvider,
           model: choice.model,
           effort: choice.defaultEffort ?? null,
           label: choice.label,
@@ -2105,12 +2117,13 @@ export function Composer({
                     </div>
                     <div className="max-h-28 space-y-0.5 overflow-y-auto overscroll-contain scrollbar-thin">
                       {favoriteModels.map((fav) => {
+                        const favProviderLower = fav.provider.trim().toLowerCase();
                         const matchedChoice = unifiedModelChoices.find(
-                          (c) => c.provider.toLowerCase() === fav.provider.toLowerCase() && c.model === fav.model,
+                          (c) => c.provider.trim().toLowerCase() === favProviderLower && c.model === fav.model,
                         );
                         const favLabel = matchedChoice?.label ?? fav.label ?? prettyModelId(fav.model);
                         const isCurrent =
-                          fav.provider.toLowerCase() === tab.harness.toLowerCase() &&
+                          favProviderLower === currentHarnessLower &&
                           fav.model === (model?.id ?? tab.model);
                         return (
                           <div
@@ -2315,7 +2328,7 @@ export function Composer({
                         {sortedUnifiedModelChoices.map((choice) => {
                           const starred = isFavoriteModel(choice.provider, choice.model);
                           const isCurrent =
-                            choice.provider.toLowerCase() === tab.harness.toLowerCase() &&
+                            choice.provider.trim().toLowerCase() === currentHarnessLower &&
                             choice.model === (model?.id ?? tab.model);
                           return (
                             <div

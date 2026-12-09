@@ -16,7 +16,7 @@ import { bindingText } from "@/lib/shortcuts";
 import { DiffPane } from "./DiffPane";
 import { EmptyState } from "./EmptyState";
 import { ImageRegionAnnotator } from "./ImageRegionAnnotator";
-import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
+import { safeImageDataUrl, type ImageRegionAnnotation } from "@/lib/imageAnnotations";
 
 /** What a read returns in place of a file over the text preview limit. */
 export const TOO_LARGE = "<file too large to show>";
@@ -98,6 +98,8 @@ type FileDiffProps = {
   text?: { before: string; after: string };
   /** Active chat tab id for injecting image region annotations directly into the session composer. */
   reviewTabId?: string | null;
+  /** Optional display label passed to `ImageRegionAnnotator` (e.g. `path@shortSha` for commit diffs). */
+  imageLabel?: string;
   /** Optional callback override when sending image region annotations to chat. */
   onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
 };
@@ -105,7 +107,7 @@ export function FileDiff(props: FileDiffProps) {
   return <FileDiffContent key={JSON.stringify([props.source.key, props.path, props.oldPath, props.base, props.head, props.revision, props.staging?.staged])} {...props} />;
 }
 
-function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, staging, chrome = true, stats, onOpenFile, size, reviewTabId, onSendImageAnnotationsToChat }: FileDiffProps) {
+function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, staging, chrome = true, stats, onOpenFile, size, reviewTabId, imageLabel, onSendImageAnnotationsToChat }: FileDiffProps) {
   const fileKey = diffFileKey(source.key, path);
   const options = useDiffOptions(fileKey);
   const kind = diffMediaKind(path);
@@ -143,6 +145,10 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
   }, [source, path, oldPath, base, head, kind, retry, text]);
 
   const textView = pair?.kind === "text" && (kind !== "svg" || raw);
+  const safeAfterImageSrc =
+    kind === "image" && pair?.kind === "media" && pair.after
+      ? safeImageDataUrl(pair.after.mime, pair.after.data)
+      : null;
   const localRoot = !source.cloud && source.key.startsWith("local:") ? source.key.slice(6) : null;
   const externalPath = localRoot ? `${localRoot}/${path}` : null;
   const { defaultApp: defaultExternalApp } = useExternalApps(Boolean(externalPath));
@@ -190,7 +196,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {staging && source.applyHunk && Array.from({ length: hunks }, (_, index) => <Button key={index} size="xs" variant="ghost" disabled={staging.disabled} onClick={() => staging.onHunk(index)}>{staging.staged ? "Unstage" : "Stage"} hunk {index + 1}</Button>)}
         {kind === "svg" && pair?.kind === "text" && <Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button>}
-        {kind === "image" && pair?.kind === "media" && pair.after && (
+        {safeAfterImageSrc && (
           <Button data-testid="file-diff-annotate-toggle" size="xs" variant={annotatingImage ? "accent" : "secondary"} aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
             <Crosshair />
             {annotatingImage ? "Done annotating" : "Annotate"}
@@ -203,7 +209,7 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       </div>
     </div>}
     {!chrome && kind === "svg" && pair?.kind === "text" && <div className="flex shrink-0 justify-end border-b border-hairline bg-card/60 px-3 py-1"><Button size="xs" variant="secondary" onClick={() => setRaw(!raw)}>{raw ? "Rendered SVG" : "Raw SVG"}</Button></div>}
-    {!chrome && kind === "image" && pair?.kind === "media" && pair.after && (
+    {!chrome && safeAfterImageSrc && (
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-card/60 px-3 py-1.5 text-2xs text-muted-foreground">
         <span className="truncate font-mono">{annotatingImage ? "Region annotation mode" : "Side-by-side image diff"}</span>
         <Button data-testid="file-diff-annotate-toggle" size="xs" variant={annotatingImage ? "accent" : "secondary"} aria-pressed={annotatingImage} onClick={() => setAnnotatingImage((v) => !v)}>
@@ -218,13 +224,13 @@ function FileDiffContent({ source, path, oldPath, base, head, text, onDiscard, s
       : pair.kind === "large" ? <TooLargeState path={path} size={pair.size ?? size} onOpenFile={onOpenFile} />
       : pair.kind === "text" && (pair.before.includes("\0") || pair.after.includes("\0")) ? <p className="p-3 text-xs text-muted-foreground">Binary file changed.</p>
       : pair.kind === "text" && textView ? <div className="min-h-0 flex-1"><DiffPane workspace={source.key} path={path} before={pair.before} after={pair.after} base={base} originalPath={oldPath} mode={options.mode} wrap={options.wrap} hideWhitespace={options.hideWhitespace} /></div>
-      : annotatingImage && kind === "image" && pair.kind === "media" && pair.after ? (
+      : annotatingImage && safeAfterImageSrc ? (
         <div data-testid="file-diff-image-annotator" className="min-h-0 flex-1 overflow-auto bg-well/30 p-3 scrollbar-thin">
           <ImageRegionAnnotator
-            src={`data:${pair.after.mime};base64,${pair.after.data}`}
-            alt={`Annotate ${path}`}
-            imageId={path}
-            imageLabel={path}
+            src={safeAfterImageSrc}
+            alt={`Annotate ${imageLabel ?? path}`}
+            imageId={imageLabel ?? path}
+            imageLabel={imageLabel ?? path}
             reviewTabId={reviewTabId}
             onSendToChat={onSendImageAnnotationsToChat}
           />

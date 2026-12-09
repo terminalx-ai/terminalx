@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyModelLoadoutSlot,
   assignNextEmptyLoadoutSlot,
+  buildUnifiedModelChoices,
   clearModelLoadoutSlot,
   filterUnifiedModels,
   findLoadoutSlotFor,
@@ -124,5 +125,65 @@ describe("modelLoadouts (PRO-611)", () => {
     });
     expect(slotsHook.current[0]?.model).toBe("claude-opus-5-5");
     expect(favsHook.current).toHaveLength(1);
+  });
+
+  it("aggregates cross-provider unified choices, filters by available harnesses, and keeps current provider first", () => {
+    const rawModels = [
+      { harness: "codex", id: "gpt-5.4", label: "GPT-5.4", efforts: ["medium", "high"], defaultEffort: "medium" },
+      { harness: "claude", id: "claude-opus-5-5", label: "Opus 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+      { harness: "CLAUDE", id: "claude-opus-5-5", label: "Opus 5.5 Duplicate", efforts: ["high"], defaultEffort: "high" },
+      { harness: "opencode", id: "deepseek-r1", label: "DeepSeek R1", efforts: [], defaultEffort: null },
+      { harness: "gemini", id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", efforts: [], defaultEffort: null },
+    ];
+
+    const choices = buildUnifiedModelChoices(rawModels, {
+      availableHarnesses: ["claude", "codex", "opencode"],
+      currentHarness: "claude",
+      currentModel: "claude-sonnet-5-5",
+      currentModelLabel: "Sonnet 5.5",
+    });
+
+    // Current harness models come first (with missing currentModel synthesized at the front),
+    // duplicates are removed, and unavailable harnesses (gemini) are filtered out.
+    expect(choices.map((c) => `${c.provider}:${c.model}`)).toEqual([
+      "claude:claude-sonnet-5-5",
+      "claude:claude-opus-5-5",
+      "codex:gpt-5.4",
+      "opencode:deepseek-r1",
+    ]);
+    expect(choices[0]?.label).toBe("Sonnet 5.5");
+
+    // Current harness is always retained even if absent from availableHarnesses.
+    const retained = buildUnifiedModelChoices(rawModels, {
+      availableHarnesses: ["codex"],
+      currentHarness: "gemini",
+      currentModel: "gemini-2.5-pro",
+    });
+    expect(retained.map((c) => `${c.provider}:${c.model}`)).toEqual([
+      "gemini:gemini-2.5-pro",
+      "codex:gpt-5.4",
+    ]);
+
+    // Explicit empty allowlist (`[]`) means zero available harnesses: never leak unavailable models.
+    expect(
+      buildUnifiedModelChoices(rawModels, {
+        availableHarnesses: [],
+        currentHarness: "claude",
+        currentModel: "claude-opus-5-5",
+      }),
+    ).toEqual([]);
+
+    // Omitting `availableHarnesses` (`undefined`) leaves choices unfiltered.
+    expect(
+      buildUnifiedModelChoices(rawModels, {
+        availableHarnesses: undefined,
+        currentHarness: "claude",
+      }).map((c) => `${c.provider}:${c.model}`),
+    ).toEqual([
+      "claude:claude-opus-5-5",
+      "codex:gpt-5.4",
+      "opencode:deepseek-r1",
+      "gemini:gemini-2.5-pro",
+    ]);
   });
 });

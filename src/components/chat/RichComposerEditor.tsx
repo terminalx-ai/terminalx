@@ -172,6 +172,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
 
   const latestRef = useRef({
     value,
+    disabled,
     onChange,
     onSelectCaret,
     onKeyDown,
@@ -180,6 +181,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
   });
   latestRef.current = {
     value,
+    disabled,
     onChange,
     onSelectCaret,
     onKeyDown,
@@ -227,6 +229,9 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
       }
     };
     const handle = {
+      get disabled(): boolean {
+        return latestRef.current.disabled;
+      },
       get value(): string {
         return viewRef.current?.state.doc.toString() ?? latestRef.current.value;
       },

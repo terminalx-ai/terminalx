@@ -29,6 +29,17 @@ export function onDraftInjected(tabId: string, listener: () => void): () => void
   };
 }
 
+/** Append external prompt text (e.g. image annotations or review comments) into `tabId`'s draft and notify its composer to focus. */
+export function appendToDraftAndFocus(tabId: string, prompt: string): string {
+  const trimmed = prompt.trim();
+  const existing = getDraft(tabId);
+  if (!trimmed) return existing;
+  const next = existing.trim().length > 0 ? `${existing.trimEnd()}\n\n${trimmed}` : trimmed;
+  setDraft(tabId, next);
+  notifyDraftInjected(tabId);
+  return next;
+}
+
 export function getDraft(tabId: string): string {
   return drafts.get(tabId) ?? "";
 }

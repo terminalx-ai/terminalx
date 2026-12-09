@@ -13,7 +13,7 @@ import { CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, G
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
-import { followedSelection, isTerminalTab, tabViewIn } from "@/lib/tabFront";
+import { activeChatTabIdForSession, followedSelection, isTerminalTab, tabViewIn } from "@/lib/tabFront";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -24,7 +24,8 @@ import { unscaledTitlebarInset } from "@/lib/appZoom";
 import { useShortcut } from "@/lib/hotkeys";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { checkoutLabel, rootCheckout, worktreeCheckout } from "@/lib/checkout";
-import { openAutomation, openHome, renameWorkspace, selectSession, useSessionStore } from "@/lib/sessions";
+import { openAutomation, openHome, renameWorkspace, selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
+import { appendToDraftAndFocus } from "@/lib/drafts";
 import { cn } from "@/lib/cn";
 import type { SessionEntry } from "@/types/session";
 import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/lib/tabLayouts";
@@ -171,6 +172,20 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
   const log = useTabLogEvents(session.id, tab.id);
   const live = tab.status === "in_progress" || tab.status === "waiting";
   const workspace = managedWorkspaceFor(session);
+  const chatTabId = activeChatTabIdForSession(session);
+  const sendToChat = useMemo(
+    () =>
+      chatTabId
+        ? (prompt: string) => {
+            selectSessionTab(session.id, { kind: "agent", id: chatTabId });
+            if (session.activeTab !== chatTabId) {
+              void setActiveTab(session.id, chatTabId);
+            }
+            appendToDraftAndFocus(chatTabId, prompt);
+          }
+        : undefined,
+    [chatTabId, session.id, session.activeTab],
+  );
   return (
     <Suspense fallback={null}>
       <RightPanel
@@ -184,7 +199,9 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
         version={log.version}
         live={live}
         sessionId={session.id}
-        mentionTabId={session.activeTab ?? session.tabs[0]?.id ?? null}
+        mentionTabId={chatTabId}
+        onSendCommentsToChat={sendToChat}
+        onSendImageAnnotationsToChat={sendToChat}
         computerTab={{ tabId: tab.id, conversation: tab.conversation ?? null }}
         onFixErrors={!isTerminalTab(tab) ? checkFix.fix : undefined}
         fixBusy={checkFix.busy}
@@ -356,6 +373,17 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
   const portsCount = cloud.ports.offered ? openForwardCount(forwards) : 0;
   // A machine session's terminals are the machine's, under the panel (21.08).
   const dock = cloud.machine ? <MachineTerminalDock cloud={cloud} /> : undefined;
+  const chatTabId = activeChatTabIdForSession(session);
+  const sendToCloudChat = useMemo(
+    () =>
+      cloud.manage && chatTabId
+        ? (prompt: string) => {
+            selectSessionTab(session.id, { kind: "agent", id: chatTabId });
+            appendToDraftAndFocus(chatTabId, prompt);
+          }
+        : undefined,
+    [cloud.manage, chatTabId, session.id],
+  );
   if (!cloud.fileSource) {
     return (
       <CloudPanelPlaceholder testId="cloud-panel-offline">
@@ -403,7 +431,9 @@ function CloudPanelHost({ session, cloud, tab, checkFix }: { session: SessionEnt
       live={live}
       workingTree={!tab}
       sessionId={session.id}
-      mentionTabId={session.activeTab ?? session.tabs[0]?.id ?? null}
+      mentionTabId={chatTabId}
+      onSendCommentsToChat={sendToCloudChat}
+      onSendImageAnnotationsToChat={sendToCloudChat}
       statusKey={session.tabs.map((item) => item.status).join(",")}
       rootName={cloud.workspaceName}
       gitSource={cloud.gitSource}
@@ -949,6 +979,20 @@ export const SessionView = memo(function SessionView({
     : null;
   // Agents change files when their status changes; the explorer re-reads git then.
   const statusKey = session.tabs.map((t) => t.status).join(",");
+  const fallbackChatTabId = activeChatTabIdForSession(session);
+  const sendToFallbackChat = useMemo(
+    () =>
+      fallbackChatTabId
+        ? (prompt: string) => {
+            selectSessionTab(session.id, { kind: "agent", id: fallbackChatTabId });
+            if (session.activeTab !== fallbackChatTabId) {
+              void setActiveTab(session.id, fallbackChatTabId);
+            }
+            appendToDraftAndFocus(fallbackChatTabId, prompt);
+          }
+        : undefined,
+    [fallbackChatTabId, session.id, session.activeTab],
+  );
 
   // Opening a session shows that session (#721). One with no tabs shows its
   // own page (`EmptySession`): its closed tabs, a new tab, Reopen. It is
@@ -1628,6 +1672,9 @@ export const SessionView = memo(function SessionView({
               from={session.worktreeBase?.from}
               workingTree
               sessionId={session.id}
+              mentionTabId={fallbackChatTabId}
+              onSendCommentsToChat={sendToFallbackChat}
+              onSendImageAnnotationsToChat={sendToFallbackChat}
               statusKey={statusKey}
               rootName={quick ? quickChatPlace(session) : (project?.name ?? "project")}
               settleSessionId={workspace ? session.id : undefined}

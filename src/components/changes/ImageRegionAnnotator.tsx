@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 import {
   addRegionAnnotation,
   deleteRegionAnnotation,
+  enqueueAnnotatedImageForTab,
   formatImageAnnotationsPrompt,
   formatRegionCoordinates,
   injectImageAnnotationsIntoComposer,
@@ -179,6 +180,14 @@ export function ImageRegionAnnotator({
   const handleSendToChat = () => {
     const prompt = formatImageAnnotationsPrompt(doc);
     if (!prompt) return;
+    if (reviewTabId) {
+      enqueueAnnotatedImageForTab(reviewTabId, {
+        imageSrc: src,
+        annotations,
+        imageLabel: imageLabel || imageId,
+        naturalSize,
+      });
+    }
     if (onSendToChat) {
       onSendToChat(prompt, annotations);
     } else if (reviewTabId) {

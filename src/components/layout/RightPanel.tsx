@@ -34,6 +34,9 @@ import { useShortcut } from "@/lib/hotkeys";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { ChangesPanel } from "@/components/changes/ChangesPanel";
+import type { InlineDiffComment } from "@/lib/diffReview";
+import type { ImageRegionAnnotation } from "@/lib/imageAnnotations";
+import { appendToDraftAndFocus } from "@/lib/drafts";
 import { BranchTab } from "@/components/changes/BranchTab";
 import { FileTree } from "@/components/files/FileTree";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
@@ -227,6 +230,8 @@ export const RightPanel = memo(function RightPanel({
   workingTree = false,
   sessionId,
   mentionTabId,
+  onSendCommentsToChat,
+  onSendImageAnnotationsToChat,
   computerTab,
   onFixErrors,
   fixBusy,
@@ -263,6 +268,10 @@ export const RightPanel = memo(function RightPanel({
   workingTree?: boolean;
   sessionId?: string;
   mentionTabId?: string | null;
+  /** Optional override for routing inline diff review comments into the active session composer draft. */
+  onSendCommentsToChat?: (prompt: string, comments: readonly InlineDiffComment[]) => void;
+  /** Optional override for routing image region annotations into the active session composer draft. */
+  onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
   /** The tab on screen and its conversation, whose desktop the Computer tab attaches. */
   computerTab?: { tabId: string; conversation: string | null };
   onFixErrors?: (pr: PullRequest) => Promise<unknown>;
@@ -304,6 +313,30 @@ export const RightPanel = memo(function RightPanel({
   const effectiveSwarmId = resolveEffectiveSwarmId(activeSwarmId, localSwarmSessionId, sessionSwarm.swarmId);
   const editorsState = useEditors();
   const terminalsState = useTerminals();
+  const resolvedSendCommentsToChat = useMemo(
+    () =>
+      readOnlyReason
+        ? undefined
+        : (onSendCommentsToChat ??
+          (mentionTabId
+            ? (prompt: string) => {
+                appendToDraftAndFocus(mentionTabId, prompt);
+              }
+            : undefined)),
+    [readOnlyReason, onSendCommentsToChat, mentionTabId],
+  );
+  const resolvedSendImageAnnotationsToChat = useMemo(
+    () =>
+      readOnlyReason
+        ? undefined
+        : (onSendImageAnnotationsToChat ??
+          (mentionTabId
+            ? (prompt: string) => {
+                appendToDraftAndFocus(mentionTabId, prompt);
+              }
+            : undefined)),
+    [readOnlyReason, onSendImageAnnotationsToChat, mentionTabId],
+  );
 
   const { status: account } = useAccount();
   const privacy = useDataPrivacy();
@@ -2152,6 +2185,8 @@ export const RightPanel = memo(function RightPanel({
                 <div className={cn("h-full", effectiveCoreTab !== "changes" && "hidden")}>
                   <ChangesPanel
                     reviewTabId={readOnlyReason ? null : mentionTabId}
+                    onSendCommentsToChat={resolvedSendCommentsToChat}
+                    onSendImageAnnotationsToChat={resolvedSendImageAnnotationsToChat}
                     sessionId={sessionId}
                     key={refreshTick}
                     cwd={cwd}
