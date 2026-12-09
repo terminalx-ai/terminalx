@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Turn } from "@/lib/transcript";
-import { editLineCounts, turnFileChanges } from "./turnChanges";
+import { editLineCounts, isPathInsideRoot, turnFileChanges } from "./turnChanges";
 
 const call = (edits: object[], isError = false) => ({ callId: "c", name: "Edit", toolType: "file_edit", input: {}, edits, result: { text: "", isError } });
 
@@ -87,5 +87,35 @@ describe("turnFileChanges", () => {
       { path: "/repo/src/app.ts", kind: "update", added: 2, removed: 2 },
       { path: "/repo/src/new.ts", kind: "create", added: 2, removed: 0 },
     ]);
+  });
+});
+
+describe("turnFileChanges workspace filter", () => {
+  const edit = (path: string) => ({ kind: "tool", key: path, call: call([{ path, kind: "update", oldText: "a", newText: "b" }]) });
+
+  it("keeps only files inside the session workspace root", () => {
+    const turn = {
+      work: [edit("/repo/src/a.ts"), edit("/other/b.ts"), edit("src/c.ts"), edit("/repo-two/d.ts"), edit("../escape.ts")],
+    } as unknown as Turn;
+    expect(turnFileChanges(turn, "/repo").map((c) => c.path)).toEqual(["/repo/src/a.ts", "src/c.ts"]);
+  });
+
+  it("keeps every file when no root is known", () => {
+    const turn = { work: [edit("/repo/a.ts"), edit("/other/b.ts")] } as unknown as Turn;
+    expect(turnFileChanges(turn).map((c) => c.path)).toEqual(["/repo/a.ts", "/other/b.ts"]);
+  });
+
+  it.each([
+    ["C:\\Work\\repo\\src\\a.ts", "C:\\Work\\repo", true],
+    ["c:/work/repo/src/a.ts", "C:\\Work\\Repo\\", true],
+    ["C:\\Work\\repo-old\\a.ts", "C:\\Work\\repo", false],
+    ["D:\\Work\\repo\\a.ts", "C:\\Work\\repo", false],
+    ["src\\a.ts", "C:\\Work\\repo", true],
+    ["./src/a.ts", "/repo", true],
+    ["/repo/src/../../etc/x", "/repo", false],
+    ["/repo", "/repo/", true],
+    ["/Repo/a.ts", "/repo", false],
+  ])("isPathInsideRoot(%s, %s) is %s", (path, root, inside) => {
+    expect(isPathInsideRoot(path, root)).toBe(inside);
   });
 });

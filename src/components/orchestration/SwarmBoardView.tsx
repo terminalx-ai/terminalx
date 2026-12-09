@@ -310,6 +310,7 @@ function buildSynthesizedTaskDag(
       queued: "pending",
       active: "running",
       blocked: "blocked",
+      needs_you: "awaiting_approval",
       review: "awaiting_approval",
       done: "done",
       failed: "failed",
@@ -351,11 +352,14 @@ interface UnifiedTask {
   threadId?: string;
 }
 
+/** How a thread rolls up: failed/blocked, then needs you, then the rest. */
+type ThreadStatus = "waiting" | "blocked" | "needs_you" | "running" | "done";
+
 interface UnifiedThread {
   id: string;
   title: string;
   goal?: string;
-  status: "waiting" | "blocked" | "running" | "done";
+  status: ThreadStatus;
   tasks: UnifiedTask[];
 }
 
@@ -403,10 +407,12 @@ function planStatusToOverviewState(status: SwarmPlanTask["status"]): SwarmOvervi
 function deriveThreadStatus(
   tasks: readonly UnifiedTask[],
   fallback?: "active" | "blocked" | "completed",
-): "waiting" | "blocked" | "running" | "done" {
+): ThreadStatus {
   if (tasks.length > 0) {
     if (tasks.every((t) => t.state === "done")) return "done";
     if (tasks.some((t) => t.state === "blocked" || t.state === "failed")) return "blocked";
+    // Waiting on the person is an attention state, never a fault.
+    if (tasks.some((t) => t.state === "needs_you")) return "needs_you";
     if (tasks.some((t) => t.state === "review")) return "waiting";
     if (tasks.some((t) => t.state === "active")) return "running";
     return "waiting";
@@ -449,6 +455,14 @@ function TaskStatusDot({
       <span
         aria-hidden
         className="inline-block size-3.5 shrink-0 rounded-full border-2 border-destructive"
+      />
+    );
+  }
+  if (state === "needs_you") {
+    return (
+      <span
+        aria-hidden
+        className="inline-block size-3.5 shrink-0 rounded-full border-2 border-warning bg-warning/20"
       />
     );
   }
@@ -780,25 +794,31 @@ export function SwarmBoardView({
     return { unifiedTasks: planList, unifiedThreads: threadsList };
   }, [effectiveOverview, tasks, state.threads, workerByHandle]);
 
-  // Running tasks (active, review, blocked, or non-done tasks owned by a working worker).
-  // Never include tasks whose owners are all killed, stopped, failed, or done.
-  const runningTasks = useMemo(() => {
-    const active = unifiedTasks.filter((t) => {
+  // Open tasks (active, review, blocked, needs-you, or non-done tasks owned by a working
+  // worker), split into Running, Needs you and Blocked groups. Never include tasks whose
+  // owners are all killed, stopped, failed, or done.
+  const { runningTasks, needsYouTasks, blockedTasks } = useMemo(() => {
+    let open = unifiedTasks.filter((t) => {
       if (hasOnlyTerminalOwners(t.owners, workerByHandle)) return false;
       return (
         t.state === "active" ||
         t.state === "review" ||
         t.state === "blocked" ||
+        t.state === "needs_you" ||
         (t.state !== "done" &&
           t.owners.some((o) => workerByHandle.get(normalizeHandle(o))?.state === "working"))
       );
     });
     if (selectedTeamHandle) {
-      return active.filter((t) =>
+      open = open.filter((t) =>
         t.owners.some((o) => normalizeHandle(o) === selectedTeamHandle),
       );
     }
-    return active;
+    return {
+      runningTasks: open.filter((t) => t.state !== "blocked" && t.state !== "needs_you"),
+      needsYouTasks: open.filter((t) => t.state === "needs_you"),
+      blockedTasks: open.filter((t) => t.state === "blocked"),
+    };
   }, [unifiedTasks, workerByHandle, selectedTeamHandle]);
 
   const doneTasksCount = useMemo(
@@ -1099,6 +1119,45 @@ export function SwarmBoardView({
       setInspectedWorkerName((prev) => (prev === handle ? null : handle));
     }
     onSelectWorker?.(worker);
+  };
+
+  const renderOverviewTaskRow = (
+    task: UnifiedTask,
+    group: "running" | "needs-you" | "blocked",
+  ) => {
+    const primaryOwner = task.owners[0];
+    const ownerWorker = primaryOwner
+      ? workerByHandle.get(normalizeHandle(primaryOwner))
+      : undefined;
+    return (
+      <li
+        key={`${group}-${task.id}`}
+        className="flex items-start gap-2.5 py-2 first:pt-2 last:pb-0"
+      >
+        <div className="mt-0.5">
+          <TaskStatusDot state={task.state} reduced={reduced} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+              {task.title}
+            </span>
+            {primaryOwner && (
+              <MiniWorkerChip
+                handle={primaryOwner}
+                state={ownerWorker?.state}
+                onClick={() => {
+                  if (ownerWorker) handleSelectWorkerAction(ownerWorker);
+                }}
+              />
+            )}
+          </div>
+          {task.note && (
+            <p className="mt-0.5 truncate text-2xs text-muted-foreground">{task.note}</p>
+          )}
+        </div>
+      </li>
+    );
   };
 
   const isThreadExpanded = (th: UnifiedThread) => {
@@ -1509,50 +1568,17 @@ export function SwarmBoardView({
                     className="size-2 shrink-0 rounded-full bg-accent ring-2 ring-accent/25"
                   />
                   <span className="text-xs font-semibold text-foreground">Running</span>
-                  <span className="text-xs tabular-nums text-muted-foreground">
+                  <span
+                    data-testid="swarm-overview-running-count"
+                    className="text-xs tabular-nums text-muted-foreground"
+                  >
                     {runningTasks.length > 0 ? runningTasks.length : counts.working}
                   </span>
                 </div>
 
                 {runningTasks.length > 0 ? (
                   <ul className="mt-2.5 flex flex-col divide-y divide-hairline/70">
-                    {runningTasks.map((task) => {
-                      const primaryOwner = task.owners[0];
-                      const ownerWorker = primaryOwner
-                        ? workerByHandle.get(normalizeHandle(primaryOwner))
-                        : undefined;
-                      return (
-                        <li
-                          key={`running-${task.id}`}
-                          className="flex items-start gap-2.5 py-2 first:pt-2 last:pb-0"
-                        >
-                          <div className="mt-0.5">
-                            <TaskStatusDot state={task.state} reduced={reduced} />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
-                                {task.title}
-                              </span>
-                              {primaryOwner && (
-                                <MiniWorkerChip
-                                  handle={primaryOwner}
-                                  state={ownerWorker?.state}
-                                  onClick={() => {
-                                    if (ownerWorker) handleSelectWorkerAction(ownerWorker);
-                                  }}
-                                />
-                              )}
-                            </div>
-                            {task.note && (
-                              <p className="mt-0.5 truncate text-2xs text-muted-foreground">
-                                {task.note}
-                              </p>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
+                    {runningTasks.map((task) => renderOverviewTaskRow(task, "running"))}
                   </ul>
                 ) : (
                   <ul className="mt-2.5 flex flex-col divide-y divide-hairline/70">
@@ -1590,6 +1616,56 @@ export function SwarmBoardView({
                       })}
                   </ul>
                 )}
+              </section>
+            )}
+
+            {/* Needs you N Card: waiting on the person, an attention state, not a fault */}
+            {needsYouTasks.length > 0 && (
+              <section
+                data-testid="swarm-overview-needs-you"
+                className="rounded-xl border border-hairline bg-card/55 px-3.5 py-3"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full bg-warning ring-2 ring-warning/25"
+                  />
+                  <span className="text-xs font-semibold text-foreground">Needs you</span>
+                  <span
+                    data-testid="swarm-overview-needs-you-count"
+                    className="text-xs tabular-nums text-muted-foreground"
+                  >
+                    {needsYouTasks.length}
+                  </span>
+                </div>
+                <ul className="mt-2.5 flex flex-col divide-y divide-hairline/70">
+                  {needsYouTasks.map((task) => renderOverviewTaskRow(task, "needs-you"))}
+                </ul>
+              </section>
+            )}
+
+            {/* Blocked N Card */}
+            {blockedTasks.length > 0 && (
+              <section
+                data-testid="swarm-overview-blocked"
+                className="rounded-xl border border-hairline bg-card/55 px-3.5 py-3"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full bg-destructive ring-2 ring-destructive/25"
+                  />
+                  <span className="text-xs font-semibold text-foreground">Blocked</span>
+                  <span
+                    data-testid="swarm-overview-blocked-count"
+                    className="text-xs tabular-nums text-muted-foreground"
+                  >
+                    {blockedTasks.length}
+                  </span>
+                </div>
+                <ul className="mt-2.5 flex flex-col divide-y divide-hairline/70">
+                  {blockedTasks.map((task) => renderOverviewTaskRow(task, "blocked"))}
+                </ul>
               </section>
             )}
 
@@ -1707,14 +1783,16 @@ export function SwarmBoardView({
                       ? "Done"
                       : th.status === "blocked"
                         ? "Blocked"
-                        : th.status === "running"
-                          ? "Active"
-                          : "Waiting";
+                        : th.status === "needs_you"
+                          ? "Needs you"
+                          : th.status === "running"
+                            ? "Active"
+                            : "Waiting";
 
                   const cardTone =
                     th.status === "blocked"
                       ? "border-destructive/35 bg-card/55"
-                      : th.status === "waiting"
+                      : th.status === "waiting" || th.status === "needs_you"
                         ? "border-warning/35 bg-card/55"
                         : th.status === "done"
                           ? "border-hairline bg-transparent"
@@ -1730,7 +1808,7 @@ export function SwarmBoardView({
                           : "bg-warning";
 
                   const statusTextTone =
-                    th.status === "waiting"
+                    th.status === "waiting" || th.status === "needs_you"
                       ? "text-warning"
                       : th.status === "blocked"
                         ? "text-destructive"
@@ -1775,7 +1853,7 @@ export function SwarmBoardView({
                                       "h-full flex-1",
                                       th.status === "blocked"
                                         ? "bg-destructive/75"
-                                        : th.status === "waiting"
+                                        : th.status === "waiting" || th.status === "needs_you"
                                           ? "bg-warning/75"
                                           : "bg-accent/75",
                                     )}

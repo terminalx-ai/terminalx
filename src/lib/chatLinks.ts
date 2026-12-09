@@ -267,7 +267,7 @@ export async function openChatLink(destination: ChatLinkDestination, context: Ch
     return;
   }
   if (destination.kind === "swarm") {
-    if (destination.swarmId) setActiveSwarmId(destination.swarmId);
+    if (destination.swarmId) setActiveSwarmId(destination.swarmId, { explicit: true });
     showPanelTab("swarm");
     return;
   }

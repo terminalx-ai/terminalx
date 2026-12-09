@@ -262,7 +262,7 @@ function TurnBody({
     return false;
   }, [turnSwarmHref, work, streamText]);
   const linkContext = useMemo(() => cwd ? { sessionId, cwd } : undefined, [cwd, sessionId]);
-  const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn) : []), [prefs.turnChanges, turn]);
+  const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn, cwd) : []), [prefs.turnChanges, turn, cwd]);
   const outcome = useMemo(() => turnOutcome(turn), [turn]);
   const effectiveOnReset = useMemo(
     () => (onReset ?? (onResetAt && turnIndex != null ? (endSeq: number) => onResetAt(endSeq, turnIndex) : undefined)),
@@ -1531,7 +1531,15 @@ function ReaderMessage({
           steered={Boolean(steered)}
         />
       ) : swarmMessage ? (
-        <div className={cn("min-w-0", layout === "chat" ? "w-full max-w-[min(92%,640px)]" : "w-full")}>
+        <div
+          className={cn(
+            "min-w-0",
+            // A wake is a one-line marker: let it hug its content so it sits flush with the bubbles.
+            layout === "chat"
+              ? cn("max-w-[min(92%,640px)]", swarmMessage.kind !== "wake" && "w-full")
+              : "w-full",
+          )}
+        >
           <SwarmMessageCard
             parsed={swarmMessage}
             linkContext={linkContext}
