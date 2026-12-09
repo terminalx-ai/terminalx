@@ -4,13 +4,18 @@
 // #484); the Share button is in the session's header.
 import { launch, open, openConversation, report, serve } from "./harness.mjs";
 
+async function openShare(page) {
+  await page.getByRole("button", { name: "Session actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Share session…", exact: true }).click();
+}
+
 const server = await serve();
 const browser = await launch();
 let failed = 0;
 try {
   const host = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, localSharing: "host" }, { width: 1280, height: 760 });
   await openConversation(host, "Local long session");
-  await host.getByRole("button", { name: "Share session…" }).click();
+  await openShare(host);
   // A first-time host sees the introduction before the link settings (#852).
   await host.getByTestId("share-intro").waitFor();
   failed += report("sharing introduction", {
@@ -39,7 +44,7 @@ try {
       extra: `localStorage.setItem("raccoon.mode", ${JSON.stringify(mode)}); localStorage.setItem("raccoon.prefs", JSON.stringify({ shareOnboarded: true }));`,
     });
     await openConversation(page, "Local long session");
-    await page.getByRole("button", { name: "Share session…" }).click();
+    await openShare(page);
     const intro = page.getByRole("button", { name: "Continue", exact: true });
     if (await intro.isVisible().catch(() => false)) await intro.click();
     await page.getByRole("radio", { name: "4 hours", exact: true }).click();
