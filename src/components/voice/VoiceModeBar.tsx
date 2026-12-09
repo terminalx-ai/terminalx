@@ -10,11 +10,13 @@
 import {
   AudioLines,
   Cpu,
+  Download,
   Hand,
   LoaderCircle,
   Mic,
   MicOff,
   Radio,
+  RefreshCw,
   Square,
   Volume2,
   X,
@@ -31,12 +33,16 @@ import type {
 
 export interface VoiceModeBarProps {
   state: VoiceModeState;
+  setupBusy?: boolean;
+  setupNote?: string | null;
   onToggleActive: () => void;
   onToggleMute: () => void;
   onInterrupt: () => void;
   onChangeInputMode?: (mode: VoiceInputMode) => void;
   onPushToTalkDown?: () => void;
   onPushToTalkUp?: () => void;
+  onRefreshModels?: () => void;
+  onSetupModels?: () => void;
   /** Optional dismiss handler when mounted as a collapsible drawer above the composer. */
   onClose?: () => void;
   className?: string;
@@ -100,26 +106,39 @@ function engineBadgeMeta(engine: VoiceEngineKind, state: VoiceModeState) {
     return {
       label: "Local ONNX",
       title: models
-        ? `Local ONNX runtime (${models})`
-        : "Local ONNX VAD + STT engine",
+        ? `Local ONNX runtime ready (${models})`
+        : "Local ONNX VAD + STT engine ready",
       className: "border-accent/30 bg-accent/12 text-accent",
     };
   }
+  const missingDetails = !state.modelReadiness.localOnnxReady
+    ? state.modelReadiness.vadReady &&
+      state.modelReadiness.sttReady &&
+      state.modelReadiness.runnerAvailable === false
+      ? "OS Speech fallback · ONNX weights installed, but sherpa-onnx-offline binary not found"
+      : state.modelReadiness.modelsRoot
+        ? `OS Speech fallback · local ONNX models not installed in ${state.modelReadiness.modelsRoot}`
+        : "OS Speech fallback · local ONNX models not installed"
+    : "Operating system speech recognition engine";
   return {
     label: "OS Speech",
-    title: "Operating system speech recognition engine",
+    title: missingDetails,
     className: "border-border-subtle bg-surface-subtle text-muted-foreground",
   };
 }
 
 export function VoiceModeBar({
   state,
+  setupBusy = false,
+  setupNote = null,
   onToggleActive,
   onToggleMute,
   onInterrupt,
   onChangeInputMode,
   onPushToTalkDown,
   onPushToTalkUp,
+  onRefreshModels,
+  onSetupModels,
   onClose,
   className,
 }: VoiceModeBarProps) {
@@ -136,7 +155,7 @@ export function VoiceModeBar({
       ? state.interimTranscript
       : state.phase === "speaking" && state.lastSpokenText
         ? state.lastSpokenText
-        : null);
+        : setupNote);
 
   return (
     <section
@@ -185,6 +204,39 @@ export function VoiceModeBar({
           <Cpu className="size-3" aria-hidden="true" />
           <span>{engineMeta.label}</span>
         </Chip>
+
+        {!state.modelReadiness.localOnnxReady && onSetupModels && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={setupBusy}
+            onClick={onSetupModels}
+            aria-label="Prepare local ONNX voice models"
+            title="Prepare local ONNX voice models directory and check readiness"
+            data-testid="voice-setup-models"
+            className="h-6 shrink-0 gap-1 rounded-control px-2 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+          >
+            <Download className="size-3" aria-hidden="true" />
+            <span>{setupBusy ? "Checking..." : "Setup ONNX"}</span>
+          </Button>
+        )}
+
+        {state.modelReadiness.localOnnxReady && onRefreshModels && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            disabled={setupBusy}
+            onClick={onRefreshModels}
+            aria-label="Refresh local ONNX model status"
+            title="Re-verify local ONNX voice models"
+            data-testid="voice-refresh-models"
+            className="shrink-0 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+          >
+            <RefreshCw className={cn("size-3", setupBusy && "animate-spin")} aria-hidden="true" />
+          </Button>
+        )}
 
         {state.enabled && !state.isMuted && (
           <div

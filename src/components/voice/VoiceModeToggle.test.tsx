@@ -76,6 +76,12 @@ function VoiceHarness({
         >
           Speak Reply
         </button>
+        <button
+          type="button"
+          onClick={() => void session.transcribePcmChunk("AAAA", 16000)}
+        >
+          Send PCM
+        </button>
       </div>
     </TooltipProvider>
   );
@@ -221,5 +227,93 @@ describe("PRO-617 VoiceModeToggle & VoiceModeBar wiring", () => {
 
     expect(synthCancel).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Interrupted");
+  });
+
+  it("prepares local ONNX models folder via Setup ONNX and bridges PCM utterances with honest browser fallback", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "voice_model_status") {
+        return {
+          modelsRoot: "/tmp/local-speech",
+          localOnnxReady: false,
+          vadReady: false,
+          sttReady: false,
+          ttsReady: false,
+          activeVadModelId: null,
+          activeSttModelId: null,
+          activeTtsModelId: null,
+          models: [],
+        };
+      }
+      if (cmd === "prepare_voice_models_directory") {
+        return {
+          modelsRoot: "/tmp/local-speech",
+          createdDirs: ["/tmp/local-speech/silero-vad-v5"],
+          manifestPath: "/tmp/local-speech/manifest.json",
+          readiness: {
+            modelsRoot: "/tmp/local-speech",
+            localOnnxReady: false,
+            vadReady: false,
+            sttReady: false,
+            ttsReady: false,
+            activeVadModelId: null,
+            activeSttModelId: null,
+            activeTtsModelId: null,
+            models: [],
+          },
+        };
+      }
+      if (cmd === "transcribe_voice_utterance") {
+        return {
+          engine: "local-onnx",
+          transcript: "Check deployment health",
+          fallbackToBrowser: false,
+          fallbackReason: null,
+          speechDetected: true,
+          bargeInDetected: false,
+          rmsLevel: 0.42,
+          durationMs: 650,
+          activeSttModelId: "parakeet-tdt-0.6b-v2-int8",
+        };
+      }
+      return null;
+    });
+
+    const onSubmit = vi.fn();
+    render(<VoiceHarness onSubmitTranscript={onSubmit} />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("composer-voice-mode-toggle"));
+    });
+
+    // Click Setup ONNX to prepare the local models directory and see honest fallback status.
+    const setupBtn = await screen.findByTestId("voice-setup-models");
+    await act(async () => {
+      fireEvent.click(setupBtn);
+    });
+
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("prepare_voice_models_directory", {
+        modelsDir: null,
+      });
+      expect(screen.getByTestId("voice-live-subtitle").textContent).toContain(
+        "using OS Speech fallback",
+      );
+    });
+
+    // Bridge a PCM utterance chunk through transcribe_voice_utterance -> submits transcript.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send PCM" }));
+    });
+
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("transcribe_voice_utterance", {
+        audioBase64: "AAAA",
+        sampleRateHz: 16000,
+        agentSpeaking: false,
+        modelsDir: null,
+      });
+      expect(onSubmit).toHaveBeenCalledWith("Check deployment health");
+      expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+    });
   });
 });

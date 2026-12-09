@@ -544,11 +544,14 @@ pub fn run() {
     // app, where the deep-link handler below takes it, brings the window forward and ends the second copy.
     #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| account::focus_main_window(app)));
+    let secret_handle_store = Arc::new(enterprise_secrets::ApprovedSecretHandleStore::new());
+    let secret_handle_store_reaper = secret_handle_store.clone();
     builder
         .manage(media::MediaServer::default())
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
         .manage(Arc::new(remote_dev_proxy::RemoteDevProxyRegistry::new()))
         .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
+        .manage(secret_handle_store)
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
             let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
             artifact_preview::handle_tauri_request(&registry, &request)
@@ -601,6 +604,15 @@ pub fn run() {
             std::thread::spawn(|| if let Ok(parent) = codex_device_login::homes_parent() { codex_device_login::sweep_stale(&parent) });
             // Agent account directories a crash left before they were listed (#980).
             std::thread::spawn(agent_accounts::sweep);
+            // Timely expiry reaper for in-memory 1Password secret handles so expired buffers
+            // are zeroized promptly even if no further secret commands are invoked.
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+                loop {
+                    interval.tick().await;
+                    secret_handle_store_reaper.evict_expired(enterprise_secrets::current_unix_ms());
+                }
+            });
             // Attachments are shown from the data folder, wherever
             // TERMINALX_HOME put it; the scope in tauri.conf.json only names
             // the default one.
@@ -1751,10 +1763,17 @@ pub fn run() {
             swarm_board::commands::swarm_publish_overview,
             swarm_board::commands::swarm_get_overview,
             swarm_board::commands::swarm_host_stats,
+            voice_duplex::commands::voice_model_catalog,
             voice_duplex::commands::voice_model_status,
+            voice_duplex::commands::prepare_voice_models_directory,
+            voice_duplex::commands::download_voice_model_asset,
+            voice_duplex::commands::transcribe_voice_utterance,
             voice_duplex::commands::format_voice_speak_output,
             enterprise_secrets::parse_op_secret_ref,
             enterprise_secrets::evaluate_dpop_scope_narrowing,
+            enterprise_secrets::check_secret_provider_status,
+            enterprise_secrets::resolve_approved_secret_env,
+            enterprise_secrets::revoke_secret_handle,
             release_hardening::commands::evaluate_release_rollout,
             release_hardening::commands::plan_remote_update,
             transfer::commands::transfer_pack_local,

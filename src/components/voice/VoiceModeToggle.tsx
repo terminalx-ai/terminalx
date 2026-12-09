@@ -16,6 +16,8 @@ import {
   createVoiceModeController,
   extractSpeakDirectives,
   invokeFormatVoiceSpeakOutput,
+  invokePrepareVoiceModelsDirectory,
+  invokeTranscribeVoiceUtterance,
   invokeVoiceModelStatus,
   sanitizeSpeechPreview,
   toVoiceModelReadinessSummary,
@@ -23,6 +25,7 @@ import {
   type VoiceInputMode,
   type VoiceModeController,
   type VoiceModeState,
+  type VoiceUtteranceBridgeResult,
 } from "@/lib/voiceMode";
 import { VoiceModeBar } from "./VoiceModeBar";
 
@@ -104,6 +107,8 @@ export interface VoiceModeSession {
   open: boolean;
   state: VoiceModeState;
   controller: VoiceModeController;
+  setupBusy: boolean;
+  setupNote: string | null;
   toggleOpen: () => void;
   toggleActive: () => void;
   toggleMute: () => void;
@@ -112,6 +117,11 @@ export interface VoiceModeSession {
   pushToTalkDown: () => void;
   pushToTalkUp: () => void;
   refreshModelStatus: () => Promise<void>;
+  setupModels: () => Promise<void>;
+  transcribePcmChunk: (
+    audioBase64: string,
+    sampleRateHz?: number,
+  ) => Promise<VoiceUtteranceBridgeResult | null>;
   speakAgentReply: (text: string, toolCalls?: readonly AgentToolCallLike[]) => Promise<void>;
 }
 
@@ -122,6 +132,9 @@ export function useVoiceModeSession({
   onSubmitTranscript,
 }: UseVoiceModeSessionOptions = {}): VoiceModeSession {
   const [open, setOpen] = useState(false);
+  const [setupBusy, setSetupBusy] = useState(false);
+  const setupBusyRef = useRef(false);
+  const [setupNote, setSetupNote] = useState<string | null>(null);
   const submitRef = useRef(onSubmitTranscript);
   submitRef.current = onSubmitTranscript;
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -297,17 +310,116 @@ export function useVoiceModeSession({
   }, [disabled, controller]);
 
   const refreshModelStatus = useCallback(async () => {
+    if (setupBusyRef.current) return;
+    setupBusyRef.current = true;
+    setSetupBusy(true);
     try {
       const readiness = await invokeVoiceModelStatus(modelsDir);
       if (!mountedRef.current || !readiness || typeof readiness !== "object") return;
+      const summary = toVoiceModelReadinessSummary(readiness);
       controller.dispatch({
         type: "SET_MODEL_READINESS",
-        readiness: toVoiceModelReadinessSummary(readiness),
+        readiness: summary,
       });
+      if (summary.localOnnxReady) {
+        setSetupNote(null);
+      }
     } catch {
       // Keep OS Speech fallback when desktop voice model inspection is unavailable.
+    } finally {
+      setupBusyRef.current = false;
+      if (mountedRef.current) {
+        setSetupBusy(false);
+      }
     }
   }, [controller, modelsDir]);
+
+  const setupModels = useCallback(async () => {
+    if (setupBusyRef.current) return;
+    setupBusyRef.current = true;
+    setSetupBusy(true);
+    try {
+      const result = await invokePrepareVoiceModelsDirectory(modelsDir);
+      if (!mountedRef.current || !result || typeof result !== "object") return;
+      const summary = toVoiceModelReadinessSummary(result.readiness);
+      controller.dispatch({
+        type: "SET_MODEL_READINESS",
+        readiness: summary,
+      });
+      if (summary.localOnnxReady) {
+        setSetupNote("Local ONNX models and runtime verified and active.");
+      } else if (summary.vadReady && summary.sttReady && summary.runnerAvailable === false) {
+        setSetupNote(
+          "ONNX weights verified, but `sherpa-onnx-offline` runtime binary was not found — using OS Speech fallback.",
+        );
+      } else {
+        setSetupNote(
+          `Models folder ready (${result.modelsRoot}) — using OS Speech fallback until ONNX weights are installed.`,
+        );
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const message =
+        typeof err === "string"
+          ? err
+          : err instanceof Error
+            ? err.message
+            : "Could not prepare local ONNX models folder.";
+      setSetupNote(message);
+    } finally {
+      setupBusyRef.current = false;
+      if (mountedRef.current) {
+        setSetupBusy(false);
+      }
+    }
+  }, [controller, modelsDir]);
+
+  const transcribePcmChunk = useCallback(
+    async (
+      audioBase64: string,
+      sampleRateHz = 16_000,
+    ): Promise<VoiceUtteranceBridgeResult | null> => {
+      const current = controller.getState();
+      if (!current.enabled || current.isMuted) return null;
+      try {
+        const result = await invokeTranscribeVoiceUtterance({
+          audioBase64,
+          sampleRateHz,
+          agentSpeaking: current.phase === "speaking",
+          modelsDir,
+        });
+        if (!mountedRef.current || !result || typeof result !== "object") return null;
+
+        controller.dispatch({ type: "INPUT_LEVEL", level: result.rmsLevel });
+
+        if (result.bargeInDetected) {
+          controller.handleUserSpeechOnset(1);
+        }
+
+        if (result.fallbackToBrowser) {
+          controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
+          if (result.fallbackReason) {
+            setSetupNote(result.fallbackReason);
+          }
+          if (!recognitionRef.current && controller.getState().enabled && !controller.getState().isMuted) {
+            startRecognition();
+          }
+          return result;
+        }
+
+        if (result.transcript?.trim()) {
+          controller.dispatch({ type: "SET_ENGINE", engine: "local-onnx" });
+          controller.handleFinalTranscript(result.transcript.trim());
+        }
+        return result;
+      } catch {
+        // Keep browser SpeechRecognition fallback active if local audio bridge fails.
+        controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
+        return null;
+      }
+    },
+    [controller, modelsDir, startRecognition],
+  );
 
   const speakAgentReply = useCallback(
     async (text: string, toolCalls?: readonly AgentToolCallLike[]) => {
@@ -419,6 +531,8 @@ export function useVoiceModeSession({
     open,
     state,
     controller,
+    setupBusy,
+    setupNote,
     toggleOpen,
     toggleActive,
     toggleMute,
@@ -427,6 +541,8 @@ export function useVoiceModeSession({
     pushToTalkDown,
     pushToTalkUp,
     refreshModelStatus,
+    setupModels,
+    transcribePcmChunk,
     speakAgentReply,
   };
 }
@@ -468,12 +584,16 @@ export function VoiceModeTray({ session }: { session: VoiceModeSession }) {
   return (
     <VoiceModeBar
       state={session.state}
+      setupBusy={session.setupBusy}
+      setupNote={session.setupNote}
       onToggleActive={session.toggleActive}
       onToggleMute={session.toggleMute}
       onInterrupt={session.interrupt}
       onChangeInputMode={session.setInputMode}
       onPushToTalkDown={session.pushToTalkDown}
       onPushToTalkUp={session.pushToTalkUp}
+      onRefreshModels={() => void session.refreshModelStatus()}
+      onSetupModels={() => void session.setupModels()}
       onClose={session.toggleOpen}
       className="mb-2"
     />
