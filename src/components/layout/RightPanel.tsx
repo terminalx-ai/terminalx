@@ -312,6 +312,30 @@ export const RightPanel = memo(function RightPanel({
   const effectiveSwarmId = resolveEffectiveSwarmId(activeSwarmId, localSwarmSessionId, sessionSwarm.swarmId);
   const editorsState = useEditors();
   const terminalsState = useTerminals();
+  const resolvedSendCommentsToChat = useMemo(
+    () =>
+      readOnlyReason
+        ? undefined
+        : (onSendCommentsToChat ??
+          (mentionTabId
+            ? (prompt: string) => {
+                appendToDraftAndFocus(mentionTabId, prompt);
+              }
+            : undefined)),
+    [readOnlyReason, onSendCommentsToChat, mentionTabId],
+  );
+  const resolvedSendImageAnnotationsToChat = useMemo(
+    () =>
+      readOnlyReason
+        ? undefined
+        : (onSendImageAnnotationsToChat ??
+          (mentionTabId
+            ? (prompt: string) => {
+                appendToDraftAndFocus(mentionTabId, prompt);
+              }
+            : undefined)),
+    [readOnlyReason, onSendImageAnnotationsToChat, mentionTabId],
+  );
 
   const { status: account } = useAccount();
   const privacy = useDataPrivacy();
@@ -2164,16 +2188,8 @@ export const RightPanel = memo(function RightPanel({
                 <div className={cn("h-full", effectiveCoreTab !== "changes" && "hidden")}>
                   <ChangesPanel
                     reviewTabId={readOnlyReason ? null : mentionTabId}
-                    onSendCommentsToChat={
-                      readOnlyReason
-                        ? undefined
-                        : (onSendCommentsToChat ?? (mentionTabId ? (prompt) => { appendToDraftAndFocus(mentionTabId, prompt); } : undefined))
-                    }
-                    onSendImageAnnotationsToChat={
-                      readOnlyReason
-                        ? undefined
-                        : (onSendImageAnnotationsToChat ?? (mentionTabId ? (prompt) => { appendToDraftAndFocus(mentionTabId, prompt); } : undefined))
-                    }
+                    onSendCommentsToChat={resolvedSendCommentsToChat}
+                    onSendImageAnnotationsToChat={resolvedSendImageAnnotationsToChat}
                     sessionId={sessionId}
                     key={refreshTick}
                     cwd={cwd}

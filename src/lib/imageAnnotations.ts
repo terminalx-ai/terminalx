@@ -4,7 +4,32 @@
  * and serialize deterministically into structured prompt context for agents.
  */
 
-import { getDraft, notifyDraftInjected, setDraft } from "@/lib/drafts";
+import type { FileInput } from "@/lib/api";
+import { enqueueComposerFiles } from "@/lib/browserAnnotations";
+import { appendToDraftAndFocus } from "@/lib/drafts";
+
+/** Explicit allowlist of raster image MIME types permitted in inline data URLs and composer attachments. */
+export const ALLOWED_IMAGE_MIMES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+  "image/bmp",
+]);
+
+export function isAllowedImageMime(mime: string | null | undefined): boolean {
+  if (typeof mime !== "string") return false;
+  return ALLOWED_IMAGE_MIMES.has(mime.trim().toLowerCase());
+}
+
+/** Returns a validated `data:<mime>;base64,<data>` URL only when `mime` is in `ALLOWED_IMAGE_MIMES`. */
+export function safeImageDataUrl(mime: string | null | undefined, data: string | null | undefined): string | null {
+  if (typeof mime !== "string" || typeof data !== "string" || !data) return null;
+  const normalized = mime.trim().toLowerCase();
+  if (!ALLOWED_IMAGE_MIMES.has(normalized)) return null;
+  return `data:${normalized};base64,${data}`;
+}
 
 export interface NormalizedPoint {
   /** Horizontal coordinate in [0, 1] from the image's left edge. */
@@ -314,9 +339,173 @@ export function injectImageAnnotationsIntoComposer(
 ): string {
   const prompt = formatImageAnnotationsPrompt(doc);
   if (!prompt) return "";
-  const existing = getDraft(tabId);
-  const combined = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
-  setDraft(tabId, combined);
-  notifyDraftInjected(tabId);
+  appendToDraftAndFocus(tabId, prompt);
   return prompt;
+}
+
+const MIME_TO_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+  "image/bmp": "bmp",
+};
+
+function annotatedFileName(imageLabel: string | undefined, mediaType: string): string {
+  const baseRaw = (imageLabel ?? "image").split("/").pop() ?? "image";
+  const stem = baseRaw.replace(/\.[a-z0-9]+$/i, "").replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || "image";
+  const ext = MIME_TO_EXT[mediaType] ?? "png";
+  return `annotated-${stem}.${ext}`;
+}
+
+function extractFallbackImageInput(imageSrc: string, imageLabel?: string): FileInput | null {
+  const match = /^data:([a-z0-9/+.-]+);base64,(.+)$/i.exec(imageSrc.trim());
+  if (!match) return null;
+  const mime = match[1].trim().toLowerCase();
+  const data = match[2].trim();
+  if (!ALLOWED_IMAGE_MIMES.has(mime) || !data) return null;
+  return {
+    name: annotatedFileName(imageLabel, mime),
+    data,
+    mediaType: mime,
+  };
+}
+
+/**
+ * Composite an image and its numbered region annotations onto a PNG `FileInput`
+ * suitable for `enqueueComposerFiles`. Falls back cleanly to the validated
+ * source image bytes when canvas rendering is unavailable (e.g. headless/JSDOM).
+ */
+export async function renderAnnotatedRegionImage(
+  imageSrc: string,
+  annotations: readonly ImageRegionAnnotation[],
+  options: {
+    imageLabel?: string;
+    naturalSize?: { width: number; height: number };
+  } = {},
+): Promise<FileInput | null> {
+  const fallback = extractFallbackImageInput(imageSrc, options.imageLabel);
+  if (typeof document === "undefined") return fallback;
+
+  const canvas = document.createElement("canvas");
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext("2d");
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) return fallback;
+
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    if (!imageSrc || typeof Image === "undefined") {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const finish = (value: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = window.setTimeout(() => finish(null), 2000);
+    const el = new Image();
+    el.onload = () => finish(el);
+    el.onerror = () => finish(null);
+    el.src = imageSrc;
+  });
+
+  if (!img) return fallback;
+
+  const width = Math.max(1, img.naturalWidth || options.naturalSize?.width || 800);
+  const height = Math.max(1, img.naturalHeight || options.naturalSize?.height || 600);
+  canvas.width = width;
+  canvas.height = height;
+
+  ctx.drawImage(img, 0, 0, width, height);
+
+  const strokeWidth = Math.max(2, Math.round(Math.min(width, height) * 0.004));
+  const badgeRadius = Math.max(11, Math.round(Math.min(width, height) * 0.018));
+
+  for (const ann of reindexRegionAnnotations(annotations)) {
+    const x = ann.rect.x * width;
+    const y = ann.rect.y * height;
+    const w = Math.max(4, ann.rect.width * width);
+    const h = Math.max(4, ann.rect.height * height);
+    const color = ann.color || "#ef4444";
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.lineWidth = strokeWidth + 3;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = strokeWidth;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.beginPath();
+    ctx.arc(x, y, badgeRadius, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `bold ${Math.max(11, Math.round(badgeRadius * 0.95))}px -apple-system, BlinkMacSystemFont, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(ann.index), x, y + 0.5);
+    ctx.restore();
+  }
+
+  try {
+    const dataUrl = canvas.toDataURL("image/png");
+    const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] ?? "" : "";
+    if (!base64) return fallback;
+    return {
+      name: annotatedFileName(options.imageLabel, "image/png"),
+      data: base64,
+      mediaType: "image/png",
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Render and enqueue an annotated region image into `tabId`'s composer attachment
+ * queue (`enqueueComposerFiles`). In headless/JSDOM environments without a 2D
+ * canvas context, enqueues the validated source image synchronously.
+ */
+export function enqueueAnnotatedImageForTab(
+  tabId: string,
+  options: {
+    imageSrc: string;
+    annotations: readonly ImageRegionAnnotation[];
+    imageLabel?: string;
+    naturalSize?: { width: number; height: number };
+  },
+): void {
+  if (!tabId || !options.imageSrc) return;
+  let hasCanvas2d = false;
+  if (typeof document !== "undefined") {
+    try {
+      hasCanvas2d = Boolean(document.createElement("canvas").getContext("2d"));
+    } catch {
+      hasCanvas2d = false;
+    }
+  }
+  if (!hasCanvas2d) {
+    const fallback = extractFallbackImageInput(options.imageSrc, options.imageLabel);
+    if (fallback) enqueueComposerFiles(tabId, [fallback]);
+    return;
+  }
+  void renderAnnotatedRegionImage(options.imageSrc, options.annotations, {
+    imageLabel: options.imageLabel,
+    naturalSize: options.naturalSize,
+  }).then((file) => {
+    if (file) enqueueComposerFiles(tabId, [file]);
+  });
 }

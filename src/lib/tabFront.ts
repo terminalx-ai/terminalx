@@ -53,6 +53,20 @@ export function isTerminalTab(tab: Pick<TabEntry, "front">): boolean {
   return tab.front === "terminal";
 }
 
+/**
+ * Resolve the best non-terminal agent tab id in `session` to receive composer
+ * draft injections from review panels. Returns `null` when every tab is a plain
+ * terminal (read-only, with no chat composer).
+ */
+export function activeChatTabIdForSession(
+  session: Pick<SessionEntry, "activeTab" | "tabs"> | null | undefined,
+): string | null {
+  if (!session) return null;
+  const active = session.tabs.find((t) => t.id === session.activeTab);
+  if (active && !isTerminalTab(active)) return active.id;
+  return session.tabs.find((t) => !isTerminalTab(t))?.id ?? null;
+}
+
 /** The agent in the tab was started by hand in its terminal; the app follows it and never restarts it. */
 export function isByHand(tab: Pick<TabEntry, "front">): boolean {
   return tab.front === "by_hand";

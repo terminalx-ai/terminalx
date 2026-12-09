@@ -1,13 +1,12 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { joinKeycaps } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
 import { openRowTab, peerEditor, tabNodeId, tabPanelId, useSessionSwarmTabFilter, useTabRow, visibleSessionStripTabs, type PeerTab, type TabRow } from "@/lib/sessionTabs";
 import { moveTabToNewPane, moveTabToPane, nextPane } from "@/lib/tabActions";
 import { MAX_PANES, minPaneSize, panesOf, paneSizesOf, saveTabLayout, selectPaneTab, tabKey, withPaneSizes } from "@/lib/tabLayouts";
-import { tabViewIn } from "@/lib/tabFront";
+import { activeChatTabIdForSession, isTerminalTab, tabViewIn } from "@/lib/tabFront";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
-import { isTerminalTab } from "@/lib/tabFront";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useShortcutKeys } from "@/lib/hotkeys";
 import { Kbd } from "@/components/ui/tooltip";
@@ -347,17 +346,24 @@ function SplitDiffPaneBody({
     activeAgentTab?.id ?? "",
   );
   const live = activeAgentTab?.status === "in_progress" || activeAgentTab?.status === "waiting";
-  const targetTabId = activeAgentTab?.id ?? session.tabs.find((t) => !isTerminalTab(t))?.id ?? null;
+  const targetTabId =
+    activeAgentTab && !isTerminalTab(activeAgentTab)
+      ? activeAgentTab.id
+      : activeChatTabIdForSession(session);
   const readOnly = remote ? !remote.cloud.manage : false;
-  const sendToChat = !readOnly && targetTabId
-    ? (prompt: string) => {
-        if (session.activeTab !== targetTabId) {
-          selectSessionTab(session.id, { kind: "agent", id: targetTabId });
-          if (!remote) void setActiveTab(session.id, targetTabId);
-        }
-        appendToDraftAndFocus(targetTabId, prompt);
-      }
-    : undefined;
+  const sendToChat = useMemo(
+    () =>
+      !readOnly && targetTabId
+        ? (prompt: string) => {
+            selectSessionTab(session.id, { kind: "agent", id: targetTabId });
+            if (!remote && session.activeTab !== targetTabId) {
+              void setActiveTab(session.id, targetTabId);
+            }
+            appendToDraftAndFocus(targetTabId, prompt);
+          }
+        : undefined,
+    [readOnly, targetTabId, session.id, session.activeTab, remote],
+  );
   return (
     <Suspense fallback={<div className="p-3 text-xs text-muted-foreground">Loading diff…</div>}>
       <ChangesPanel

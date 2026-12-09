@@ -397,7 +397,7 @@ function CommitRow({ source, commit, open, onToggle, onReview, reviewTabId, onSe
           <ReviewFileList workspace={source.key} base={base ?? undefined} files={files} selected={selected} onSelect={setSelected} empty="No files." />
           {error && <p role="alert" className="p-2 text-xs text-destructive">Couldn’t read this commit. {error} <Button size="xs" variant="outline" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</Button></p>}
           {current && base && <div className="h-96 border-t border-hairline">
-            <FileDiff source={source} path={current.path} oldPath={current.oldPath} base={base} head={commit.tree} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} />
+            <FileDiff source={source} path={current.path} oldPath={current.oldPath} base={base} head={commit.tree} imageLabel={`${current.path}@${commit.shortSha}`} reviewTabId={reviewTabId} onSendImageAnnotationsToChat={onSendImageAnnotationsToChat} />
           </div>}
         </div>
       )}

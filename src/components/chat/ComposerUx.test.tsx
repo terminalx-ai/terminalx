@@ -68,6 +68,7 @@ const {
 } = await import("./composerPlaceholder");
 const { sendShortcut } = await import("@/lib/shortcuts");
 const { setPrefs } = await import("@/lib/prefs");
+const { notifyDraftInjected } = await import("@/lib/drafts");
 const { resetSnippetsCache, saveSnippet } = await import("@/lib/snippets");
 
 const baseTab: TabEntry = {
@@ -539,5 +540,28 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
     expect(onSendWithTrack).toHaveBeenCalledWith("queue", "Explicitly queued", [], undefined);
+  });
+
+  it("does not focus a disabled RichComposerEditor or textarea when external draft text is injected", async () => {
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    try {
+      render(<Composer {...baseProps} disabled richEditor draft="Injected text" />);
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      outside.focus();
+      expect(document.activeElement).toBe(outside);
+
+      act(() => {
+        notifyDraftInjected(baseTab.id);
+      });
+
+      expect(document.activeElement).toBe(outside);
+      outside.remove();
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });

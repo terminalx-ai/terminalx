@@ -392,13 +392,16 @@ export function buildUnifiedModelChoices(
 ): UnifiedModelChoice[] {
   const currentProvider = normalizeProvider(options.currentHarness);
   const allowedProviders =
-    options.availableHarnesses && options.availableHarnesses.length > 0
+    options.availableHarnesses !== undefined && options.availableHarnesses !== null
       ? new Set(
           options.availableHarnesses
             .map((harness) => normalizeProvider(harness))
             .filter((harness): harness is string => harness !== null),
         )
       : null;
+  if (allowedProviders && allowedProviders.size === 0) {
+    return [];
+  }
 
   const seen = new Set<string>();
   const currentGroup: UnifiedModelChoice[] = [];

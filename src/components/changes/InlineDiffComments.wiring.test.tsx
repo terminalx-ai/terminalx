@@ -2,30 +2,70 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangesPanel } from "./ChangesPanel";
 import { FileDiff } from "./FileDiff";
+import { DiffEditorPane } from "@/components/editor/DiffEditorPane";
+import { clearPendingComposerFilesForTest, subscribeComposerFiles } from "@/lib/browserAnnotations";
 import { appendToDraftAndFocus, getDraft, onDraftInjected, setDraft, useDraft } from "@/lib/drafts";
+import { activeChatTabIdForSession } from "@/lib/tabFront";
+import type { FileInput } from "@/lib/api";
 import type { GitSource } from "@/lib/gitSource";
-import type { ChangedFile } from "@/types/session";
+import type { DiffEditorEntry } from "@/lib/editors";
+import type { ChangedFile, SessionEntry } from "@/types/session";
 
-const mockSessions = [
-  {
-    id: "sess-review-wire",
-    cwd: "/repo/wired",
-    activeTab: "tab-active-chat",
-    tabs: [
-      { id: "tab-active-chat", harness: "claude", title: "Main chat", status: "idle" as const },
-    ],
-  },
-];
+const mockSessions = vi.hoisted(() => ({
+  list: [
+    {
+      id: "sess-review-wire",
+      cwd: "/repo/wired",
+      activeTab: "tab-active-chat",
+      tabs: [
+        { id: "tab-active-chat", harness: "claude", title: "Main chat", status: "idle" as const },
+      ],
+    },
+  ] as unknown as SessionEntry[],
+  setActiveTab: vi.fn(async () => undefined),
+  selectSessionTab: vi.fn(),
+  localSourceOverride: null as GitSource | null,
+}));
 
 vi.mock("@/lib/sessions", () => ({
-  useSessionStore: () => ({ sessions: mockSessions }),
+  useSessionStore: () => ({ sessions: mockSessions.list }),
+  useSessionSelector: <T,>(selector: (state: { sessions: SessionEntry[] }) => T) =>
+    selector({ sessions: mockSessions.list }),
+  setActiveTab: mockSessions.setActiveTab,
   patchTab: vi.fn(),
 }));
 
+vi.mock("@/lib/terminal", async (original) => ({
+  ...(await original<typeof import("@/lib/terminal")>()),
+  selectSessionTab: mockSessions.selectSessionTab,
+}));
+
+vi.mock("@/lib/gitSource", async (original) => {
+  const actual = await original<typeof import("@/lib/gitSource")>();
+  return {
+    ...actual,
+    localGitSource: (root: string) => mockSessions.localSourceOverride ?? actual.localGitSource(root),
+  };
+});
+
 afterEach(() => {
   cleanup();
+  clearPendingComposerFilesForTest();
   setDraft("tab-active-chat", "");
   setDraft("tab-explicit-chat", "");
+  mockSessions.setActiveTab.mockClear();
+  mockSessions.selectSessionTab.mockClear();
+  mockSessions.localSourceOverride = null;
+  mockSessions.list = [
+    {
+      id: "sess-review-wire",
+      cwd: "/repo/wired",
+      activeTab: "tab-active-chat",
+      tabs: [
+        { id: "tab-active-chat", harness: "claude", title: "Main chat", status: "idle" as const },
+      ],
+    },
+  ] as unknown as SessionEntry[];
 });
 
 function LiveComposerDraftMirror({ tabId }: { tabId: string }) {
@@ -292,5 +332,185 @@ describe("InlineDiffComments & ImageRegionAnnotator → Active Session Composer 
     } finally {
       off();
     }
+  });
+
+  it("wires local DiffEditorPane image annotations end-to-end: switches back from review/shell tab to chat, injects prompt, and enqueues image attachment", async () => {
+    const localImageSource = {
+      ...makeMockGitSource(),
+      key: "local:/repo/wired",
+      cloud: false,
+      changesBetween: vi.fn(async () => [
+        {
+          path: "assets/local-banner.png",
+          status: "modified" as const,
+          additions: 0,
+          deletions: 0,
+          blobHash: "blob-local-1",
+        },
+      ]),
+    } as unknown as GitSource;
+    mockSessions.localSourceOverride = localImageSource;
+
+    const entry: DiffEditorEntry = {
+      id: "diff-entry-local-img",
+      kind: "diff",
+      sessionId: "sess-review-wire",
+      root: "/repo/wired",
+      workspaceRoot: "/repo/wired",
+      rel: "assets/local-banner.png",
+      name: "local-banner.png",
+      dirty: false,
+      viewMode: "source",
+      diff: {
+        scope: "all",
+        mode: "diff",
+        range: { base: "base-sha", head: "head-sha" },
+      },
+    };
+
+    const queuedFiles: FileInput[] = [];
+    const offFiles = subscribeComposerFiles("tab-active-chat", (files) => {
+      queuedFiles.push(...files);
+    });
+    const injectedSpy = vi.fn();
+    const offDraft = onDraftInjected("tab-active-chat", injectedSpy);
+
+    try {
+      render(
+        <div>
+          <DiffEditorPane entry={entry} visible />
+          <LiveComposerDraftMirror tabId="tab-active-chat" />
+        </div>,
+      );
+
+      const annotateBtn = await screen.findByTestId("file-diff-annotate-toggle");
+      fireEvent.click(annotateBtn);
+
+      const overlay = await screen.findByTestId("image-region-overlay");
+      vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 200,
+        bottom: 100,
+        width: 200,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.mouseDown(overlay, { button: 0, clientX: 20, clientY: 10 });
+      fireEvent.mouseMove(overlay, { clientX: 120, clientY: 60 });
+      fireEvent.mouseUp(overlay, { clientX: 120, clientY: 60 });
+
+      const noteInput = await screen.findByRole("textbox", { name: "Note for region #1" });
+      fireEvent.change(noteInput, { target: { value: "Fix banner kerning." } });
+      fireEvent.click(screen.getByRole("button", { name: "Send 1 annotation to Chat" }));
+
+      await waitFor(() => {
+        const composer = screen.getByRole("textbox", {
+          name: "Active session composer",
+        }) as HTMLTextAreaElement;
+        expect(composer.value).toContain("assets/local-banner.png");
+        expect(composer.value).toContain("Fix banner kerning.");
+      });
+      // Always calls selectSessionTab even when session.activeTab already equals chatTabId
+      // (so triggering from a review/shell/browser tab switches back to chat).
+      expect(mockSessions.selectSessionTab).toHaveBeenCalledWith("sess-review-wire", {
+        kind: "agent",
+        id: "tab-active-chat",
+      });
+      expect(mockSessions.setActiveTab).not.toHaveBeenCalled();
+      expect(injectedSpy).toHaveBeenCalledTimes(1);
+      // Real image attachment enqueued for Composer's subscribeComposerFiles pipeline.
+      expect(queuedFiles).toHaveLength(1);
+      expect(queuedFiles[0]?.mediaType).toBe("image/png");
+      expect(queuedFiles[0]?.data).toBeTruthy();
+    } finally {
+      offFiles();
+      offDraft();
+    }
+  });
+
+  it("rejects non-allowlisted image MIME types in FileDiff and preserves commit SHA imageLabel", async () => {
+    const unsafeSource = {
+      ...makeMockGitSource(),
+      mediaContentAt: vi.fn(async () => ({
+        mime: "image/svg+xml",
+        data: "PHN2Zy8+",
+      })),
+    } as unknown as GitSource;
+
+    const { rerender } = render(
+      <FileDiff
+        source={unsafeSource}
+        path="assets/evil.png"
+        base="base-sha"
+        head="head-sha"
+        reviewTabId="tab-explicit-chat"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(unsafeSource.mediaContentAt).toHaveBeenCalled();
+    });
+    expect(screen.queryByTestId("file-diff-annotate-toggle")).toBeNull();
+
+    // Historical commit diff with allowed MIME includes commit short SHA in imageLabel.
+    const commitSource = makeMockGitSource();
+    const sentPrompts: string[] = [];
+    rerender(
+      <FileDiff
+        source={commitSource}
+        path="assets/hero.png"
+        base="base-sha"
+        head="tree-sha"
+        imageLabel="assets/hero.png@abc1234"
+        reviewTabId="tab-explicit-chat"
+        onSendImageAnnotationsToChat={(prompt) => sentPrompts.push(prompt)}
+      />,
+    );
+
+    const annotateBtn = await screen.findByTestId("file-diff-annotate-toggle");
+    fireEvent.click(annotateBtn);
+    const overlay = await screen.findByTestId("image-region-overlay");
+    vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 200,
+      bottom: 100,
+      width: 200,
+      height: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.mouseMove(overlay, { clientX: 100, clientY: 60 });
+    fireEvent.mouseUp(overlay, { clientX: 100, clientY: 60 });
+    fireEvent.click(screen.getByRole("button", { name: "Send 1 annotation to Chat" }));
+
+    expect(sentPrompts[0]).toContain("assets/hero.png@abc1234");
+  });
+
+  it("never targets a read-only terminal tab in activeChatTabIdForSession", () => {
+    expect(
+      activeChatTabIdForSession({
+        activeTab: "term-1",
+        tabs: [
+          { id: "term-1", harness: "claude", model: "", permissionMode: "manual", status: "idle", created: "", modified: "", front: "terminal" },
+        ],
+      }),
+    ).toBeNull();
+
+    expect(
+      activeChatTabIdForSession({
+        activeTab: "term-1",
+        tabs: [
+          { id: "term-1", harness: "claude", model: "", permissionMode: "manual", status: "idle", created: "", modified: "", front: "terminal" },
+          { id: "agent-2", harness: "claude", model: "", permissionMode: "manual", status: "idle", created: "", modified: "" },
+        ],
+      }),
+    ).toBe("agent-2");
   });
 });

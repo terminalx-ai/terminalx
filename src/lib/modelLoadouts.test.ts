@@ -163,5 +163,27 @@ describe("modelLoadouts (PRO-611)", () => {
       "gemini:gemini-2.5-pro",
       "codex:gpt-5.4",
     ]);
+
+    // Explicit empty allowlist (`[]`) means zero available harnesses: never leak unavailable models.
+    expect(
+      buildUnifiedModelChoices(rawModels, {
+        availableHarnesses: [],
+        currentHarness: "claude",
+        currentModel: "claude-opus-5-5",
+      }),
+    ).toEqual([]);
+
+    // Omitting `availableHarnesses` (`undefined`) leaves choices unfiltered.
+    expect(
+      buildUnifiedModelChoices(rawModels, {
+        availableHarnesses: undefined,
+        currentHarness: "claude",
+      }).map((c) => `${c.provider}:${c.model}`),
+    ).toEqual([
+      "claude:claude-opus-5-5",
+      "codex:gpt-5.4",
+      "opencode:deepseek-r1",
+      "gemini:gemini-2.5-pro",
+    ]);
   });
 });

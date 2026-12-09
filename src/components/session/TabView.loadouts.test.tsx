@@ -38,6 +38,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { refreshHarnesses, upsertSession, useSessionStore } from "@/lib/sessions";
 import { refreshModels } from "@/lib/models";
 import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
+import { setPrefs } from "@/lib/prefs";
+import type { SessionBackend } from "@/lib/sessionBackend";
 
 class QuietResizeObserver {
   observe() {}
@@ -200,7 +202,7 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
           harness: "codex",
           model: "gpt-5.4",
           effort: "high",
-          permissionMode: "default",
+          permissionMode: "manual",
         },
       });
     });
@@ -213,20 +215,21 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
           harness: "opencode",
           model: "deepseek-r1",
           effort: null,
-          permissionMode: "default",
+          permissionMode: "manual",
         },
       });
     });
   });
 
-  it("exposes aggregated available cross-provider models in ModelLoadoutsPicker and launches cross-provider selection", async () => {
+  it("exposes aggregated available cross-provider models & Favorites in the main Model picker (Option A) and launches cross-provider selection", async () => {
     render(<Harness />);
 
     const modelTrigger = await screen.findByTestId("model-picker");
     mouseClick(modelTrigger);
 
-    const loadoutsSubTrigger = await screen.findByTestId("model-picker-loadouts");
-    fireEvent.keyDown(loadoutsSubTrigger, { key: "ArrowRight" });
+    // Expand the collapsible "All providers" section inside the main Model picker.
+    const allProvidersToggle = await screen.findByTestId("model-picker-all-providers-toggle");
+    fireEvent.click(allProvidersToggle);
 
     // Available providers (claude, codex, opencode) appear; unavailable gemini is filtered out.
     expect(await screen.findByTestId("unified-model-claude-claude-opus-5-5")).toBeTruthy();
@@ -234,8 +237,13 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
     expect(screen.getByTestId("unified-model-opencode-deepseek-r1")).toBeTruthy();
     expect(screen.queryByTestId("unified-model-gemini-gemini-2.5-pro")).toBeNull();
 
-    // Selecting a cross-provider model opens a tab for that provider/model.
-    fireEvent.click(screen.getByText("DeepSeek R1"));
+    // Star Codex GPT-5.4 -> surfaces in the main Model picker Favorites section.
+    fireEvent.click(screen.getByTestId("favorite-toggle-codex-gpt-5.4"));
+    expect(await screen.findByTestId("model-picker-favorites")).toBeTruthy();
+    expect(screen.getByTestId("model-picker-favorite-codex-gpt-5.4")).toBeTruthy();
+
+    // Selecting a cross-provider model opens a tab for that provider/model with normalized permissionMode.
+    fireEvent.click(screen.getByTestId("unified-model-opencode-deepseek-r1"));
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
         sessionId: session.id,
@@ -243,9 +251,193 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
           harness: "opencode",
           model: "deepseek-r1",
           effort: null,
-          permissionMode: "default",
+          permissionMode: "manual",
         },
       });
+    });
+  });
+
+  it("auto-expands cross-provider matches during main Model picker search", async () => {
+    render(<Harness />);
+
+    const modelTrigger = await screen.findByTestId("model-picker");
+    mouseClick(modelTrigger);
+
+    const searchInput = await screen.findByTestId("model-picker-search");
+    fireEvent.change(searchInput, { target: { value: "deepseek" } });
+
+    const deepseekBtn = await screen.findByTestId("unified-model-opencode-deepseek-r1");
+    fireEvent.click(deepseekBtn);
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("add_tab", {
+        sessionId: session.id,
+        tab: {
+          harness: "opencode",
+          model: "deepseek-r1",
+          effort: null,
+          permissionMode: "manual",
+        },
+      });
+    });
+  });
+
+  it("refuses local cross-provider loadout slots for unavailable harnesses instead of calling add_tab", async () => {
+    setModelLoadoutSlot(4, {
+      provider: "gemini",
+      model: "gemini-2.5-pro",
+      effort: null,
+      label: "Gemini 2.5 Pro",
+    });
+
+    render(<Harness />);
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "4", code: "Digit4", altKey: true });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Gemini is not installed or available/i)).toBeTruthy();
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
+  });
+
+  it("skips set_tab_effort when applying a same-provider loadout with effort on an effort-unsupported harness", async () => {
+    session = {
+      ...session,
+      tabs: [
+        {
+          ...session.tabs[0],
+          harness: "opencode",
+          model: "deepseek-r1",
+          effort: null,
+        },
+      ],
+    };
+    upsertSession(session);
+
+    setModelLoadoutSlot(1, {
+      provider: "opencode",
+      model: "qwen-2.5-coder",
+      effort: "high",
+      label: "Qwen 2.5 Coder",
+    });
+
+    render(<Harness />);
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "1", code: "Digit1", altKey: true });
+
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("set_tab_model", {
+        sessionId: session.id,
+        tabId: session.tabs[0].id,
+        model: "qwen-2.5-coder",
+      });
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_tab_effort", expect.anything());
+  });
+
+  it("normalizes remote permissionMode ('default' / 'dontAsk') before calling openRemoteAgentTab", async () => {
+    setPrefs({ lastMode: "acceptEdits" });
+    const addSessionTab = vi.fn(async () => ({ tabId: "remote-tab-2" }));
+    const remoteClient = {
+      connection: { state: "connected" },
+      onState: () => () => {},
+      hasCapability: () => true,
+      addSessionTab,
+      listRuntimeAgents: vi.fn(async () => [
+        {
+          id: "claude",
+          name: "Claude Code",
+          models: MULTI_PROVIDER_MODELS.filter((m) => m.harness === "claude"),
+        },
+        {
+          id: "codex",
+          name: "Codex",
+          models: MULTI_PROVIDER_MODELS.filter((m) => m.harness === "codex"),
+        },
+      ]),
+    };
+    const remoteBackend = {
+      key: "cloud:org-1:ws-1",
+      generation: 1,
+      logSessionId: session.id,
+      caps: { local: false, write: true, files: true, recovery: false, steer: false },
+      modelClient: remoteClient,
+      openTab: () => () => {},
+      send: vi.fn(),
+      stop: vi.fn(),
+      interrupt: vi.fn(),
+      setModel: vi.fn(),
+      setEffort: vi.fn(),
+      setPermissionMode: vi.fn(),
+      setTabStatus: vi.fn(),
+      patchTab: vi.fn(),
+      respondPermission: vi.fn(),
+      answerQuestion: vi.fn(),
+      resendUnsent: vi.fn(),
+      markRead: vi.fn(),
+    } as unknown as SessionBackend;
+
+    // Test 1: tab.permissionMode === "default" -> normalized to "manual".
+    setModelLoadoutSlot(2, {
+      provider: "codex",
+      model: "gpt-5.4",
+      effort: "high",
+      label: "GPT-5.4",
+    });
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} backend={remoteBackend} active />
+      </TooltipProvider>,
+    );
+
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "2", code: "Digit2", altKey: true });
+    await waitFor(() => {
+      expect(addSessionTab).toHaveBeenCalledWith(
+        session.id,
+        expect.objectContaining({
+          agent: "codex",
+          model: "gpt-5.4",
+          effort: "high",
+          mode: "manual",
+        }),
+      );
+    });
+
+    // Test 2: tab.permissionMode === "dontAsk" -> falls back to getPrefs().lastMode ("acceptEdits").
+    addSessionTab.mockClear();
+    const dontAskTab = { ...session.tabs[0], permissionMode: "dontAsk" };
+    rerender(
+      <TooltipProvider>
+        <TabView session={{ ...session, tabs: [dontAskTab] }} tab={dontAskTab} backend={remoteBackend} active />
+      </TooltipProvider>,
+    );
+
+    fireEvent.keyDown(composer, { key: "2", code: "Digit2", altKey: true });
+    await waitFor(() => {
+      expect(addSessionTab).toHaveBeenCalledWith(
+        session.id,
+        expect.objectContaining({
+          agent: "codex",
+          model: "gpt-5.4",
+          mode: "acceptEdits",
+        }),
+      );
     });
   });
 });
