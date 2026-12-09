@@ -119,6 +119,13 @@ describe("OnboardingChecklist", () => {
 
   it("opens the browser login import dialog from onboarding", async () => {
     render(<OnboardingChecklist />);
+    const checklist = screen.getByTestId("onboarding-checklist");
+    expect(checklist.querySelectorAll("select").length).toBe(0);
+    expect(checklist.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+
+    const repoBtn = await screen.findByRole("button", { name: "acme" });
+    expect(repoBtn.className).toContain("focus-visible:ring-inset");
+
     fireEvent.click(screen.getByTestId("onboarding-import-browser"));
     expect(await screen.findByTestId("browser-import-dialog")).toBeTruthy();
   });

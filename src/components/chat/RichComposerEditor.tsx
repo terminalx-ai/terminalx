@@ -495,7 +495,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
     <div
       ref={hostRef}
       data-testid="rich-composer-editor"
-      className={cn("w-full text-sm leading-relaxed", disabled && "pointer-events-none opacity-60", className)}
+      className={cn("w-full min-w-0 text-sm leading-relaxed", disabled && "pointer-events-none opacity-60", className)}
     />
   );
 });

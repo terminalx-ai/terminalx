@@ -52,6 +52,8 @@ export interface SecretRequestCardProps {
   readonly aside?: ReactNode;
   readonly meta?: string | null;
   readonly scopes?: readonly string[];
+  /** Increment to allow retrying a transient approval failure on the same `requestId`. */
+  readonly attemptKey?: number;
   readonly onApprove?: (requestId: string) => void;
   readonly onDeny?: (requestId: string) => void;
   readonly onDecision?: (decision: SecretRequestDecision) => void;
@@ -258,6 +260,7 @@ export function SecretRequestCard({
   aside,
   meta = null,
   scopes,
+  attemptKey = 0,
   onApprove,
   onDeny,
   onDecision,
@@ -285,7 +288,8 @@ export function SecretRequestCard({
     && reason.trim().length > 0;
 
   const blocked = Boolean(blockedReason);
-  const busy = externalBusy || decided.current.has(requestId);
+  const decisionKey = `${requestId}:${attemptKey}`;
+  const busy = externalBusy || decided.current.has(decisionKey);
   const hasApproveHandler = Boolean(onApprove || onDecision);
   const hasDenyHandler = Boolean(onDeny || onDecision);
   const validState = state && Object.hasOwn(STATUS_LABELS, state) ? state : null;
@@ -297,7 +301,7 @@ export function SecretRequestCard({
     if (kind === "approve" && (!complete || !hasApproveHandler)) return;
     if (kind === "deny" && !hasDenyHandler) return;
 
-    decided.current.add(requestId);
+    decided.current.add(decisionKey);
     refresh((tick) => tick + 1);
 
     // Emit only safe metadata fields — never forward the raw props object.

@@ -305,7 +305,7 @@ function OverviewSectionHeader({
       type="button"
       aria-expanded={!collapsed}
       onClick={onToggle}
-      className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2.5 text-left text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+      className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2.5 text-left text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-veil-raised/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
     >
       <span className="truncate">{label}</span>
       <span className="shrink-0 rounded-full bg-veil-raised px-1.5 py-px font-mono text-3xs tabular-nums text-faint">
@@ -732,7 +732,7 @@ export function RightPanelNewTabHub({
               type="button"
               aria-label="Clear search"
               onClick={() => setQuery("")}
-              className="grid size-4 shrink-0 place-items-center rounded-full text-faint hover:bg-veil-strong hover:text-foreground"
+              className="grid size-4 shrink-0 place-items-center rounded-full text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               <X aria-hidden className="size-3" />
             </button>
@@ -846,7 +846,7 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   onClick={() => setShowAllPrs((prev) => !prev)}
-                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="self-start rounded px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
                   {showAllPrs ? "Show less" : "See all"}
                 </button>
@@ -886,7 +886,7 @@ export function RightPanelNewTabHub({
                   )}
                   <span className="min-w-0 flex-1 truncate">{item.name}</span>
                   {item.role && item.role !== item.name && (
-                    <span className="shrink-0 truncate text-2xs text-faint">{item.role}</span>
+                    <span className="max-w-[45%] shrink-0 truncate text-2xs text-faint">{item.role}</span>
                   )}
                 </button>
               ))}
@@ -894,7 +894,7 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   onClick={() => setShowAllSubagents((prev) => !prev)}
-                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="self-start rounded px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
                   {showAllSubagents ? "Show less" : "See all"}
                 </button>
@@ -945,7 +945,7 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   onClick={() => setShowAllTasks((prev) => !prev)}
-                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="self-start rounded px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
                   {showAllTasks ? "Show less" : "See all"}
                 </button>
@@ -995,7 +995,7 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   onClick={() => setShowAllGoals((prev) => !prev)}
-                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="self-start rounded px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
                   {showAllGoals ? "Show less" : "See all"}
                 </button>
@@ -1046,7 +1046,7 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   onClick={() => setShowAllArtifacts((prev) => !prev)}
-                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="self-start rounded px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
                   {showAllArtifacts ? "Show less" : "See all"}
                 </button>
@@ -1087,7 +1087,7 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   onClick={() => setShowAllUploads((prev) => !prev)}
-                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="self-start rounded px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
                   {showAllUploads ? "Show less" : "See all"}
                 </button>
@@ -1121,7 +1121,7 @@ export function RightPanelNewTabHub({
                     className={ITEM_ROW_CLASS}
                   >
                     <FileCode2 aria-hidden className="size-3.5 shrink-0 text-info" />
-                    <span className="shrink-0 truncate font-medium text-foreground">{name}</span>
+                    <span className={cn("min-w-0 truncate font-medium text-foreground", dir ? "max-w-[65%]" : "flex-1")}>{name}</span>
                     {dir && <span className="min-w-0 flex-1 truncate text-2xs text-faint">{dir}</span>}
                   </button>
                 );
@@ -1130,7 +1130,7 @@ export function RightPanelNewTabHub({
                 <button
                   type="button"
                   onClick={() => setShowAllModified((prev) => !prev)}
-                  className="self-start px-2.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                  className="self-start rounded px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
                   {showAllModified ? "Show less" : "See all"}
                 </button>
@@ -1159,8 +1159,8 @@ export function RightPanelNewTabHub({
                 className={ITEM_ROW_CLASS}
               >
                 <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate font-medium text-foreground">{file.name}</span>
-                <span className="ml-auto truncate font-mono text-2xs text-faint">{file.rel}</span>
+                <span className="min-w-0 max-w-[55%] truncate font-medium text-foreground">{file.name}</span>
+                <span className="ml-auto min-w-0 truncate font-mono text-2xs text-faint">{file.rel}</span>
               </button>
             ))}
         </section>

@@ -123,6 +123,8 @@ interface TurnProps {
   webLinksOnly?: boolean;
   /** Briefly highlights this turn after jumping to it from the prompt rail or prompt shortcuts. */
   highlighted?: boolean;
+  /** Tightens bottom padding when an inline status strip (e.g. running background tasks) immediately follows. */
+  compactBottom?: boolean;
 }
 
 function TurnBody({
@@ -158,6 +160,7 @@ function TurnBody({
   retryInNewChatUnavailable,
   webLinksOnly = false,
   highlighted = false,
+  compactBottom = false,
 }: TurnProps) {
   const prefs = usePrefs();
   const [expanded, setExpanded] = useDisclosure("fold");
@@ -366,7 +369,7 @@ function TurnBody({
     const { verb, preview } = humanizeStreamingTool(effectiveStreamingTool.toolName, rawPreview, effectiveStreamingTool.partialJson);
     const isShellStream = effectiveStreamingTool.toolName ? SHELL_TOOL_NAMES.has(effectiveStreamingTool.toolName) : false;
     return (
-      <div className="mb-1 flex items-center gap-1.5 rounded-control px-2 py-1 text-xs" data-testid="streaming-tool">
+      <div className="mb-1 flex min-w-0 items-center gap-1.5 rounded-control px-2 py-1 text-xs" data-testid="streaming-tool">
         <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
         <span className="shrink-0 font-medium text-warning">{verb}</span>
         {preview && (
@@ -484,7 +487,7 @@ function TurnBody({
   const showWorkingLine =
     working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveToolSpinner;
   const runningStepsNode = turnSteps ? (
-    <RunningStepsBox steps={turnSteps.items} active={turn.live && isLiveActivelyWorking} />
+    <RunningStepsBox steps={turnSteps.items} active={turn.live && isLiveActivelyWorking} kind={turnSteps.kind} />
   ) : null;
 
   // Collapse the live timeline automatically when steps finish and the reply starts streaming, or when the turn completes.
@@ -503,7 +506,7 @@ function TurnBody({
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
     <div
-      className={cn("transcript-turn group/turn relative flow-root pb-9", highlighted && "turn-jump-highlight")}
+      className={cn("transcript-turn group/turn relative flow-root", compactBottom ? "pb-5" : "pb-9", highlighted && "turn-jump-highlight")}
       data-turn={turn.key}
       data-jump-highlighted={highlighted ? "true" : undefined}
     >
@@ -556,7 +559,7 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="mt-1 mb-2.5 space-y-1.5 pl-3" data-testid="turn-fold-body">
+              <div className="mt-1 mb-2.5 space-y-1.5" data-testid="turn-fold-body">
                 {renderTimelineSteps(liveInnerSteps, streamingToolNode)}
                 {streamingThinkingNodes}
               </div>
@@ -605,7 +608,7 @@ function TurnBody({
               <div className="mt-1 mb-3 space-y-1.5" data-testid="turn-fold-body">
                 {runningStepsNode}
                 {foldedSteps.length > 0 ? (
-                  <div className="space-y-1.5 pl-3">
+                  <div className="space-y-1.5">
                     {renderTimelineSteps(foldedSteps)}
                   </div>
                 ) : !runningStepsNode ? (
@@ -646,7 +649,7 @@ function TurnBody({
       })}
 
       {showWorkingLine ? (
-        <div role="status" className="mb-3.5 inline-flex items-center gap-1.5 text-sm font-normal text-muted-foreground" data-testid="working-line">
+        <div role="status" className="mb-3.5 inline-flex max-w-full min-w-0 items-center gap-1.5 text-sm font-normal text-muted-foreground" data-testid="working-line">
           <span className="text-shimmer">Working</span>
           <CompactElapsed since={workingSince} active={isActivelyProgressing} immediate />
         </div>
@@ -927,10 +930,10 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
         : outcome.label
     : null;
   const label = [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
-  const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
+  const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
-    <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 text-xs text-faint" data-testid="turn-footer">
+    <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint" data-testid="turn-footer">
       {settled ? (
         <TurnDetailsPopover turn={turn} fallback={fallback} label={label}>
           {outcome && !quiet && <OutcomeIcon tone={outcome.tone} />}
@@ -978,7 +981,7 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
       )}
       {showSecondOpinionButton && onSecondOpinion && (
         <button type="button" onClick={() => onSecondOpinion(turn)} title={secondOpinionAgent ? `Second opinion from ${secondOpinionAgent}` : undefined}
-          className="-mx-0.5 flex items-center gap-1 rounded-md px-1.5 py-1 text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+          className="-mx-0.5 flex items-center gap-1 rounded-md px-1.5 py-1 text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
           <ArrowLeftRight className="size-3.5" />
           Second opinion
         </button>
@@ -1154,17 +1157,17 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
       return <CompactionRow item={item} linkContext={linkContext} />;
     case "retry":
       return (
-        <div className="my-1 flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-warning">
-          <RefreshCw className="size-3.5 animate-spin" />
-          Retrying ({item.attempt}/{item.maxRetries}){item.reason ? <>: <LinkedText text={item.reason} context={linkContext} /></> : null}
+        <div className="my-1 flex min-w-0 items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-warning">
+          <RefreshCw className="size-3.5 shrink-0 animate-spin" />
+          <span className="min-w-0 wrap-anywhere">Retrying ({item.attempt}/{item.maxRetries}){item.reason ? <>: <LinkedText text={item.reason} context={linkContext} /></> : null}</span>
         </div>
       );
     case "subagent":
       return (
-        <div className="flex items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground">
-          <Users className="size-3.5" />
-          <span className={cn(!item.done && "text-shimmer")}><LinkedText text={item.label ?? "Subagent"} context={linkContext} /></span>
-          {item.done && <Check className="size-3.5 text-faint" />}
+        <div className="flex min-w-0 items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground">
+          <Users className="size-3.5 shrink-0" />
+          <span className={cn("min-w-0 truncate", !item.done && "text-shimmer")}><LinkedText text={item.label ?? "Subagent"} context={linkContext} /></span>
+          {item.done && <Check className="size-3.5 shrink-0 text-faint" />}
         </div>
       );
     case "shell":
@@ -1199,7 +1202,7 @@ function InitiatingPrompt({ name, text, linkContext }: { name: string; text: str
   const [open, setOpen] = useDisclosure(name);
   return (
     <details className="mt-1" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Initiating prompt</summary>
+      <summary className="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">Initiating prompt</summary>
       <div className="mt-2 whitespace-pre-wrap break-words select-text"><LinkedText text={text} context={linkContext} /></div>
     </details>
   );
@@ -1357,7 +1360,7 @@ export function SendingMessage({
     <div className="transcript-turn flow-root" data-testid="sending-message" aria-busy={!failed}>
       <ReaderMessage message={message} cwd={cwd} className="mb-5" />
       {!failed && (
-        <div className="mb-3.5 flex items-center gap-2">
+        <div className="mb-3.5 flex flex-wrap items-center gap-2">
           <div role="status" className="inline-flex items-center gap-1.5 text-sm font-normal text-muted-foreground" data-testid="working-line">
             <span className="text-shimmer">Working</span>
             <CompactElapsed since={since} immediate />
@@ -1367,7 +1370,7 @@ export function SendingMessage({
               type="button"
               onClick={onCancel}
               data-testid="sending-cancel"
-              className="rounded-full px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="rounded-full px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               Cancel
             </button>
@@ -1457,7 +1460,7 @@ function ReaderMessage({
               const all = viewable(message.images ?? [], cwd);
               openImageViewer(all, all.findIndex((v) => v.src === toAssetUrl(im.url)));
             }}
-            className="cursor-zoom-in rounded-md outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="cursor-zoom-in rounded-md outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           >
             <PrivacyImage src={toAssetUrl(im.url)} alt="" className="size-20 rounded-md object-cover hairline" />
           </button>
@@ -1483,7 +1486,7 @@ function ReaderMessage({
     <>
       {message.sent !== undefined && (
         <details className="mt-2 text-xs text-muted-foreground" data-testid="prompt-changed">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
             <Pencil className="size-3.5 shrink-0" />
             Changed on the way: this is what the agent received. Show what was sent
           </summary>
@@ -1615,24 +1618,24 @@ function CompactionRow({ item, linkContext }: { item: Extract<WorkItem, { kind: 
   // A divider across the column: what came before it is the agent's summary now, not its memory of each message.
   return (
     <div className="my-3.5">
-      <div className="flex items-center gap-3 text-xs text-faint" data-testid="compaction-row">
+      <div className="flex min-w-0 items-center gap-3 text-xs text-faint" data-testid="compaction-row">
         <span aria-hidden className="h-px flex-1 bg-border-subtle" />
         {item.summary ? (
-          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex shrink-0 items-center gap-1.5 rounded-control px-2 py-0.5 transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex max-w-full min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 rounded-control px-2 py-0.5 transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
             <Shrink className="size-3.5 shrink-0" />
-            <span>{label}</span>
-            <span>· {open ? "Hide summary" : "Show summary"}</span>
+            <span className="min-w-0 truncate">{label}</span>
+            <span className="shrink-0">· {open ? "Hide summary" : "Show summary"}</span>
           </button>
         ) : (
-          <span className="flex shrink-0 items-center gap-1.5">
+          <span className="flex max-w-full min-w-0 items-center gap-1.5">
             <Shrink className="size-3.5 shrink-0" />
-            <span>{label}</span>
+            <span className="min-w-0 truncate">{label}</span>
           </span>
         )}
         <span aria-hidden className="h-px flex-1 bg-border-subtle" />
       </div>
       {open && item.summary && (
-        <div data-testid="compaction-summary" className="mt-2 mb-2 max-h-72 overflow-auto scrollbar-thin border-l border-border-subtle pl-3.5 text-xs leading-relaxed whitespace-pre-wrap text-faint select-text">
+        <div data-testid="compaction-summary" className="mt-2 mb-2 max-h-72 overflow-auto scrollbar-thin border-l border-border-subtle pl-3.5 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-faint select-text">
           <LinkedText text={item.summary} context={linkContext} />
         </div>
       )}
@@ -2007,7 +2010,7 @@ function ActivityGroupRow({
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         data-testid="activity-group-toggle"
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {running && !open && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden />}
         <span className="min-w-0 truncate">{label}</span>
@@ -2047,7 +2050,7 @@ function StreamingThinkingRow({
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <span className="min-w-0 truncate">
           Thinking<ThinkingElapsed since={effectiveSince} active={active} />
@@ -2055,7 +2058,7 @@ function StreamingThinkingRow({
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
       {open && (
-        <div className="mt-1 mb-2 pl-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground select-text">
+        <div className="mt-1 mb-2 pl-3 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-muted-foreground select-text">
           <LinkedText text={text.slice(-600)} context={linkContext} />
         </div>
       )}
@@ -2076,13 +2079,13 @@ function ReasoningRow({ name, text, durationMs, linkContext, compact = false }: 
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
           aria-label={open ? "Collapse reasoning" : "Expand reasoning"}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-left text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md -mx-1.5 px-1.5 py-1 text-left text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
-          <span className="shrink-0">{label}</span>
+          <span className="min-w-0 truncate">{label}</span>
           <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
         </button>
         {open && (
-          <div {...section} className="mt-1 mb-2 pl-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground select-text" data-testid="reasoning-body">
+          <div {...section} className="mt-1 mb-2 pl-3 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-muted-foreground select-text" data-testid="reasoning-body">
             <LinkedText text={text} context={linkContext} />
           </div>
         )}
@@ -2090,19 +2093,19 @@ function ReasoningRow({ name, text, durationMs, linkContext, compact = false }: 
     );
   }
   return (
-    <div data-testid="reasoning-row">
+    <div data-testid="reasoning-row" className="min-w-0">
       <div
         onClick={() => setOpen((o) => !o)}
         className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-control -mx-2 px-2 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
       >
-        <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={open ? "Collapse reasoning" : "Expand reasoning"} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+        <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={open ? "Collapse reasoning" : "Expand reasoning"} className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
           <Brain className="size-4 shrink-0 text-thinking" />
           <span className="shrink-0 text-thinking">{label}</span>
         </button>
         {!open && first && <span className="min-w-0 truncate text-xs italic text-muted-foreground"><LinkedText text={first} context={linkContext} /></span>}
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </div>
-      {open && <div {...section} className="ml-6 mb-2 border-l border-border-subtle pl-3 whitespace-pre-wrap text-xs leading-relaxed italic text-thinking/90 select-text" data-testid="reasoning-body"><LinkedText text={text} context={linkContext} /></div>}
+      {open && <div {...section} className="ml-6 mb-2 border-l border-border-subtle pl-3 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed italic text-thinking/90 select-text" data-testid="reasoning-body"><LinkedText text={text} context={linkContext} /></div>}
     </div>
   );
 }

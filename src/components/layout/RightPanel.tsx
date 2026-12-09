@@ -27,6 +27,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/menu";
 import { Segmented } from "@/components/ui/controls";
+import { OnyxSelect } from "@/components/ui/select";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
@@ -1259,7 +1260,7 @@ export const RightPanel = memo(function RightPanel({
   );
   const overviewGoals = useMemo(() => extractOverviewGoals(events), [events, version]);
   const overviewArtifacts = useMemo(
-    () => extractOverviewArtifacts(events, localArtifacts),
+    () => extractOverviewArtifacts(events, Array.isArray(localArtifacts) ? localArtifacts : []),
     [events, localArtifacts, version],
   );
   const overviewUploads = useMemo(() => extractOverviewUploads(events), [events, version]);
@@ -1944,25 +1945,21 @@ export const RightPanel = memo(function RightPanel({
       >
         {repositories && (
           <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2 py-1">
-            <select
+            <OnyxSelect
+              variant="compact"
               aria-label="Repository"
+              placeholder="Choose a repository…"
               value={repositories.selected ?? ""}
-              onChange={(event) => {
+              onValueChange={(next) => {
                 if (effectiveCoreTab === "changes") {
                   skipNextPanelTab.current = true;
                   showPanelTab("changes");
                 }
-                repositories.onSelect(event.target.value || null);
+                repositories.onSelect(next || null);
               }}
-              className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-2xs outline-none focus:border-ring"
-            >
-              {!repositories.selected && <option value="">Choose a repository…</option>}
-              {repositories.list.map((repo) => (
-                <option key={repo} value={repo}>
-                  {repo}
-                </option>
-              ))}
-            </select>
+              options={repositories.list.map((repo) => ({ value: repo, label: repo }))}
+              className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-2xs"
+            />
           </div>
         )}
         {!isGit && gitNote && (

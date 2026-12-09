@@ -910,6 +910,14 @@ impl RemoteDevProxyRegistry {
                 reason: "remote_host must not be empty".into(),
             });
         }
+        if remote_host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(RemoteDevProxyError::InvalidSshConfig {
+                reason: "remote_host must not contain whitespace or control characters".into(),
+            });
+        }
         if input.remote_port == 0 {
             return Err(RemoteDevProxyError::InvalidSshConfig {
                 reason: "remote_port must be non-zero".into(),
@@ -924,7 +932,20 @@ impl RemoteDevProxyRegistry {
             .id
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| format!("{session_id}:{proto_tag}:{}", input.remote_port));
+            .unwrap_or_else(|| {
+                format!(
+                    "{session_id}:{proto_tag}:{remote_host}:{}",
+                    input.remote_port
+                )
+            });
+
+        if self.entries.read().contains_key(&id) {
+            return Err(RemoteDevProxyError::InvalidSshConfig {
+                reason: format!(
+                    "proxy mapping '{id}' is already running; stop it first or choose a different ID"
+                ),
+            });
+        }
 
         match input.protocol {
             ProxyProtocol::Http => {
@@ -1431,11 +1452,62 @@ mod tests {
         .unwrap();
 
         let http_mapping = registry.start_from_input(http_input).await.unwrap();
-        assert_eq!(http_mapping.id, "sess-1:http:5173");
+        assert_eq!(http_mapping.id, "sess-1:http:dev-box.internal:5173");
         assert_eq!(http_mapping.session_id, "sess-1");
         assert_eq!(http_mapping.protocol, ProxyProtocol::Http);
         assert!(http_mapping.local_port > 0);
         assert!(matches!(http_mapping.state, ProxyMappingState::Active { .. }));
+
+        // Different remote_host on the same session + port gets its own ID and coexists
+        let other_host_mapping = registry
+            .start_from_input(StartRemoteDevProxyInput {
+                id: None,
+                session_id: "sess-1".into(),
+                remote_host: "other-box.internal".into(),
+                remote_port: 5173,
+                protocol: ProxyProtocol::Http,
+                local_upstream_port: Some(echo_addr.port()),
+                label: Some("Vite 2".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(other_host_mapping.id, "sess-1:http:other-box.internal:5173");
+        assert_eq!(registry.list_for_session("sess-1").len(), 2);
+
+        // Starting a duplicate mapping with the same ID is refused without killing the live proxy
+        let duplicate = registry
+            .start_from_input(StartRemoteDevProxyInput {
+                id: None,
+                session_id: "sess-1".into(),
+                remote_host: "dev-box.internal".into(),
+                remote_port: 5173,
+                protocol: ProxyProtocol::Http,
+                local_upstream_port: Some(echo_addr.port()),
+                label: None,
+            })
+            .await;
+        assert!(matches!(
+            duplicate,
+            Err(RemoteDevProxyError::InvalidSshConfig { .. })
+        ));
+        assert!(registry.get_mapping("sess-1:http:dev-box.internal:5173").is_some());
+
+        // Whitespace in remote_host is rejected
+        let bad_host = registry
+            .start_from_input(StartRemoteDevProxyInput {
+                id: None,
+                session_id: "sess-1".into(),
+                remote_host: "dev box".into(),
+                remote_port: 5173,
+                protocol: ProxyProtocol::Http,
+                local_upstream_port: Some(echo_addr.port()),
+                label: None,
+            })
+            .await;
+        assert!(matches!(
+            bad_host,
+            Err(RemoteDevProxyError::InvalidSshConfig { .. })
+        ));
 
         // Start a SOCKS5 mapping for a second session
         let socks_mapping = registry
@@ -1455,14 +1527,14 @@ mod tests {
 
         // list_all returns both sessions sorted; list_for_session scopes accurately
         let all = registry.list_all();
-        assert_eq!(all.len(), 2);
-        assert_eq!(registry.list_for_session("sess-1").len(), 1);
+        assert_eq!(all.len(), 3);
+        assert_eq!(registry.list_for_session("sess-1").len(), 2);
         assert_eq!(registry.list_for_session("sess-2").len(), 1);
 
         // Removing a mapping stops it cleanly
-        assert!(registry.remove_mapping("sess-1:http:5173").await);
-        assert!(!registry.remove_mapping("sess-1:http:5173").await);
-        assert_eq!(registry.list_all().len(), 1);
+        assert!(registry.remove_mapping("sess-1:http:dev-box.internal:5173").await);
+        assert!(!registry.remove_mapping("sess-1:http:dev-box.internal:5173").await);
+        assert_eq!(registry.list_all().len(), 2);
 
         // Validation errors are surfaced cleanly
         let missing_upstream = registry

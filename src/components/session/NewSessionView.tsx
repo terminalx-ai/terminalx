@@ -1502,14 +1502,14 @@ export function NewSessionView({
       )}
       <div
         className={cn(
-          "relative flex min-h-0 flex-1 flex-col",
-          !modal && "overflow-y-scroll scrollbar-gutter-stable scrollbar-thin",
-          modal ? "" : compact ? "justify-center p-3" : "px-6",
+          "@container relative flex min-h-0 flex-1 flex-col",
+          !modal && "overflow-y-scroll scrollbar-gutter-stable scrollbar-visible",
+          modal ? "" : compact ? "justify-center p-3" : "",
         )}
       >
         {/* Vertically centered monochrome emblem + calm heading in full-screen Home / New Session view. */}
         {!compact && !modal && (
-          <header className="flex flex-1 flex-col items-center justify-center py-8 text-center" data-testid="new-session-heading">
+          <header className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center @max-[520px]:px-3.5" data-testid="new-session-heading">
             <TerminalXEmblem className="mb-5" />
             <h1 className="text-2xl font-medium tracking-tight text-foreground">
               Welcome back. Where should we pick up?
@@ -1517,7 +1517,7 @@ export function NewSessionView({
           </header>
         )}
 
-        <div className={cn("mx-auto w-full max-w-[720px]", !compact && !modal && "mt-auto pb-6")}>
+        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && "mt-auto px-6 pb-6 @max-[520px]:px-3.5")}>
           <DictationStatus dictation={dictation} />
 
           {/* Two-layer quiet composer card: outer subtle tray (20px) wrapping the inner rounded textarea box (16px). */}

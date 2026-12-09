@@ -25,7 +25,7 @@ const clampHeight = (h: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, h))
 /** Where the project's run actions are saved, for the Run tab's empty state. */
 const RUN_ACTIONS_PLACE = "Settings → Projects → Actions";
 
-export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-1.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[440px]:px-2", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
+export const dockTabClass = (selected: boolean) => cn("flex h-6 shrink-0 items-center rounded-full px-1 text-2xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[340px]:px-1.5 @[340px]:text-xs @[440px]:px-2", selected ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:bg-veil-raised hover:text-foreground");
 
 export function DockDot({ label, className }: { label: string; className: string }) {
   return <span role="img" aria-label={label} title={label} className={cn("ml-1 inline-block size-1.5 shrink-0 rounded-full", className)} />;
@@ -206,7 +206,7 @@ export function TerminalDock({
           className="absolute -top-1 left-0 z-10 h-2 w-full cursor-row-resize outline-none hover:bg-ring/30 focus-visible:bg-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40"
         />
       )}
-      <div className={cn("flex h-10 shrink-0 items-center gap-1 bg-card px-1.5", open && "border-b border-hairline")}>
+      <div className={cn("flex h-10 shrink-0 items-center gap-0.5 bg-card px-1 @[340px]:gap-1 @[340px]:px-1.5", open && "border-b border-hairline")}>
         <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} title={showConnectedDevices ? toggleLabel : undefined} aria-expanded={open} onClick={toggle} className="relative shrink-0 text-muted-foreground">
           {open ? <ChevronDown /> : <ChevronUp />}
           {showConnectedDevices && (
@@ -248,7 +248,10 @@ export function TerminalDock({
                   role="tab"
                   aria-selected={selected}
                   onClick={() => show(pane.id)}
-                  className="flex h-full shrink-0 items-center rounded-full pl-2 pr-0.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  className={cn(
+                    dockTabClass(selected),
+                    "h-full bg-transparent pl-1 pr-0.5 text-inherit shadow-none hover:bg-transparent hover:text-inherit @[340px]:pl-1.5 @[340px]:pr-0.5 @[440px]:pl-2 @[440px]:pr-0.5",
+                  )}
                 >
                   {label}
                 </button>

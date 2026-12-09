@@ -113,4 +113,58 @@ describe("BrowserImportDialog", () => {
 
     await waitFor(() => expect(mocks.importCookies).toHaveBeenCalledWith("chrome:Default", "staging", null));
   });
+
+  it("keeps the dialog open when Escape cancels inline profile creation or clears a domain filter", async () => {
+    const onOpenChange = vi.fn();
+    render(<BrowserImportDialog open onOpenChange={onOpenChange} />);
+
+    const dialog = await screen.findByTestId("browser-import-dialog");
+    expect(dialog.className).toContain("rounded-[24px]");
+    expect(dialog.querySelectorAll("select").length).toBe(0);
+    expect(dialog.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+    expect(await screen.findByTestId("import-domain-github.com")).toBeTruthy();
+
+    // Typing a domain filter shows the clear button; Escape clears the query without closing the dialog.
+    const filter = screen.getByLabelText("Filter sites") as HTMLInputElement;
+    fireEvent.change(filter, { target: { value: "linear" } });
+    expect(screen.queryByTestId("import-domain-github.com")).toBeNull();
+    expect(screen.getByTestId("import-domain-linear.app")).toBeTruthy();
+    expect(screen.getByLabelText("Clear domain filter")).toBeTruthy();
+
+    fireEvent.keyDown(filter, { key: "Escape" });
+    expect(filter.value).toBe("");
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByTestId("import-domain-github.com")).toBeTruthy();
+
+    // Clear button also resets the domain filter.
+    fireEvent.change(filter, { target: { value: "vercel" } });
+    fireEvent.click(screen.getByLabelText("Clear domain filter"));
+    expect(filter.value).toBe("");
+
+    // Escape inside inline New profile name cancels inline creation without closing the dialog.
+    fireEvent.click(screen.getByRole("button", { name: /New profile/i }));
+    const profileInput = screen.getByLabelText("New profile name");
+    fireEvent.change(profileInput, { target: { value: "Draft" } });
+    fireEvent.keyDown(profileInput, { key: "Escape" });
+    expect(screen.queryByLabelText("New profile name")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it("closes immediately on Escape after filtering domains and switching scope to All sites", async () => {
+    const onOpenChange = vi.fn();
+    render(<BrowserImportDialog open onOpenChange={onOpenChange} />);
+
+    const dialog = await screen.findByTestId("browser-import-dialog");
+    expect(await screen.findByTestId("import-domain-github.com")).toBeTruthy();
+
+    const filter = screen.getByLabelText("Filter sites") as HTMLInputElement;
+    fireEvent.change(filter, { target: { value: "linear" } });
+    expect(filter.value).toBe("linear");
+
+    fireEvent.click(screen.getByRole("radio", { name: "All sites" }));
+    expect(screen.queryByLabelText("Filter sites")).toBeNull();
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
 });

@@ -65,6 +65,7 @@ export type SideQuestionResponder = (input: {
 }) => Promise<string>;
 
 const threadsBySession = new Map<string, SideQuestionThread>();
+const activeAskGeneration = new Map<string, number>();
 const listeners = new Set<() => void>();
 let idCounter = 0;
 
@@ -309,6 +310,9 @@ export async function askSideQuestion(
     createdAt: now,
   };
 
+  const askGen = (activeAskGeneration.get(sessionId) ?? 0) + 1;
+  activeAskGeneration.set(sessionId, askGen);
+
   const pendingThread: SideQuestionThread = {
     ...base,
     messages: Object.freeze([...base.messages, userMessage]),
@@ -329,7 +333,8 @@ export async function askSideQuestion(
       })
     ).trim();
 
-    // If the thread was cleared or replaced while waiting, ignore the stale reply cleanly.
+    // If the request was cancelled or the thread was cleared/replaced while waiting, ignore the stale reply cleanly.
+    if (activeAskGeneration.get(sessionId) !== askGen) return null;
     const latest = threadsBySession.get(sessionId);
     if (!latest || latest.id !== pendingThread.id) return null;
 
@@ -351,6 +356,7 @@ export async function askSideQuestion(
     notify();
     return assistantMessage;
   } catch (err) {
+    if (activeAskGeneration.get(sessionId) !== askGen) return null;
     const latest = threadsBySession.get(sessionId);
     if (!latest || latest.id !== pendingThread.id) return null;
     const message = err instanceof Error ? err.message : String(err);
@@ -365,8 +371,23 @@ export async function askSideQuestion(
   }
 }
 
+/** Cancel any in-flight side question for `sessionId` and return the thread to idle. */
+export function cancelSideQuestionThread(sessionId: string): void {
+  activeAskGeneration.set(sessionId, (activeAskGeneration.get(sessionId) ?? 0) + 1);
+  const existing = threadsBySession.get(sessionId);
+  if (!existing || existing.status !== "thinking") return;
+  threadsBySession.set(sessionId, {
+    ...existing,
+    status: "idle",
+    error: null,
+    updatedAt: new Date().toISOString(),
+  });
+  notify();
+}
+
 /** Discard the ephemeral side-question thread for a session. */
 export function clearSideQuestionThread(sessionId: string): void {
+  activeAskGeneration.set(sessionId, (activeAskGeneration.get(sessionId) ?? 0) + 1);
   if (!threadsBySession.has(sessionId)) return;
   threadsBySession.delete(sessionId);
   notify();
@@ -387,6 +408,7 @@ export function useSideQuestionThread(sessionId: string): SideQuestionThread | n
 /** Reset all ephemeral side-question state between unit tests. */
 export function resetSideQuestionsForTest(): void {
   threadsBySession.clear();
+  activeAskGeneration.clear();
   idCounter = 0;
   notify();
 }

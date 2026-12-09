@@ -74,13 +74,13 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
 
   return (
     <div ref={root} data-testid="start-screen" className="relative flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="pointer-events-none absolute right-4 top-3 z-10 flex items-center gap-1.5">
+      <div className="pointer-events-none absolute right-5 top-3 z-10 flex items-center gap-1.5">
         <Button
           type="button"
           size="xs"
           variant="outline"
           data-testid="start-setup-guide-btn"
-          className="pointer-events-auto rounded-full bg-card/80 text-xs text-muted-foreground backdrop-blur-sm hover:text-foreground"
+          className="pointer-events-auto rounded-full bg-card/80 text-xs text-muted-foreground backdrop-blur-sm hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           onClick={() => setSetupOpen(true)}
         >
           <ListChecks className="size-3.5" />
@@ -94,7 +94,11 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
         footer={<HomeProjects onError={setDropError} />}
       />
       <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
-        <DialogContent width="max-w-[34rem]" data-testid="start-setup-guide-dialog" className="space-y-4">
+        <DialogContent
+          width="max-w-[34rem]"
+          data-testid="start-setup-guide-dialog"
+          className="space-y-4 rounded-[24px]"
+        >
           <div className="space-y-1 pr-6">
             <DialogTitle className="text-base font-semibold">Set up TerminalX</DialogTitle>
             <DialogDescription className="text-xs leading-relaxed text-muted-foreground">

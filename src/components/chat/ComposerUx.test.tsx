@@ -1,5 +1,5 @@
 import "@testing-library/dom";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
@@ -70,6 +70,7 @@ const { sendShortcut } = await import("@/lib/shortcuts");
 const { setPrefs } = await import("@/lib/prefs");
 const { notifyDraftInjected } = await import("@/lib/drafts");
 const { resetSnippetsCache, saveSnippet } = await import("@/lib/snippets");
+const { resetModelLoadoutsForTest } = await import("@/lib/modelLoadouts");
 
 const baseTab: TabEntry = {
   id: "tab-208",
@@ -96,6 +97,7 @@ const modelEntry = (id: string, label: string, description: string | null = null
 
 beforeEach(() => {
   resetSnippetsCache();
+  resetModelLoadoutsForTest(true);
   setPrefs({ promptSnippets: [] });
   listed.models = [
     modelEntry("claude-opus-5-5", "Opus 5.5", "Most capable"),
@@ -112,6 +114,7 @@ afterEach(() => {
   cleanup();
   setPrefs({ promptSnippets: [] });
   resetSnippetsCache();
+  resetModelLoadoutsForTest(true);
   listed.models = [];
 });
 
@@ -563,5 +566,308 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     } finally {
       rafSpy.mockRestore();
     }
+  });
+});
+
+describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relocation", () => {
+  const baseTab: TabEntry = {
+    id: "tab-plan-ux",
+    harness: "codex",
+    model: "gpt-5.4",
+    permissionMode: "plan",
+    status: "idle",
+    created: "2026-12-09T00:00:00Z",
+    modified: "2026-12-09T00:00:00Z",
+  };
+
+  it("renders calm Plan Mode banner, tint, context placeholder, and restores lastNonPlanMode on Exit button and Shift+Tab across Claude and non-Claude tabs", () => {
+    const onSetMode = vi.fn();
+    const onCycleMode = vi.fn();
+
+    // 1. Local Claude tab starts in "manual" (Ask every time), switches to "plan",
+    //    and exits via button & Shift+Tab without escalating to "auto" or calling onCycleMode.
+    const claudeManualTab: TabEntry = {
+      ...baseTab,
+      id: "tab-claude-plan",
+      harness: "claude",
+      model: "claude-opus-5-5",
+      permissionMode: "manual",
+    };
+    const { rerender } = render(
+      <Composer
+        tab={claudeManualTab}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+        onCycleMode={onCycleMode}
+      />,
+    );
+
+    rerender(
+      <Composer
+        tab={{ ...claudeManualTab, permissionMode: "plan" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+        onCycleMode={onCycleMode}
+      />,
+    );
+
+    const composerBox = document.querySelector("[data-composer-box]") as HTMLElement;
+    expect(composerBox.getAttribute("data-plan-mode")).toBe("true");
+    expect(composerBox.className).toContain("border-info/45");
+
+    const banner = screen.getByTestId("composer-plan-mode-banner");
+    expect(banner.textContent).toContain("Plan mode · Read-only — no edits or commands");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Describe what you want to plan…");
+
+    fireEvent.click(screen.getByTestId("composer-exit-plan-mode"));
+    expect(onSetMode).toHaveBeenLastCalledWith("manual");
+    expect(onCycleMode).not.toHaveBeenCalled();
+
+    onSetMode.mockClear();
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Tab", shiftKey: true });
+    expect(onSetMode).toHaveBeenLastCalledWith("manual");
+    expect(onCycleMode).not.toHaveBeenCalled();
+
+    // 2. Non-Claude tab starting in "auto" -> "plan" restores "auto" on BOTH Exit button and Shift+Tab.
+    onSetMode.mockClear();
+    rerender(
+      <Composer
+        tab={{ ...baseTab, id: "tab-codex-auto", permissionMode: "auto" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+      />,
+    );
+    rerender(
+      <Composer
+        tab={{ ...baseTab, id: "tab-codex-auto", permissionMode: "plan" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("composer-exit-plan-mode"));
+    expect(onSetMode).toHaveBeenLastCalledWith("auto");
+
+    onSetMode.mockClear();
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Tab", shiftKey: true });
+    expect(onSetMode).toHaveBeenLastCalledWith("auto");
+
+    // 3. Tab opened directly in "plan" (no prior non-plan mode) falls back safely to "manual".
+    onSetMode.mockClear();
+    rerender(
+      <Composer
+        tab={{ ...baseTab, id: "tab-fresh-plan", permissionMode: "plan" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("composer-exit-plan-mode"));
+    expect(onSetMode).toHaveBeenLastCalledWith("manual");
+
+    // 4. Disabled or locked keeps the read-only Plan Mode banner visible while disabling Exit plan mode.
+    rerender(
+      <Composer
+        tab={{ ...baseTab, id: "tab-fresh-plan", permissionMode: "plan" }}
+        busy={false}
+        disabled
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+      />,
+    );
+    expect(screen.getByTestId("composer-plan-mode-banner")).toBeTruthy();
+    expect((screen.getByTestId("composer-exit-plan-mode") as HTMLButtonElement).disabled).toBe(true);
+
+    rerender(
+      <Composer
+        tab={{ ...baseTab, id: "tab-fresh-plan", permissionMode: "plan" }}
+        busy={false}
+        modeLockedReason="Permission mode locked"
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+      />,
+    );
+    expect(screen.getByTestId("composer-plan-mode-banner")).toBeTruthy();
+    expect((screen.getByTestId("composer-exit-plan-mode") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("opens Quick Slots (1–5) in compact mode without duplicate model search and supports nested Microphone selection inside + menu", async () => {
+    let selectedDevice: string | null = null;
+    invoke.mockImplementation(async (command: string, args?: { device?: string | null }) => {
+      if (command === "transcription_preferences") {
+        return { model: "apple", inputDevice: selectedDevice, muteWhileRecording: false };
+      }
+      if (command === "transcription_inputs") {
+        return [
+          { id: "Built-in Mic", name: "Built-in Mic", isDefault: true },
+          { id: "USB Studio Mic", name: "USB Studio Mic", isDefault: false },
+        ];
+      }
+      if (command === "transcription_set_input") {
+        selectedDevice = args?.device ?? null;
+        return undefined;
+      }
+      return [];
+    });
+
+    listed.models = [
+      { id: "gpt-5.4", label: "GPT-5.4", harness: "codex", efforts: ["medium", "high"], defaultEffort: "medium", acceptsImages: true, isDefault: true, upgrade: null, description: null },
+    ];
+    render(
+      <Composer
+        tab={{ ...baseTab, permissionMode: "auto" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={vi.fn()}
+      />,
+    );
+
+    // Local Permissions menu no longer includes Microphone.
+    mouseClick(screen.getByTestId("permission-mode"));
+    const permMenu = await screen.findByRole("menu");
+    expect(permMenu.textContent).not.toContain("Microphone");
+    fireEvent.keyDown(permMenu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // Let Radix DropdownMenu's deferred close-focus tick settle before opening the + popover.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    // + popover includes Microphone picker right alongside Dictate / Voice mode, and selecting a device works.
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    const plusPopover = await screen.findByTestId("composer-plus-popover");
+    const micRow = within(plusPopover).getByTestId("composer-option-microphone");
+    const micTrigger = within(micRow).getByRole("button", { name: /^Transcription audio input:/ });
+    mouseClick(micTrigger);
+
+    const usbMicItem = await screen.findByRole("menuitemradio", { name: /USB Studio Mic/ });
+    fireEvent.click(usbMicItem);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("transcription_set_input", { device: "USB Studio Mic" });
+    });
+    expect(selectedDevice).toBe("USB Studio Mic");
+    await waitFor(() => {
+      expect(micTrigger.getAttribute("aria-label")).toBe("Transcription audio input: USB Studio Mic");
+    });
+    fireEvent.keyDown(plusPopover, { key: "Escape" });
+
+    // Model picker labels the submenu Quick Slots (1–5) and mounts ModelLoadoutsPicker compact (no duplicate search).
+    mouseClick(screen.getByTestId("model-picker"));
+    const quickSlotsTrigger = await screen.findByTestId("model-picker-loadouts");
+    expect(quickSlotsTrigger.textContent).toContain("Quick Slots (1–5)");
+    fireEvent.keyDown(quickSlotsTrigger, { key: "ArrowRight" });
+    expect(await screen.findByTestId("model-loadouts-picker")).toBeTruthy();
+    expect(screen.queryByTestId("loadout-picker-search")).toBeNull();
+    expect(screen.queryByTestId("loadout-unified-list")).toBeNull();
+  });
+
+  it("surfaces Favorites and collapsible/search-activated All providers directly inside the main Model picker (Option A)", async () => {
+    const onSetModel = vi.fn();
+    const onApplyModelLoadout = vi.fn();
+    listed.models = [
+      { id: "gpt-5.4", label: "GPT-5.4", harness: "codex", efforts: ["medium", "high"], defaultEffort: "medium", acceptsImages: true, isDefault: true, upgrade: null, description: null },
+    ];
+
+    render(
+      <Composer
+        tab={{ ...baseTab, permissionMode: "auto" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={onSetModel}
+        onSetEffort={vi.fn()}
+        onSetMode={vi.fn()}
+        onApplyModelLoadout={onApplyModelLoadout}
+        unifiedModels={[
+          { provider: "codex", model: "gpt-5.4", label: "GPT-5.4", efforts: ["medium", "high"], defaultEffort: "medium" },
+          { provider: "claude", model: "claude-opus-5-5", label: "Opus 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+          { provider: "opencode", model: "deepseek-r1", label: "DeepSeek R1", efforts: [], defaultEffort: null },
+        ]}
+      />,
+    );
+
+    // Open main Model picker: All providers starts collapsed until expanded or searched.
+    mouseClick(screen.getByTestId("model-picker"));
+    const allProvidersToggle = await screen.findByTestId("model-picker-all-providers-toggle");
+    expect(allProvidersToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("model-picker-all-providers")).toBeNull();
+
+    // Expand All providers and star Opus 5.5 -> Favorites section appears in main picker.
+    fireEvent.click(allProvidersToggle);
+    expect(allProvidersToggle.getAttribute("aria-expanded")).toBe("true");
+    const allProvidersList = screen.getByTestId("model-picker-all-providers");
+    expect(within(allProvidersList).getByTestId("unified-model-claude-claude-opus-5-5")).toBeTruthy();
+    expect(within(allProvidersList).getByTestId("unified-model-opencode-deepseek-r1")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("favorite-toggle-claude-claude-opus-5-5"));
+    const favoritesSection = screen.getByTestId("model-picker-favorites");
+    expect(within(favoritesSection).getByTestId("model-picker-favorite-claude-claude-opus-5-5")).toBeTruthy();
+
+    // Unstarring from Favorites removes the section cleanly.
+    fireEvent.click(screen.getByTestId("model-picker-favorite-unstar-claude-claude-opus-5-5"));
+    expect(screen.queryByTestId("model-picker-favorites")).toBeNull();
+
+    // Re-star DeepSeek R1 and click it from Favorites -> applies cross-provider model loadout.
+    fireEvent.click(screen.getByTestId("favorite-toggle-opencode-deepseek-r1"));
+    fireEvent.click(screen.getByTestId("model-picker-favorite-opencode-deepseek-r1"));
+    expect(onApplyModelLoadout).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "opencode", model: "deepseek-r1", label: "DeepSeek R1" }),
+      1,
+    );
+
+    // Re-open picker and search for a cross-provider model -> auto-expands All providers matches.
+    onApplyModelLoadout.mockClear();
+    mouseClick(screen.getByTestId("model-picker"));
+    const searchInput = await screen.findByTestId("model-picker-search");
+    fireEvent.change(searchInput, { target: { value: "opus" } });
+    const opusChoice = await screen.findByTestId("unified-model-claude-claude-opus-5-5");
+    fireEvent.click(opusChoice);
+    expect(onApplyModelLoadout).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "claude", model: "claude-opus-5-5", effort: "high", label: "Opus 5.5" }),
+      1,
+    );
   });
 });

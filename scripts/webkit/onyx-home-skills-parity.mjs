@@ -10,6 +10,11 @@
 //   * Marketplace | Installed keyboard tab navigation, InstallSkillDialog viewport fit & Escape dismissal
 // - Machines (MachinesSettings + AddMachineDialog + OpenSshHostDialog) in Dark & Light at 1280px & 680px:
 //   * 0 native selects/checkboxes, 0 horizontal overflow, inline rename form narrow safety, modal focus & Escape
+// - Setup guide (OnboardingChecklist) + BrowserImportDialog in Dark & Light at 1280px & 680px:
+//   * 24px dialog corners, viewport fit, 0 native selects/checkboxes, 0 hover shift on repo pills & cards
+//   * Nested dialog Escape layering: Escape clears Filter sites / cancels inline New profile without dismissing dialog
+// - BrowserSettingsTab + BrowserImportDialog in Dark (1280px) & Light (680px):
+//   * 0 native selects/checkboxes, 0 horizontal overflow, inline Add profile Escape cancel, 24px import dialog fit
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { transformWithEsbuild } from "vite";
@@ -23,6 +28,7 @@ import { StartScreen } from '/src/components/start/StartScreen.tsx';
 import { ProjectStartDialogHost } from '/src/components/start/ProjectStartDialogs.tsx';
 import { SkillsView } from '/src/components/skills/SkillsView.tsx';
 import { MachinesSettings } from '/src/components/machines/MachinesSettings.tsx';
+import { BrowserSettingsTab } from '/src/components/settings/BrowserSettingsTab.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { bootSessions } from '/src/lib/sessions.ts';
 import { refreshPairedMachines } from '/src/lib/machineConnections.ts';
@@ -50,6 +56,12 @@ createRoot(document.getElementById('root')).render(
         </>
       ) : view === 'skills' ? (
         <SkillsView projectPath="/repos/terminalx" initialAgent={null} />
+      ) : view === 'browser-settings' ? (
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 scrollbar-thin">
+          <div className="mx-auto w-full max-w-[780px]">
+            <BrowserSettingsTab onOpenProjectPreview={() => {}} onOpenPortForwarding={() => {}} />
+          </div>
+        </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 scrollbar-thin">
           <div className="mx-auto w-full max-w-[780px]">
@@ -131,6 +143,68 @@ a.list_models = () => [
   { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', harness: 'claude', efforts: ['medium', 'high'], defaultEffort: 'medium', isDefault: true },
 ];
 a.list_found_projects = () => [];
+a.projects_found = () => [
+  { path: '/repos/discovered-app', name: 'discovered-app', agents: ['claude', 'codex'] },
+];
+a.computer_permission_status = () => ({
+  platform: 'macos',
+  helperAppPath: '/Applications/TerminalX.app',
+  helperUnavailableReason: null,
+  permissions: [
+    { id: 'accessibility', status: 'not-granted' },
+    { id: 'screenshots', status: 'granted' },
+  ],
+});
+a.browser_profiles = () => [
+  { id: 'default', label: 'Default', created: '' },
+  { id: 'work', label: 'Work', created: '2026-12-01T00:00:00Z' },
+];
+a.browser_runtime_status = () => ({
+  binary: '/usr/local/bin/agent-browser',
+  version: '1.2.3',
+  expectedVersion: '1.2.3',
+  browser: 'Google Chrome',
+  socketDir: '/tmp/tx',
+  ownsSocketDir: true,
+  liveSessions: [],
+});
+a.browser_profile_create = ({ label }) => ({
+  id: String(label || 'custom').toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+  label: String(label || 'Custom'),
+  created: '2026-12-08T00:00:00Z',
+});
+a.browser_import_detect = () => [
+  {
+    id: 'chrome:Default',
+    browserId: 'chrome',
+    browserName: 'Google Chrome',
+    family: 'chromium',
+    profileDirName: 'Default',
+    profileLabel: 'Personal (dev@example.com)',
+    requiresKeychain: true,
+  },
+  {
+    id: 'firefox:abcd.default-release',
+    browserId: 'firefox',
+    browserName: 'Firefox',
+    family: 'firefox',
+    profileDirName: 'abcd.default-release',
+    profileLabel: 'default-release',
+    requiresKeychain: false,
+  },
+];
+a.browser_import_domains = () => [
+  { domain: 'github.com', count: 14 },
+  { domain: 'linear.app', count: 6 },
+  { domain: 'vercel.com', count: 4 },
+];
+a.browser_import_cookies = () => ({
+  sourceId: 'chrome:Default',
+  profileId: 'default',
+  imported: 14,
+  skipped: 0,
+  domainsImported: 1,
+});
 a.project_start_defaults = () => ({ projectsDir: '/home/dev/Projects', templates: [
   { id: 'empty', name: 'Empty', description: 'A README, a .gitignore and nothing else', source: 'builtin' },
   { id: 'vite-react', name: 'Vite + React', description: 'TypeScript, Tailwind and Vitest', source: 'builtin' },
@@ -425,6 +499,171 @@ try {
       assert.ok(addBox && addBox.width <= cfg.width, `${label}: AddMachineDialog overflows width`);
       await page.keyboard.press("Escape");
       await addDialog.waitFor({ state: "hidden", timeout: 5000 });
+
+      assert.deepEqual(errors, [], `${label}: page errors: ${errors.join("; ")}`);
+      passed++;
+    } finally {
+      await context.close();
+    }
+  }
+
+  async function waitForSettled(locator) {
+    await locator.evaluate(async (el) => {
+      const anims = typeof el.getAnimations === "function" ? el.getAnimations() : [];
+      await Promise.allSettled(anims.map((a) => a.finished));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+  }
+
+  // 4. Setup guide (OnboardingChecklist) + nested BrowserImportDialog in Dark (1280px) & Light (680px)
+  for (const cfg of [
+    { mode: "dark", width: 1280 },
+    { mode: "light", width: 680 },
+  ]) {
+    const label = `onboarding-browser-import-${cfg.mode}-${cfg.width}`;
+    const { context, page, errors } = await openPage("home", cfg);
+    try {
+      const setupBtn = page.getByTestId("start-setup-guide-btn");
+      await setupBtn.waitFor({ state: "visible", timeout: 10000 });
+      await setupBtn.click();
+
+      const setupDialog = page.getByTestId("start-setup-guide-dialog");
+      await setupDialog.waitFor({ state: "visible", timeout: 5000 });
+      await page.waitForSelector('[data-testid="onboarding-found-repos"]', { timeout: 5000 });
+      await waitForSettled(setupDialog);
+      await assertCleanControlsAndOverflow(page, `${label}-setup`);
+
+      const setupMetrics = await setupDialog.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          radius: getComputedStyle(el).borderTopLeftRadius,
+          width: rect.width,
+          height: rect.height,
+          overflowX: el.scrollWidth - el.clientWidth,
+        };
+      });
+      assert.equal(setupMetrics.radius, "24px", `${label}: Setup guide dialog expected 24px radius, got ${setupMetrics.radius}`);
+      assert.ok(setupMetrics.width <= cfg.width, `${label}: Setup guide dialog overflows width (${setupMetrics.width} > ${cfg.width})`);
+      assert.ok(setupMetrics.height <= 840, `${label}: Setup guide dialog overflows viewport height (${setupMetrics.height})`);
+      assert.ok(setupMetrics.overflowX <= 1, `${label}: Setup guide dialog internal horizontal overflow ${setupMetrics.overflowX}px`);
+
+      // Zero hover shift on detected repo pill inside OnboardingChecklist
+      const repoPill = page.locator('[data-testid="onboarding-found-repos"] button').first();
+      const pillBefore = await repoPill.boundingBox();
+      await repoPill.hover();
+      await page.waitForTimeout(80);
+      const pillAfter = await repoPill.boundingBox();
+      assert.ok(pillBefore && pillAfter, `${label}: missing repo pill boundingBox`);
+      assert.equal(Math.round(pillAfter.height - pillBefore.height), 0, `${label}: repo pill height shifted on hover`);
+      assert.equal(Math.round(pillAfter.width - pillBefore.width), 0, `${label}: repo pill width shifted on hover`);
+
+      // Open nested BrowserImportDialog from OnboardingChecklist
+      await page.getByTestId("onboarding-import-browser").click();
+      const importDialog = page.getByTestId("browser-import-dialog");
+      await importDialog.waitFor({ state: "visible", timeout: 5000 });
+      await page.waitForSelector('[data-testid="import-domain-github.com"]', { timeout: 5000 });
+      await waitForSettled(importDialog);
+      await assertCleanControlsAndOverflow(page, `${label}-import`);
+
+      const importMetrics = await importDialog.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          radius: getComputedStyle(el).borderTopLeftRadius,
+          width: rect.width,
+          height: rect.height,
+          overflowX: el.scrollWidth - el.clientWidth,
+        };
+      });
+      assert.equal(importMetrics.radius, "24px", `${label}: BrowserImportDialog expected 24px radius, got ${importMetrics.radius}`);
+      assert.ok(importMetrics.width <= cfg.width, `${label}: BrowserImportDialog overflows width (${importMetrics.width} > ${cfg.width})`);
+      assert.ok(importMetrics.height <= 840, `${label}: BrowserImportDialog overflows viewport height (${importMetrics.height})`);
+      assert.ok(importMetrics.overflowX <= 1, `${label}: BrowserImportDialog internal horizontal overflow ${importMetrics.overflowX}px`);
+
+      // Escape in non-empty Filter sites clears filter without closing BrowserImportDialog
+      const filterInput = page.getByLabel("Filter sites");
+      await filterInput.fill("linear");
+      await page.waitForSelector('[data-testid="import-domain-linear.app"]', { timeout: 5000 });
+      await filterInput.press("Escape");
+      assert.equal(await filterInput.inputValue(), "", `${label}: Escape should clear Filter sites`);
+      assert.equal(await importDialog.isVisible(), true, `${label}: Escape in Filter sites must not close BrowserImportDialog`);
+
+      // Escape in inline New profile name cancels inline input without closing BrowserImportDialog
+      await page.getByRole("button", { name: /New profile/i }).click();
+      const newProfileInput = page.getByLabel("New profile name");
+      await newProfileInput.waitFor({ state: "visible", timeout: 5000 });
+      await newProfileInput.fill("Staging");
+      await newProfileInput.press("Escape");
+      await newProfileInput.waitFor({ state: "hidden", timeout: 5000 });
+      assert.equal(await importDialog.isVisible(), true, `${label}: Escape in New profile name must not close BrowserImportDialog`);
+
+      // Escape now dismisses BrowserImportDialog while Setup guide stays open; second Escape closes Setup guide
+      await page.keyboard.press("Escape");
+      await importDialog.waitFor({ state: "hidden", timeout: 5000 });
+      assert.equal(await setupDialog.isVisible(), true, `${label}: Setup guide should stay open after closing nested BrowserImportDialog`);
+      await page.keyboard.press("Escape");
+      await setupDialog.waitFor({ state: "hidden", timeout: 5000 });
+
+      assert.deepEqual(errors, [], `${label}: page errors: ${errors.join("; ")}`);
+      passed++;
+    } finally {
+      await context.close();
+    }
+  }
+
+  // 5. BrowserSettingsTab + BrowserImportDialog in Dark (1280px) & Light (680px)
+  for (const cfg of [
+    { mode: "dark", width: 1280 },
+    { mode: "light", width: 680 },
+  ]) {
+    const label = `browser-settings-${cfg.mode}-${cfg.width}`;
+    const { context, page, errors } = await openPage("browser-settings", cfg);
+    try {
+      await page.waitForSelector('[data-testid="browser-settings-tab"]', { timeout: 10000 });
+      await page.waitForSelector('[data-testid="settings-browser-profiles"]', { timeout: 5000 });
+      await assertCleanControlsAndOverflow(page, `${label}-base`);
+
+      // Zero hover shift on managed profile rows
+      const profileRow = page.locator('[data-testid="settings-browser-profiles"] li').first();
+      const rowBefore = await profileRow.boundingBox();
+      await profileRow.hover();
+      await page.waitForTimeout(80);
+      const rowAfter = await profileRow.boundingBox();
+      assert.ok(rowBefore && rowAfter, `${label}: missing profile row boundingBox`);
+      assert.equal(Math.round(rowAfter.height - rowBefore.height), 0, `${label}: profile row height shifted on hover`);
+      assert.equal(Math.round(rowAfter.width - rowBefore.width), 0, `${label}: profile row width shifted on hover`);
+
+      // Inline Add profile opens cleanly and cancels on Escape without overflow
+      await page.getByRole("button", { name: /Add profile/i }).click();
+      const addInput = page.getByLabel("New browser profile name");
+      await addInput.waitFor({ state: "visible", timeout: 5000 });
+      await assertCleanControlsAndOverflow(page, `${label}-add-profile`);
+      await addInput.fill("Preview");
+      await addInput.press("Escape");
+      await addInput.waitFor({ state: "hidden", timeout: 5000 });
+
+      // Import logins dialog opens from BrowserSettingsTab with 24px corners and dismisses cleanly on Escape
+      await page.getByTestId("settings-browser-import-btn").click();
+      const importDialog = page.getByTestId("browser-import-dialog");
+      await importDialog.waitFor({ state: "visible", timeout: 5000 });
+      await page.waitForSelector('[data-testid="import-domain-github.com"]', { timeout: 5000 });
+      await waitForSettled(importDialog);
+      await assertCleanControlsAndOverflow(page, `${label}-import`);
+      const dialogMetrics = await importDialog.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          radius: getComputedStyle(el).borderTopLeftRadius,
+          width: rect.width,
+          height: rect.height,
+          overflowX: el.scrollWidth - el.clientWidth,
+        };
+      });
+      assert.equal(dialogMetrics.radius, "24px", `${label}: expected 24px dialog radius, got ${dialogMetrics.radius}`);
+      assert.ok(dialogMetrics.width <= cfg.width, `${label}: import dialog overflows width`);
+      assert.ok(dialogMetrics.height <= 840, `${label}: import dialog overflows height`);
+      assert.ok(dialogMetrics.overflowX <= 1, `${label}: import dialog internal horizontal overflow ${dialogMetrics.overflowX}px`);
+
+      await page.keyboard.press("Escape");
+      await importDialog.waitFor({ state: "hidden", timeout: 5000 });
 
       assert.deepEqual(errors, [], `${label}: page errors: ${errors.join("; ")}`);
       passed++;
