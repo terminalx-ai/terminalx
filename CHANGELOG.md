@@ -1,5 +1,40 @@
 # TerminalX changelog
 
+## 0.2.59
+
+- Native iOS and Android simulator dock with agent browser and simulator
+  control, allowing agents to inspect, drive, and capture running simulators
+  directly inside the workbench (#1867, #1868).
+- Turn-scoped code review and right-panel diffs: each completed turn shows a
+  file summary bar that opens a turn-scoped Review panel with an Agent Edits
+  rail, and clicking files from Changes or Turn Changes opens auto-wrapped
+  diffs directly in the right panel (#1864, #1866).
+- Vertical Right Panel Overview hub: restored the unified Overview hub for
+  PRs, subagents, running background tasks, scheduled watchers, daemons,
+  goals, artifacts, and uploads with live sync and accurate draft PR status
+  (#1855, #1857, #1858, #1860, #1861).
+- Browser login import, profile management, and an interactive onboarding
+  checklist to get projects and authenticated browser sessions set up faster
+  (#1854, #1869).
+- Chat and composer polish: unified the vertical chat spine, polished Plan
+  Mode, added cross-provider model loadouts with Favorites and Quick Slots,
+  wired the image annotator to send annotated screenshots directly to chat,
+  connected SideQuestionDrawer end-to-end via the `ask_side_question` RPC,
+  lifted bottom-right error toasts clear of the composer and queued tray, and
+  refined startup timers, follow-up queuing, ACP prompt handshakes, and
+  `Cmd+1..9` session quick-jump (#1856, #1857, #1859, #1860, #1862, #1863,
+  #1869, #1871, #1872, #1873, #1875).
+- Updated Settings and Home UI: added Notifications, Environment, CLI Project,
+  and embedded Give Feedback sections alongside refreshed Home screens, plus
+  Remote Dev Proxy and Resident Agent Personas UI (#1870, #1874).
+- Security and voice groundwork: wired live 1Password isolated environment
+  handles with hardened secret approval and added local ONNX voice runtime
+  support (#1876).
+- Reliability fixes: restored checkbox focus order in the chat link chooser,
+  kept the active local share button visible in the calm header while keeping
+  Share accessible in Session actions, and fixed APFS permission ordering
+  during OpenSSH payload installation.
+
 ## 0.2.58
 
 - Compact sidebars: Home and Search moved into the sidebar title bar,
