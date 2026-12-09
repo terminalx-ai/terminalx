@@ -108,7 +108,10 @@ describe("the right panel's terminal dock", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Show terminal" })));
     expect(pty.spawn).toHaveBeenCalledWith(expect.stringMatching(/^s1:dock-/), "/repo", 80, 12, undefined, "Terminal 1");
     // One terminal is just "Terminal"; numbers come with a second.
-    expect(screen.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected")).toBe("true");
+    const terminalTab = screen.getByRole("tab", { name: "Terminal" });
+    expect(terminalTab.getAttribute("aria-selected")).toBe("true");
+    expect(terminalTab.className).toContain("text-2xs");
+    expect(terminalTab.className).toContain("@[340px]:text-xs");
     expect(shown()).toHaveLength(1);
   });
 

@@ -810,3 +810,69 @@ it("opens clicked files from local Changes directly inside the Right Panel stack
   const line = await within(screen.getByTestId("combined-file-src/second.ts")).findByText(/with a very long line that wraps cleanly/);
   expect(line.className).toContain("whitespace-pre-wrap");
 });
+
+it("keeps Agent Edits rail closed by default below 680px, opens on one click, and dismisses on file pick, Escape, or backdrop", async () => {
+  const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
+    width: 300,
+    height: 600,
+    top: 0,
+    left: 0,
+    bottom: 600,
+    right: 300,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  }));
+  try {
+    const source = fakeSource("local:/turn-review-narrow");
+    source.changesBetween.mockResolvedValue([
+      { path: "src/a.ts", status: "modified", additions: 4, deletions: 1 },
+      { path: "src/b.ts", status: "modified", additions: 2, deletions: 0 },
+    ]);
+    source.fileContentsAt.mockImplementation(async (path: string) => ({
+      before: `// ${path} before\n`,
+      after: `// ${path} after\n`,
+    }));
+
+    requestTurnReview({
+      sourceKey: "local:/turn-review-narrow",
+      sessionId: "s-narrow",
+      range: { base: "turn-base", head: "turn-head" },
+      promptLabel: "narrow overlay review",
+      paths: ["src/a.ts", "src/b.ts"],
+    });
+
+    render(<ChangesPanel source={source} sessionId="s-narrow" events={events} version={2} active live={false} />);
+    await screen.findByTestId("turn-review-header");
+    await screen.findByTestId("combined-diff-view");
+
+    const toggle = screen.getByTestId("toggle-agent-edits-rail");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
+
+    // Single click opens the overlay rail.
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("agent-edits-rail")).toBeTruthy();
+
+    // Picking a file dismisses the narrow overlay.
+    fireEvent.click(screen.getByTestId("agent-edit-item-src/b.ts"));
+    expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+    // Reopen and dismiss via Escape.
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("agent-edits-rail")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+    // Reopen and dismiss via backdrop click.
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByTestId("agent-edits-rail-backdrop"));
+    expect(screen.queryByTestId("agent-edits-rail")).toBeNull();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  } finally {
+    rectSpy.mockRestore();
+  }
+});

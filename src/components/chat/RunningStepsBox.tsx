@@ -209,7 +209,7 @@ export function RunningStepsBox({
       role="region"
       aria-label="Running steps"
       className={cn(
-        "mb-2.5 rounded-xl border border-border-subtle bg-surface-subtle/35 px-4 py-3",
+        "mb-2.5 min-w-0 rounded-xl border border-border-subtle bg-surface-subtle/35 px-4 py-3",
         className,
       )}
       data-testid="running-steps-box"
