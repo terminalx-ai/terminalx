@@ -76,19 +76,28 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ResidentPersonasSection", () => {
-  it("renders personas, heartbeat info, /operator scope badges, and next habit occurrences", async () => {
+  it("starts collapsed as a read-only preview and loads templates only when expanded", async () => {
     render(<ResidentPersonasSection />);
+
+    expect(screen.getByTestId("resident-personas-preview-badge").textContent).toBe("Read-only preview");
+    expect(mocks.listResidentPersonas).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("resident-persona-card")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show resident persona templates" }));
 
     const card = await screen.findByTestId("resident-persona-card");
     expect(within(card).getByText("Repo Steward")).toBeTruthy();
     expect(within(card).getByText("claude-sonnet-4-6")).toBeTruthy();
     expect(within(card).getByTestId("operator-scope-badge-repo-steward").textContent).toBe(
-      "/operator scoped",
+      "/operator scoped (template)",
     );
     expect(within(card).getByText("Destructive blocked")).toBeTruthy();
     expect(within(card).getByText("read_file")).toBeTruthy();
     expect(within(card).getByText("git_status")).toBeTruthy();
     expect(within(card).getByText("Weekday Morning Triage")).toBeTruthy();
+    expect(within(card).getByText("Default on")).toBeTruthy();
+    // Never renders misleading green active-agent pills on read-only templates
+    expect(card.querySelector(".tx-pill-success")).toBeNull();
 
     await waitFor(() =>
       expect(mocks.nextHabitOccurrences).toHaveBeenCalledWith({
@@ -100,12 +109,13 @@ describe("ResidentPersonasSection", () => {
 
     const occurrences = within(card).getByTestId("habit-occurrences-daily-triage");
     await waitFor(() => {
+      expect(occurrences.textContent).toContain("Simulated next runs (UTC):");
       expect(occurrences.textContent).toContain("Tue, Dec 8 · 09:00 UTC");
       expect(occurrences.textContent).toContain("Wed, Dec 9 · 09:00 UTC");
     });
   });
 
-  it("evaluates context-window rotation preview for both stay and rotate outcomes", async () => {
+  it("evaluates rotation preview, rejects trailing-garbage thresholds, and clears stale results on error", async () => {
     const stayDecision: ContextRotationDecision = {
       shouldRotate: false,
       utilization: 0.5,
@@ -128,7 +138,7 @@ describe("ResidentPersonasSection", () => {
       .mockResolvedValueOnce(stayDecision)
       .mockResolvedValueOnce(rotateDecision);
 
-    render(<ResidentPersonasSection />);
+    render(<ResidentPersonasSection defaultExpanded />);
     await screen.findByTestId("resident-persona-card");
 
     fireEvent.click(
@@ -154,7 +164,18 @@ describe("ResidentPersonasSection", () => {
     expect(firstResult.textContent).toContain("Stay on Gen 1");
     expect(firstResult.textContent).toContain("50.0% used");
 
-    // Trigger rotation at 85%
+    // Malformed threshold ("80abc") is rejected and clears the previous stale decision
+    fireEvent.change(within(preview).getByLabelText("Rotation threshold percent for Repo Steward"), {
+      target: { value: "80abc" },
+    });
+    fireEvent.click(within(preview).getByRole("button", { name: "Evaluate rotation" }));
+    expect(within(preview).getByRole("alert").textContent).toMatch(/between 5% and 100%/i);
+    expect(within(preview).queryByTestId("rotation-result-repo-steward")).toBeNull();
+
+    // Fix threshold and trigger rotation at 85%
+    fireEvent.change(within(preview).getByLabelText("Rotation threshold percent for Repo Steward"), {
+      target: { value: "80" },
+    });
     fireEvent.change(within(preview).getByLabelText("Used tokens for Repo Steward"), {
       target: { value: "170000" },
     });
@@ -170,9 +191,35 @@ describe("ResidentPersonasSection", () => {
     );
   });
 
+  it("ignores stale habit-schedule responses from superseded refresh calls", async () => {
+    let resolveSlowHabit!: (value: string[]) => void;
+    let resolveFastHabit!: (value: string[]) => void;
+    mocks.nextHabitOccurrences
+      .mockReturnValueOnce(new Promise<string[]>((resolve) => { resolveSlowHabit = resolve; }))
+      .mockReturnValueOnce(new Promise<string[]>((resolve) => { resolveFastHabit = resolve; }));
+
+    render(<ResidentPersonasSection defaultExpanded />);
+    await screen.findByTestId("resident-persona-card");
+
+    // Trigger a second refresh while the first habit lookup is still pending
+    fireEvent.click(screen.getByRole("button", { name: "Refresh resident personas" }));
+    await waitFor(() => expect(mocks.nextHabitOccurrences).toHaveBeenCalledTimes(2));
+
+    // Newer call finishes first with Dec 15
+    resolveFastHabit(["2026-12-15T09:00:00Z"]);
+    const occ = screen.getByTestId("habit-occurrences-daily-triage");
+    await waitFor(() => expect(occ.textContent).toContain("Tue, Dec 15 · 09:00 UTC"));
+
+    // Older call resolves later with Dec 1 and must NOT clobber Dec 15
+    resolveSlowHabit(["2026-12-01T09:00:00Z"]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(occ.textContent).toContain("Tue, Dec 15 · 09:00 UTC");
+    expect(occ.textContent).not.toContain("Dec 1 ·");
+  });
+
   it("renders empty state, persona load error, and habit schedule error honestly", async () => {
     mocks.listResidentPersonas.mockResolvedValueOnce([]);
-    render(<ResidentPersonasSection />);
+    render(<ResidentPersonasSection defaultExpanded />);
     expect(await screen.findByTestId("resident-personas-empty")).toBeTruthy();
 
     mocks.listResidentPersonas.mockRejectedValueOnce(new Error("ipc unavailable"));

@@ -1131,7 +1131,9 @@ export function AutomationsView({ initialAutomationId = null, organizationId }: 
                 )}
               </div>
             )}
-            <ResidentPersonasSection />
+            {automationStore.loaded && automationStore.automations.length > 0 && (
+              <ResidentPersonasSection />
+            )}
             </div>
           )}
         </div>

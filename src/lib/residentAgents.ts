@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/api";
 
 /** Capability policy restricting what a resident persona can do under `/operator`. */
 export interface OperatorScope {

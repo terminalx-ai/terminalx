@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Bot,
@@ -63,13 +63,37 @@ function parseNonNegativeInt(raw: string): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
-export function ResidentPersonasSection() {
+function parseStrictNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function ResidentPersonasSection({
+  defaultExpanded = false,
+}: {
+  defaultExpanded?: boolean;
+} = {}) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [personas, setPersonas] = useState<ResidentPersona[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(defaultExpanded);
   const [error, setError] = useState<string | null>(null);
   const [habitOccurrences, setHabitOccurrences] = useState<Record<string, HabitOccurrenceState>>({});
 
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const habitSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadHabitSchedules = useCallback(async (list: ResidentPersona[]) => {
+    const seq = ++habitSeqRef.current;
     const pairs: Array<{ key: string; habit: HabitSchedule }> = [];
     for (const persona of list) {
       for (const habit of persona.habits) {
@@ -77,7 +101,9 @@ export function ResidentPersonasSection() {
       }
     }
     if (pairs.length === 0) {
-      setHabitOccurrences({});
+      if (mountedRef.current && habitSeqRef.current === seq) {
+        setHabitOccurrences({});
+      }
       return;
     }
 
@@ -104,45 +130,34 @@ export function ResidentPersonasSection() {
       }),
     );
 
+    if (!mountedRef.current || habitSeqRef.current !== seq) return;
     setHabitOccurrences(Object.fromEntries(settled));
   }, []);
 
   const refresh = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const list = await listResidentPersonas();
+      if (!mountedRef.current || requestSeqRef.current !== seq) return;
       const safeList = Array.isArray(list) ? list : [];
       setPersonas(safeList);
       void loadHabitSchedules(safeList);
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return;
       setError(errorMessage(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [loadHabitSchedules]);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError(null);
-    listResidentPersonas()
-      .then((list) => {
-        if (!active) return;
-        const safeList = Array.isArray(list) ? list : [];
-        setPersonas(safeList);
-        void loadHabitSchedules(safeList);
-      })
-      .catch((err) => {
-        if (active) setError(errorMessage(err));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [loadHabitSchedules]);
+    if (!expanded) return;
+    void refresh();
+  }, [expanded, refresh]);
 
   return (
     <section
@@ -152,45 +167,65 @@ export function ResidentPersonasSection() {
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h2 id="resident-personas-heading" className="text-sm font-semibold text-foreground">
-            Resident Agent Personas
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 id="resident-personas-heading" className="text-sm font-semibold text-foreground">
+              Resident Persona Templates
+            </h2>
+            <span className="tx-status-pill tx-pill-neutral" data-testid="resident-personas-preview-badge">
+              Read-only preview
+            </span>
+          </div>
           <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-            Long-lived background personas with cron habits, heartbeat cadence, scoped{" "}
-            <span className="font-mono text-xs">/operator</span> policies, and automatic context-window rotation.
+            Built-in persona blueprints for simulating cron schedules, heartbeat policies, scoped{" "}
+            <span className="font-mono text-xs">/operator</span> rules, and context-window rotation.
+            Templates are not active background agents — use Bots for live autonomous duties.
           </p>
         </div>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="shrink-0"
-          aria-label="Refresh resident personas"
-          disabled={loading}
-          onClick={() => void refresh()}
-        >
-          {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} Refresh
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {expanded && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="shrink-0"
+              aria-label="Refresh resident personas"
+              disabled={loading}
+              onClick={() => void refresh()}
+            >
+              {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />} Refresh
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            aria-expanded={expanded}
+            aria-label={expanded ? "Hide resident persona templates" : "Show resident persona templates"}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded ? <ChevronDown /> : <ChevronRight />} {expanded ? "Hide preview" : "Show preview"}
+          </Button>
+        </div>
       </div>
 
-      {error && (
+      {expanded && error && (
         <p role="alert" className="mt-3 text-xs text-destructive" data-testid="resident-personas-error">
           {error}
         </p>
       )}
 
-      {loading && personas.length === 0 && !error && (
+      {expanded && loading && personas.length === 0 && !error && (
         <p className="mt-3 text-xs text-faint" data-testid="resident-personas-loading">
-          Loading resident personas…
+          Loading resident persona templates…
         </p>
       )}
 
-      {!loading && personas.length === 0 && !error && (
+      {expanded && !loading && personas.length === 0 && !error && (
         <p className="mt-3 text-xs text-faint" data-testid="resident-personas-empty">
-          No resident personas configured.
+          No resident persona templates available.
         </p>
       )}
 
-      {personas.length > 0 && (
+      {expanded && personas.length > 0 && (
         <div className="mt-3.5 grid grid-cols-1 gap-3">
           {personas.map((persona) => (
             <PersonaCard
@@ -214,6 +249,15 @@ function PersonaCard({
 }) {
   const [rotationOpen, setRotationOpen] = useState(false);
   const [rotation, setRotation] = useState<RotationPreviewState>(() => initialRotationState(persona));
+  const mountedRef = useRef(true);
+  const evalSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const thresholdPct = Math.round(persona.rotationPolicy.thresholdRatio * 100);
 
@@ -221,21 +265,34 @@ function PersonaCard({
     event.preventDefault();
     const usedTokens = parseNonNegativeInt(rotation.usedTokens);
     const maxContextTokens = parseNonNegativeInt(rotation.maxContextTokens);
-    const parsedPct = Number.parseFloat(rotation.thresholdPercent.trim());
+    const parsedPct = parseStrictNumber(rotation.thresholdPercent);
 
     if (usedTokens === null) {
-      setRotation((prev) => ({ ...prev, error: "Used tokens must be a non-negative integer." }));
+      setRotation((prev) => ({
+        ...prev,
+        decision: null,
+        error: "Used tokens must be a non-negative integer.",
+      }));
       return;
     }
     if (maxContextTokens === null || maxContextTokens === 0) {
-      setRotation((prev) => ({ ...prev, error: "Context limit must be a positive integer." }));
+      setRotation((prev) => ({
+        ...prev,
+        decision: null,
+        error: "Context limit must be a positive integer.",
+      }));
       return;
     }
-    if (!Number.isFinite(parsedPct) || parsedPct < 5 || parsedPct > 100) {
-      setRotation((prev) => ({ ...prev, error: "Threshold must be between 5% and 100%." }));
+    if (parsedPct === null || parsedPct < 5 || parsedPct > 100) {
+      setRotation((prev) => ({
+        ...prev,
+        decision: null,
+        error: "Threshold must be between 5% and 100%.",
+      }));
       return;
     }
 
+    const seq = ++evalSeqRef.current;
     setRotation((prev) => ({ ...prev, evaluating: true, error: null }));
     try {
       const decision = await evaluateResidentRotation({
@@ -244,9 +301,16 @@ function PersonaCard({
         sessionGeneration: persona.sessionGeneration,
         thresholdRatio: parsedPct / 100,
       });
+      if (!mountedRef.current || evalSeqRef.current !== seq) return;
       setRotation((prev) => ({ ...prev, evaluating: false, decision }));
     } catch (err) {
-      setRotation((prev) => ({ ...prev, evaluating: false, error: errorMessage(err) }));
+      if (!mountedRef.current || evalSeqRef.current !== seq) return;
+      setRotation((prev) => ({
+        ...prev,
+        evaluating: false,
+        decision: null,
+        error: errorMessage(err),
+      }));
     }
   };
 
@@ -269,13 +333,10 @@ function PersonaCard({
               </span>
               <span className="tx-status-pill tx-pill-neutral">Gen {persona.sessionGeneration}</span>
               <span
-                className={cn(
-                  "tx-status-pill",
-                  persona.operatorScope.enabled ? "tx-pill-success" : "tx-pill-neutral",
-                )}
+                className="tx-status-pill tx-pill-neutral"
                 data-testid={`operator-scope-badge-${persona.id}`}
               >
-                {persona.operatorScope.enabled ? "/operator scoped" : "/operator off"}
+                {persona.operatorScope.enabled ? "/operator scoped (template)" : "/operator off"}
               </span>
               {persona.operatorScope.denyDestructive && (
                 <span className="tx-status-pill tx-pill-neutral">
@@ -292,7 +353,7 @@ function PersonaCard({
         <div className="space-y-1">
           <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-faint">
             <Activity className="size-3" aria-hidden />
-            Heartbeat
+            Heartbeat template
           </div>
           {persona.heartbeat.enabled ? (
             <p className="text-xs text-foreground">
@@ -370,24 +431,19 @@ function PersonaCard({
                       {habit.cronExpression}
                     </span>
                     <span className="text-2xs text-faint">{habit.timezone}</span>
-                    <span
-                      className={cn(
-                        "tx-status-pill",
-                        habit.enabled ? "tx-pill-success" : "tx-pill-neutral",
-                      )}
-                    >
-                      {habit.enabled ? "Enabled" : "Paused"}
+                    <span className="tx-status-pill tx-pill-neutral">
+                      {habit.enabled ? "Default on" : "Default off"}
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground">{habit.prompt}</p>
                   <div className="text-2xs text-faint" data-testid={`habit-occurrences-${habit.id}`}>
                     {occ?.loading ? (
-                      <span>Computing next runs…</span>
+                      <span>Computing sample runs…</span>
                     ) : occ?.error ? (
                       <span className="text-destructive">Schedule error: {occ.error}</span>
                     ) : occ && occ.items.length > 0 ? (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-muted-foreground">Next runs:</span>
+                        <span className="text-muted-foreground">Simulated next runs (UTC):</span>
                         {occ.items.map((ts) => (
                           <span
                             key={ts}
@@ -508,7 +564,7 @@ function PersonaCard({
                   <span
                     className={cn(
                       "tx-status-pill",
-                      rotation.decision.shouldRotate ? "tx-pill-waiting" : "tx-pill-success",
+                      rotation.decision.shouldRotate ? "tx-pill-waiting" : "tx-pill-neutral",
                     )}
                   >
                     {rotation.decision.shouldRotate

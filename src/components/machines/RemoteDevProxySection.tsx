@@ -47,12 +47,25 @@ const DEFAULT_DRAFT: RemoteProxyDraft = {
 const FIELD_CLASS =
   "h-8 w-full rounded-control border border-hairline bg-background px-2.5 text-xs text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20";
 
+const CONTROL_OR_SPACE_RE = /\s|[\u0000-\u001f\u007f]/;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
 function parsePort(raw: string): number | null {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return null;
   const parsed = Number.parseInt(trimmed, 10);
   if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) return null;
   return parsed;
+}
+
+/** Verify that a proxy URL uses `http:` and targets a local loopback host only. */
+export function isLoopbackHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /** Format the local loopback URL for an active or pending remote dev proxy mapping. */
@@ -73,10 +86,16 @@ export function validateRemoteProxyDraft(
   if (!sessionId) {
     return { ok: false, error: "Session ID is required." };
   }
+  if (CONTROL_OR_SPACE_RE.test(sessionId)) {
+    return { ok: false, error: "Session ID must not contain spaces or control characters." };
+  }
 
   const remoteHost = draft.remoteHost.trim();
   if (!remoteHost) {
     return { ok: false, error: "Remote host is required." };
+  }
+  if (CONTROL_OR_SPACE_RE.test(remoteHost)) {
+    return { ok: false, error: "Remote host must not contain spaces or control characters." };
   }
 
   const remotePort = parsePort(draft.remotePort);
@@ -142,42 +161,38 @@ export function RemoteDevProxySection() {
   const [formError, setFormError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
-  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const next = await listRemoteDevProxies();
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return;
       setMappings(Array.isArray(next) ? next : []);
     } catch (err) {
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return;
       setError(errorMessage(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && refreshSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError(null);
-    listRemoteDevProxies()
-      .then((next) => {
-        if (active) setMappings(Array.isArray(next) ? next : []);
-      })
-      .catch((err) => {
-        if (active) setError(errorMessage(err));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    mountedRef.current = true;
+    void refresh();
     return () => {
-      active = false;
+      mountedRef.current = false;
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     };
-  }, []);
+  }, [refresh]);
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -192,26 +207,39 @@ export function RemoteDevProxySection() {
     setError(null);
     try {
       const created = await startRemoteDevProxy(validation.input);
+      if (!mountedRef.current) return;
       setMappings((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
       setDraft({ ...DEFAULT_DRAFT, protocol: draft.protocol, sessionId: draft.sessionId });
       setFormOpen(false);
     } catch (err) {
-      setFormError(errorMessage(err));
+      if (mountedRef.current) setFormError(errorMessage(err));
     } finally {
-      setStarting(false);
+      if (mountedRef.current) setStarting(false);
     }
   };
 
   const handleStop = async (mapping: RemotePortMapping) => {
-    setStoppingId(mapping.id);
+    setStoppingIds((prev) => {
+      const next = new Set(prev);
+      next.add(mapping.id);
+      return next;
+    });
     setError(null);
     try {
       await stopRemoteDevProxy(mapping.id);
+      if (!mountedRef.current) return;
       setMappings((prev) => prev.filter((item) => item.id !== mapping.id));
     } catch (err) {
-      setError(errorMessage(err));
+      if (mountedRef.current) setError(errorMessage(err));
     } finally {
-      setStoppingId((current) => (current === mapping.id ? null : current));
+      if (mountedRef.current) {
+        setStoppingIds((prev) => {
+          if (!prev.has(mapping.id)) return prev;
+          const next = new Set(prev);
+          next.delete(mapping.id);
+          return next;
+        });
+      }
     }
   };
 
@@ -219,21 +247,29 @@ export function RemoteDevProxySection() {
     const url = localProxyUrl(mapping);
     try {
       await copyText(url);
+      if (!mountedRef.current) return;
       setCopiedId(mapping.id);
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
-        setCopiedId((current) => (current === mapping.id ? null : current));
+        if (mountedRef.current) {
+          setCopiedId((current) => (current === mapping.id ? null : current));
+        }
       }, 1800);
     } catch (err) {
-      setError(errorMessage(err));
+      if (mountedRef.current) setError(errorMessage(err));
     }
   };
 
   const handleOpen = async (mapping: RemotePortMapping) => {
+    const url = localProxyUrl(mapping);
+    if (!isLoopbackHttpUrl(url)) {
+      setError("Refused to open a non-loopback proxy URL.");
+      return;
+    }
     try {
-      await openExternalWebUrl(localProxyUrl(mapping));
+      await openExternalWebUrl(url, { allowHttp: true });
     } catch (err) {
-      setError(errorMessage(err));
+      if (mountedRef.current) setError(errorMessage(err));
     }
   };
 
@@ -249,8 +285,9 @@ export function RemoteDevProxySection() {
             Remote Dev Proxies
           </h3>
           <p className={cn(soft, "mt-0.5")}>
-            Loopback-only HTTP and SOCKS5 proxies bound to{" "}
-            <span className="font-mono text-xs">127.0.0.1</span> for previewing remote dev servers safely.
+            Local loopback HTTP and SOCKS5 listeners bound to{" "}
+            <span className="font-mono text-xs">127.0.0.1</span> for forwarding existing local
+            tunnel upstreams (does not open SSH tunnels automatically).
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -301,6 +338,12 @@ export function RemoteDevProxySection() {
             />
           </div>
 
+          <p className="text-xs leading-relaxed text-muted-foreground" data-testid="remote-dev-proxy-mode-note">
+            {draft.protocol === "http"
+              ? "Forwards an ephemeral 127.0.0.1 HTTP port to an already-running local upstream port on 127.0.0.1 (for example, an SSH -L tunnel). Remote host and port are saved as metadata."
+              : "Starts a loopback-only SOCKS5 proxy on 127.0.0.1 restricted to localhost/127.0.0.1 targets. Provide a local upstream port to route the target port to a local tunnel."}
+          </p>
+
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <label className="space-y-1">
               <span className="block text-2xs font-medium uppercase tracking-wide text-faint">
@@ -342,7 +385,11 @@ export function RemoteDevProxySection() {
                 type="text"
                 inputMode="numeric"
                 aria-label="Local upstream port"
-                placeholder={draft.protocol === "http" ? "15173" : "Leave blank for direct SOCKS5"}
+                placeholder={
+                  draft.protocol === "http"
+                    ? "15173"
+                    : "Optional: route target port to 127.0.0.1 port"
+                }
                 value={draft.localUpstreamPort}
                 onChange={(event) =>
                   setDraft((prev) => ({ ...prev, localUpstreamPort: event.target.value }))
@@ -422,7 +469,7 @@ export function RemoteDevProxySection() {
 
       {!loading && mappings.length === 0 && !error && (
         <p className="mt-2.5 text-xs text-faint" data-testid="remote-dev-proxy-empty">
-          No remote dev proxies running. Start one to expose a remote server on 127.0.0.1.
+          No loopback dev proxies running. Start one to forward a local tunnel upstream on 127.0.0.1.
         </p>
       )}
 
@@ -432,7 +479,8 @@ export function RemoteDevProxySection() {
             const url = localProxyUrl(mapping);
             const badge = stateBadge(mapping.state);
             const displayName = mapping.label?.trim() || `${mapping.remoteHost}:${mapping.remotePort}`;
-            const isStopping = stoppingId === mapping.id;
+            const detailLine = `${url} · target ${mapping.remoteHost}:${mapping.remotePort} · session ${mapping.sessionId}`;
+            const isStopping = stoppingIds.has(mapping.id);
             const isCopied = copiedId === mapping.id;
             const canOpenInBrowser = mapping.protocol === "http" && mapping.state.kind === "active";
 
@@ -449,14 +497,19 @@ export function RemoteDevProxySection() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-xs font-medium text-foreground">{displayName}</span>
+                      <span className="truncate text-xs font-medium text-foreground" title={displayName}>
+                        {displayName}
+                      </span>
                       <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs uppercase text-muted-foreground">
                         {mapping.protocol}
                       </span>
                       <span className={badge.className}>{badge.label}</span>
                     </div>
-                    <div className="mt-0.5 truncate font-mono text-xs text-faint">
-                      {url} → {mapping.remoteHost}:{mapping.remotePort}
+                    <div
+                      className="mt-0.5 truncate font-mono text-xs text-faint"
+                      title={detailLine}
+                    >
+                      {url} · target {mapping.remoteHost}:{mapping.remotePort}
                       <span className="text-muted-foreground"> · session {mapping.sessionId}</span>
                     </div>
                     {mapping.state.kind === "unhealthy" && (
