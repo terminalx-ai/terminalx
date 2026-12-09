@@ -4,10 +4,26 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { WithTooltip } from "@/components/ui/tooltip";
 import { chooseUpdate, dismissUpdateNotice, installUpdate, useUpdate, type UpdateState } from "@/lib/updates";
 
-/** The sidebar footer's Update button, before Settings, while an update is ready or installing. */
-export function UpdateButton() {
+/**
+ * The sidebar footer's Update button while an update is ready or installing. `compact`: the icon row's form, the icon
+ * alone at the row's icon size, its label in the tooltip and for assistive tech.
+ */
+export function UpdateButton({ compact = false }: { compact?: boolean } = {}) {
   const { state } = useUpdate();
   if (state.kind === "installing") {
+    if (compact) {
+      return (
+        <WithTooltip label={`Installing update, ${state.pct}%`} side="top">
+          <span
+            className="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground @max-[220px]/sidebar-footer:size-6"
+            role="status"
+            aria-label={`Installing update, ${state.pct}%`}
+          >
+            <Loader2 aria-hidden className="size-3.5 animate-spin" />
+          </span>
+        </WithTooltip>
+      );
+    }
     return (
       <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground" role="status">
         <Loader2 className="size-3.5 animate-spin" /> {state.pct}%
@@ -16,11 +32,24 @@ export function UpdateButton() {
   }
   // While the card asks what to do about the runtime, the button stays where it was.
   if (state.kind !== "available" && state.kind !== "choosing") return null;
+  const label = `Install TerminalX ${state.update.version} and relaunch`;
   return (
-    <WithTooltip label={`Install TerminalX ${state.update.version} and relaunch`} side="top">
-      <Button size="sm" variant="accent" className="h-7 shrink-0 gap-1.5 px-2.5" onClick={() => void installUpdate()} data-testid="sidebar-update">
-        <ArrowDownToLine /> Update
-      </Button>
+    <WithTooltip label={label} side="top">
+      {compact ? (
+        <Button
+          variant="accent"
+          className="size-7 shrink-0 rounded-lg px-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:size-6"
+          aria-label={label}
+          onClick={() => void installUpdate()}
+          data-testid="sidebar-update"
+        >
+          <ArrowDownToLine aria-hidden />
+        </Button>
+      ) : (
+        <Button size="sm" variant="accent" className="h-7 shrink-0 gap-1.5 px-2.5" onClick={() => void installUpdate()} data-testid="sidebar-update">
+          <ArrowDownToLine /> Update
+        </Button>
+      )}
     </WithTooltip>
   );
 }
