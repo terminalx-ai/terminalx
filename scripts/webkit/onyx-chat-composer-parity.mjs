@@ -1,6 +1,7 @@
 // WebKit parity & regression check for the TerminalX Onyx Chat Timeline,
-// Pinned Running Steps Box, Secret Request Card, Rich Composer, Model Loadouts,
-// Chat Find, and Voice Mode Bar across Dark & Light themes and narrow viewports.
+// TurnChanges Summary Bar, Running Background Tasks & Watchers, Pinned Running Steps Box,
+// Secret Request Card, Rich Composer, Model Loadouts, Chat Find, and Voice Mode Bar
+// across Dark & Light themes and narrow viewports.
 
 import { launch, open, report, serve, sidebar } from "./harness.mjs";
 
@@ -140,6 +141,7 @@ function setupChatParityFixture(opts) {
     activeSttModelId: "whisper-tiny",
   });
   answers.answer_permission = () => null;
+  answers.turn_checkpoint = () => null;
 
   const ev = (seq, payload, mins) => ({
     id: `p3-e${seq}`,
@@ -152,9 +154,42 @@ function setupChatParityFixture(opts) {
   });
 
   const events = [
-    ev(1, { type: "user_message", text: "Audit the chat timeline, pinned running steps box, secret request card, and rich composer at narrow widths.", queued: false }, 6),
-    ev(2, { type: "turn_started" }, 6),
+    // Completed Turn 1 with TurnChanges summary bar (2 edited files)
+    ev(1, { type: "user_message", text: "Update the per-turn file summary bar and background task stacking.", queued: false }, 12),
+    ev(2, { type: "turn_started" }, 12),
     ev(3, {
+      type: "tool_call_started",
+      callId: "tc-edit-1",
+      name: "Edit",
+      toolType: "file_edit",
+      input: {
+        file_path: `${session.cwd}/src/components/chat/TurnChanges.tsx`,
+        old_string: 'className="rounded-lg border border-hairline"',
+        new_string: 'className="rounded-xl border border-border-subtle bg-surface-subtle/40"',
+      },
+    }, 11),
+    ev(4, { type: "tool_call_completed", callId: "tc-edit-1", result: { content: "Edited TurnChanges.tsx", isError: false } }, 11),
+    ev(5, {
+      type: "tool_call_started",
+      callId: "tc-edit-2",
+      name: "Edit",
+      toolType: "file_edit",
+      input: {
+        file_path: `${session.cwd}/src/components/chat/Chat.tsx`,
+        old_string: 'className="-mt-4 mb-4"',
+        new_string: 'className="relative z-10 mb-4"',
+      },
+    }, 11),
+    ev(6, { type: "tool_call_completed", callId: "tc-edit-2", result: { content: "Edited Chat.tsx", isError: false } }, 11),
+    ev(7, {
+      type: "assistant_text",
+      text: "Updated `TurnChanges.tsx` and `Chat.tsx` so per-turn file summaries and background tasks stay non-overlapping across Dark and Light themes.",
+    }, 10),
+    ev(8, { type: "turn_completed", status: "ok", authFailed: false, durationMs: 42000 }, 10),
+    // Active Turn 2 with RunningStepsBox, tool fold, background tasks/watchers, and optional SecretRequestCard
+    ev(9, { type: "user_message", text: "Audit the chat timeline, pinned running steps box, secret request card, and rich composer at narrow widths.", queued: false }, 6),
+    ev(10, { type: "turn_started" }, 6),
+    ev(11, {
       type: "tool_call_started",
       callId: "tc-steps",
       name: "update_steps",
@@ -167,24 +202,31 @@ function setupChatParityFixture(opts) {
         ],
       },
     }, 5),
-    ev(4, { type: "tool_call_completed", callId: "tc-steps", result: { content: "OK", isError: false } }, 5),
-    ev(5, {
+    ev(12, { type: "tool_call_completed", callId: "tc-steps", result: { content: "OK", isError: false } }, 5),
+    ev(13, {
       type: "tool_call_started",
       callId: "tc-read",
       name: "Read",
       toolType: "read",
       input: { file_path: "src/components/chat/RunningStepsBox.tsx" },
     }, 4),
-    ev(6, { type: "tool_call_completed", callId: "tc-read", result: { content: "Read 215 lines", isError: false } }, 4),
-    ev(7, {
+    ev(14, { type: "tool_call_completed", callId: "tc-read", result: { content: "Read 215 lines", isError: false } }, 4),
+    ev(15, {
       type: "assistant_text",
       text: "Reviewed `RunningStepsBox.tsx` and `TurnBlock.tsx`. The pinned checklist sits cleanly above the activity fold:\n\n```tsx\nexport const STEP_DENSITY = \"compact\";\n```\n\nNext I am checking focus rings on the rich composer toolbar and voice bar.",
     }, 3),
+    ev(16, {
+      type: "background_tasks_changed",
+      tasks: [
+        { id: "bg-vitest", label: "Vitest watch runner (src/components/chat)", kind: "daemon" },
+        { id: "bg-ci-watch", label: "CI status watcher · every 2m", kind: "cron" },
+      ],
+    }, 2),
   ];
 
   if (opts.withSecretAsk) {
     events.push(
-      ev(8, {
+      ev(17, {
         type: "permission_requested",
         requestId: "req-secret-1",
         toolUseId: "tu-secret-1",
@@ -201,7 +243,7 @@ function setupChatParityFixture(opts) {
           { id: "allow", label: "Approve & Inject", kind: "allow_once" },
           { id: "deny", label: "Deny", kind: "deny" },
         ],
-      }, 2),
+      }, 1),
     );
   }
 
@@ -238,15 +280,102 @@ try {
     await page.locator('[data-testid="conversation-list"]').getByText(/Polish chat composer/).first().click();
     await page.getByTestId("running-steps-box").waitFor({ timeout: 10000 });
     await page.getByTestId("secret-request-card").waitFor({ timeout: 10000 });
+    await page.getByTestId("chat-background-tasks-toggle").waitFor({ timeout: 10000 });
     await settle(page, 200);
 
-    // Detach follow-bottom with a real upward wheel event, then align turn-fold at the top of the visible transcript
+    // Assert background tasks toggle (`• 2 tasks running >`) sits cleanly below the last turn with 0px overlap,
+    // 0px hover shift, and clicks cleanly without pointer interception (`tasksClickIntercepted: false`).
+    const tasksToggle = page.getByTestId("chat-background-tasks-toggle");
+    const tasksOverlapBefore = await page.evaluate(() => {
+      const turns = [...document.querySelectorAll("[data-turn]")];
+      const lastTurn = turns.at(-1);
+      const toggle = document.querySelector('[data-testid="chat-background-tasks-toggle"]');
+      if (!lastTurn || !toggle) return { hasBoth: false, overlapPx: 999 };
+      const lastRect = lastTurn.getBoundingClientRect();
+      const toggleRect = toggle.getBoundingClientRect();
+      return { hasBoth: true, overlapPx: Math.max(0, lastRect.bottom - toggleRect.top) };
+    });
+    const tasksBefore = await tasksToggle.boundingBox();
+    await tasksToggle.hover();
+    await settle(page, 80);
+    const tasksAfter = await tasksToggle.boundingBox();
+    const tasksHoverShift =
+      tasksBefore && tasksAfter
+        ? Math.max(
+            Math.abs(tasksBefore.x - tasksAfter.x),
+            Math.abs(tasksBefore.y - tasksAfter.y),
+            Math.abs(tasksBefore.width - tasksAfter.width),
+            Math.abs(tasksBefore.height - tasksAfter.height),
+          )
+        : 999;
+
+    let tasksClickIntercepted = false;
+    try {
+      await tasksToggle.click({ timeout: 2500 });
+    } catch {
+      tasksClickIntercepted = true;
+    }
+    await settle(page, 120);
+    const tasksExpandedMetrics = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="chat-background-tasks-list"]');
+      const text = list?.textContent ?? "";
+      return {
+        listVisible: !!list && list.getBoundingClientRect().height > 0,
+        hasDaemonWatcher: /Vitest watch runner/i.test(text),
+        hasCronWatcher: /CI status watcher/i.test(text),
+        listOverflowX: list ? list.scrollWidth > list.clientWidth + 1 : true,
+      };
+    });
+
+    // Detach follow-bottom with a real upward wheel event, then align TurnChanges and turn-fold in view
     const scrollerBox = await page.locator("[data-chat-scroller]").boundingBox();
     if (scrollerBox) {
       await page.mouse.move(scrollerBox.x + 40, scrollerBox.y + 40);
-      await page.mouse.wheel(0, -400);
+      await page.mouse.wheel(0, -500);
       await settle(page, 80);
     }
+    await page.evaluate(() => {
+      const scroller = document.querySelector("[data-chat-scroller]");
+      const changesEl = document.querySelector('[data-testid="turn-changes"]');
+      if (scroller && changesEl) {
+        const delta = changesEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 24;
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+      }
+    });
+    await settle(page, 120);
+
+    // Measure 0px hover shift and clean expand/collapse on TurnChanges summary bar
+    const turnChangesToggle = page.getByTestId("turn-changes-toggle").first();
+    const tcBefore = await turnChangesToggle.boundingBox();
+    await turnChangesToggle.hover();
+    await settle(page, 80);
+    const tcAfter = await turnChangesToggle.boundingBox();
+    const turnChangesHoverShift =
+      tcBefore && tcAfter
+        ? Math.max(
+            Math.abs(tcBefore.x - tcAfter.x),
+            Math.abs(tcBefore.y - tcAfter.y),
+            Math.abs(tcBefore.width - tcAfter.width),
+            Math.abs(tcBefore.height - tcAfter.height),
+          )
+        : 999;
+    await turnChangesToggle.click();
+    await settle(page, 100);
+    const turnChangesMetrics = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="turn-changes"]');
+      const list = document.querySelector('[data-testid="turn-changes-list"]');
+      const reviewBtn = document.querySelector('[data-testid="turn-changes-review"]');
+      return {
+        present: !!card,
+        hasSummaryCount: /2 files changed/i.test(card?.textContent ?? ""),
+        listVisible: !!list && list.getBoundingClientRect().height > 0,
+        hasReviewBtn: !!reviewBtn,
+        cardOverflowX: card ? card.scrollWidth > card.clientWidth + 1 : true,
+      };
+    });
+    await turnChangesToggle.click();
+    await settle(page, 80);
+
     await page.evaluate(() => {
       const scroller = document.querySelector("[data-chat-scroller]");
       const foldEl = document.querySelector('[data-testid="turn-fold"]');
@@ -286,7 +415,8 @@ try {
       const secret = document.querySelector('[data-testid="secret-request-card"]');
       const composer = document.querySelector("[data-composer-box]");
       const srAnnouncer = document.querySelector('[data-testid="screen-reader-announcer"]');
-      const nativeSelects = document.querySelectorAll("select").length;
+      const nativeSelects = [...document.querySelectorAll("select")].filter((el) => el.getBoundingClientRect().width > 0).length;
+      const nativeCheckboxes = [...document.querySelectorAll('input[type="checkbox"]')].filter((el) => getComputedStyle(el).appearance !== "none" && el.getBoundingClientRect().width > 0).length;
       return {
         stepsRegionRole: steps?.getAttribute("role"),
         stepsOverflowX: steps ? steps.scrollWidth > steps.clientWidth + 1 : true,
@@ -296,6 +426,7 @@ try {
         docOverflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
         hasSrAnnouncer: !!srAnnouncer,
         nativeSelects,
+        nativeCheckboxes,
       };
     });
 
@@ -346,7 +477,24 @@ try {
       `onyx-chat-composer-parity (${mode} 1280px)`,
       {
         "no page errors": pageErrors.length === 0,
-        "zero native <select> elements": surfaceMetrics.nativeSelects === 0,
+        "zero native <select> and checkbox elements":
+          surfaceMetrics.nativeSelects === 0 && surfaceMetrics.nativeCheckboxes === 0,
+        "background tasks toggle clicks without pointer interception and shows daemon + cron watchers":
+          !tasksClickIntercepted &&
+          tasksOverlapBefore.hasBoth &&
+          tasksOverlapBefore.overlapPx <= 1 &&
+          tasksHoverShift <= 0.5 &&
+          tasksExpandedMetrics.listVisible &&
+          tasksExpandedMetrics.hasDaemonWatcher &&
+          tasksExpandedMetrics.hasCronWatcher &&
+          !tasksExpandedMetrics.listOverflowX,
+        "TurnChanges summary bar has 0px hover shift and expands cleanly without overflow":
+          turnChangesHoverShift <= 0.5 &&
+          turnChangesMetrics.present &&
+          turnChangesMetrics.hasSummaryCount &&
+          turnChangesMetrics.listVisible &&
+          turnChangesMetrics.hasReviewBtn &&
+          !turnChangesMetrics.cardOverflowX,
         "RunningStepsBox exposes region landmark without overflow":
           surfaceMetrics.stepsRegionRole === "region" && !surfaceMetrics.stepsOverflowX,
         "SecretRequestCard renders cleanly without overflow":
@@ -360,7 +508,22 @@ try {
           findCheckboxCheckedBefore === true && findCheckboxCheckedAfter === false,
         "screen reader announcer mounts when enabled": mode !== "dark" || surfaceMetrics.hasSrAnnouncer,
       },
-      { pageErrors, surfaceMetrics, foldShift, foldExpanded, voiceOverflow, loadoutSlots, findCheckboxCheckedBefore, findCheckboxCheckedAfter },
+      {
+        pageErrors,
+        surfaceMetrics,
+        tasksClickIntercepted,
+        tasksOverlapBefore,
+        tasksHoverShift,
+        tasksExpandedMetrics,
+        turnChangesHoverShift,
+        turnChangesMetrics,
+        foldShift,
+        foldExpanded,
+        voiceOverflow,
+        loadoutSlots,
+        findCheckboxCheckedBefore,
+        findCheckboxCheckedAfter,
+      },
     );
 
     await page.close();
@@ -389,7 +552,34 @@ try {
     await page.waitForFunction(() => window.__PW_STUB__.listeners("open_session") > 0, null, { timeout: 10000 });
     await page.evaluate(() => window.__PW_STUB__.emit("open_session", { sessionId: "chat-p3" }));
     await page.getByTestId("running-steps-box").waitFor({ timeout: 10000 });
+    await page.getByTestId("chat-background-tasks-toggle").waitFor({ timeout: 10000 });
     await settle(page, 220);
+
+    // Detach follow-bottom with a real upward wheel event when SecretRequestCard pushes the tasks toggle above the fold,
+    // then align and click the running tasks toggle without interception and verify the list fits cleanly.
+    const narrowScrollerBox = await page.locator("[data-chat-scroller]").boundingBox();
+    if (narrowScrollerBox) {
+      await page.mouse.move(narrowScrollerBox.x + 40, narrowScrollerBox.y + 40);
+      await page.mouse.wheel(0, -400);
+      await settle(page, 80);
+    }
+    await page.evaluate(() => {
+      const scroller = document.querySelector("[data-chat-scroller]");
+      const toggle = document.querySelector('[data-testid="chat-background-tasks-toggle"]');
+      if (scroller && toggle) {
+        const delta = toggle.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 48;
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+      }
+    });
+    await settle(page, 120);
+
+    let narrowTasksIntercepted = false;
+    try {
+      await page.getByTestId("chat-background-tasks-toggle").click({ timeout: 2500 });
+    } catch {
+      narrowTasksIntercepted = true;
+    }
+    await settle(page, 120);
 
     // Open Voice Mode Bar at narrow width to verify wrap & zero overflow
     await page.getByTestId("composer-options-menu").click();
@@ -401,6 +591,9 @@ try {
     const narrowMetrics = await page.evaluate(() => {
       const steps = document.querySelector('[data-testid="running-steps-box"]');
       const secret = document.querySelector('[data-testid="secret-request-card"]');
+      const tasks = document.querySelector('[data-testid="chat-background-tasks"]');
+      const tasksList = document.querySelector('[data-testid="chat-background-tasks-list"]');
+      const turnChanges = document.querySelector('[data-testid="turn-changes"]');
       const composer = document.querySelector("[data-composer-box]");
       const toolbar = document.querySelector("[data-composer-toolbar]");
       const voice = document.querySelector('[data-testid="voice-mode-bar"]');
@@ -408,10 +601,14 @@ try {
         docOverflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
         stepsOverflowX: steps ? steps.scrollWidth > steps.clientWidth + 1 : true,
         secretOverflowX: secret ? secret.scrollWidth > secret.clientWidth + 1 : true,
+        tasksOverflowX: tasks ? tasks.scrollWidth > tasks.clientWidth + 1 : true,
+        tasksListVisible: !!tasksList && tasksList.getBoundingClientRect().height > 0,
+        turnChangesOverflowX: turnChanges ? turnChanges.scrollWidth > turnChanges.clientWidth + 1 : true,
         composerOverflowX: composer ? composer.scrollWidth > composer.clientWidth + 1 : true,
         toolbarOverflowX: toolbar ? toolbar.scrollWidth > toolbar.clientWidth + 1 : true,
         voiceOverflowX: voice ? voice.scrollWidth > voice.clientWidth + 1 : true,
-        nativeSelects: document.querySelectorAll("select").length,
+        nativeSelects: [...document.querySelectorAll("select")].filter((el) => el.getBoundingClientRect().width > 0).length,
+        nativeCheckboxes: [...document.querySelectorAll('input[type="checkbox"]')].filter((el) => getComputedStyle(el).appearance !== "none" && el.getBoundingClientRect().width > 0).length,
       };
     });
 
@@ -419,16 +616,19 @@ try {
       `onyx-chat-composer-parity (${label} ${mode})`,
       {
         "no page errors": pageErrors.length === 0,
-        "zero native <select> elements": narrowMetrics.nativeSelects === 0,
+        "zero native <select> and checkbox elements":
+          narrowMetrics.nativeSelects === 0 && narrowMetrics.nativeCheckboxes === 0,
         "zero document horizontal overflow": !narrowMetrics.docOverflowX,
-        "RunningStepsBox and SecretRequestCard fit without overflow":
-          !narrowMetrics.stepsOverflowX && !narrowMetrics.secretOverflowX,
+        "background tasks toggle clicks cleanly and fits without overflow":
+          !narrowTasksIntercepted && narrowMetrics.tasksListVisible && !narrowMetrics.tasksOverflowX,
+        "TurnChanges, RunningStepsBox, and SecretRequestCard fit without overflow":
+          !narrowMetrics.turnChangesOverflowX && !narrowMetrics.stepsOverflowX && !narrowMetrics.secretOverflowX,
         "Composer box, toolbar, and VoiceModeBar wrap without overflow":
           !narrowMetrics.composerOverflowX &&
           !narrowMetrics.toolbarOverflowX &&
           !narrowMetrics.voiceOverflowX,
       },
-      { pageErrors, narrowMetrics },
+      { pageErrors, narrowTasksIntercepted, narrowMetrics },
     );
 
     await page.close();

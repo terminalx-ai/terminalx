@@ -382,21 +382,26 @@ it("pins inline publishing to the selected checkout and fixes checks through the
     fireEvent.click(screen.getByRole("button", { name: "Push and create pull request" }));
   };
 
+  const selectRepository = async (name: string) => {
+    fireEvent.click(screen.getByRole("combobox", { name: "Repository" }));
+    fireEvent.click(await screen.findByRole("option", { name }));
+  };
+
   render(<Panel />);
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: otherRepo } });
+  await selectRepository(otherRepo);
   showChecks();
   await submit();
   await screen.findByText("Select this session's checkout before creating a pull request.");
   expect(mutate).toHaveBeenCalledExactlyOnceWith("git.prCreateForSession", expect.objectContaining({ repo: otherRepo, sessionId: "session", branch: other.head, pushHead: "b".repeat(40) }));
 
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "." } });
+  await selectRepository(".");
   showChecks();
   await submit();
   await screen.findByRole("button", { name: "Fix errors" });
   expect(mutate).toHaveBeenLastCalledWith("git.prCreateForSession", expect.objectContaining({ repo: ".", sessionId: "session", branch: own.head, pushHead: "a".repeat(40) }));
   expect(mutate).toHaveBeenCalledTimes(2);
 
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: otherRepo } });
+  await selectRepository(otherRepo);
   showChecks();
   const fix = await screen.findByRole("button", { name: "Fix errors" });
   expect(screen.queryByText(other.title)).toBeNull();

@@ -193,7 +193,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
   if (!settings.resources) return null;
   if (!resourcesAvailable) return (
     <button type="button" aria-label="Resources unavailable" onClick={() => void refreshResourceSample()}
-      disabled={resourcesRefreshing} className="h-[19px] rounded-sm px-1.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground">
+      disabled={resourcesRefreshing} className="h-[19px] rounded-sm px-1.5 text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
       Resources unavailable
     </button>
   );
@@ -244,7 +244,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
         <PopoverPrimitive.Trigger asChild>
           <button
             type="button"
-            className="inline-flex h-[19px] items-center gap-1 rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
+            className="inline-flex h-[19px] items-center gap-1 rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             aria-label={`${resources.agentCount} live agents using ${formatBytes(resources.rssBytes)}`}
           >
             <span className="tabular-nums">{resources.agentCount} {resources.agentCount === 1 ? "agent" : "agents"}</span>
@@ -272,7 +272,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
                 type="button"
                 aria-label="Refresh resources"
                 onClick={() => void refreshResourceSample()}
-                className="ml-auto rounded-control p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                className="ml-auto rounded-control p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
               >
                 <RefreshCw className={cn("size-3.5", resourcesRefreshing && "animate-spin")} />
               </button>
@@ -339,7 +339,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
                                 event.stopPropagation();
                                 void requestKill(process);
                               }}
-                              className="rounded p-1 text-faint opacity-0 hover:bg-destructive/15 hover:text-destructive focus:opacity-100 group-hover/process:opacity-100"
+                              className="rounded p-1 text-faint opacity-0 outline-none hover:bg-destructive/15 hover:text-destructive focus:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 group-hover/process:opacity-100"
                             >
                               {process.killRule === "stop" ? <Square className="size-3" /> : <Trash2 className="size-3" />}
                             </button>
@@ -800,7 +800,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
-          className="h-[19px] min-w-0 max-w-full overflow-hidden rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
+          className="h-[19px] min-w-0 max-w-full overflow-hidden rounded-sm px-1.5 leading-[18px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
           aria-label={usageLabel}
         >
           {groups.length ? (
@@ -885,7 +885,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               aria-label="Refresh usage"
               disabled={usageRefreshing}
               onClick={() => void refreshUsage(true)}
-              className="flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+              className="flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               <RefreshCw className={cn("size-3.5", usageRefreshing && "animate-spin")} />
             </button>
@@ -929,7 +929,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
                       aria-label={`${agentName(agent)}${reset == null ? "" : `, ${usageResetLabel(reset, now)}`}`}
                       onClick={() => setDetailAgent((current) => current === agent ? null : agent)}
                       className={cn(
-                        "group/agent flex w-full flex-col gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover",
+                        "group/agent flex w-full flex-col gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                         detailAgent === agent && "bg-selected hover:bg-selected",
                       )}
                     >
@@ -989,7 +989,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               type="button"
               disabled={!onOpenUsageDetails}
               onClick={() => closeAnd(onOpenUsageDetails)}
-              className="-ml-1 flex items-center gap-1.5 rounded-md px-1 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
+              className="-ml-1 flex items-center gap-1.5 rounded-md px-1 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
             >
               <History className="size-3.5" />
               <span>Open Stats &amp; Usage</span>
@@ -1157,7 +1157,7 @@ function AgentUsageDetail({
           {resetCredits.nextExpiresAt ? (
             <div className="mt-0.5 text-2xs text-faint">Expires in {formatResetCountdown(resetCredits.nextExpiresAt, now, "—")}</div>
           ) : null}
-          <button type="button" onClick={onReset} className="mt-2 text-2xs font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50">
+          <button type="button" onClick={onReset} className="mt-2 rounded-sm text-2xs font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
             Reset now
           </button>
           {resetError ? <div role="alert" className="mt-1.5 text-2xs text-destructive">{resetError}</div> : null}
@@ -1168,7 +1168,7 @@ function AgentUsageDetail({
         <button
           type="button"
           onClick={onOpenAgentSettings}
-          className="mt-1 flex w-full items-center rounded-md px-0.5 py-1 text-left text-2xs outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
+          className="mt-1 flex w-full items-center rounded-md px-0.5 py-1 text-left text-2xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         >
           <span>System default</span>
           <ChevronRight className="ml-auto size-3.5 text-faint" />

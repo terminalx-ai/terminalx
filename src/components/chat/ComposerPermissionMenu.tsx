@@ -117,14 +117,15 @@ export function ComposerPermissionMenu({
           aria-label={ariaLabel}
           data-testid={testId}
           data-mode={effectiveId}
+          data-plan-active={planActive ? "true" : "false"}
           data-bypass-active={bypassActive ? "true" : "false"}
           className={cn(
-            "h-7 shrink-0 gap-1.5 rounded-full border border-transparent px-2 text-xs transition-colors hover:bg-veil-raised",
+            "h-7 shrink-0 gap-1.5 rounded-full border px-2 text-xs transition-colors",
             planActive
-              ? "text-info hover:text-info"
+              ? "border-info/35 bg-info/10 text-info hover:bg-info/15 hover:text-info"
               : triggerBypass
-                ? "text-foreground/90 hover:text-foreground"
-                : "text-muted-foreground hover:text-foreground",
+                ? "border-transparent text-foreground/90 hover:bg-veil-raised hover:text-foreground"
+                : "border-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",
           )}
         >
           <TriggerIcon
@@ -138,7 +139,10 @@ export function ComposerPermissionMenu({
           <span className="max-w-32 truncate" data-testid={`${testId}-label`}>
             {short}
           </span>
-          <ChevronDown className="size-3 shrink-0 text-faint" aria-hidden />
+          <ChevronDown
+            className={cn("size-3 shrink-0", planActive ? "text-info/75" : "text-faint")}
+            aria-hidden
+          />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -179,7 +183,11 @@ export function ComposerPermissionMenu({
                 <RowIcon
                   className={cn(
                     "mt-0.5 size-4 shrink-0",
-                    m.id === BYPASS_MODE ? "text-warning" : "text-muted-foreground",
+                    m.id === BYPASS_MODE
+                      ? "text-warning"
+                      : m.id === "plan"
+                        ? "text-info"
+                        : "text-muted-foreground",
                   )}
                   aria-hidden
                 />

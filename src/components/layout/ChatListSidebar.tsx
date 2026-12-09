@@ -199,7 +199,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             <button
               type="button"
               onClick={newChat}
-              className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="flex w-full flex-col items-center gap-1 rounded-lg px-3 py-6 text-center text-xs text-faint outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               <SquarePen className="size-4" />
               Start a chat.

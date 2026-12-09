@@ -561,12 +561,12 @@ export function extractOverviewGoals(events: readonly AgentEvent[]): RightPanelG
  */
 export function extractOverviewArtifacts(
   events: readonly AgentEvent[],
-  localArtifacts: readonly LocalArtifactRecord[],
+  localArtifacts: readonly LocalArtifactRecord[] = [],
 ): RightPanelArtifactSummary[] {
   const list: RightPanelArtifactSummary[] = [];
   const seen = new Set<string>();
 
-  for (const record of localArtifacts) {
+  for (const record of Array.isArray(localArtifacts) ? localArtifacts : []) {
     const key = `local:${record.slug}`;
     if (seen.has(key)) continue;
     seen.add(key);

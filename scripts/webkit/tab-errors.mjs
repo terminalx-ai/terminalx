@@ -80,6 +80,12 @@ try {
     const openButtons = await opening.getByRole("button").allTextContents();
     const tabsAfterOpen = await strip.getByRole("tab").count();
 
+    // Hover the clubbed bottom-right deck so both error toasts fan out cleanly for inspection and actions.
+    const noticeStack = page.locator("[data-notice-stack]");
+    await noticeStack.hover();
+    await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
+    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+
     const layout = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('[role="alert"][data-error-toast]')];
       const boxes = cards.map((node) => node.getBoundingClientRect());

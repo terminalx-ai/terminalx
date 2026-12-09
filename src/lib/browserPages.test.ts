@@ -4,7 +4,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@/lib/api", () => ({ browser: { pages: vi.fn(), openTab: vi.fn(), closePage: vi.fn(), activatePage: vi.fn(), navigate: vi.fn(), screencast: vi.fn() } }));
 vi.mock("@/lib/terminal", () => ({ setSelectedBrowser: vi.fn(), clearSelectedBrowser: vi.fn() }));
 
-const { pagesFor, sameWorkspace, subscribeFrames } = await import("@/lib/browser");
+const { isPanelBrowserPage, markPanelBrowserPage, pagesFor, sameWorkspace, subscribeFrames } = await import("@/lib/browser");
 const { browserPageLabel, peerOrder } = await import("@/lib/sessionTabs");
 
 const page = (id: string, workspacePath: string | null, created: string, title = "", url = "https://example.com/a") => ({
@@ -59,5 +59,12 @@ describe("browser pages in the tab model", () => {
     const unsubscribe = subscribeFrames("bp-9", (frame) => seen.push(frame.data));
     expect(seen).toEqual([]);
     unsubscribe();
+  });
+
+  it("tracks Right-Panel browser pages separately so they stay out of the main chat tab strip", () => {
+    expect(isPanelBrowserPage("bp-panel-1")).toBe(false);
+    markPanelBrowserPage("bp-panel-1");
+    expect(isPanelBrowserPage("bp-panel-1")).toBe(true);
+    expect(isPanelBrowserPage("bp-center-1")).toBe(false);
   });
 });

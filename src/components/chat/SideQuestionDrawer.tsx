@@ -19,9 +19,11 @@ import {
 } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { matchesShortcut } from "@/lib/shortcuts";
 import type { Turn } from "@/lib/transcript";
 import {
   askSideQuestion,
+  cancelSideQuestionThread,
   clearSideQuestionThread,
   openSideQuestionThread,
   refreshSideQuestionSnapshot,
@@ -37,6 +39,8 @@ export interface SideQuestionDrawerProps {
   turns: readonly Turn[];
   /** Responder that runs the isolated side question (does not touch the main turn). */
   onAsk: SideQuestionResponder;
+  /** Optional callback to cancel an in-flight side question request in the backend. */
+  onCancel?: () => void;
   /** Optional callback to insert a side-question answer into the main composer draft. */
   onInsertIntoDraft?: (answer: string) => void;
   /** Optional note shown when the main turn is actively running. */
@@ -55,6 +59,7 @@ export function SideQuestionDrawer({
   onClose,
   turns,
   onAsk,
+  onCancel,
   onInsertIntoDraft,
   mainTurnBusy = false,
   className,
@@ -86,10 +91,24 @@ export function SideQuestionDrawer({
     requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   };
 
+  const handleCancel = () => {
+    onCancel?.();
+    cancelSideQuestionThread(sessionId);
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+  };
+
+  const handleClose = () => {
+    if (thinking) {
+      onCancel?.();
+      cancelSideQuestionThread(sessionId);
+    }
+    onClose();
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" || matchesShortcut(event.nativeEvent, "composer.sideQuestion")) {
       event.preventDefault();
-      onClose();
+      handleClose();
     }
   };
 
@@ -172,7 +191,7 @@ export function SideQuestionDrawer({
             className="size-6"
             aria-label="Close side question"
             data-testid="side-question-close"
-            onClick={onClose}
+            onClick={handleClose}
           >
             <X className="size-3" aria-hidden />
           </Button>
@@ -249,10 +268,20 @@ export function SideQuestionDrawer({
           <div
             role="status"
             data-testid="side-question-thinking"
-            className="flex items-center gap-1.5 text-2xs text-muted-foreground"
+            className="flex items-center justify-between gap-2 text-2xs text-muted-foreground"
           >
-            <Loader2 aria-hidden className="size-3 animate-spin" />
-            <span>Answering side question…</span>
+            <span className="flex items-center gap-1.5">
+              <Loader2 aria-hidden className="size-3 animate-spin" />
+              <span>Answering side question…</span>
+            </span>
+            <button
+              type="button"
+              data-testid="side-question-cancel"
+              onClick={handleCancel}
+              className="rounded-control border border-border-control bg-composer px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              Cancel
+            </button>
           </div>
         )}
         {thread?.error && (

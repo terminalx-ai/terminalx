@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, La
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
+import { api } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import {
@@ -35,7 +36,7 @@ import {
   useLineRangeSelection,
 } from "./InlineDiffComments";
 import { FileReviewedToggle, type ReviewedFilesFilter } from "./ReviewedFilesBar";
-import { DiffStats, TOO_LARGE } from "./FileDiff";
+import { DiffStats, formatSize, TOO_LARGE, TooLargeState } from "./FileDiff";
 import { STATUS_LETTER } from "./FileList";
 
 export type CombinedDiffLayoutMode = "unified" | "split";
@@ -72,8 +73,12 @@ export interface CombinedDiffViewProps {
   focusPath?: string | null;
   /** Monotonic sequence counter to re-trigger scrolling when re-clicking the same file. */
   focusSeq?: number;
+  /** Optional callback to open a file directly in the workspace editor (e.g. when too large to diff). */
+  openFileAction?: (path: string) => (() => void) | undefined;
   /** Whether the user explicitly toggled the Agent Edits rail open (forces visible even on narrow panels). */
   forceAgentEditsRail?: boolean;
+  /** Optional callback to dismiss the narrow-viewport overlay Agent Edits rail (Escape, backdrop, or file pick). */
+  onCloseAgentEditsRail?: () => void;
   className?: string;
 }
 
@@ -174,7 +179,9 @@ export function CombinedDiffView({
   searchQuery = "",
   focusPath = null,
   focusSeq = 0,
+  openFileAction,
   forceAgentEditsRail = false,
+  onCloseAgentEditsRail,
   className,
 }: CombinedDiffViewProps) {
   const [localCommentStore] = useState<InlineDiffCommentStore>(() =>
@@ -187,7 +194,7 @@ export function CombinedDiffView({
   const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
   const [showFileJump, setShowFileJump] = useState(false);
   const [loadedMap, setLoadedMap] = useState<
-    Record<string, { before: string; after: string; isTooLarge?: boolean; error?: string }>
+    Record<string, { before: string; after: string; isTooLarge?: boolean; size?: number | null; error?: string }>
   >({});
   const [loadingContents, setLoadingContents] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -219,14 +226,24 @@ export function CombinedDiffView({
     void Promise.all(
       filesToLoad.map(async (file) => {
         try {
-          const next = await source.fileContentsAt(file.path, base, head);
+          const readFileContents =
+            typeof source.fileContentsAt === "function"
+              ? (p: string) => source.fileContentsAt(p, base, head)
+              : !source.cloud && source.key.startsWith("local:")
+                ? (p: string) => api.fileContentsAt(source.key.slice(6), p, base, head)
+                : null;
+          if (!readFileContents) {
+            return [file.path, { before: "", after: "" }] as const;
+          }
+          const next = await readFileContents(file.path);
           const prev = file.oldPath
-            ? await source.fileContentsAt(file.oldPath, base, head)
+            ? await readFileContents(file.oldPath)
             : next;
           const before = prev.before;
           const after = next.after;
           if (before === TOO_LARGE || after === TOO_LARGE) {
-            return [file.path, { before: "", after: "", isTooLarge: true }] as const;
+            const size = after === TOO_LARGE ? next.afterSize : prev.beforeSize;
+            return [file.path, { before: "", after: "", isTooLarge: true, size }] as const;
           }
           return [file.path, { before: before ?? "", after: after ?? "" }] as const;
         } catch (err) {
@@ -412,6 +429,18 @@ export function CombinedDiffView({
     }
     jumpToFile(idx);
   }, [focusPath, focusSeq, visibleFiles, jumpToFile, loadingContents]);
+
+  useEffect(() => {
+    if (!showAgentEditsRail || !forceAgentEditsRail || !onCloseAgentEditsRail) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCloseAgentEditsRail();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAgentEditsRail, forceAgentEditsRail, onCloseAgentEditsRail]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || isEditableTarget(e.target) || visibleFiles.length === 0) return;
@@ -693,7 +722,7 @@ export function CombinedDiffView({
                   onClick={() => jumpToFile(idx)}
                   title={file.path}
                   className={cn(
-                    "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                     isActive
                       ? "border-accent/50 bg-accent/12 font-medium text-foreground"
                       : status.reviewed
@@ -736,7 +765,7 @@ export function CombinedDiffView({
             type="button"
             aria-label="Dismiss notification"
             onClick={() => setSendNotice(null)}
-            className="grid size-4 shrink-0 place-items-center rounded text-faint hover:bg-veil-raised hover:text-foreground"
+            className="grid size-4 shrink-0 place-items-center rounded text-faint outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
           >
             <X aria-hidden className="size-3" />
           </button>
@@ -744,10 +773,10 @@ export function CombinedDiffView({
       )}
 
       {/* Multi-file diff stream + optional right-hand Agent Edits rail */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           className={cn(
-            "min-h-0 flex-1 overflow-y-auto scrollbar-thin",
+            "min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-thin",
             turnReviewMode ? "divide-y divide-hairline bg-background" : "space-y-3 bg-well/25 p-3",
           )}
         >
@@ -777,6 +806,7 @@ export function CombinedDiffView({
               const fileStatus = reviewed.getStatus(file.path, file.contentHash);
               const fileComments = commentApi.getCommentsForFile(file.path);
               const loadError = loadedMap[file.path]?.error;
+              const fileSize = loadedMap[file.path]?.size;
               const rawLines = rawFileLinesByPath.get(file.path);
 
               return (
@@ -792,6 +822,8 @@ export function CombinedDiffView({
                   fileComments={fileComments}
                   loading={loadingContents && !loadedMap[file.path]}
                   loadError={loadError}
+                  fileSize={fileSize}
+                  onOpenFile={openFileAction?.(file.path)}
                   rawAfterLines={rawLines?.after ?? null}
                   rawBeforeLines={rawLines?.before ?? null}
                   expandedGaps={expandedGaps}
@@ -821,60 +853,74 @@ export function CombinedDiffView({
         </div>
 
         {showAgentEditsRail && visibleFiles.length > 0 && (
-          <aside
-            aria-label={agentEditsTitle}
-            data-testid="agent-edits-rail"
-            className={cn(
-              "w-52 shrink-0 flex-col border-l border-hairline bg-background/85",
-              forceAgentEditsRail ? "flex" : "hidden @[680px]:flex",
+          <>
+            {forceAgentEditsRail && onCloseAgentEditsRail && (
+              <div
+                aria-hidden="true"
+                data-testid="agent-edits-rail-backdrop"
+                onClick={onCloseAgentEditsRail}
+                className="absolute inset-0 z-10 bg-background/40 @[680px]:hidden"
+              />
             )}
-          >
-            <div className="shrink-0 px-3 py-2 text-2xs font-medium text-muted-foreground">
-              {agentEditsTitle}
-            </div>
-            <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-3 scrollbar-thin">
-              {visibleFiles.map((file, idx) => {
-                const isActive = idx === activeIndex;
-                const base = fileName(file.path);
-                const dir = dirName(file.path);
-                return (
-                  <button
-                    key={file.anchorId}
-                    type="button"
-                    title={file.path}
-                    aria-current={isActive ? "true" : undefined}
-                    data-testid={`agent-edit-item-${file.path}`}
-                    onClick={() => {
-                      setCollapsed((prev) => (prev[file.path] ? { ...prev, [file.path]: false } : prev));
-                      jumpToFile(idx);
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                      isActive
-                        ? "bg-veil-raised text-foreground"
-                        : "text-muted-foreground hover:bg-veil hover:text-foreground",
-                    )}
-                  >
-                    <FileTypeIcon name={base} isDir={false} size={13} />
-                    <span
+            <aside
+              aria-label={agentEditsTitle}
+              data-testid="agent-edits-rail"
+              className={cn(
+                "shrink-0 flex-col border-l border-hairline",
+                forceAgentEditsRail
+                  ? "absolute inset-y-0 right-0 z-20 flex w-[min(13rem,78%)] bg-card/98 shadow-elevated backdrop-blur-xs @[680px]:static @[680px]:w-52 @[680px]:bg-background/85 @[680px]:shadow-none"
+                  : "hidden w-52 bg-background/85 @[680px]:flex",
+              )}
+            >
+              <div className="shrink-0 px-3 py-2 text-2xs font-medium text-muted-foreground">
+                {agentEditsTitle}
+              </div>
+              <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-3 scrollbar-thin">
+                {visibleFiles.map((file, idx) => {
+                  const isActive = idx === activeIndex;
+                  const base = fileName(file.path);
+                  const dir = dirName(file.path);
+                  return (
+                    <button
+                      key={file.anchorId}
+                      type="button"
+                      title={file.path}
+                      aria-current={isActive ? "true" : undefined}
+                      data-testid={`agent-edit-item-${file.path}`}
+                      onClick={() => {
+                        setCollapsed((prev) => (prev[file.path] ? { ...prev, [file.path]: false } : prev));
+                        jumpToFile(idx);
+                        if (forceAgentEditsRail) onCloseAgentEditsRail?.();
+                      }}
                       className={cn(
-                        "shrink-0 truncate font-medium",
-                        isActive ? "text-foreground" : "text-foreground/90",
-                        file.status === "deleted" && "text-muted-foreground line-through",
+                        "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        isActive
+                          ? "bg-veil-raised text-foreground"
+                          : "text-muted-foreground hover:bg-veil hover:text-foreground",
                       )}
                     >
-                      {base}
-                    </span>
-                    {dir && (
-                      <span className="min-w-0 flex-1 truncate text-left text-2xs text-muted-foreground/65 [direction:rtl]">
-                        <span className="[unicode-bidi:plaintext]">{dir}</span>
+                      <FileTypeIcon name={base} isDir={false} size={13} className="shrink-0" />
+                      <span
+                        className={cn(
+                          "min-w-0 truncate font-medium",
+                          dir ? "max-w-[70%]" : "flex-1",
+                          isActive ? "text-foreground" : "text-foreground/90",
+                          file.status === "deleted" && "text-muted-foreground line-through",
+                        )}
+                      >
+                        {base}
                       </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          </aside>
+                      {dir && (
+                        <span className="min-w-0 flex-1 truncate text-left text-2xs text-muted-foreground/65 [direction:rtl]">
+                          <span className="[unicode-bidi:plaintext]">{dir}</span>
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+            </aside>
+          </>
         )}
       </div>
 
@@ -901,6 +947,8 @@ interface CombinedFileSectionProps {
   fileComments: readonly InlineDiffComment[];
   loading?: boolean;
   loadError?: string;
+  fileSize?: number | null;
+  onOpenFile?: () => void;
   rawAfterLines: readonly string[] | null;
   rawBeforeLines: readonly string[] | null;
   expandedGaps: Record<string, GapExpansionState>;
@@ -934,6 +982,8 @@ function CombinedFileSection({
   fileComments,
   loading = false,
   loadError,
+  fileSize,
+  onOpenFile,
   rawAfterLines,
   rawBeforeLines,
   expandedGaps,
@@ -1131,18 +1181,18 @@ function CombinedFileSection({
           <button
             type="button"
             onClick={() => onExpandGap(gapKey, "all")}
-            className="rounded px-1.5 py-0.5 transition-colors hover:bg-veil-raised hover:text-foreground"
+            className="rounded px-1.5 py-0.5 outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
           >
             +{remaining} more {remaining === 1 ? "line" : "lines"}
           </button>
-          <div className="inline-flex flex-col overflow-hidden rounded border border-hairline bg-card/85 font-mono text-[10px] leading-none">
+          <div className="inline-flex flex-col overflow-hidden rounded border border-hairline bg-card/85 font-mono text-2xs leading-none">
             {options.allowTop && (
               <button
                 type="button"
                 aria-label={`Expand ${CONTEXT_EXPAND_STEP} lines down in ${file.path}`}
                 title="Show 10 more lines below"
                 onClick={() => onExpandGap(gapKey, "top")}
-                className="px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+                className="px-1.5 py-0.5 text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
               >
                 +{CONTEXT_EXPAND_STEP}
               </button>
@@ -1154,7 +1204,7 @@ function CombinedFileSection({
                 aria-label={`Expand ${CONTEXT_EXPAND_STEP} lines up in ${file.path}`}
                 title="Show 10 more lines above"
                 onClick={() => onExpandGap(gapKey, "bottom")}
-                className="px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-veil-raised hover:text-foreground"
+                className="px-1.5 py-0.5 text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
               >
                 +{CONTEXT_EXPAND_STEP}
               </button>
@@ -1241,7 +1291,7 @@ function CombinedFileSection({
               e.stopPropagation();
               onToggleCollapse();
             }}
-            className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
             <ChevronDown
               aria-hidden
@@ -1268,7 +1318,7 @@ function CombinedFileSection({
               e.stopPropagation();
               onToggleCollapse();
             }}
-            className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
             <ChevronDown
               aria-hidden
@@ -1324,6 +1374,12 @@ function CombinedFileSection({
             </span>
           )}
 
+          {file.isTooLarge && fileSize != null && (
+            <span className="shrink-0 font-mono text-xs text-faint tabular-nums">
+              {formatSize(fileSize)}
+            </span>
+          )}
+
           <DiffStats additions={file.additions} deletions={file.deletions} pill />
 
           <div onClick={(e) => e.stopPropagation()}>
@@ -1349,9 +1405,7 @@ function CombinedFileSection({
               {loadError}
             </p>
           ) : file.isTooLarge ? (
-            <p className="p-3 font-sans text-xs text-muted-foreground">
-              File is over the text preview limit.
-            </p>
+            <TooLargeState path={file.path} size={fileSize} onOpenFile={onOpenFile} />
           ) : file.isBinary ? (
             <p className="p-3 font-sans text-xs text-muted-foreground">
               Binary file changed.

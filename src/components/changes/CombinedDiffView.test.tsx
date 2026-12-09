@@ -280,9 +280,50 @@ describe("CombinedDiffView", () => {
     // Expandable context gap between hunk 1 (around line 2) and hunk 2 (around line 36).
     const gap = screen.getByTestId("diff-gap-src-tauri/src/session.rs-1");
     expect(gap.textContent).toContain("more lines");
+    // Semantic type-scale only (no arbitrary text-[10px]).
+    expect(gap.innerHTML).not.toContain("text-[10px]");
     fireEvent.click(
       within(gap).getByRole("button", { name: "Expand 10 lines down in src-tauri/src/session.rs" }),
     );
     expect(screen.getByText("line 6")).toBeTruthy();
+  });
+
+  it("floats forced Agent Edits rail as an overlay below 680px so narrow panels never crush diff code", () => {
+    const files: CombinedDiffFileInput[] = [
+      {
+        path: "src/components/changes/very-long-component-filename-for-narrow-panel-truncation.tsx",
+        status: "modified",
+        before: "const a = 1;\n",
+        after: "const a = 2;\n",
+      },
+    ];
+    const onCloseRail = vi.fn();
+    render(
+      <CombinedDiffView
+        workspaceKey="ws-narrow-rail"
+        files={files}
+        turnReviewMode
+        showAgentEditsRail
+        forceAgentEditsRail
+        onCloseAgentEditsRail={onCloseRail}
+        reviewedStore={createReviewedFilesStore("ws-narrow-rail")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    const rail = screen.getByTestId("agent-edits-rail");
+    expect(rail.className).toContain("absolute");
+    expect(rail.className).toContain("@[680px]:static");
+    const item = screen.getByTestId(
+      "agent-edit-item-src/components/changes/very-long-component-filename-for-narrow-panel-truncation.tsx",
+    );
+    expect(item.className).toContain("focus-visible:ring-inset");
+    expect(item.className).toContain("min-w-0");
+
+    // Backdrop click, Escape, and picking a file all request dismissing the narrow overlay.
+    fireEvent.click(screen.getByTestId("agent-edits-rail-backdrop"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(item);
+    expect(onCloseRail).toHaveBeenCalledTimes(3);
   });
 });

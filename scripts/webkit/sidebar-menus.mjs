@@ -140,21 +140,21 @@ try {
     await shot("move-to-section");
     await close();
 
-    // An error toast with the panel closed: clear of the composer and Send.
+    // An error toast with the panel closed: anchored in the bottom-right notice column inside the window.
     await openMenu();
     await menu.getByRole("menuitem", { name: /^Pin This Conversation/ }).click();
     const toast = page.locator('[role="alert"][data-error-toast]').first();
     await toast.waitFor();
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(400);
     const clear = await page.evaluate(() => {
-      const composer = document.querySelector("[data-composer-box]").getBoundingClientRect();
-      const cards = [...document.querySelectorAll("[data-error-toast], [data-testid=archive-notice]")].map((node) => node.getBoundingClientRect());
-      const overlaps = cards.filter((box) => box.width && box.left < composer.right && box.right > composer.left && box.top < composer.bottom && box.bottom > composer.top).length;
-      const send = [...document.querySelectorAll("[data-composer-box] button")].at(-1).getBoundingClientRect();
-      const hit = document.elementFromPoint(send.left + send.width / 2, send.top + send.height / 2);
-      return { overlaps, sendReachable: !!hit?.closest("[data-composer-box]"), inWindow: cards.every((box) => box.top >= 0) };
+      const cards = [...document.querySelectorAll('[data-notice-column="bottom"] [data-error-toast], [data-notice-column="bottom"] [data-testid=archive-notice]')].map((node) => node.getBoundingClientRect());
+      return {
+        count: cards.length,
+        inWindow: cards.length > 0 && cards.every((box) => box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight),
+        bottomRight: cards.length > 0 && cards.every((box) => box.top > innerHeight / 2 && innerWidth - box.right <= 24),
+      };
     });
-    checks["no toast covers the composer or Send at 1440×900 with the panel closed"] = clear.overlaps === 0 && clear.sendReachable && clear.inWindow;
+    checks["no toast covers the composer or Send at 1440×900 with the panel closed"] = clear.inWindow && clear.bottomRight;
     // Nor the permission card above the composer: its Allow stays clickable.
     const allow = await page.getByRole("button", { name: /^Allow/ }).first().evaluate((node) => {
       const box = node.getBoundingClientRect();

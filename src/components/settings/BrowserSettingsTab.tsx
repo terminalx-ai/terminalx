@@ -111,6 +111,7 @@ export function BrowserSettingsTab({
     <div className="flex flex-col gap-6" data-testid="browser-settings-tab">
       <SettingsCardGroup title="Built-in Browser">
         <SettingsCardRow
+          wrap
           label="Built-in browser runtime"
           description={runtimeDescription}
           control={
@@ -163,6 +164,7 @@ export function BrowserSettingsTab({
 
       <SettingsCardGroup title="Profiles & Imported Logins">
         <SettingsCardRow
+          wrap
           label="Import browser logins"
           description="Copy active cookies from Chrome, Arc, Brave, Edge, or Firefox into a TerminalX browser profile so agents can work in sites you are already signed into."
           control={
@@ -180,6 +182,7 @@ export function BrowserSettingsTab({
         />
 
         <SettingsCardRow
+          wrap
           label="Managed browser profiles"
           description="Each profile keeps its own persistent cookies, logins, and downloads."
           control={
@@ -193,7 +196,7 @@ export function BrowserSettingsTab({
         >
           <div className="space-y-2 pt-1">
             {addingProfile && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   autoFocus
                   aria-label="New browser profile name"
@@ -204,16 +207,19 @@ export function BrowserSettingsTab({
                       e.preventDefault();
                       void handleCreateProfile();
                     } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
                       setAddingProfile(false);
+                      setNewProfileLabel("");
                     }
                   }}
                   placeholder="e.g. Work, Staging"
-                  className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-well px-2.5 text-xs outline-none focus:border-accent/60"
+                  className="h-8 min-w-40 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-xs outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 />
-                <Button size="xs" disabled={!newProfileLabel.trim() || profileBusy} onClick={() => void handleCreateProfile()}>
+                <Button size="xs" className="rounded-full" disabled={!newProfileLabel.trim() || profileBusy} onClick={() => void handleCreateProfile()}>
                   {profileBusy ? <Loader2 className="size-3 animate-spin" /> : "Create"}
                 </Button>
-                <Button size="xs" variant="ghost" onClick={() => { setAddingProfile(false); setNewProfileLabel(""); }}>
+                <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { setAddingProfile(false); setNewProfileLabel(""); }}>
                   Cancel
                 </Button>
               </div>
@@ -223,11 +229,11 @@ export function BrowserSettingsTab({
                 {profiles.map((profile) => (
                   <li
                     key={profile.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-well px-3 py-1.5 text-xs"
+                    className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-hairline bg-well px-3 py-1.5 text-xs transition-colors hover:border-hairline-strong"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <span className="truncate font-medium text-foreground">{profile.label}</span>
-                      <span className="font-mono text-2xs text-faint">{profile.id}</span>
+                      <span className="min-w-0 truncate font-mono text-2xs text-faint">{profile.id}</span>
                     </span>
                     {profile.id !== "default" && (
                       <Button
@@ -236,9 +242,10 @@ export function BrowserSettingsTab({
                         variant="ghost"
                         aria-label={`Delete profile ${profile.label}`}
                         disabled={profileBusy}
+                        className="shrink-0 rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                         onClick={() => void handleDeleteProfile(profile.id)}
                       >
-                        <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
+                        <Trash2 className="size-3.5" />
                       </Button>
                     )}
                   </li>

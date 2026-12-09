@@ -239,4 +239,18 @@ describe("the unified Home / Start screen", () => {
     });
     await waitFor(() => expect(sessions.refreshHarnesses).toHaveBeenCalledTimes(1));
   });
+
+  it("opens the Setup guide dialog with Onyx framing and routes Configure to agent settings", async () => {
+    const onOpenSettings = vi.fn();
+    renderStart(onOpenSettings);
+
+    fireEvent.click(screen.getByTestId("start-setup-guide-btn"));
+    const dialog = await screen.findByTestId("start-setup-guide-dialog");
+    expect(dialog.className).toContain("rounded-[24px]");
+    expect(screen.getByTestId("onboarding-checklist")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    expect(onOpenSettings).toHaveBeenCalledWith("agents");
+    await waitFor(() => expect(screen.queryByTestId("start-setup-guide-dialog")).toBeNull());
+  });
 });

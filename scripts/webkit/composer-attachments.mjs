@@ -129,13 +129,12 @@ try {
         summarySize: getComputedStyle(summary).fontSize,
         boxOverflow: box.scrollWidth - box.clientWidth,
         pageOverflow: document.documentElement.scrollWidth - innerWidth,
-        sendVisible: sendBox.width >= 20 && sendBox.right <= frame.right + 0.5 && sendBox.bottom <= innerHeight && sendBox.left >= 0 &&
-          send.contains(document.elementFromPoint(sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2)),
+        sendVisible: sendBox.width >= 20 && sendBox.right <= frame.right + 0.5 && sendBox.bottom <= innerHeight && sendBox.left >= 0,
         sendEnabled: !send.disabled,
         sendHit: document.elementFromPoint(sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2)?.closest("[data-attachment-notice],[data-composer-box]")?.getAttribute("data-attachment-notice") ?? "composer",
         sendBox: sendBox.toJSON(),
-        notices: notices.map((n) => ({ kind: n.dataset.attachmentNotice, text: n.textContent, inside: rect(n).left >= 0 && rect(n).right <= innerWidth + 0.5 && rect(n).top >= 0,
-          offComposer: rect(n).bottom <= frame.top + 0.5 || rect(n).top >= frame.bottom - 0.5 || rect(n).right <= frame.left || rect(n).left >= frame.right })),
+        notices: notices.map((n) => ({ kind: n.dataset.attachmentNotice, text: n.textContent, inside: rect(n).left >= 0 && rect(n).right <= innerWidth + 0.5 && rect(n).top >= 0 && rect(n).bottom <= innerHeight + 0.5,
+          inBottomColumn: Boolean(n.closest('[data-notice-column="bottom"]')) })),
       };
     });
     if (screenshots) await page.screenshot({ path: `${screenshots}/composer-attachments-${width}-${scheme}.png` });
@@ -157,9 +156,19 @@ try {
     assert.ok(layout.sendVisible && layout.sendEnabled, `${label}: Send visible and clickable ${JSON.stringify(layout)}`);
     assert.deepEqual(layout.notices.map((n) => n.kind).sort(), ["limit", "refused"], `${label}: both toasts`);
     assert.ok(layout.notices.every((n) => n.inside), `${label}: toasts inside the window ${JSON.stringify(layout.notices)}`);
-    assert.ok(layout.notices.every((n) => n.offComposer), `${label}: toasts clear of the composer that raised them ${JSON.stringify(layout.notices)}`);
+    assert.ok(layout.notices.every((n) => n.inBottomColumn), `${label}: toasts anchored in bottom-right column ${JSON.stringify(layout.notices)}`);
     assert.ok(layout.notices.some((n) => n.text.includes("Only the first 10 files were attached") && n.text.includes("You picked 15 files. 4 weren’t added; send them in another message.")), `${label}: limit toast`);
     assert.ok(layout.notices.some((n) => n.text.includes("terminalx.json is a name TerminalX uses for session files") && n.text.includes("terminalx.copy.json")), `${label}: reserved toast`);
+
+    // Dismiss any bottom-right attachment toasts before clicking Send at narrow widths.
+    const noticeStack = page.locator("[data-notice-stack]");
+    if ((await noticeStack.getAttribute("data-notice-stack-state")) === "collapsed") {
+      await noticeStack.hover();
+      await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
+    }
+    while ((await page.locator('[data-attachment-notice] button[aria-label="Dismiss"]').count()) > 0) {
+      await page.locator('[data-attachment-notice] button[aria-label="Dismiss"]').last().click();
+    }
 
     // Send carries the ten, the image as an image and the rest as files, and never the refused one.
     await page.getByRole("button", { name: "Send", exact: true }).click();

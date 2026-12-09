@@ -369,6 +369,7 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "shortcuts.issues.comment",
   "shortcuts.composer.dictate",
   "shortcuts.composer.aiEditor",
+  "shortcuts.composer.sideQuestion",
   "shortcuts.composer.togglePlanMode",
   "shortcuts.composer.toggleFastMode",
   "shortcuts.composer.favouriteModel1",

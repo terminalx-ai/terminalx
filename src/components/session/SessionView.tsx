@@ -790,7 +790,9 @@ export const SessionView = memo(function SessionView({
   const shellPanes = terminals.panes.filter((pane) => pane.sessionId === session.id && !pane.hidden && !session.tabs.some((tab) => tab.pane === pane.id));
   const cloudTerminals = cloud?.terminals ?? [];
   const browserState = useBrowser();
-  const browserPages = local ? pagesFor(browserState.pages, session.cwd) : [];
+  const browserPages = local
+    ? pagesFor(browserState.pages, session.cwd).filter((page) => !browserState.panelPageIds?.has(page.id))
+    : [];
   useEffect(() => {
     if (local && !optimistic) void bootBrowser();
   }, [local, optimistic]);

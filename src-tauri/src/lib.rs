@@ -16,6 +16,8 @@ mod account;
 #[cfg(feature = "desktop")]
 mod ai_edit;
 #[cfg(feature = "desktop")]
+mod side_question;
+#[cfg(feature = "desktop")]
 mod composer_drafts;
 mod agent_accounts;
 mod agent_configs;
@@ -62,6 +64,8 @@ mod cloud_config;
 mod cloud_grants;
 #[cfg(feature = "desktop")]
 pub mod browser;
+#[cfg(feature = "desktop")]
+pub mod simulator;
 #[cfg(feature = "desktop")]
 pub mod cli;
 #[cfg(feature = "desktop")]
@@ -364,6 +368,8 @@ pub struct AppState {
     pub computer: Arc<computer::ComputerService>,
     /// The built-in browser: agent-browser sessions, pages and profiles.
     pub browser: Arc<browser::BrowserRuntime>,
+    /// Native iOS Simulator and Android Emulator runtime with adaptive screencasting.
+    pub simulator: Arc<simulator::SimulatorRuntime>,
     /// Unified pure-Rust structured chat engine (PRO-606).
     pub structured_chat: Arc<structured_chat::StructuredChatEngine>,
     manager: std::sync::Mutex<Option<session::SessionManager>>,
@@ -499,6 +505,7 @@ pub fn run() {
     // resolves the helper lazily, so it can be built before `setup`.
     let computer = Arc::new(computer::ComputerService::new(None));
     let browser = Arc::new(browser::BrowserRuntime::open().unwrap_or_else(|error| startup_error::exit("open its browser stores", error)));
+    let simulator = Arc::new(simulator::SimulatorRuntime::new());
     let state = AppState {
         account: account.clone(),
         cloud_workspaces,
@@ -522,6 +529,7 @@ pub fn run() {
         stats_usage: Arc::new(stats::StatsUsageStore::default()),
         computer: computer.clone(),
         browser: browser.clone(),
+        simulator: simulator.clone(),
         structured_chat: Arc::new(structured_chat::StructuredChatEngine::new()),
         manager: std::sync::Mutex::new(None),
         runtime: std::sync::Mutex::new(None),
@@ -538,11 +546,14 @@ pub fn run() {
     // app, where the deep-link handler below takes it, brings the window forward and ends the second copy.
     #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| account::focus_main_window(app)));
+    let secret_handle_store = Arc::new(enterprise_secrets::ApprovedSecretHandleStore::new());
+    let secret_handle_store_reaper = secret_handle_store.clone();
     builder
         .manage(media::MediaServer::default())
         .manage(artifact_preview::ArtifactPreviewRegistry::new())
         .manage(Arc::new(remote_dev_proxy::RemoteDevProxyRegistry::new()))
         .manage(Arc::new(swarm_board::SwarmManager::open_default_or_fallback()))
+        .manage(secret_handle_store)
         .register_uri_scheme_protocol(artifact_preview::ARTIFACT_SCHEME, |ctx, request| {
             let registry = ctx.app_handle().state::<artifact_preview::ArtifactPreviewRegistry>();
             artifact_preview::handle_tauri_request(&registry, &request)
@@ -595,6 +606,15 @@ pub fn run() {
             std::thread::spawn(|| if let Ok(parent) = codex_device_login::homes_parent() { codex_device_login::sweep_stale(&parent) });
             // Agent account directories a crash left before they were listed (#980).
             std::thread::spawn(agent_accounts::sweep);
+            // Timely expiry reaper for in-memory 1Password secret handles so expired buffers
+            // are zeroized promptly even if no further secret commands are invoked.
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+                loop {
+                    interval.tick().await;
+                    secret_handle_store_reaper.evict_expired(enterprise_secrets::current_unix_ms());
+                }
+            });
             // Attachments are shown from the data folder, wherever
             // TERMINALX_HOME put it; the scope in tauri.conf.json only names
             // the default one.
@@ -719,7 +739,7 @@ pub fn run() {
             let ask: issue_control::Ask = Arc::new(move |question: issue_control::Question| {
                 tauri::async_runtime::block_on(issue_confirmation::ask(asking.clone(), question))
             });
-            control::WindowControl::new(sink, computer.clone(), browser.clone())
+            control::WindowControl::new(sink, computer.clone(), browser.clone(), simulator.clone())
                 .serve(app.handle().clone(), endpoint.clone(), pairing.clone(), ask)?;
             let _ = app.state::<AppState>().window_endpoint.set(endpoint);
             // Install window services before publishing their attachment. The
@@ -728,6 +748,7 @@ pub fn run() {
             browser.attach(app.handle().clone());
             browser.sweep_orphans();
             browser.start_keepalive();
+            simulator.attach_app(app.handle().clone());
             floating::install(app.handle());
             store::settings::file::install(app.handle())?;
             let state = app.state::<AppState>();
@@ -1311,6 +1332,8 @@ pub fn run() {
             commands::generate_commit_message,
             ai_edit::ai_edit,
             ai_edit::ai_edit_cancel,
+            side_question::ask_side_question,
+            side_question::cancel_side_question,
             composer_drafts::composer_drafts_load,
             composer_drafts::composer_draft_save,
             commands::git_identity,
@@ -1667,6 +1690,14 @@ pub fn run() {
             browser::ui::browser_import_cookies,
             browser::ui::browser_element_at,
             browser::ui::browser_element_info,
+            simulator::ui::simulator_status,
+            simulator::ui::simulator_list,
+            simulator::ui::simulator_boot,
+            simulator::ui::simulator_shutdown,
+            simulator::ui::simulator_stream,
+            simulator::ui::simulator_input,
+            simulator::ui::simulator_action,
+            simulator::ui::simulator_screenshot,
             installation::cli_tool_status,
             installation::install_cli_tool,
             installation::cli_skill_status,
@@ -1736,10 +1767,17 @@ pub fn run() {
             swarm_board::commands::swarm_publish_overview,
             swarm_board::commands::swarm_get_overview,
             swarm_board::commands::swarm_host_stats,
+            voice_duplex::commands::voice_model_catalog,
             voice_duplex::commands::voice_model_status,
+            voice_duplex::commands::prepare_voice_models_directory,
+            voice_duplex::commands::download_voice_model_asset,
+            voice_duplex::commands::transcribe_voice_utterance,
             voice_duplex::commands::format_voice_speak_output,
             enterprise_secrets::parse_op_secret_ref,
             enterprise_secrets::evaluate_dpop_scope_narrowing,
+            enterprise_secrets::check_secret_provider_status,
+            enterprise_secrets::resolve_approved_secret_env,
+            enterprise_secrets::revoke_secret_handle,
             release_hardening::commands::evaluate_release_rollout,
             release_hardening::commands::plan_remote_update,
             transfer::commands::transfer_pack_local,
@@ -1811,6 +1849,7 @@ pub fn run() {
                         }
                         state.computer.shutdown();
                         state.browser.shutdown();
+                        state.simulator.shutdown_all_streams();
                     }
                 }
             }
@@ -1850,6 +1889,7 @@ pub fn run() {
                 state.keep_awake.stop();
                 if let Some(runtime) = state.runtime() { runtime.disconnect(); }
                 state.browser.shutdown();
+                state.simulator.shutdown_all_streams();
                 state.structured_chat.shutdown_all();
             }
         });

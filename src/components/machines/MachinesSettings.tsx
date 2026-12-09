@@ -29,6 +29,7 @@ import { runningText, useRunningSessions } from "./useRunningSessions";
 import { MachinePage } from "./MachinePage";
 import { UpdateButton, useUpdateAction } from "./MachineUpdate";
 import { RemoveMachineDialog } from "./RemoveMachineDialog";
+import { RemoteDevProxySection } from "./RemoteDevProxySection";
 import { SshFleetSection } from "./SshFleetSection";
 import { takeMachinePageRequest, useMachinePageRequest } from "@/lib/machinePage";
 
@@ -145,6 +146,7 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
         </section>
       </RegisteredSetting>
       <SshFleetSection machineId={view?.status?.machineId ?? null} />
+      <RemoteDevProxySection />
       <RegisteredSetting setting="machines.computers">
         <section className="mt-6">
           <h3 className={heading}>Computers that can operate {thisComputer}</h3>

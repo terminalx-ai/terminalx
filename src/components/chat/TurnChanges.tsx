@@ -122,20 +122,20 @@ export function TurnChanges({
 
   return (
     <div
-      className="mb-3 overflow-hidden rounded-lg border border-hairline bg-card/35"
+      className="mb-3 overflow-hidden rounded-xl border border-border-subtle bg-surface-subtle/40"
       data-testid="turn-changes"
       aria-label="Files changed in this turn"
     >
       {changes.length > 0 && (
-        <div className="flex items-center gap-2 px-3 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2">
           <button
             type="button"
             onClick={() => setExpanded(!expanded)}
             aria-expanded={expanded}
             data-testid="turn-changes-toggle"
-            className="flex min-w-0 flex-1 items-center gap-2 rounded text-left text-xs outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="-ml-1.5 flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
-            <span className="truncate font-medium text-foreground/90 tabular-nums">
+            <span className="min-w-0 truncate font-medium text-foreground/90 tabular-nums">
               {changes.length} {changes.length === 1 ? "file" : "files"} changed
             </span>
             {(totalAdded > 0 || totalRemoved > 0) && (
@@ -163,7 +163,7 @@ export function TurnChanges({
             type="button"
             onClick={() => handleOpenReview()}
             data-testid="turn-changes-review"
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-hairline bg-surface-subtle px-2.5 text-xs font-medium text-foreground/90 transition-colors outline-none hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border-control bg-popover/80 px-2.5 text-xs font-medium text-foreground/90 transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
             <FileDiff aria-hidden className="size-3.5 text-muted-foreground" />
             <span>Review</span>
@@ -195,14 +195,20 @@ export function TurnChanges({
                       else if (linkContext) void openChatLink({ kind: "local", href: change.path, path: change.path }, linkContext).catch((e) => setError(errorMessage(e)));
                     } catch (e) { setError(errorMessage(e)); }
                   } : undefined}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 enabled:hover:bg-surface-hover disabled:cursor-default"
+                  className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 enabled:hover:bg-surface-hover disabled:cursor-default"
                 >
                   <FileTypeIcon name={base} isDir={false} size={14} />
-                  <span className={cn("shrink-0 font-medium text-foreground/90", change.kind === "delete" && "text-muted-foreground line-through")}>
+                  <span
+                    className={cn(
+                      "min-w-0 truncate font-medium text-foreground/90",
+                      dir ? "max-w-[65%]" : "flex-1",
+                      change.kind === "delete" && "text-muted-foreground line-through",
+                    )}
+                  >
                     {base}
                   </span>
                   {dir && (
-                    <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground/75">
+                    <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground/85">
                       {dir}
                     </span>
                   )}
@@ -242,13 +248,13 @@ export function TurnChanges({
         </p>
       )}
       {error && (
-        <p role="alert" className="border-t border-hairline/60 px-3 py-1.5 text-xs text-destructive">
+        <p role="alert" className="border-t border-hairline/60 px-3 py-1.5 text-xs wrap-anywhere text-destructive">
           {error}
         </p>
       )}
       {loadError && (
         <p role="alert" className="flex flex-wrap items-center gap-2 border-t border-hairline/60 px-3 py-1.5 text-xs text-destructive">
-          <span>Couldn’t read this turn’s changes. {loadError}</span>
+          <span className="min-w-0 wrap-anywhere">Couldn’t read this turn’s changes. {loadError}</span>
           <Button size="xs" variant="outline" onClick={() => setReload((n) => n + 1)}>Retry</Button>
         </p>
       )}
@@ -259,7 +265,7 @@ export function TurnChanges({
           <DialogDescription className="mt-2 text-sm text-muted-foreground">{overlap?.action === "restore"
             ? "These files changed after Undo. Restoring the backup will replace those newer changes."
             : "Other tabs or sessions worked on these files during this turn, or later turns or your own edits changed them. Undo will replace those changes with the versions from before this turn."}</DialogDescription>
-          <ul className="mt-3 max-h-48 overflow-auto text-sm font-mono">{overlap?.overlap.map((path) => <li key={path}>{path}</li>)}</ul>
+          <ul className="mt-3 max-h-48 overflow-auto font-mono text-sm [overflow-wrap:anywhere]">{overlap?.overlap.map((path) => <li key={path} className="break-all">{path}</li>)}</ul>
           {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button variant="secondary" disabled={busy} onClick={() => setOverlap(null)}>Cancel</Button>

@@ -56,7 +56,8 @@ describe("the reader's input on a page preview", () => {
 describe("the page's viewport", () => {
   it("is the view's size at the screen's ratio, lowered to keep the frame within bounds", () => {
     expect(viewportEvent(520, 900, 2).params).toEqual({ width: 520, height: 900, deviceScaleFactor: 2, mobile: false });
-    expect(viewportEvent(1400, 900, 2).params).toMatchObject({ width: 1400, deviceScaleFactor: 1.46 });
+    expect(viewportEvent(1400, 900, 2).params).toMatchObject({ width: 1400, deviceScaleFactor: 2 });
+    expect(viewportEvent(2600, 900, 2).params).toMatchObject({ width: 2600, deviceScaleFactor: 1.48 });
     expect(viewportEvent(50, 50, 1).params).toMatchObject({ width: 200, height: 200, deviceScaleFactor: 1 });
   });
 });

@@ -13,6 +13,7 @@ import {
   Plug,
   Plus,
   Puzzle,
+  Smartphone,
   Sparkles,
   SquareTerminal,
   X,
@@ -26,6 +27,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/menu";
 import { Segmented } from "@/components/ui/controls";
+import { OnyxSelect } from "@/components/ui/select";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { useShortcut } from "@/lib/hotkeys";
@@ -38,6 +40,7 @@ import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { TerminalDock } from "@/components/terminal/TerminalDock";
 import { ComputerPanel } from "@/components/computer/ComputerPanel";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
+import { SimulatorPanel } from "@/components/simulator/SimulatorPanel";
 import { isArtifactPreviewUrl } from "@/lib/remoteDevProxy";
 import { LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import {
@@ -199,6 +202,7 @@ const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: Sho
   { id: "files", label: "Files", icon: FolderTree, shortcut: "panel.files" },
   { id: "swarm", label: "Swarm", icon: Network },
   { id: "browser", label: "Browser", icon: Globe },
+  { id: "simulator", label: "Simulator", icon: Smartphone },
   { id: "ports", label: "Ports", icon: Plug },
   { id: "computer", label: "Computer", icon: Monitor },
 ];
@@ -314,9 +318,10 @@ export const RightPanel = memo(function RightPanel({
       if (candidate === "ports") return !!ports;
       if (candidate === "computer") return computer;
       if (candidate === "browser") return browser && !!sessionId;
+      if (candidate === "simulator") return !gitSource?.cloud;
       return isGit || candidate === "files";
     },
-    [hasArtifactsTab, ports, computer, browser, sessionId, isGit],
+    [hasArtifactsTab, ports, computer, browser, sessionId, isGit, gitSource?.cloud],
   );
 
   // Open core tabs and active core tab of sessions this panel showed before, so going back
@@ -1222,7 +1227,7 @@ export const RightPanel = memo(function RightPanel({
   );
   const overviewGoals = useMemo(() => extractOverviewGoals(events), [events, version]);
   const overviewArtifacts = useMemo(
-    () => extractOverviewArtifacts(events, localArtifacts),
+    () => extractOverviewArtifacts(events, Array.isArray(localArtifacts) ? localArtifacts : []),
     [events, localArtifacts, version],
   );
   const overviewUploads = useMemo(() => extractOverviewUploads(events), [events, version]);
@@ -1907,25 +1912,21 @@ export const RightPanel = memo(function RightPanel({
       >
         {repositories && (
           <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2 py-1">
-            <select
+            <OnyxSelect
+              variant="compact"
               aria-label="Repository"
+              placeholder="Choose a repository…"
               value={repositories.selected ?? ""}
-              onChange={(event) => {
+              onValueChange={(next) => {
                 if (effectiveCoreTab === "changes") {
                   skipNextPanelTab.current = true;
                   showPanelTab("changes");
                 }
-                repositories.onSelect(event.target.value || null);
+                repositories.onSelect(next || null);
               }}
-              className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-transparent px-1 font-mono text-2xs outline-none focus:border-ring"
-            >
-              {!repositories.selected && <option value="">Choose a repository…</option>}
-              {repositories.list.map((repo) => (
-                <option key={repo} value={repo}>
-                  {repo}
-                </option>
-              ))}
-            </select>
+              options={repositories.list.map((repo) => ({ value: repo, label: repo }))}
+              className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-2xs"
+            />
           </div>
         )}
         {!isGit && gitNote && (
@@ -2240,6 +2241,11 @@ export const RightPanel = memo(function RightPanel({
                 active={effectiveCoreTab === "browser"}
                 pendingArtifactUrl={pendingArtifactUrl}
               />
+            </div>
+          )}
+          {!gitSource?.cloud && visibleOpenCoreTabs.includes("simulator") && (
+            <div className={cn("h-full", effectiveCoreTab !== "simulator" && "hidden")}>
+              <SimulatorPanel active={effectiveCoreTab === "simulator"} />
             </div>
           )}
           {/* First-class live Swarm Board tab (PRO-624). */}

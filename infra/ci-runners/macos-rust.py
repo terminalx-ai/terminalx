@@ -88,7 +88,7 @@ MACOS_FILTERS = (
     "harness::read_only", "harness::setup::", "hooks::", "host_command_policy::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
     "machine_name::", "machines::", "native_menu::", "notification_permission::", "notifications_native::", "orchestration_archive::",
     "pairing::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
-    "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "skills::", "startup::", "status::",
+    "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "simulator::", "skills::", "startup::", "status::",
     "store::activity", "store::environment", "store::settings", "store::managed_configuration", "stray_processes::", "team_artifact_control::", "transcription::",
     "transparency::", "updater::", "worktree_cleanup::",
 )
@@ -114,13 +114,13 @@ FRONTEND = EVERYTHING + (
     "src/", "packages/", "scripts/", "public/", "patches/", "index.html",
     "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "vite.config.ts", "tsconfig", ".nvmrc",
     "mobile/src/",
-    ".github/workflows/team-e2e-nightly.yml", "bench/orchestration/", "native/",
+    ".github/workflows/team-e2e-nightly.yml", "bench/orchestration/", "infra/self-hosted", "native/",
     "schemas/", "skill-guides/",
     "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json",
     "src-tauri/src/agent_accounts", "src-tauri/src/cli.rs", "src-tauri/src/computer/permissions.rs",
     "src-tauri/src/control.rs", "src-tauri/src/events.rs", "src-tauri/src/fixtures/", "src-tauri/src/lib.rs", "src-tauri/src/pairing/mod.rs",
     "src-tauri/src/pairing/wire.rs", "src-tauri/src/phone/mod.rs", "src-tauri/src/remote/protocol.rs",
-    "src-tauri/src/session_names.rs", "src-tauri/src/session_ops.rs", "src-tauri/src/store/settings/schema.rs",
+    "src-tauri/src/session.rs", "src-tauri/src/session_names.rs", "src-tauri/src/session_ops.rs", "src-tauri/src/store/settings/schema.rs",
     # What the desktop's own sources import from outside src/ and packages/. test_macos_rust.py fails when a
     # source file imports one that is not here.
     "CHANGELOG.md", "src-tauri/icons/", "src-tauri/src/store/environment_reserved.json",

@@ -5,9 +5,11 @@
  * desktop Tauri commands:
  * - `parse_op_secret_ref` — strict `op://<vault>/<item>[/<section>]/<field>` parsing
  * - `evaluate_dpop_scope_narrowing` — monotonic RFC 9449 DPoP scope attenuation check
+ * - `resolve_approved_secret_env` — on-demand 1Password resolution into an isolated child env handle
+ * - `revoke_secret_handle` / `check_secret_provider_status`
  *
  * Security invariant: raw secret values (`secret`, `value`, `rawSecret`, `plaintext`,
- * `token`, `password`, etc.) are NEVER copied into UI metadata, DOM, or transcripts.
+ * `token`, `password`, etc.) are NEVER returned over IPC or copied into UI metadata, DOM, or transcripts.
  */
 import { invoke } from "@tauri-apps/api/core";
 import type { PendingAsk } from "@/lib/transcript";
@@ -37,11 +39,32 @@ export interface SecretRequestScopeCheck {
   requestedScopes: string[];
 }
 
+export interface SecretProviderStatus {
+  available: boolean;
+  provider: string;
+  message: string;
+}
+
+/**
+ * Strictly secret-free metadata returned by `resolve_approved_secret_env`.
+ * Raw secret bytes stay inside Rust's zeroizing `ApprovedSecretHandleStore`.
+ */
+export interface ResolvedSecretHandleMetadata {
+  readonly handleId: string;
+  readonly requestId: string;
+  readonly envVar: string;
+  readonly opUri: string;
+  readonly provider: string;
+  readonly expiresAtMs: number;
+  readonly injectedIntoChildEnv: boolean;
+}
+
 export type SecretApprovalValidationResult =
   | {
       ok: true;
       parsedRef: OpSecretRef | null;
       scopeDecision: ScopeNarrowingDecision | null;
+      resolvedHandle: ResolvedSecretHandleMetadata;
     }
   | {
       ok: false;
@@ -173,7 +196,7 @@ export function resolveSecretRequestOptionId(
 }
 
 // ---------------------------------------------------------------------------
-// Desktop Tauri IPC Wrappers (`parse_op_secret_ref`, `evaluate_dpop_scope_narrowing`)
+// Desktop Tauri IPC Wrappers
 // ---------------------------------------------------------------------------
 
 export async function invokeParseOpSecretRef(uri: string): Promise<OpSecretRef> {
@@ -190,11 +213,61 @@ export async function invokeEvaluateDpopScopeNarrowing(
   });
 }
 
+export async function invokeCheckSecretProviderStatus(): Promise<SecretProviderStatus> {
+  return invoke<SecretProviderStatus>("check_secret_provider_status");
+}
+
+function sanitizeResolvedHandleMetadata(raw: unknown): ResolvedSecretHandleMetadata | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const handleId = typeof rec.handleId === "string" ? rec.handleId.trim() : "";
+  const requestId = typeof rec.requestId === "string" ? rec.requestId.trim() : "";
+  const envVar = typeof rec.envVar === "string" ? rec.envVar.trim() : "";
+  const opUri = typeof rec.opUri === "string" ? rec.opUri.trim() : "";
+  const provider = typeof rec.provider === "string" ? rec.provider.trim() : "";
+  const expiresAtMs = typeof rec.expiresAtMs === "number" && Number.isFinite(rec.expiresAtMs) ? rec.expiresAtMs : 0;
+  const injectedIntoChildEnv = rec.injectedIntoChildEnv === true;
+  if (!handleId || !envVar || !opUri) return null;
+  return Object.freeze({
+    handleId,
+    requestId,
+    envVar,
+    opUri,
+    provider: provider || "1password-cli",
+    expiresAtMs,
+    injectedIntoChildEnv,
+  });
+}
+
+export async function invokeResolveApprovedSecretEnv(
+  data: SecretRequestCardData,
+  scopes?: SecretRequestScopeCheck | null,
+): Promise<ResolvedSecretHandleMetadata | null> {
+  const raw = await invoke<ResolvedSecretHandleMetadata | undefined>(
+    "resolve_approved_secret_env",
+    {
+      requestId: data.requestId,
+      opUri: data.opUri,
+      envVar: data.envVar,
+      command: data.command,
+      reason: data.reason,
+      parentScopes: scopes?.parentScopes ?? null,
+      requestedScopes: scopes?.requestedScopes ?? null,
+    },
+  );
+  return sanitizeResolvedHandleMetadata(raw);
+}
+
+export async function invokeRevokeSecretHandle(handleId: string): Promise<boolean> {
+  return invoke<boolean>("revoke_secret_handle", { handleId });
+}
+
 /**
- * Validates a pending `secret_request` before approving injection:
+ * Validates and resolves a pending `secret_request` before approving injection:
  * 1. Local URI + protected env-var check
  * 2. Rust `parse_op_secret_ref` validation
  * 3. Optional Rust `evaluate_dpop_scope_narrowing` check for delegated sub-agents
+ * 4. Rust `resolve_approved_secret_env` on-demand isolated child-env handle binding
  */
 export async function validateSecretApproval(
   data: SecretRequestCardData,
@@ -259,5 +332,28 @@ export async function validateSecretApproval(
     }
   }
 
-  return { ok: true, parsedRef, scopeDecision };
+  let resolvedHandle: ResolvedSecretHandleMetadata | null = null;
+  try {
+    resolvedHandle = await invokeResolveApprovedSecretEnv(data, scopes);
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        typeof error === "string"
+          ? error
+          : error instanceof Error
+            ? error.message
+            : "Failed to resolve secret from 1Password into an isolated child environment.",
+    };
+  }
+
+  if (!resolvedHandle) {
+    return {
+      ok: false,
+      error:
+        "1Password did not return a valid isolated secret handle. Ensure 1Password is unlocked and try again.",
+    };
+  }
+
+  return { ok: true, parsedRef, scopeDecision, resolvedHandle };
 }

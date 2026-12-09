@@ -385,7 +385,7 @@ export const Chat = memo(function Chat({
   // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
     if (measure()) readView();
-  }, [turns, start, end, sending, pending, transcript.pendingAsks.length, footerHeight, measure, readView]);
+  }, [turns, start, end, sending, pending, transcript.pendingAsks.length, activeBackgroundTasks.length, footerHeight, measure, readView]);
   // While streaming and unpinned, measure so above-viewport height shifts stay anchored;
   // when pinned to bottom, ResizeObserver already keeps scrollTop pinned without 60fps DOM queries.
   useLayoutEffect(() => {
@@ -401,6 +401,7 @@ export const Chat = memo(function Chat({
     const el = scroller.current;
     if (!el) return;
     let dragging = false;
+    let lastHeight = el.scrollHeight;
     let touchY: number | null = null;
     const onWheel = (e: WheelEvent) => {
       pendingJump.current = null;
@@ -456,10 +457,12 @@ export const Chat = memo(function Chat({
     const onScroll = () => {
       const top = el.scrollTop;
       const moved = top - lastTop.current;
+      const heightChanged = el.scrollHeight !== lastHeight;
       lastTop.current = top;
+      lastHeight = el.scrollHeight;
       const dist = el.scrollHeight - top - el.clientHeight;
       if (dist < NEAR_BOTTOM_PX) smoothToBottomUntil.current = 0;
-      if (moved < 0 && (dragging || dist >= NEAR_BOTTOM_PX) && dist >= 1) follow(false);
+      if (moved < 0 && (dragging || (!heightChanged && dist >= NEAR_BOTTOM_PX)) && dist >= 1) follow(false);
       else if (moved > 0 && dist < NEAR_BOTTOM_PX) follow(true);
       // Not the reader's doing (they would be unpinned by now): back to the bottom.
       else if (moved < 0 && pinned.current && dist >= 1 && Date.now() >= smoothToBottomUntil.current) pinToBottom();
@@ -513,7 +516,7 @@ export const Chat = memo(function Chat({
   // New content while pinned keeps the bottom in view.
   useLayoutEffect(() => {
     if (pinned.current && Date.now() >= smoothToBottomUntil.current) pinToBottom();
-  }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, transcript.tasks.length, footerHeight, pinToBottom]);
+  }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, activeBackgroundTasks.length, footerHeight, pinToBottom]);
 
   useLayoutEffect(() => {
     if (localSendAt === null || followedSend.current === localSendAt) return;
@@ -813,7 +816,7 @@ export const Chat = memo(function Chat({
   );
 
   return (
-    <div ref={root} data-find-scope="chat" tabIndex={-1} className="relative flex min-h-0 flex-1 flex-col outline-none"
+    <div ref={root} data-find-scope="chat" tabIndex={-1} className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col outline-none"
       onPointerDown={(event) => {
         // Plain transcript text is not focusable. Clicking it gives this region Cmd+F,
         // while links, controls and the composer retain their normal focus behavior.
@@ -823,9 +826,13 @@ export const Chat = memo(function Chat({
         }
       }}>
       {find.bar}
-      {transcript.goal && <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />}
-      <div className="@container/chat-scroll relative flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight + FOOTER_FADE_PX } : undefined} className={cn("min-h-0 flex-1 overflow-y-auto overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", promptMapClearance)}>
+      {transcript.goal && (
+        <div className={cn("shrink-0 pr-(--scrollbar-size)", promptMapClearance)}>
+          <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />
+        </div>
+      )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight + FOOTER_FADE_PX } : undefined} className={cn("min-h-0 flex-1 overflow-y-scroll overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", promptMapClearance)}>
         {screenReaderMode && (
           <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="screen-reader-announcer">
             {srAnnouncement}
@@ -892,6 +899,7 @@ export const Chat = memo(function Chat({
                 agent={agent}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}
+                compactBottom={isLast && activeBackgroundTasks.length > 0}
               />
             );
           })}
@@ -974,12 +982,14 @@ export const Chat = memo(function Chat({
           It stops short of the scrollbar's gutter, so its fade never paints over the thumb at the end (#1287).
           Never taller than the chat: a short window (760×600 at 150% zoom) shrinks what stands above the composer, which
           scrolls, rather than running it up under the tab strip. Where it fits, the column changes nothing. */}
-      <div ref={footerRef} className="pointer-events-none absolute bottom-0 left-0 right-(--scrollbar-size) z-20 flex max-h-full flex-col justify-end [&>*]:pointer-events-auto">
+      <div ref={footerRef} className={cn("pointer-events-none absolute bottom-0 left-0 right-(--scrollbar-size) z-20 flex max-h-full flex-col justify-end [&>*]:pointer-events-auto", promptMapClearance)}>
         <div aria-hidden className="pointer-events-none! absolute inset-x-0 -top-6 bottom-0 -z-10 bg-[linear-gradient(to_bottom,transparent,var(--color-chat)_70%)]" />
         {/* Above the composer, never behind it: the composer is see-through. */}
         <div
+          data-testid="latest-button-wrap"
           className={cn(
-            "pointer-events-none absolute bottom-full left-1/2 z-10 mb-3 -translate-x-1/2 transition-[opacity,visibility]",
+            "pointer-events-none! absolute bottom-full inset-x-0 z-10 mb-3 flex justify-center transition-[opacity,visibility]",
+            promptMapClearance,
             atBottom ? "invisible opacity-0" : "opacity-100",
           )}
         >
@@ -1070,35 +1080,40 @@ function RunningTasksIndicator({
   const count = tasks.length;
   const label = count === 1 ? "1 task running" : `${count} tasks running`;
   return (
-    <div className="-mt-4 mb-4" data-testid="chat-background-tasks" role="status" aria-live="polite">
+    <div className="relative z-10 mb-4" data-testid="chat-background-tasks" role="status" aria-live="polite">
       <button
         type="button"
         onClick={() => setOpen((was) => !was)}
         aria-expanded={open}
-        className="group/tasks inline-flex items-center gap-1.5 rounded-md py-1 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        data-testid="chat-background-tasks-toggle"
+        className="group/tasks -mx-2 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-info/80 motion-safe:animate-pulse-soft" />
-        <span className="tabular-nums">{label}</span>
+        <span className="min-w-0 truncate tabular-nums">{label}</span>
         <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
       {open && (
-        <ul className="mt-1 space-y-1 pl-3 text-xs text-muted-foreground" data-testid="chat-background-tasks-list">
-          {tasks.map((task) => (
-            <li key={task.id} className="flex items-center gap-2 truncate">
-              <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
-              {onOpenOverview ? (
-                <button
-                  type="button"
-                  onClick={onOpenOverview}
-                  className="min-w-0 truncate text-left font-mono text-2xs transition-colors hover:text-foreground"
-                >
-                  {task.label?.trim() || task.kind?.trim() || task.id}
-                </button>
-              ) : (
-                <span className="min-w-0 truncate font-mono text-2xs">{task.label?.trim() || task.kind?.trim() || task.id}</span>
-              )}
-            </li>
-          ))}
+        <ul className="mt-1 space-y-0.5 pl-3 text-xs text-muted-foreground" data-testid="chat-background-tasks-list">
+          {tasks.map((task) => {
+            const taskText = task.label?.trim() || task.kind?.trim() || task.id;
+            return (
+              <li key={task.id} className="flex min-w-0 items-center gap-2">
+                <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
+                {onOpenOverview ? (
+                  <button
+                    type="button"
+                    title={taskText}
+                    onClick={onOpenOverview}
+                    className="-ml-1.5 max-w-full min-w-0 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-2xs transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                  >
+                    {taskText}
+                  </button>
+                ) : (
+                  <span title={taskText} className="min-w-0 truncate font-mono text-2xs">{taskText}</span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

@@ -31,6 +31,12 @@ vi.mock("@/lib/account", () => ({
 }));
 
 vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn(async () => true), chooseInApp: vi.fn(async () => "action") }));
+vi.mock("@/lib/residentAgents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/residentAgents")>()),
+  listResidentPersonas: vi.fn(async () => []),
+  evaluateResidentRotation: vi.fn(),
+  nextHabitOccurrences: vi.fn(async () => []),
+}));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 vi.mock("@/components/AgentMark", () => ({ AgentMark: () => <span aria-hidden>agent</span> }));
 vi.mock("@/components/chat/Markdown", () => ({ Markdown: ({ text }: { text: string }) => <div>{text}</div> }));
@@ -1304,5 +1310,19 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     }));
     expect(screen.getByText("One-time")).toBeTruthy();
     expect(screen.getByText(/Once · Dec 15, 2026/)).toBeTruthy();
+  });
+
+  it("omits resident persona templates under the empty state and keeps them collapsed when automations exist", () => {
+    automationStore.automations = [];
+    const { unmount } = render(<AutomationsView />);
+    expect(screen.getByTestId("automations-empty-state")).toBeTruthy();
+    expect(screen.queryByTestId("resident-personas-section")).toBeNull();
+    unmount();
+
+    automationStore.automations = [automation("automation-1", "Dependency audit")];
+    render(<AutomationsView />);
+    expect(screen.getByTestId("resident-personas-section")).toBeTruthy();
+    expect(screen.getByTestId("resident-personas-preview-badge").textContent).toBe("Read-only preview");
+    expect(screen.queryByTestId("resident-persona-card")).toBeNull();
   });
 });

@@ -3,7 +3,7 @@
  * sandboxed `artifact://` previews, and React-Fiber visual annotation
  * composer injection (PRO-615).
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/api";
 import { getDraft, notifyDraftInjected, setDraft } from "@/lib/drafts";
 import { getSessionStore } from "@/lib/sessions";
 import { selectSessionTab } from "@/lib/terminal";

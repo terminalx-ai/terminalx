@@ -565,6 +565,11 @@ try {
   for (const number of [28, 29, 30]) await batch.locator(`[data-issue-row="linear:batch-${number}"]`).waitFor({ state: "detached" });
   failed += report("Linear batch", { "an explicit refresh releases the retained rows": true });
   for (const number of [28, 29, 30]) {
+    const noticeStack = batch.locator("[data-notice-stack]");
+    if ((await noticeStack.getAttribute("data-notice-stack-state")) === "collapsed") {
+      await noticeStack.hover();
+      await batch.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
+    }
     const notice = batch.getByRole("status").filter({ hasText: `BATCH-${number} Batch issue ${number}` });
     await notice.click();
     await notice.waitFor({ state: "detached" });

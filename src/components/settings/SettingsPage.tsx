@@ -747,7 +747,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 <div
                   data-testid="settings-nav-search"
                   className={cn(
-                    "flex h-8 w-full min-w-0 items-center gap-2 rounded-full border px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-ring/40",
+                    "flex h-8 w-full min-w-0 items-center gap-2 rounded-full border px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
                     searchOpen || searching
                       ? "border-ring/40 bg-selected text-foreground"
                       : "border-hairline bg-well text-muted-foreground hover:border-border-control",
@@ -821,7 +821,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                                 onClick={() => open(match)}
                                 className={cn(
                                   "flex w-full cursor-default flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors",
-                                  current ? "bg-selected ring-1 ring-accent/35" : "hover:bg-surface-hover",
+                                  current ? "bg-selected ring-1 ring-inset ring-accent/35" : "hover:bg-surface-hover",
                                 )}
                               >
                                 <div role="gridcell" className="flex min-w-[6.5rem] flex-1 items-center gap-2">
@@ -854,7 +854,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                         Try fewer letters, or{" "}
                         <button
                           type="button"
-                          className="text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                          className="rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                           onClick={() => choose("shortcuts")}
                         >
                           search keyboard shortcuts
