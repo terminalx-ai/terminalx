@@ -1151,3 +1151,15 @@ it("renders a self-explanatory compact quota chip in SidebarUsageButton when liv
   expect(screen.getByTestId("sidebar-footer-usage").textContent).toBe("34%");
   expect(screen.getByTestId("sidebar-footer-usage").getAttribute("data-usage-tone")).toBe("normal");
 });
+
+it("keeps the status bar usage chip while the sidebar is visible, whatever the sidebar mounts", () => {
+  // The sidebar footer carries no usage control; the status bar is the one place usage lives and never steps aside for it.
+  render(
+    <TooltipProvider>
+      <StatusBar />
+      <SidebarUsageButton onOpenUsageDetails={openStats} />
+    </TooltipProvider>,
+  );
+  expect(document.querySelector("[data-status-bar]")).not.toBeNull();
+  expect(document.querySelector('[data-status-bar] [data-usage-agent="claude"]')).not.toBeNull();
+});

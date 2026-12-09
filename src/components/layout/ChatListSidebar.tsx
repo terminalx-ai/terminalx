@@ -244,6 +244,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         showAccountFooter={visibility.showAccountFooter}
         onOpenAccount={onOpenAccount}
         onOpenSettings={onOpenSettings}
+        onOpenIssues={onOpenIssues}
       />
     </div>
   );
