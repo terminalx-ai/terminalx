@@ -1608,8 +1608,41 @@ mod tests {
 
     #[test]
     fn perform_and_pump_events_send_basic_auth_and_reject_unauthenticated_squatter() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+        fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+            use std::io::Read;
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let header_end = loop {
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+                if raw.len() >= 16_384 {
+                    break raw.len();
+                }
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break raw.len(),
+                    Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                }
+            };
+            let content_length: usize = String::from_utf8_lossy(&raw[..header_end])
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                })
+                .unwrap_or(0);
+            let target = header_end.saturating_add(content_length).min(65_536);
+            while raw.len() < target {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                }
+            }
+            String::from_utf8_lossy(&raw).into_owned()
+        }
 
         // 1. Authenticated server: challenges unauthenticated probe with 401, accepts Basic auth.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1625,9 +1658,7 @@ mod tests {
             let mut saw_authed_sse = false;
             for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_http_request(&mut stream);
                 let has_auth = req.lines().any(|l| {
                     l.split_once(':').is_some_and(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.trim() == expected_hdr)
                 });
@@ -1646,6 +1677,7 @@ mod tests {
                     let sse = "data: {\"type\":\"session.idle\",\"properties\":{\"sessionID\":\"ses_auth\"}}\n\n";
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len());
                 }
+                let _ = stream.flush();
                 let _ = stream.shutdown(std::net::Shutdown::Write);
             }
             (saw_unauth_probe, saw_authed_post, saw_authed_sse)
@@ -1658,7 +1690,7 @@ mod tests {
             Some(json!({})),
         ))
         .unwrap();
-        assert_eq!(line["raccoon_http"]["status"], 200);
+        assert_eq!(line["raccoon_http"]["status"], 200, "unexpected response: {line}");
         assert_eq!(line["raccoon_http"]["body"]["id"], "ses_auth");
 
         let keep_alive = Arc::new(AtomicBool::new(true));
@@ -1687,10 +1719,10 @@ mod tests {
         register_port_auth(rogue_port, rogue_secret.clone());
         let rogue_server = std::thread::spawn(move || {
             let (mut stream, _) = rogue_listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let req = read_http_request(&mut stream);
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]");
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
             req
         });
 

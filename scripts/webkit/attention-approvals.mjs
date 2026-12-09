@@ -76,9 +76,28 @@ try {
       await raise(page); // Repeated attention replaces each tab's notice.
       assert.equal(await notices(page).count(), 0, "notices defer while an approval is visible");
       assert.ok(await allow.evaluate(el => el === document.activeElement), "arrival keeps approval focus");
-      await detail.scrollIntoViewIfNeeded();
+      const revealInScroller = async (locator) => {
+        await locator.scrollIntoViewIfNeeded();
+        await locator.evaluate(el => {
+          let p = el.parentElement;
+          while (p && !(p.scrollHeight > p.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+          if (!p) return;
+          const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+          const pr = p.getBoundingClientRect();
+          const er = el.getBoundingClientRect();
+          if (er.top < pr.top + 12) p.scrollTop -= Math.max(64, Math.ceil((pr.top + 12 - er.top) / zoom) + 16);
+          else if (er.bottom > pr.bottom - 12) p.scrollTop += Math.ceil((er.bottom - (pr.bottom - 12)) / zoom) + 8;
+        });
+        await painted(page);
+      };
+      await revealInScroller(detail);
       await unobscured(detail, "command text");
-      await allow.scrollIntoViewIfNeeded();
+      await allow.evaluate(el => {
+        let p = el.parentElement;
+        while (p && !(p.scrollHeight > p.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+        if (p) p.scrollTop = p.scrollHeight;
+      });
+      await painted(page);
       await unobscured(allow, "Allow button");
       await unobscured(deny, "Deny button");
       // Deny sits before the primary Allow (PRO-382): back from Allow is Deny, and on again is Allow.
