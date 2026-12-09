@@ -219,7 +219,7 @@ export function OnboardingChecklist({
 
   return (
     <div className="space-y-2.5" data-testid="onboarding-checklist">
-      <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <span className="font-medium text-foreground/80">Quick setup</span>
         <span className="tabular-nums">
           {doneSteps} of {totalSteps} ready
@@ -239,7 +239,7 @@ export function OnboardingChecklist({
                 <span className="font-medium text-foreground">Coding agents</span>
                 <div className="flex items-center gap-1.5">
                   {onOpenAgentsSettings && (
-                    <Button type="button" size="xs" variant="outline" className="rounded-full" onClick={onOpenAgentsSettings}>
+                    <Button type="button" size="xs" variant="outline" className="rounded-full text-xs" onClick={onOpenAgentsSettings}>
                       Configure
                     </Button>
                   )}
@@ -270,7 +270,7 @@ export function OnboardingChecklist({
                       <span
                         key={h.id}
                         className={cn(
-                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs",
+                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs",
                           state === "ready"
                             ? "border-add/40 bg-add/10 text-foreground"
                             : "border-hairline bg-well text-muted-foreground",
@@ -303,7 +303,7 @@ export function OnboardingChecklist({
                     type="button"
                     size="xs"
                     variant="outline"
-                    className="rounded-full"
+                    className="rounded-full text-xs"
                     data-testid="onboarding-open-folder"
                     onClick={() => void handleOpenFolder()}
                   >
@@ -313,7 +313,7 @@ export function OnboardingChecklist({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    className="rounded-full"
+                    className="rounded-full text-xs"
                     data-testid="onboarding-clone-github"
                     onClick={handleOpenGithub}
                   >
@@ -334,7 +334,7 @@ export function OnboardingChecklist({
                       type="button"
                       disabled={openingPath !== null}
                       onClick={() => void handleAttachFound(repo.path)}
-                      className="inline-flex h-6 items-center gap-1.5 rounded-full border border-hairline bg-well px-2.5 text-2xs text-foreground transition-colors hover:border-hairline-strong hover:bg-veil-raised disabled:opacity-50"
+                      className="inline-flex h-6 items-center gap-1.5 rounded-full border border-hairline bg-well px-2.5 text-xs text-foreground transition-colors hover:border-hairline-strong hover:bg-veil-raised disabled:opacity-50"
                     >
                       {openingPath === repo.path ? (
                         <Loader2 className="size-3 animate-spin text-muted-foreground" />
@@ -371,7 +371,7 @@ export function OnboardingChecklist({
                   type="button"
                   size="xs"
                   variant="outline"
-                  className="rounded-full"
+                  className="rounded-full text-xs"
                   data-testid="onboarding-import-browser"
                   onClick={() => setImportOpen(true)}
                 >
@@ -422,7 +422,7 @@ export function OnboardingChecklist({
                         type="button"
                         size="xs"
                         variant="outline"
-                        className="rounded-full"
+                        className="rounded-full text-xs"
                         onClick={() => void handleOpenPermission("accessibility")}
                       >
                         Grant Accessibility
@@ -433,7 +433,7 @@ export function OnboardingChecklist({
                         type="button"
                         size="xs"
                         variant="outline"
-                        className="rounded-full"
+                        className="rounded-full text-xs"
                         onClick={() => void handleOpenPermission("screenshots")}
                       >
                         Grant Screen Recording

@@ -401,6 +401,7 @@ export const Chat = memo(function Chat({
     const el = scroller.current;
     if (!el) return;
     let dragging = false;
+    let lastHeight = el.scrollHeight;
     let touchY: number | null = null;
     const onWheel = (e: WheelEvent) => {
       pendingJump.current = null;
@@ -456,10 +457,12 @@ export const Chat = memo(function Chat({
     const onScroll = () => {
       const top = el.scrollTop;
       const moved = top - lastTop.current;
+      const heightChanged = el.scrollHeight !== lastHeight;
       lastTop.current = top;
+      lastHeight = el.scrollHeight;
       const dist = el.scrollHeight - top - el.clientHeight;
       if (dist < NEAR_BOTTOM_PX) smoothToBottomUntil.current = 0;
-      if (moved < 0 && (dragging || dist >= NEAR_BOTTOM_PX) && dist >= 1) follow(false);
+      if (moved < 0 && (dragging || (!heightChanged && dist >= NEAR_BOTTOM_PX)) && dist >= 1) follow(false);
       else if (moved > 0 && dist < NEAR_BOTTOM_PX) follow(true);
       // Not the reader's doing (they would be unpinned by now): back to the bottom.
       else if (moved < 0 && pinned.current && dist >= 1 && Date.now() >= smoothToBottomUntil.current) pinToBottom();

@@ -682,7 +682,7 @@ fn adb_tcp_send(stream: &mut TcpStream, msg: &str) -> std::io::Result<()> {
     let mut status = [0u8; 4];
     stream.read_exact(&mut status)?;
     if &status != b"OKAY" {
-        return Err(std::io::Error::new(std::io::ErrorKind::Other, "ADB protocol rejected request"));
+        return Err(std::io::Error::other("ADB protocol rejected request"));
     }
     Ok(())
 }
@@ -740,10 +740,12 @@ fn adb_framebuffer_tcp(serial: &str) -> Option<(u32, u32, Vec<u8>)> {
 /// 2. Compares sampled FNV-1a hash BEFORE encoding -> returns `Ok(None)` in ~0.05ms when static.
 /// 3. Downscales & JPEG-encodes on GPU via `ios_native::rgba_to_jpeg` (~2.5ms, ~28 KB vs 1.3 MB PNG).
 /// 4. Falls back to `capture_frame` (`adb exec-out screencap -p`) on non-macOS or if TCP fails.
+pub type StreamFrameBytes = (&'static str, Vec<u8>, u32, u32);
+
 pub fn capture_android_stream_frame(
     device_id: &str,
     last_raw_hash: &mut Option<u64>,
-) -> SimulatorResult<Option<(&'static str, Vec<u8>, u32, u32)>> {
+) -> SimulatorResult<Option<StreamFrameBytes>> {
     let serial = resolve_android_serial(device_id)?;
     let lock = capture_lock(Platform::Android, device_id);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());

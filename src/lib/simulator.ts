@@ -271,17 +271,20 @@ function removeTargetFromFloating(
   };
 }
 
+function subscribeSimulator(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getSimulatorSnapshot(): SimulatorStoreState {
+  return state;
+}
+
 export function useSimulator(): SimulatorStoreState {
   initSimulatorEvents();
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => state,
-  );
+  return useSyncExternalStore(subscribeSimulator, getSimulatorSnapshot);
 }
 
 export function getSimulatorState(): SimulatorStoreState {

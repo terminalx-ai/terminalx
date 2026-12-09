@@ -703,12 +703,12 @@ pub(crate) fn chromium_expiry_unix(expires_utc: i64) -> Option<i64> {
 
 fn decode_hex(hex: &str) -> Option<Vec<u8>> {
     let clean = hex.trim();
-    if clean.len() % 2 != 0 {
+    if !clean.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 2);
     let bytes = clean.as_bytes();
-    for chunk in bytes.chunks_exact(2) {
+    for chunk in bytes.as_chunks::<2>().0 {
         let hi = hex_nibble(chunk[0])?;
         let lo = hex_nibble(chunk[1])?;
         out.push((hi << 4) | lo);
@@ -759,7 +759,7 @@ pub(crate) fn decrypt_chromium_cbc_cookie(
         return None;
     }
     let ciphertext = &encrypted[3..];
-    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
         return None;
     }
     let mut buf = ciphertext.to_vec();

@@ -194,7 +194,7 @@ try {
     assert.ok(fbox.width <= 481 && fbox.height <= 41 && Math.abs(fbox.x + fbox.width - (scroller.x + scroller.width - 16)) < 2 && fbox.y - scroller.y < 16, `floating find ${JSON.stringify(fbox)}`);
     assert.equal(await find.getByRole('checkbox', { name: 'Tool output' }).isChecked(), true);
     const names = await find.locator('button, input, [role=status]').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? el.getAttribute('role') ?? el.type));
-    assert.deepEqual(names, ['Find in chat', 'status', 'Previous match', 'Next match', 'Match case', 'checkbox', 'Close find']);
+    assert.deepEqual(names, ['Find in chat', 'status', 'Previous match', 'Next match', 'Match case', 'Tool output', 'Close find']);
     await page.screenshot({ path: join(shots, `${theme}-expanded-find.png`), fullPage: false });
     await page.keyboard.press('Escape');
 

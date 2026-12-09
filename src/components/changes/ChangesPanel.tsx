@@ -362,15 +362,46 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     // The check took a while: the target joins the choice as it is now, keeping a scope picked during it.
     choose({ ...latestChoice.current, target });
   };
+  const editorsState = useEditors();
+  const hasOpenReviewStack = Boolean(
+    editor &&
+      editorsState.editors.some(
+        (entry) =>
+          entry.kind === "diff" &&
+          entry.diff.stack &&
+          entry.sessionId === editor.sessionId &&
+          entry.root === editor.root,
+      ),
+  );
   // Clicking a changed file opens it right inside this Right Panel in stacked wrapped diff mode
   // (just like clicking Review on a turn) instead of opening a separate tab over the main composer.
+  // If the user explicitly popped out a full centre Review stack tab, clicking focuses that file in it.
   const onOpenDiff = editor
     ? (file: ChangedFile, range: ChangeRange) => {
+        if (hasOpenReviewStack && latestChoice.current.scope !== "history") {
+          openReviewStack(editor.sessionId, editor.root, file.path, {
+            scope: latestChoice.current.scope === "turn" ? "turn" : "all",
+            range: { base: range.base, head: range.head },
+            target: latestChoice.current.target,
+            uncommitted: latestChoice.current.scope === "uncommitted",
+          });
+          return;
+        }
         if (latestChoice.current.scope === "history" && range.head) {
           choose({ ...latestChoice.current, scope: "commit", commit: range.head });
         }
         setFocusedDiff((prev) => ({ path: file.path, seq: (prev?.seq ?? 0) + 1 }));
         setDiffViewMode("combined");
+      }
+    : undefined;
+  const onOpenThreadDiff = editor
+    ? (file: ChangedFile, range: ChangeRange) => {
+        openReviewStack(editor.sessionId, editor.root, file.path, {
+          scope: choice.scope === "turn" ? "turn" : "all",
+          range: { base: range.base, head: range.head },
+          target: choice.target,
+          uncommitted: choice.scope === "uncommitted",
+        });
       }
     : undefined;
   // A Checks row whose file this list does not have yet: read All changes, then open the file (PRO-234).
@@ -581,6 +612,27 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                 <PanelRight className="size-3.5" />
               </Button>
             )}
+            {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Open full Review tab"
+                title="Open full Review tab"
+                onClick={() => {
+                  const first = result.files[0];
+                  if (!first) return;
+                  openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
+                    scope: choice.scope === "turn" ? "turn" : "all",
+                    range: { base: result.range.base, head: result.range.head },
+                    target: choice.target,
+                    uncommitted: choice.scope === "uncommitted",
+                  });
+                }}
+              >
+                <Layers className="size-3.5" />
+              </Button>
+            )}
             {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
             <Button
               size="icon-xs"
@@ -669,6 +721,27 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                 <PanelRight className="size-3.5" />
               </Button>
             )}
+            {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Open full Review tab"
+                title="Open full Review tab"
+                onClick={() => {
+                  const first = result.files[0];
+                  if (!first) return;
+                  openReviewStack(editor.sessionId, editor.root, focusedDiff?.path ?? first.path, {
+                    scope: choice.scope === "turn" ? "turn" : "all",
+                    range: { base: result.range.base, head: result.range.head },
+                    target: choice.target,
+                    uncommitted: choice.scope === "uncommitted",
+                  });
+                }}
+              >
+                <Layers className="size-3.5" />
+              </Button>
+            )}
             {sessionId && <ReviewMenu sessionId={sessionId} context={reviewContext} disabled={mergeOnly} />}
           </div>
         </div>
@@ -721,9 +794,10 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             searchQuery={turnReview ? turnSearchQuery : ""}
             focusPath={focusedDiff?.path ?? turnReview?.focusPath ?? null}
             focusSeq={focusedDiff?.seq ?? 0}
+            openFileAction={openFileAction}
           />
         ) : (
-          <ChangesBody openFileAction={openFileAction} onOpenDiff={onOpenDiff} key={`${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`} source={source} files={result?.files ?? []} loading={loading} error={error} range={result?.range ?? null}
+          <ChangesBody openFileAction={openFileAction} onOpenDiff={onOpenDiff} onOpenThreadDiff={onOpenThreadDiff} key={`${choice.scope}:${choice.target}:${choice.commit}:${choice.checkpoint}`} source={source} files={result?.files ?? []} loading={loading} error={error} range={result?.range ?? null}
             allowDiscard={choice.scope !== "commit" && choice.scope !== "checkpoint"}
             reviewTabId={reviewTabId}
             onSendImageAnnotationsToChat={onSendImageAnnotationsToChat}
@@ -772,6 +846,7 @@ function ChangesBody({
   empty,
   unavailable,
   onOpenDiff,
+  onOpenThreadDiff,
   onChanged,
   allowDiscard,
   reviewTabId,
@@ -780,6 +855,7 @@ function ChangesBody({
 }: {
   openFileAction?: (path: string) => (() => void) | undefined;
   onOpenDiff?: (file: ChangedFile, range: ChangeRange) => void;
+  onOpenThreadDiff?: (file: ChangedFile, range: ChangeRange) => void;
   source: GitSource;
   files: ChangedFile[];
   loading: boolean;
@@ -858,17 +934,21 @@ function ChangesBody({
   useEffect(() => onThreadJump(source.key, (thread) => {
     const file = threadFile(files, thread);
     if (!file || !range) return false;
-    if (onOpenDiff) onOpenDiff(file, range); else setSelected(file.path);
+    if (onOpenThreadDiff) onOpenThreadDiff(file, range);
+    else if (onOpenDiff) onOpenDiff(file, range);
+    else setSelected(file.path);
     return true;
-  }), [source.key, files, range, onOpenDiff]);
+  }), [source.key, files, range, onOpenDiff, onOpenThreadDiff]);
   // A jump that had to load this list first.
   useEffect(() => {
     const thread = pendingThreadJump(source.key);
     const file = thread && range ? threadFile(files, thread) : undefined;
     if (!thread || !file || !range) return;
     setPendingThreadJump(source.key, null);
-    if (onOpenDiff) onOpenDiff(file, range); else setSelected(file.path);
-  }, [source.key, files, range]);
+    if (onOpenThreadDiff) onOpenThreadDiff(file, range);
+    else if (onOpenDiff) onOpenDiff(file, range);
+    else setSelected(file.path);
+  }, [source.key, files, range, onOpenDiff, onOpenThreadDiff]);
   const discardAction = allowDiscard && source.discard && source.canWrite ? (file: ChangedFile) => <DiscardButton path={file.path} onClick={() => setDiscarding(file)} /> : undefined;
 
   if (!range) return unavailable ?? <div role="status" className="animate-panel-content px-3 py-4 text-xs text-muted-foreground">Loading changes…</div>;

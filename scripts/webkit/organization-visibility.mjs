@@ -48,7 +48,7 @@ try {
   await openOrganizations();
   // Hiding a member organization with nothing running asks nothing and is saved at once.
   await page.getByRole("switch", { name: "Show Other 0 in sidebar" }).click();
-  const hidden = { switch: await shown("Other 0"), prefs: (await prefs()).hiddenOrganizations, asked: (await page.getByRole("dialog").count()) + (await page.getByRole("alertdialog").count()) + (await alerts()) };
+  const hidden = { switch: await shown("Other 0"), prefs: (await prefs()).hiddenOrganizations, asked: (await page.locator('[role="dialog"]:not([data-testid="settings-modal"])').count()) + (await page.getByRole("alertdialog").count()) + (await alerts()) };
   await page.getByRole("switch", { name: "Show Other 0 in sidebar" }).click();
   // Hiding the default organization, with two workspaces running, asks first.
   await page.getByRole("switch", { name: "Show Demo in sidebar" }).click();

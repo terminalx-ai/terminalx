@@ -170,6 +170,11 @@ try {
         await row.getByRole("button", { name: "Orchestrate", exact: true }).click();
         const notice = page.getByRole("status").filter({ hasText: "Session started" });
         await notice.waitFor();
+        const noticeStack = page.locator("[data-notice-stack]");
+        if ((await noticeStack.getAttribute("data-notice-stack-state")) === "collapsed") {
+          await noticeStack.hover();
+          await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
+        }
         await notice.click();
         await page.getByTestId("run-view").waitFor();
         await page.waitForFunction(() => typeof window.__FIRST_PROMPT__ === "string");

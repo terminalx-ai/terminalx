@@ -321,15 +321,15 @@ function tier(layout) {
   await page.keyboard.press("ArrowRight");
   const afterArrow = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
   const mod = await page.evaluate(() => (/Mac|iPhone|iPad/.test(navigator.platform) ? "Meta" : "Control"));
-  await page.keyboard.press(`${mod}+3`);
+  await page.keyboard.press(`${mod}+Shift+3`);
   await page.waitForTimeout(150);
   const third = (await measure(page)).tabs.findIndex((item) => item.selected);
-  await page.keyboard.press(`${mod}+9`);
+  await page.keyboard.press(`${mod}+Shift+9`);
   await page.waitForTimeout(250);
   const last = await measure(page);
   // The last tab belongs to the workspace's other session: opening it opens that session, whose tab's panel is then on screen.
   const opened = await page.locator("#session-agent-panel-b1").count();
-  await page.keyboard.press(`${mod}+7`);
+  await page.keyboard.press(`${mod}+Shift+7`);
   await page.waitForTimeout(150);
   const none = (await measure(page)).tabs.findIndex((item) => item.selected);
   failed += report(

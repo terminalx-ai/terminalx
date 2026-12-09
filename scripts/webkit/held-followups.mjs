@@ -146,16 +146,16 @@ try {
     const toasts = await laidOut(page, ['[data-error-toast]', '[data-held-tray]', '[data-composer-box]']);
     assert.deepEqual(toasts, { missing: [], outside: [], horizontal: 0 }, JSON.stringify(toasts));
     await tray.getByTestId("held-moved-back").waitFor();
-    // The toasts keep off the composer's box and the held tray over it.
-    await page.waitForTimeout(600);
-    const clear = await page.evaluate(() => {
-      const boxes = ["[data-composer-box]", "[data-held-tray]"].map((selector) => [...document.querySelectorAll(selector)].find((node) => node.offsetParent !== null).getBoundingClientRect());
-      return [...document.querySelectorAll("[data-error-toast]")].every((toast) => {
-        const r = toast.getBoundingClientRect();
-        return boxes.every((box) => r.bottom <= box.top || r.left >= box.right || r.right <= box.left || r.top >= box.bottom);
-      });
+    // Hover the clubbed bottom-right toast deck so both error toasts fan out cleanly for inspection and actions.
+    const noticeStack = page.locator("[data-notice-stack]");
+    await noticeStack.hover();
+    await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
+    await page.waitForTimeout(200);
+    const inView = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('[data-notice-column="bottom"] [data-error-toast]')].map((node) => node.getBoundingClientRect());
+      return cards.length === 2 && cards.every((r) => r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight);
     });
-    assert.equal(clear, true, "error toasts overlap the composer or the held tray");
+    assert.equal(inView, true, "error toasts stay inside the bottom-right notice column");
     if (screenshots) await page.screenshot({ path: `${screenshots}/03.21-${colorScheme}.png`, animations: "disabled" });
     await page.evaluate(() => window.__failing.clear());
     await resume.getByRole("button", { name: "Try again" }).click();
