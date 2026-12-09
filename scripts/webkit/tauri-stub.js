@@ -70,6 +70,8 @@ window.__PW_FIXTURE__ = window.__PW_FIXTURE__ || { cloud: true, localProjects: 3
     ] },
     list_automations: [],
     automations_list: [],
+    list_resident_personas: [],
+    list_remote_dev_proxies: [],
     issue_pipelines_list: [],
     automation_issue_states: [],
     list_models: [],
