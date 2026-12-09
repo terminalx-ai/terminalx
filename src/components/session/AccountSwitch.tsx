@@ -151,7 +151,7 @@ export function AccountSwitchNote({ tabId, reportedModel, modelName }: { tabId: 
   const fellBack = !!now && !!made.modelBefore && now !== made.modelBefore;
   const name = (id: string) => modelName?.(id) ?? id;
   return (
-    <div role="status" data-testid="account-switch-note" className="mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 px-6 text-xs text-muted-foreground">
+    <div role="status" data-testid="account-switch-note" className="mx-auto mb-2 flex w-full max-w-[var(--conversation-max-width,780px)] items-center gap-2 px-6 text-xs text-muted-foreground @max-[520px]:px-3.5">
       <UserRound className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1">
         {fellBack
@@ -179,7 +179,7 @@ export function AccountGoneNotice({ gone, targets, switching, error, onSwitch }:
     ? "This tab's account was removed. Its agent keeps running as it is; it cannot start on that account again."
     : `${gone.label} is signed out. Sign it in again in Settings → Agents, or continue on another account.`;
   return (
-    <div role="status" data-testid="account-gone" className="mx-auto mb-2 w-full max-w-3xl px-6 text-xs">
+    <div role="status" data-testid="account-gone" className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-xs @max-[520px]:px-3.5">
       <div className="rounded-xl border border-warning/30 bg-warning/10 p-3">
         <p>{what}</p>
         {error ? <p className="mt-1 text-warning">{error}</p> : null}

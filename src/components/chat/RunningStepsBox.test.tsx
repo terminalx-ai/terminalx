@@ -204,6 +204,8 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     const doneEl = screen.getByText("Done step");
     expect(doneEl.className).not.toContain("line-through");
     expect(screen.getByRole("region", { name: "Running steps" })).toBeTruthy();
+    expect(screen.getByTestId("running-steps-header").textContent).toContain("Plan");
+    expect(screen.getByTestId("running-steps-progress").textContent).toBe("1/3 done");
     expect(screen.getByText("Running active step")).toBeTruthy();
     expect(screen.getByText("Pending step")).toBeTruthy();
   });

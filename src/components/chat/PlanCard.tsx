@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, Circle, Copy, FileText, ListChecks, Loader2, RotateCcw } from "@/icons";
+import { ArrowUpRight, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, ListChecks, RotateCcw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
@@ -11,6 +11,7 @@ import type { ChatLinkContext } from "@/lib/chatLinks";
 import type { PendingAsk } from "@/lib/transcript";
 import { Markdown } from "./Markdown";
 import { typingElsewhere } from "./AskCards";
+import { RunningDotsIcon } from "./RunningStepsBox";
 
 export interface CodexPlanStep {
   step: string;
@@ -251,7 +252,7 @@ export function PlanCard({
       }}
       className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-2.5" data-testid="ask-header">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-veil-card/50 px-4 py-2.5" data-testid="ask-header">
         <span className="tx-status-pill tx-pill-working shrink-0 text-2xs uppercase tracking-wide">
           <ListChecks className="size-3" />
           Proposed plan
@@ -268,7 +269,7 @@ export function PlanCard({
             size="xs"
             variant="ghost"
             type="button"
-            className="text-muted-foreground"
+            className="text-muted-foreground hover:text-foreground"
             onClick={() => void copyText(plan).then(() => setCopied(true))}
           >
             {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
@@ -343,21 +344,44 @@ export function PlanCard({
   );
 }
 
+const LONG_PLAN_LINE_THRESHOLD = 12;
+const LONG_PLAN_CHAR_THRESHOLD = 600;
+
+/** Heuristic for deciding whether a historical markdown plan should start collapsed. */
+export function isLongPlanMarkdown(markdown: string): boolean {
+  const trimmed = markdown.trim();
+  if (!trimmed) return false;
+  if (trimmed.length > LONG_PLAN_CHAR_THRESHOLD) return true;
+  return trimmed.split("\n").length > LONG_PLAN_LINE_THRESHOLD;
+}
+
 /**
  * Read-only plan card for Codex's `update_plan` calls and historical `ExitPlanMode` calls.
  */
 export function ReadOnlyPlanCard({
   input,
   label = "Plan",
+  active = false,
   linkContext,
 }: {
   input: unknown;
   label?: string;
+  /** Whether an in-progress Codex step should animate its dot indicator. Defaults to false for historical plans. */
+  active?: boolean;
   linkContext?: ChatLinkContext;
 }) {
   const codexPlan = useMemo(() => extractCodexPlan(input), [input]);
   const markdownPlan = useMemo(() => (codexPlan ? "" : extractPlanText(input)), [codexPlan, input]);
+  const isLongMarkdown = useMemo(
+    () => (!codexPlan ? isLongPlanMarkdown(markdownPlan) : false),
+    [codexPlan, markdownPlan],
+  );
   const [copied, setCopied] = useState(false);
+  const [collapsed, setCollapsed] = useState(isLongMarkdown);
+
+  useEffect(() => {
+    setCollapsed(isLongMarkdown);
+  }, [isLongMarkdown]);
 
   useEffect(() => {
     if (!copied) return;
@@ -376,43 +400,83 @@ export function ReadOnlyPlanCard({
 
   const completed = codexPlan ? codexPlan.steps.filter((s) => s.status === "completed").length : 0;
   const total = codexPlan ? codexPlan.steps.length : 0;
+  const showBody = codexPlan ? true : !collapsed;
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-testid="readonly-plan-card">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-subtle px-3.5 py-2">
-        <ListChecks className="size-3.5 shrink-0 text-info" />
+    <div
+      className="my-2.5 overflow-hidden rounded-xl border border-border-subtle bg-surface-subtle/35"
+      data-testid="readonly-plan-card"
+    >
+      <div
+        className={cn(
+          "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2",
+          showBody && "border-b border-border-subtle",
+        )}
+      >
+        <ListChecks className="size-3.5 shrink-0 text-info" aria-hidden />
         <span className="text-xs font-medium text-foreground">{label}</span>
         {codexPlan && total > 0 && (
           <span className="text-xs tabular-nums text-faint" data-testid="readonly-plan-progress">
             {completed} of {total} done
           </span>
         )}
-        <Button
-          size="xs"
-          variant="ghost"
-          type="button"
-          className="ml-auto text-muted-foreground"
-          onClick={() => void copyText(copyPayload).then(() => setCopied(true))}
-        >
-          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-          {copied ? "Copied" : "Copy"}
-        </Button>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {!codexPlan && (
+            <Button
+              size="xs"
+              variant="ghost"
+              type="button"
+              aria-expanded={!collapsed}
+              data-testid="readonly-plan-toggle"
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => setCollapsed((value) => !value)}
+            >
+              {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
+              {collapsed ? "Expand" : "Collapse"}
+            </Button>
+          )}
+          <Button
+            size="xs"
+            variant="ghost"
+            type="button"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => void copyText(copyPayload).then(() => setCopied(true))}
+          >
+            {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        </div>
       </div>
       {codexPlan ? (
-        <div className="space-y-2 px-3.5 py-2.5">
-          {codexPlan.explanation && <p className="text-xs leading-relaxed text-muted-foreground">{codexPlan.explanation}</p>}
+        <div className="space-y-2.5 px-4 py-3">
+          {codexPlan.explanation && (
+            <p className="text-xs leading-relaxed text-muted-foreground">{codexPlan.explanation}</p>
+          )}
           {codexPlan.steps.length > 0 && (
-            <ul className="space-y-1.5">
+            <ul className="space-y-2">
               {codexPlan.steps.map((item, idx) => (
-                <li key={idx} className="flex items-start gap-2 text-xs leading-relaxed">
+                <li
+                  key={idx}
+                  className="flex min-w-0 items-start gap-3 text-sm leading-snug"
+                  data-step-status={item.status}
+                >
                   {item.status === "completed" ? (
-                    <Check className="mt-0.5 size-3.5 shrink-0 text-add" aria-label="Completed" />
+                    <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-faint" aria-label="Completed" />
                   ) : item.status === "in_progress" ? (
-                    <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-warning" aria-label="In progress" />
+                    <RunningDotsIcon active={active} className="mt-0.5" />
                   ) : (
-                    <Circle className="mt-0.5 size-3.5 shrink-0 text-faint" aria-label="Pending" />
+                    <Circle className="mt-0.5 size-4 shrink-0 text-faint/80" aria-label="Pending" />
                   )}
-                  <span className={cn("min-w-0", item.status === "completed" ? "text-muted-foreground line-through" : "text-foreground")}>
+                  <span
+                    className={cn(
+                      "min-w-0 break-words [overflow-wrap:anywhere]",
+                      item.status === "completed"
+                        ? "text-faint"
+                        : item.status === "in_progress"
+                          ? "font-medium text-foreground"
+                          : "text-foreground/90",
+                    )}
+                  >
                     {item.step}
                   </span>
                 </li>
@@ -421,9 +485,14 @@ export function ReadOnlyPlanCard({
           )}
         </div>
       ) : (
-        <div className="max-h-96 overflow-y-auto scrollbar-thin px-3.5 py-2.5 text-sm">
-          <Markdown text={markdownPlan} linkContext={linkContext} remoteImages={false} />
-        </div>
+        !collapsed && (
+          <div
+            className="max-h-96 overflow-y-auto scrollbar-thin px-4 py-3 text-sm"
+            data-testid="readonly-plan-body"
+          >
+            <Markdown text={markdownPlan} linkContext={linkContext} remoteImages={false} />
+          </div>
+        )
       )}
     </div>
   );

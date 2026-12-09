@@ -195,7 +195,7 @@ try {
         const r = item.getBoundingClientRect();
         return { text: item.textContent, haspopup: item.getAttribute("aria-haspopup"), rect: r.toJSON() };
       }));
-      assert.deepEqual(rows.map((r) => r.text), ["AgentClaude Code", "ModelOpus 5.5", "EffortHigh", "Loadouts (1–5)Alt+1–5"], `${scheme}: picker rows`);
+      assert.deepEqual(rows.map((r) => r.text), ["AgentClaude Code", "ModelOpus 5.5", "EffortHigh", "Quick Slots (1–5)Alt+1–5"], `${scheme}: picker rows`);
       assert.ok(rows.every((r) => r.haspopup === "menu" && r.rect.height >= 24 && r.rect.height <= 36 && inside(r.rect, viewport)), `${scheme}: rows open submenus, one line each ${JSON.stringify(rows)}`);
       assert.ok(!(await menu.textContent()).includes("prompt cache"), `${scheme}: no standing cache paragraph`);
       await page.getByRole("menuitem", { name: /^Model/ }).hover();

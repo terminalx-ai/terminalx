@@ -544,7 +544,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
-          "flex w-full min-w-0 items-center rounded-control px-2 py-1 text-left text-sm transition-colors",
+          "flex min-w-0 items-center rounded-control -mx-2 px-2 py-1 text-left text-sm transition-colors",
           isHumanizedShellTarget ? "gap-1" : "gap-1.5",
           expandable && "cursor-pointer hover:bg-surface-hover",
         )}
@@ -636,7 +636,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
         )}
       </div>
       {open && hasBody && (
-        <div className={cn("mb-1.5 mr-1", shell ? "ml-2" : "ml-5")}>
+        <div className={cn("mb-1.5", shell ? "" : "ml-5")}>
           {call.edits?.length ? (
             <InlineEditDiffs key={rowKey} edits={call.edits} cwd={cwd} resultText={call.result?.text} />
           ) : null}
@@ -781,7 +781,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
     <div className="group/tool min-w-0">
       <div
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors hover:bg-surface-hover"
+        className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-control -mx-2 px-2 py-1 text-left text-xs transition-colors hover:bg-surface-hover"
         data-testid="tool-group-row"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
@@ -814,7 +814,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
         <RowChevron open={open} />
       </div>
       {open && (
-        <div className="ml-2.5 border-l border-border-subtle/50 pl-2">
+        <div className="ml-1.5 border-l border-border-subtle/50 pl-3">
           {orderedCalls.map((c) => (
             <ToolCallRow key={`${c.callId}:${c.seq}`} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} paused={paused} />
           ))}

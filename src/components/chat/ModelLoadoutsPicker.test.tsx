@@ -91,4 +91,41 @@ describe("ModelLoadoutsPicker (PRO-611)", () => {
       expect.objectContaining({ provider: "gemini", model: "gemini-2.5-pro" }),
     );
   });
+
+  it("renders Quick Slots (1–5) heading, compact horizontal empty-slot strip, and omits duplicate catalog in compact mode", () => {
+    const onApplySlot = vi.fn();
+    render(
+      <ModelLoadoutsPicker
+        compact
+        currentProvider="claude"
+        currentModel="claude-opus-5-5"
+        currentEffort="high"
+        currentLabel="Opus 5.5"
+        models={catalog}
+        onApplySlot={onApplySlot}
+      />,
+    );
+
+    expect(screen.getByText("Quick Slots (1–5)")).toBeTruthy();
+    expect(screen.getByText("Bind provider + model + effort presets to Alt+1–5.")).toBeTruthy();
+
+    // Compact mode hides the duplicate search input and unified catalog list.
+    expect(screen.queryByTestId("loadout-picker-search")).toBeNull();
+    expect(screen.queryByTestId("loadout-unified-list")).toBeNull();
+
+    // Empty slots live inside the single compact horizontal bar rather than 5 repeated rows.
+    const emptyBar = screen.getByTestId("loadout-empty-slots-bar");
+    expect(emptyBar.textContent).toContain("Save Opus 5.5 to:");
+    for (const n of [1, 2, 3, 4, 5]) {
+      expect(screen.getByTestId(`loadout-slot-assign-${n}`)).toBeTruthy();
+    }
+
+    // Assigning all 5 slots moves them out of the empty bar and hides the empty bar completely.
+    for (const n of [1, 2, 3, 4, 5]) {
+      fireEvent.click(screen.getByTestId(`loadout-slot-assign-${n}`));
+    }
+    expect(screen.queryByTestId("loadout-empty-slots-bar")).toBeNull();
+    expect(screen.getByTestId("loadout-slot-apply-1")).toBeTruthy();
+    expect(screen.getByTestId("loadout-slot-apply-5")).toBeTruthy();
+  });
 });

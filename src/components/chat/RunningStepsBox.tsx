@@ -186,6 +186,7 @@ export function RunningStepsBox({
   className?: string;
 }) {
   if (!steps.length) return null;
+  const summary = summarizeTurnSteps(steps);
   return (
     <div
       role="region"
@@ -196,6 +197,17 @@ export function RunningStepsBox({
       )}
       data-testid="running-steps-box"
     >
+      {summary && (
+        <div
+          className="mb-2.5 flex items-center justify-between gap-2 border-b border-border-subtle/70 pb-2 text-xs"
+          data-testid="running-steps-header"
+        >
+          <span className="font-medium text-foreground/85">Plan</span>
+          <span className="tabular-nums text-faint" data-testid="running-steps-progress">
+            {summary.done}/{summary.total} done
+          </span>
+        </div>
+      )}
       <ul aria-label="Current steps" className="space-y-2">
         {steps.map((step, idx) => (
           <li

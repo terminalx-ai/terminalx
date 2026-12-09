@@ -38,6 +38,7 @@ export function ComposerOptionsMenu({
   onToggleVoiceMode,
   voiceModeActive = false,
   voiceBarOpen = false,
+  microphoneControl,
   permissionControl,
   mcpStatus,
   contextControl,
@@ -72,6 +73,7 @@ export function ComposerOptionsMenu({
   onToggleVoiceMode?: () => void;
   voiceModeActive?: boolean;
   voiceBarOpen?: boolean;
+  microphoneControl?: ReactNode;
   permissionControl?: ReactNode;
   mcpStatus?: ReactNode;
   contextControl?: ReactNode;
@@ -86,7 +88,13 @@ export function ComposerOptionsMenu({
   };
 
   const hasPrimaryActions = Boolean(
-    onAttachFiles || onSlashCommand || onMentionFile || onOpenAiEditor || onToggleDictate || onToggleVoiceMode,
+    onAttachFiles ||
+      onSlashCommand ||
+      onMentionFile ||
+      onOpenAiEditor ||
+      onToggleDictate ||
+      onToggleVoiceMode ||
+      microphoneControl,
   );
   const hasComposerEntries = Boolean(
     onLinkIssue ||
@@ -210,6 +218,18 @@ export function ComposerOptionsMenu({
                   <span className="flex-1">{voiceBarOpen || voiceModeActive ? "Hide voice mode" : "Voice mode"}</span>
                   {voiceModeActive && <Check aria-hidden className="size-3.5 text-accent" />}
                 </button>
+              )}
+              {microphoneControl && (
+                <div
+                  data-testid="composer-option-microphone"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs"
+                >
+                  <span className="inline-flex shrink-0 items-center gap-2 text-foreground">
+                    <Mic aria-hidden className="size-3.5 text-muted-foreground" />
+                    <span>Microphone</span>
+                  </span>
+                  <div className="flex min-w-0 items-center">{microphoneControl}</div>
+                </div>
               )}
             </div>
           )}

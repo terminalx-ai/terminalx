@@ -556,7 +556,7 @@ function TurnBody({
           </button>
           {expanded ? (
             <>
-              <div className="mt-1 mb-2.5 space-y-1.5 pl-3" data-testid="turn-fold-body">
+              <div className="mt-1 mb-2.5 space-y-1.5" data-testid="turn-fold-body">
                 {renderTimelineSteps(liveInnerSteps, streamingToolNode)}
                 {streamingThinkingNodes}
               </div>
@@ -605,7 +605,7 @@ function TurnBody({
               <div className="mt-1 mb-3 space-y-1.5" data-testid="turn-fold-body">
                 {runningStepsNode}
                 {foldedSteps.length > 0 ? (
-                  <div className="space-y-1.5 pl-3">
+                  <div className="space-y-1.5">
                     {renderTimelineSteps(foldedSteps)}
                   </div>
                 ) : !runningStepsNode ? (

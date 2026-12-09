@@ -7,7 +7,7 @@ import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
-import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, CircleAlert, FileText, FolderOpen, Maximize2, MessageSquare, Square, X } from "@/icons";
+import { ArchiveRestore, ArrowRight, Bookmark, ChevronDown, CircleAlert, Eye, FileText, FolderOpen, Maximize2, MessageSquare, Square, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import {
@@ -44,7 +44,7 @@ import { matchesShortcut, joinKeycaps } from "@/lib/shortcuts";
 import { EFFORT_LABEL, PERMISSION_MODES, aliasRuns, effortChoices, modeLabel, modelForTab, modelGroups, modelNote, pendingSettingsNote, pickerMode, prettyModelId, requestAgentSettings, runningModelName, useModels } from "@/lib/models";
 import { usePickerModels } from "@/lib/cloudModels";
 import { ModelPickerEmpty } from "@/components/chat/ModelPickerEmpty";
-import { TranscriptionInputSubmenu } from "./TranscriptionInputPicker";
+import { TranscriptionInputPicker } from "./TranscriptionInputPicker";
 import { ModelSwitchConfirm, ModelSwitchNotice } from "./ModelSwitch";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { chooseMode } from "@/lib/dialogs";
@@ -1273,9 +1273,13 @@ export function Composer({
     }
     // An open menu owns the arrows (the pickers above, the model and permission menus); dictation owns the draft.
     if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !dictation.dictating && recall.onKeyDown(e)) return;
-    if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !modeLock && onCycleMode && matchesShortcut(e.nativeEvent, "composer.togglePlanMode")) {
+    if (!pickerOpen && !prMention.open && !modelMenu.open && !modeMenuOpen && !disabled && !modeLock && (onCycleMode || canPlanMode) && matchesShortcut(e.nativeEvent, "composer.togglePlanMode")) {
       e.preventDefault();
-      onCycleMode();
+      if (onCycleMode) {
+        onCycleMode();
+      } else {
+        chooseMode(tab.harness, pickedMode === "plan" ? lastNonPlanMode.current : "plan", onSetMode);
+      }
       return;
     }
     if (!disabled && !modelLock && onSetFastMode && supportsFastMode(tab.harness, model?.id ?? tab.model) && matchesShortcut(e.nativeEvent, "composer.toggleFastMode")) {
@@ -1382,7 +1386,7 @@ export function Composer({
   const sendHint = busy && followUps && alternateKeys
     ? `${sendLabel} · ${alternateKeys} ${followUps === "hold" ? "interrupts and sends" : "holds until the turn ends"}`
     : sendLabel;
-  const placeholder = composerPlaceholder({
+  const basePlaceholder = composerPlaceholder({
     busy,
     followUps,
     disabled,
@@ -1436,7 +1440,26 @@ export function Composer({
   const modeLock = settingsLockedReason ?? modeLockedReason;
   // The picker's own id for the tab's mode; none when the agent reported one the picker does not offer (#417).
   const pickedMode = pickerMode(tab.permissionMode)?.id;
-  const planShortcut = onCycleMode && tab.harness === "claude" ? keysOf("composer.togglePlanMode") : undefined;
+  const isPlanMode = !disabled && !modeLock && (pickedMode === "plan" || tab.permissionMode === "plan");
+  const planShortcut = onCycleMode || canPlanMode ? keysOf("composer.togglePlanMode") : undefined;
+  const planShortcutHint = joinKeycaps(planShortcut ?? []);
+  const exitPlanMode = () => {
+    if (onCycleMode) {
+      onCycleMode();
+      return;
+    }
+    chooseMode(tab.harness, "manual", onSetMode);
+  };
+  const placeholder =
+    isPlanMode &&
+    !planOpen &&
+    !busy &&
+    !disabled &&
+    !waking &&
+    !heldReason &&
+    !(editingHeldIndex != null && editingHeldIndex > 0)
+      ? "Describe what you want to plan…"
+      : basePlaceholder;
   const showTurnTrackInline = showTurnTrackPill && !isNarrow && (containerWidth === 0 || containerWidth >= 580);
   const steerDisabledReason = compacting ? "Steering is unavailable while compacting context" : undefined;
   // Once there is a conversation, a new model rebuilds the prompt cache: asked first. Before the first turn it applies at once.
@@ -1509,15 +1532,37 @@ export function Composer({
       <div
         className={cn(
           "relative rounded-[16px] border-[0.5px] border-hairline bg-composer px-3.5 pt-3 pb-2.5 shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
+          isPlanMode && "border-info/45 bg-[color-mix(in_oklab,var(--color-composer)_96%,var(--color-info)_4%)] focus-within:border-info/60",
           dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
           (goalMissing || currentSwarmProblem) && "border-destructive/70 focus-within:border-destructive/70",
           attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
         )}
         // What stays in the corner of the window (the clean-up indicator) keeps off this box.
         data-composer-box
+        data-plan-mode={isPlanMode ? "true" : undefined}
         {...attach.dropZoneProps}
         onPaste={handleBoxPaste}
       >
+        {isPlanMode && (
+          <div
+            data-testid="composer-plan-mode-banner"
+            className="mb-2 flex items-center justify-between gap-2 border-b border-info/20 pb-2 text-xs text-info"
+          >
+            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+              <Eye aria-hidden className="size-3.5 shrink-0 text-info" />
+              <span className="truncate">Plan mode · Read-only — no edits or commands</span>
+            </span>
+            <button
+              type="button"
+              data-testid="composer-exit-plan-mode"
+              onClick={exitPlanMode}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-2xs font-medium text-info transition-colors outline-none hover:bg-info/18 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+            >
+              <span>Exit plan mode</span>
+              {planShortcutHint && <span className="font-mono text-2xs text-info/75">{planShortcutHint}</span>}
+            </button>
+          </div>
+        )}
         {pickerOpen && (
           <PickerMenu
             items={items}
@@ -1805,6 +1850,7 @@ export function Composer({
             onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}
             voiceModeActive={voiceMode.state.enabled}
             voiceBarOpen={voiceMode.open}
+            microphoneControl={dictation.available === true ? <TranscriptionInputPicker compact /> : undefined}
             mcpStatus={mcpStatus}
             contextControl={
               contextQuotaIndicator !== "off" ? (
@@ -1985,11 +2031,12 @@ export function Composer({
               <DropdownMenuSeparator />
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger data-testid="model-picker-loadouts">
-                  <span className="flex-1">Loadouts (1–5)</span>
+                  <span className="flex-1">Quick Slots (1–5)</span>
                   <span className="ml-auto pl-3 font-mono text-2xs text-faint">Alt+1–5</span>
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="w-72 p-2">
+                <DropdownMenuSubContent className="max-h-[min(22rem,var(--radix-dropdown-menu-content-available-height))] w-72 overflow-y-auto p-2">
                   <ModelLoadoutsPicker
+                    compact
                     currentProvider={tab.harness}
                     currentModel={model?.id ?? tab.model}
                     currentEffort={tab.effort ?? model?.defaultEffort ?? null}
@@ -2063,7 +2110,6 @@ export function Composer({
               planShortcut={planShortcut}
               onOpenChange={setModeMenuOpen}
               onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
-              footer={dictation.available === true ? (<><DropdownMenuSeparator /><TranscriptionInputSubmenu /></>) : undefined}
             />
             {/* In narrow composers (< 460px), Dictate folds into the + menu unless actively dictating so the toolbar never overflows. */}
             {(!isNarrow || dictation.dictating) && <MicButton dictation={dictation} disabled={disabled} />}

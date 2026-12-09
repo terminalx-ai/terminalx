@@ -541,3 +541,120 @@ describe("PRO-617 VoiceModeBar mounted in Composer", () => {
     expect(onSendWithTrack).toHaveBeenCalledWith("queue", "Explicitly queued", [], undefined);
   });
 });
+
+describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relocation", () => {
+  const baseTab: TabEntry = {
+    id: "tab-plan-ux",
+    harness: "codex",
+    model: "gpt-5.4",
+    permissionMode: "plan",
+    status: "idle",
+    created: "2026-12-09T00:00:00Z",
+    modified: "2026-12-09T00:00:00Z",
+  };
+
+  it("renders calm Plan Mode banner, tint, context placeholder, and Exit plan mode button", () => {
+    const onSetMode = vi.fn();
+    const onCycleMode = vi.fn();
+    const { rerender } = render(
+      <Composer
+        tab={baseTab}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+      />,
+    );
+
+    const composerBox = document.querySelector("[data-composer-box]") as HTMLElement;
+    expect(composerBox.getAttribute("data-plan-mode")).toBe("true");
+    expect(composerBox.className).toContain("border-info/45");
+
+    const banner = screen.getByTestId("composer-plan-mode-banner");
+    expect(banner.textContent).toContain("Plan mode · Read-only — no edits or commands");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Describe what you want to plan…");
+
+    // Without onCycleMode, Exit plan mode calls chooseMode(..., "manual", onSetMode).
+    fireEvent.click(screen.getByTestId("composer-exit-plan-mode"));
+    expect(onSetMode).toHaveBeenCalledWith("manual");
+
+    // With onCycleMode, Exit plan mode delegates to onCycleMode.
+    rerender(
+      <Composer
+        tab={baseTab}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+        onCycleMode={onCycleMode}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("composer-exit-plan-mode"));
+    expect(onCycleMode).toHaveBeenCalledTimes(1);
+
+    // Locked or disabled hides the active plan mode banner.
+    rerender(
+      <Composer
+        tab={baseTab}
+        busy={false}
+        disabled
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={onSetMode}
+      />,
+    );
+    expect(screen.queryByTestId("composer-plan-mode-banner")).toBeNull();
+  });
+
+  it("opens Quick Slots (1–5) in compact mode without duplicate model search and moves Microphone out of Local Permissions into + menu", async () => {
+    listed.models = [
+      { id: "gpt-5.4", label: "GPT-5.4", harness: "codex", efforts: ["medium", "high"], defaultEffort: "medium", acceptsImages: true, isDefault: true, upgrade: null, description: null },
+    ];
+    render(
+      <Composer
+        tab={{ ...baseTab, permissionMode: "auto" }}
+        busy={false}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onSetModel={vi.fn()}
+        onSetEffort={vi.fn()}
+        onSetMode={vi.fn()}
+      />,
+    );
+
+    // Local Permissions menu no longer includes Microphone.
+    mouseClick(screen.getByTestId("permission-mode"));
+    const permMenu = await screen.findByRole("menu");
+    expect(permMenu.textContent).not.toContain("Microphone");
+    fireEvent.keyDown(permMenu, { key: "Escape" });
+
+    // + popover includes Microphone picker right alongside Dictate / Voice mode.
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    const plusPopover = await screen.findByTestId("composer-plus-popover");
+    expect(within(plusPopover).getByTestId("composer-option-microphone")).toBeTruthy();
+    fireEvent.keyDown(plusPopover, { key: "Escape" });
+
+    // Model picker labels the submenu Quick Slots (1–5) and mounts ModelLoadoutsPicker compact (no duplicate search).
+    mouseClick(screen.getByTestId("model-picker"));
+    const quickSlotsTrigger = await screen.findByTestId("model-picker-loadouts");
+    expect(quickSlotsTrigger.textContent).toContain("Quick Slots (1–5)");
+    fireEvent.keyDown(quickSlotsTrigger, { key: "ArrowRight" });
+    expect(await screen.findByTestId("model-loadouts-picker")).toBeTruthy();
+    expect(screen.queryByTestId("loadout-picker-search")).toBeNull();
+    expect(screen.queryByTestId("loadout-unified-list")).toBeNull();
+  });
+});
