@@ -1098,7 +1098,7 @@ function RunningTasksIndicator({
                     type="button"
                     title={taskText}
                     onClick={onOpenOverview}
-                    className="-mx-1.5 max-w-full min-w-0 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-2xs transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    className="-ml-1.5 max-w-full min-w-0 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-2xs transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
                     {taskText}
                   </button>

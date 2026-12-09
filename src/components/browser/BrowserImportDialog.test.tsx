@@ -149,4 +149,22 @@ describe("BrowserImportDialog", () => {
     expect(screen.queryByLabelText("New profile name")).toBeNull();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
+
+  it("closes immediately on Escape after filtering domains and switching scope to All sites", async () => {
+    const onOpenChange = vi.fn();
+    render(<BrowserImportDialog open onOpenChange={onOpenChange} />);
+
+    const dialog = await screen.findByTestId("browser-import-dialog");
+    expect(await screen.findByTestId("import-domain-github.com")).toBeTruthy();
+
+    const filter = screen.getByLabelText("Filter sites") as HTMLInputElement;
+    fireEvent.change(filter, { target: { value: "linear" } });
+    expect(filter.value).toBe("linear");
+
+    fireEvent.click(screen.getByRole("radio", { name: "All sites" }));
+    expect(screen.queryByLabelText("Filter sites")).toBeNull();
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
 });

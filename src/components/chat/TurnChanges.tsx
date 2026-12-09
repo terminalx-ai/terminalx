@@ -201,7 +201,7 @@ export function TurnChanges({
                   <span
                     className={cn(
                       "min-w-0 truncate font-medium text-foreground/90",
-                      dir ? "max-w-[65%] shrink-0" : "flex-1",
+                      dir ? "max-w-[65%]" : "flex-1",
                       change.kind === "delete" && "text-muted-foreground line-through",
                     )}
                   >

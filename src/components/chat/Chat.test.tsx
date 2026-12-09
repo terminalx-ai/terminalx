@@ -1180,6 +1180,8 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
       expect(btn.className).toContain("focus-visible:ring-inset");
       expect(btn.className).toContain("min-w-0");
       expect(btn.className).toContain("truncate");
+      expect(btn.className).toContain("-ml-1.5");
+      expect(btn.className).not.toContain("-mx-1.5");
     }
 
     // Restores normal bottom padding once all background tasks complete.

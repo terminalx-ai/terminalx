@@ -297,6 +297,7 @@ describe("CombinedDiffView", () => {
         after: "const a = 2;\n",
       },
     ];
+    const onCloseRail = vi.fn();
     render(
       <CombinedDiffView
         workspaceKey="ws-narrow-rail"
@@ -304,6 +305,7 @@ describe("CombinedDiffView", () => {
         turnReviewMode
         showAgentEditsRail
         forceAgentEditsRail
+        onCloseAgentEditsRail={onCloseRail}
         reviewedStore={createReviewedFilesStore("ws-narrow-rail")}
         commentStore={createInlineDiffCommentStore()}
       />,
@@ -317,5 +319,11 @@ describe("CombinedDiffView", () => {
     );
     expect(item.className).toContain("focus-visible:ring-inset");
     expect(item.className).toContain("min-w-0");
+
+    // Backdrop click, Escape, and picking a file all request dismissing the narrow overlay.
+    fireEvent.click(screen.getByTestId("agent-edits-rail-backdrop"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(item);
+    expect(onCloseRail).toHaveBeenCalledTimes(3);
   });
 });

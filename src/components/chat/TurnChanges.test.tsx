@@ -296,4 +296,7 @@ it("keeps inset focus rings, narrow-width truncation, and zero native form contr
   const fileRow = within(screen.getByTestId("turn-changes-list")).getByRole("button");
   expect(fileRow.className).toContain("focus-visible:ring-inset");
   expect(fileRow.className).toContain("min-w-0");
+  const fileNameSpan = within(fileRow).getByText("very-long-component-filename-for-narrow-check.tsx");
+  expect(fileNameSpan.className).toContain("max-w-[65%]");
+  expect(fileNameSpan.className).not.toContain("shrink-0");
 });

@@ -1,7 +1,7 @@
 import { noteChangesCount } from "@/lib/panelMarks";
 import { ReviewCommentsProvider, useReviewComments } from "./ReviewComments";
 import { DiscardDialog, DiscardButton } from "./DiscardDialog";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openConflict, openDiff, openFile, openReviewStack, useEditors } from "@/lib/editors";
 import { useTerminals } from "@/lib/terminal";
 import { changeRange, type ChangeRange } from "@/lib/changes";
@@ -125,7 +125,9 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     turnReview ? "combined" : "single",
   );
   const [agentEditsRailOpen, setAgentEditsRailOpen] = useState(true);
-  const [agentEditsRailToggled, setAgentEditsRailToggled] = useState(false);
+  const [narrowPanel, setNarrowPanel] = useState(false);
+  const [narrowRailOpen, setNarrowRailOpen] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [focusedDiff, setFocusedDiff] = useState<{ path: string; seq: number } | null>(null);
   const [turnSearchOpen, setTurnSearchOpen] = useState(false);
   const [turnSearchQuery, setTurnSearchQuery] = useState("");
@@ -162,7 +164,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     setFocusedDiff(req.focusPath ? { path: req.focusPath, seq: Date.now() } : null);
     setDiffViewMode("combined");
     setAgentEditsRailOpen(true);
-    setAgentEditsRailToggled(false);
+    setNarrowRailOpen(false);
     setTurnSearchOpen(false);
     setTurnSearchQuery("");
     setResult(null);
@@ -546,8 +548,38 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
     }
   };
 
+  useLayoutEffect(() => {
+    const node = panelRef.current;
+    if (!node) return;
+    const update = (width: number) => {
+      if (width <= 0) return;
+      const nextNarrow = width < 680;
+      setNarrowPanel((prev) => {
+        if (prev && !nextNarrow) setNarrowRailOpen(false);
+        return nextNarrow;
+      });
+    };
+    update(node.getBoundingClientRect().width || node.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? (node.getBoundingClientRect().width || node.clientWidth);
+      update(width);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const railOpen = narrowPanel ? narrowRailOpen : agentEditsRailOpen;
+  const toggleAgentEditsRail = () => {
+    if (narrowPanel) {
+      setNarrowRailOpen((prev) => !prev);
+    } else {
+      setAgentEditsRailOpen((prev) => !prev);
+    }
+  };
+
   return (
-    <div className="@container flex h-full min-h-0 flex-col">
+    <div ref={panelRef} className="@container flex h-full min-h-0 flex-col">
       {turnReview ? (
         <div
           data-testid="turn-review-header"
@@ -636,15 +668,12 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             </Button>
             <Button
               size="icon-xs"
-              variant={agentEditsRailOpen ? "secondary" : "ghost"}
+              variant={railOpen ? "secondary" : "ghost"}
               aria-label="Toggle Agent Edits sidebar"
-              aria-pressed={agentEditsRailOpen}
+              aria-pressed={railOpen}
               data-testid="toggle-agent-edits-rail"
               title="Toggle Agent Edits sidebar"
-              onClick={() => {
-                setAgentEditsRailToggled(true);
-                setAgentEditsRailOpen((prev) => !prev);
-              }}
+              onClick={toggleAgentEditsRail}
             >
               <PanelRight className="size-3.5" />
             </Button>
@@ -694,14 +723,11 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && (
               <Button
                 size="icon-xs"
-                variant={agentEditsRailOpen ? "secondary" : "ghost"}
+                variant={railOpen ? "secondary" : "ghost"}
                 aria-label="Toggle changed files sidebar"
-                aria-pressed={agentEditsRailOpen}
+                aria-pressed={railOpen}
                 title="Toggle changed files sidebar"
-                onClick={() => {
-                  setAgentEditsRailToggled(true);
-                  setAgentEditsRailOpen((prev) => !prev);
-                }}
+                onClick={toggleAgentEditsRail}
               >
                 <PanelRight className="size-3.5" />
               </Button>
@@ -773,8 +799,9 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             reviewTabId={reviewTabId}
             onSendCommentsToChat={onSendCommentsToChat}
             turnReviewMode={Boolean(turnReview)}
-            showAgentEditsRail={agentEditsRailOpen}
-            forceAgentEditsRail={agentEditsRailToggled}
+            showAgentEditsRail={railOpen}
+            forceAgentEditsRail={narrowPanel && narrowRailOpen}
+            onCloseAgentEditsRail={narrowPanel ? () => setNarrowRailOpen(false) : undefined}
             agentEditsTitle={turnReview ? "Agent Edits" : "Changed Files"}
             searchQuery={turnReview ? turnSearchQuery : ""}
             focusPath={focusedDiff?.path ?? turnReview?.focusPath ?? null}

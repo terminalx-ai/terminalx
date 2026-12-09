@@ -248,7 +248,10 @@ export function TerminalDock({
                   role="tab"
                   aria-selected={selected}
                   onClick={() => show(pane.id)}
-                  className="flex h-full shrink-0 items-center rounded-full pl-2 pr-0.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  className={cn(
+                    dockTabClass(selected),
+                    "h-full bg-transparent pl-1 pr-0.5 text-inherit shadow-none hover:bg-transparent hover:text-inherit @[340px]:pl-1.5 @[340px]:pr-0.5 @[440px]:pl-2 @[440px]:pr-0.5",
+                  )}
                 >
                   {label}
                 </button>

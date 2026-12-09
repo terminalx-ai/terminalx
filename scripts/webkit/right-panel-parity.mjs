@@ -591,26 +591,36 @@ try {
         /sidebar/i.test(b.getAttribute("aria-label") ?? ""),
       );
       const promptSpan = hdr?.querySelector("span.truncate");
+      const toggleBtn = hdr?.querySelector('[data-testid="toggle-agent-edits-rail"]');
       return {
         sidebarToggleCount: sidebarToggleButtons.length,
+        togglePressedBeforeOpen: toggleBtn?.getAttribute("aria-pressed"),
+        railHiddenBeforeOpen: !document.querySelector('[data-testid="agent-edits-rail"]'),
         promptWidthAt300: Math.round(promptSpan?.getBoundingClientRect().width ?? 0),
         sheetOverflowAt300: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
       };
     });
-    // Explicitly toggle Agent Edits rail at 300px: stays overlaid with 0 horizontal sheet overflow.
-    await page.getByTestId("toggle-agent-edits-rail").click();
+    // Single click opens Agent Edits overlay rail at 300px with 0 horizontal sheet overflow; Escape dismisses it cleanly.
     await page.getByTestId("toggle-agent-edits-rail").click();
     await page.getByTestId("agent-edits-rail").waitFor();
     const railAt300 = await page.evaluate(() => {
       const sheet = document.querySelector("[data-right-panel-sheet]");
       const rail = document.querySelector('[data-testid="agent-edits-rail"]');
+      const backdrop = document.querySelector('[data-testid="agent-edits-rail-backdrop"]');
+      const toggleBtn = document.querySelector('[data-testid="toggle-agent-edits-rail"]');
       const sBox = sheet?.getBoundingClientRect();
       const rBox = rail?.getBoundingClientRect();
       return {
+        togglePressedWhenOpen: toggleBtn?.getAttribute("aria-pressed"),
+        hasBackdrop: !!backdrop,
         sheetOverflowWithRail: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
         railInsideSheet: !!sBox && !!rBox && rBox.left >= sBox.left - 1 && rBox.right <= sBox.right + 1 && rBox.width > 0,
       };
     });
+    await page.keyboard.press("Escape");
+    await page.getByTestId("agent-edits-rail").waitFor({ state: "detached" });
+    const railDismissedByEscape =
+      (await page.getByTestId("toggle-agent-edits-rail").getAttribute("aria-pressed")) === "false";
     await page.getByTestId("turn-review-clear").click();
     await page.evaluate(() => {
       document.documentElement.style.setProperty("--panel-w", "420px");
@@ -656,12 +666,17 @@ try {
         !narrowOverview300.hubOverflow &&
         narrowOverview300.dockFits &&
         dockHiddenAfterClick,
-      "Turn-scoped Review has single Agent Edits toggle, readable 300px prompt & non-overflowing overlay rail":
+      "Turn-scoped Review has single Agent Edits toggle, readable 300px prompt & 1-click dismissible overlay rail":
         turnReviewMetrics.sidebarToggleCount === 1 &&
+        turnReviewMetrics.togglePressedBeforeOpen === "false" &&
+        turnReviewMetrics.railHiddenBeforeOpen &&
         turnReviewMetrics.promptWidthAt300 >= 24 &&
         !turnReviewMetrics.sheetOverflowAt300 &&
+        railAt300.togglePressedWhenOpen === "true" &&
+        railAt300.hasBackdrop &&
         !railAt300.sheetOverflowWithRail &&
-        railAt300.railInsideSheet,
+        railAt300.railInsideSheet &&
+        railDismissedByEscape,
       'Changes tab renamed cleanly (no duplicate "Review" tab pill)':
         hubChangesText.includes("Changes") && changesTabText.includes("Changes") && !changesTabText.includes("Review"),
       "0px hover shift on Changes file row + click-through invisible scrim":
@@ -709,6 +724,7 @@ try {
       narrowOverview300,
       turnReviewMetrics,
       railAt300,
+      railDismissedByEscape,
       dockHiddenAfterClick,
       hubChangesText,
       changesTabText,

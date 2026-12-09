@@ -200,7 +200,7 @@ export function BrowserImportDialog({
             setNewProfileLabel("");
             return;
           }
-          if (domainQuery) {
+          if (scope === "selected" && domainQuery) {
             event.preventDefault();
             setDomainQuery("");
           }
