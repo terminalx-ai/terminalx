@@ -91,9 +91,9 @@ export function IntroScreen() {
 
   const slide = SLIDES[Math.min(step, SLIDES.length - 1)];
   return (
-    <div data-testid="intro-screen" data-step={step} className="relative flex h-full min-h-0 w-full flex-col overflow-y-auto text-xs leading-5 md:flex-row md:overflow-hidden">
+    <div data-testid="intro-screen" data-step={step} className="relative flex h-full min-h-0 w-full flex-col overflow-y-auto scrollbar-thin text-xs leading-5 md:flex-row md:overflow-hidden">
       <div data-tauri-drag-region="deep" className="absolute inset-x-0 top-0 h-(--titlebar-h)" />
-      <section aria-label="Intro" className="flex min-w-0 flex-1 flex-col px-6 pb-10 pt-16 md:overflow-y-auto md:px-10 md:pt-[88px] lg:px-[72px]">
+      <section aria-label="Intro" className="flex min-w-0 flex-1 flex-col px-6 pb-10 pt-16 md:overflow-y-scroll md:scrollbar-gutter-stable scrollbar-thin md:px-10 md:pt-[88px] lg:px-[72px]">
         <div className="w-full max-w-[600px]">
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
             <PrivacyImage src={appMark} alt="" className="size-6 rounded-md" />
@@ -118,13 +118,13 @@ export function IntroScreen() {
 function Stepper({ step, onGo }: { step: number; onGo: (step: number) => void }) {
   const ready = step >= INTRO_LAST_STEP;
   return (
-    <div className="mt-10 flex max-w-[600px] items-center gap-6">
-      <div aria-hidden className="flex w-12 items-center gap-1">
+    <div className="mt-10 flex max-w-[600px] flex-wrap items-center gap-4 sm:gap-6">
+      <div aria-hidden className="flex w-12 shrink-0 items-center gap-1">
         {SLIDES.map((_, index) => (
           <span key={index} className={cn("h-1 rounded-full transition-all", index === step ? "w-6 bg-accent" : "w-1 bg-muted-foreground/60")} />
         ))}
       </div>
-      <ol aria-label="Slides" className="grid flex-1 gap-1.5">
+      <ol aria-label="Slides" className="grid min-w-0 flex-1 gap-1.5">
         {SLIDES.map((item, index) => {
           const done = index < step;
           return (
@@ -132,7 +132,7 @@ function Stepper({ step, onGo }: { step: number; onGo: (step: number) => void })
               <button
                 type="button"
                 onClick={() => onGo(index)}
-                className="flex items-center gap-4 rounded text-left outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="-mx-1.5 flex items-center gap-4 rounded-md px-1.5 py-0.5 text-left outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 <span className="flex w-3 justify-center text-xs text-muted-foreground">
                   {done ? <Check aria-label="Done" className="size-3.5 text-add" /> : index + 1}
@@ -165,7 +165,7 @@ function SignInPanel({ ready }: { ready: boolean }) {
       <div className="flex h-(--titlebar-h) shrink-0 items-center justify-end px-3">
         <Button variant="ghost" size="sm" onClick={() => void openUrl(repoFile("README.md"))}><CircleHelp /> Help</Button>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto px-10">
+      <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto scrollbar-thin px-6 py-6 sm:px-10 md:py-0">
         <div className="mx-auto w-full max-w-[380px]">
           <PrivacyImage src={appMark} alt="" className="size-10 rounded-lg" />
           <h2 className="mt-5 text-xl font-semibold leading-7">Sign in to TerminalX</h2>
@@ -218,7 +218,7 @@ function ReadyStep() {
         {READY_ACCOUNT.map(({ icon: Icon, title, detail }) => (
           <li key={title} className="flex gap-3 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
             <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <span>
+            <span className="min-w-0">
               <span className="block font-medium">{title}</span>
               <span className="block text-xs leading-5 text-muted-foreground">{detail}</span>
             </span>

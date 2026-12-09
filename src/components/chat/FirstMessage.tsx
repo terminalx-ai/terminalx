@@ -13,10 +13,10 @@ export function FirstMessage({ message, session }: {
   const failed = message.error !== null;
 
   return (
-    <div data-testid="first-message">
+    <div data-testid="first-message" className="min-w-0">
       <SendingMessage message={message} cwd={session.cwd} failed={failed} />
       {failed && (
-        <p role="alert" className="mb-4 px-1 text-xs text-warning">Couldn't send the first message: {message.error}</p>
+        <p role="alert" className="mb-4 px-1 text-xs wrap-anywhere text-warning">Couldn't send the first message: {message.error}</p>
       )}
     </div>
   );

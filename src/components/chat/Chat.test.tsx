@@ -1129,4 +1129,76 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     );
     expect(screen.queryByTestId("chat-background-tasks")).toBeNull();
   });
+
+  it("keeps running background tasks above and non-overlapping with the last turn so clicks are never intercepted", () => {
+    const base = buildTranscript(syntheticLog(2, false), false);
+    const withTasks = {
+      ...base,
+      tasks: [
+        { id: "bg-vitest", label: "Vitest watch runner (src/components/chat)", kind: "daemon" },
+        { id: "bg-ci-watch", label: "CI status watcher · every 2m", kind: "cron" },
+      ],
+    };
+    const { container, rerender } = render(
+      <Chat
+        sessionId="s"
+        transcript={withTasks}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+
+    const turns = container.querySelectorAll<HTMLElement>("[data-turn]");
+    const prevTurn = turns[turns.length - 2]!;
+    const lastTurn = turns[turns.length - 1]!;
+    expect(prevTurn.className).toContain("pb-9");
+    expect(lastTurn.className).toContain("pb-5");
+    expect(lastTurn.className).not.toContain("pb-9");
+
+    const indicator = screen.getByTestId("chat-background-tasks");
+    expect(indicator.className).toContain("relative");
+    expect(indicator.className).toContain("z-10");
+    expect(indicator.className).not.toContain("-mt-4");
+
+    const toggle = screen.getByTestId("chat-background-tasks-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.className).toContain("focus-visible:ring-inset");
+    expect(toggle.className).toContain("min-w-0");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const list = screen.getByTestId("chat-background-tasks-list");
+    const taskButtons = within(list).getAllByRole("button");
+    expect(taskButtons).toHaveLength(2);
+    expect(taskButtons[0].getAttribute("title")).toBe("Vitest watch runner (src/components/chat)");
+    expect(taskButtons[1].getAttribute("title")).toBe("CI status watcher · every 2m");
+    for (const btn of taskButtons) {
+      expect(btn.className).toContain("focus-visible:ring-inset");
+      expect(btn.className).toContain("min-w-0");
+      expect(btn.className).toContain("truncate");
+      expect(btn.className).toContain("-ml-1.5");
+      expect(btn.className).not.toContain("-mx-1.5");
+    }
+
+    // Restores normal bottom padding once all background tasks complete.
+    rerender(
+      <Chat
+        sessionId="s"
+        transcript={{ ...base, tasks: [] }}
+        stream={[]}
+        live={false}
+        answering={false}
+        onAnswerPermission={() => {}}
+        onAnswerQuestions={() => {}}
+        footer={null}
+      />,
+    );
+    expect(screen.queryByTestId("chat-background-tasks")).toBeNull();
+    const settledTurns = container.querySelectorAll<HTMLElement>("[data-turn]");
+    expect(settledTurns[settledTurns.length - 1]!.className).toContain("pb-9");
+  });
 });

@@ -77,4 +77,24 @@ describe("BrowserSettingsTab", () => {
     fireEvent.click(screen.getByTestId("settings-browser-import-btn"));
     expect(await screen.findByTestId("browser-import-dialog")).toBeTruthy();
   });
+
+  it("uses zero native select/checkbox controls and cancels inline profile creation on Escape", async () => {
+    render(<BrowserSettingsTab />);
+
+    const tab = await screen.findByTestId("browser-settings-tab");
+    expect(tab.querySelectorAll("select").length).toBe(0);
+    expect(tab.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Add profile/i }));
+    const input = screen.getByLabelText("New browser profile name") as HTMLInputElement;
+    expect(input.className).toContain("focus-visible:ring-inset");
+    fireEvent.change(input, { target: { value: "Temporary" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(screen.queryByLabelText("New browser profile name")).toBeNull();
+    expect(mocks.createProfile).not.toHaveBeenCalled();
+
+    const deleteBtn = screen.getByRole("button", { name: "Delete profile Work" });
+    expect(deleteBtn.className).toContain("focus-visible:ring-inset");
+  });
 });

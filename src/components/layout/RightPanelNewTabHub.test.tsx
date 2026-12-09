@@ -208,6 +208,64 @@ describe("RightPanelNewTabHub", () => {
     expect(screen.queryByText("Implement overview sections")).toBeNull();
     fireEvent.click(goalsHeader);
     expect(screen.getByText("Implement overview sections")).toBeTruthy();
+
+    // Zero native <select> or unstyled native checkboxes in the Overview hub.
+    expect(document.querySelector("select")).toBeNull();
+  });
+
+  it("truncates long subagent roles, modified filenames, and open file paths cleanly for narrow 300px panels", () => {
+    render(
+      <TooltipProvider>
+        <RightPanelNewTabHub
+          isGit
+          changesCount={1}
+          checksFailing={false}
+          activeSwarmId={null}
+          hasArtifacts={false}
+          hasBrowser={false}
+          hasPorts={false}
+          portsCount={0}
+          hasComputer={false}
+          hasTerminals={false}
+          openFiles={[
+            {
+              id: "f1",
+              name: "very-long-open-file-name-for-narrow-panel.tsx",
+              rel: "src/components/layout/very-long-open-file-name-for-narrow-panel.tsx",
+            },
+          ]}
+          modifiedFiles={[
+            {
+              path: "src/components/changes/very-long-modified-component-filename.tsx",
+              status: "modified",
+              additions: 10,
+              deletions: 2,
+            },
+          ]}
+          subagents={[
+            {
+              id: "sub-1",
+              name: "right-panel-engineer",
+              role: "Frontend & Workbench Narrow-Width Verification Engineer",
+              state: "working",
+            },
+          ]}
+          onOpenCoreTab={() => {}}
+          onOpenHubTab={() => {}}
+        />
+      </TooltipProvider>,
+    );
+
+    const roleEl = screen.getByText("Frontend & Workbench Narrow-Width Verification Engineer");
+    expect(roleEl.className).toContain("max-w-[45%]");
+    expect(roleEl.className).toContain("truncate");
+
+    const modName = screen.getByText("very-long-modified-component-filename.tsx");
+    expect(modName.className).toContain("min-w-0");
+    expect(modName.className).not.toContain("shrink-0");
+
+    const openName = screen.getByText("very-long-open-file-name-for-narrow-panel.tsx");
+    expect(openName.className).toContain("min-w-0");
   });
 
   it("renders distinct icons for draft, merged, closed, and open PRs and routes PR clicks via URL or onOpenPullRequest", () => {
