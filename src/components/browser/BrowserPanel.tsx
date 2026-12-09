@@ -212,7 +212,7 @@ export function BrowserPanel({
                   role="tab"
                   aria-selected={selected}
                   tabIndex={tabStop ? 0 : -1}
-                  className="min-w-0 truncate rounded px-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="min-w-0 truncate rounded px-0.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                   title={p.url}
                   onClick={() => opened(p.id)}
                 >
@@ -222,7 +222,7 @@ export function BrowserPanel({
                   type="button"
                   aria-label={`Close ${p.title || p.url}`}
                   className={cn(
-                    "flex size-4 shrink-0 items-center justify-center rounded-full text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "flex size-4 shrink-0 items-center justify-center rounded-full text-faint outline-none transition-opacity hover:bg-veil-strong hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
                     selected ? "opacity-80 hover:opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
                   )}
                   onClick={() => closePage(p)}
@@ -243,7 +243,7 @@ export function BrowserPanel({
               size="icon-xs"
               aria-label="Import browser logins"
               data-testid="browser-panel-import-btn"
-              className="ml-auto shrink-0 self-center text-muted-foreground"
+              className="ml-auto shrink-0 self-center text-muted-foreground focus-visible:ring-inset"
               onClick={() => setImportOpen(true)}
             >
               <KeyRound className="size-3.5" />

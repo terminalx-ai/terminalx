@@ -385,7 +385,7 @@ export const Chat = memo(function Chat({
   // After commits that can change turn layout, measure drawn turns and refresh the band.
   useLayoutEffect(() => {
     if (measure()) readView();
-  }, [turns, start, end, sending, pending, transcript.pendingAsks.length, footerHeight, measure, readView]);
+  }, [turns, start, end, sending, pending, transcript.pendingAsks.length, activeBackgroundTasks.length, footerHeight, measure, readView]);
   // While streaming and unpinned, measure so above-viewport height shifts stay anchored;
   // when pinned to bottom, ResizeObserver already keeps scrollTop pinned without 60fps DOM queries.
   useLayoutEffect(() => {
@@ -516,7 +516,7 @@ export const Chat = memo(function Chat({
   // New content while pinned keeps the bottom in view.
   useLayoutEffect(() => {
     if (pinned.current && Date.now() >= smoothToBottomUntil.current) pinToBottom();
-  }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, transcript.tasks.length, footerHeight, pinToBottom]);
+  }, [turns, stream, sending, pending, firstMessage, transcript.pendingAsks.length, transcript.compacting, activeBackgroundTasks.length, footerHeight, pinToBottom]);
 
   useLayoutEffect(() => {
     if (localSendAt === null || followedSend.current === localSendAt) return;
@@ -895,6 +895,7 @@ export const Chat = memo(function Chat({
                 agent={agent}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}
+                compactBottom={isLast && activeBackgroundTasks.length > 0}
               />
             );
           })}
@@ -1073,35 +1074,40 @@ function RunningTasksIndicator({
   const count = tasks.length;
   const label = count === 1 ? "1 task running" : `${count} tasks running`;
   return (
-    <div className="-mt-4 mb-4" data-testid="chat-background-tasks" role="status" aria-live="polite">
+    <div className="relative z-10 mb-4" data-testid="chat-background-tasks" role="status" aria-live="polite">
       <button
         type="button"
         onClick={() => setOpen((was) => !was)}
         aria-expanded={open}
-        className="group/tasks inline-flex items-center gap-1.5 rounded-md py-1 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        data-testid="chat-background-tasks-toggle"
+        className="group/tasks -mx-2 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-info/80 motion-safe:animate-pulse-soft" />
-        <span className="tabular-nums">{label}</span>
+        <span className="min-w-0 truncate tabular-nums">{label}</span>
         <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
       {open && (
-        <ul className="mt-1 space-y-1 pl-3 text-xs text-muted-foreground" data-testid="chat-background-tasks-list">
-          {tasks.map((task) => (
-            <li key={task.id} className="flex items-center gap-2 truncate">
-              <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
-              {onOpenOverview ? (
-                <button
-                  type="button"
-                  onClick={onOpenOverview}
-                  className="min-w-0 truncate text-left font-mono text-2xs transition-colors hover:text-foreground"
-                >
-                  {task.label?.trim() || task.kind?.trim() || task.id}
-                </button>
-              ) : (
-                <span className="min-w-0 truncate font-mono text-2xs">{task.label?.trim() || task.kind?.trim() || task.id}</span>
-              )}
-            </li>
-          ))}
+        <ul className="mt-1 space-y-0.5 pl-3 text-xs text-muted-foreground" data-testid="chat-background-tasks-list">
+          {tasks.map((task) => {
+            const taskText = task.label?.trim() || task.kind?.trim() || task.id;
+            return (
+              <li key={task.id} className="flex min-w-0 items-center gap-2">
+                <span aria-hidden className="size-1 shrink-0 rounded-full bg-info/70" />
+                {onOpenOverview ? (
+                  <button
+                    type="button"
+                    title={taskText}
+                    onClick={onOpenOverview}
+                    className="-mx-1.5 max-w-full min-w-0 truncate rounded-md px-1.5 py-0.5 text-left font-mono text-2xs transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                  >
+                    {taskText}
+                  </button>
+                ) : (
+                  <span title={taskText} className="min-w-0 truncate font-mono text-2xs">{taskText}</span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

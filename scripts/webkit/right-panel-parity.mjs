@@ -92,13 +92,65 @@ function setup({ mode, panelWidth }) {
       payload: { type: "user_message", text: "Stabilize right panel hover geometry and wire Side Question.", queued: false },
     },
     {
-      id: "ev-2",
+      id: "ev-1a",
       sessionId: "s-rp",
       tabId: "t-main",
       harness: "claude",
       seq: 2,
+      ts: at(5),
+      payload: { type: "turn_started" },
+    },
+    {
+      id: "ev-1b",
+      sessionId: "s-rp",
+      tabId: "t-main",
+      harness: "claude",
+      seq: 3,
+      ts: at(5),
+      payload: { type: "goal_updated", goal: { objective: "Keep right panel narrow-width layout clean", status: "active", tokenBudget: 50000, tokensUsed: 12000 } },
+    },
+    {
+      id: "ev-1c",
+      sessionId: "s-rp",
+      tabId: "t-main",
+      harness: "claude",
+      seq: 4,
+      ts: at(4),
+      payload: {
+        type: "file_edits",
+        callId: "c-edit-rp",
+        edits: [
+          { path: `${cwd}/src/components/layout/RightPanel.tsx`, kind: "update", oldText: "export const oldVal = 1;", newText: "export const newVal = 2;" },
+          { path: `${cwd}/src/components/changes/CombinedDiffView.tsx`, kind: "update", oldText: "export const oldVal = 1;", newText: "export const newVal = 2;" },
+        ],
+      },
+    },
+    {
+      id: "ev-2",
+      sessionId: "s-rp",
+      tabId: "t-main",
+      harness: "claude",
+      seq: 5,
       ts: at(4),
       payload: { type: "assistant_text", text: "Renamed Changes tab, collapsed CombinedDiffView header, and wired Side Question snapshot." },
+    },
+    {
+      id: "ev-3",
+      sessionId: "s-rp",
+      tabId: "t-main",
+      harness: "claude",
+      seq: 6,
+      ts: at(4),
+      payload: { type: "turn_checkpoint", seq: 1, base: "b".repeat(40), head: "head" },
+    },
+    {
+      id: "ev-4",
+      sessionId: "s-rp",
+      tabId: "t-main",
+      harness: "claude",
+      seq: 7,
+      ts: at(4),
+      payload: { type: "turn_completed", status: "completed", authFailed: false, durationMs: 12000 },
     },
   ];
 
@@ -168,6 +220,17 @@ function setup({ mode, panelWidth }) {
     review_range: () => ({ target: "origin/main", base: "b".repeat(40), head: "head" }),
     changes_between: () => files,
     working_changes: () => ["head", files],
+    turn_checkpoint: () => ({
+      sessionId: "s-rp",
+      tabId: "t-main",
+      seq: 1,
+      base: "b".repeat(40),
+      head: "head",
+      files,
+      reviewed: false,
+      undone: false,
+      restored: false,
+    }),
     file_contents_at: ({ path }) => ({
       before: `// ${path}\nexport const oldVal = 1;\n`,
       after: `// ${path}\nexport const newVal = 2;\nexport const extra = 3;\n`,
@@ -273,7 +336,7 @@ try {
     await page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Right panel Onyx parity/ }).first().click();
     await page.locator("[data-right-panel]").waitFor();
 
-    // 1. Verify vertical Overview Hub action list + default collapsed 40px bottom terminal dock, then open Changes tab.
+    // 1. Verify vertical Overview Hub action list + live sections + default collapsed 40px bottom terminal dock (unclipped at 300px too!), then open Changes tab.
     if ((await page.getByTestId("hub-open-changes").count()) === 0) {
       await page.getByTestId("right-panel-new-tab").click();
     }
@@ -285,15 +348,50 @@ try {
       const dockHide = dock?.querySelector('[data-testid="terminal-dock-hide"]');
       const listRect = list?.getBoundingClientRect();
       const dockRect = dock?.getBoundingClientRect();
+      const hasAllSections = [
+        "hub-section-prs",
+        "hub-section-subagents",
+        "hub-section-tasks",
+        "hub-section-goals",
+        "hub-section-artifacts",
+        "hub-section-uploads",
+      ].every((id) => !!hub?.querySelector(`[data-testid="${id}"]`));
       return {
         listH: Math.round(listRect?.height ?? 0),
         listOverflow: list ? list.scrollWidth > list.clientWidth + 1 : true,
         hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
+        hasAllSections,
+        nativeControls: hub ? hub.querySelectorAll('select, input[type="checkbox"]').length : 1,
         dockVisible: !!dock && (dockRect?.height ?? 0) > 0,
         dockCollapsed: dockToggle?.getAttribute("aria-expanded") === "false" && (dockRect?.height ?? 999) <= 44,
         hasDockHide: !!dockHide,
       };
     });
+    // Also verify narrow 300px Overview + bottom dock ("Device" tab unclipped inside tablist).
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--panel-w", "300px");
+    });
+    await page.waitForTimeout(80);
+    const narrowOverview300 = await page.evaluate(() => {
+      const hub = document.querySelector('[data-testid="right-panel-new-tab-hub"]');
+      const dock = document.querySelector('[data-testid="panel-terminal"]');
+      const hideBtn = dock?.querySelector('[data-testid="terminal-dock-hide"]');
+      const dockBox = dock?.getBoundingClientRect();
+      const hideBox = hideBtn?.getBoundingClientRect();
+      return {
+        hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
+        dockFits:
+          !!dockBox &&
+          !!hideBox &&
+          dock.scrollWidth <= dock.clientWidth + 1 &&
+          hideBox.right <= dockBox.right + 1 &&
+          hideBox.width > 0,
+      };
+    });
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--panel-w", "420px");
+    });
+    await page.waitForTimeout(80);
     const hubChangesText = (await page.getByTestId("hub-open-changes").textContent()) ?? "";
     await page.getByTestId("hub-open-changes").click();
     await page.mouse.move(0, 0);
@@ -476,7 +574,49 @@ try {
     const pluginsInstalledText = (await pluginsInstalled.textContent()) ?? "";
     const hasCustomizationsBtn = (await page.getByTestId("hub-plugins-open-customizations").count()) === 1;
 
-    // 12b. Direct 1-click Hide bottom terminal dock button hides the dock cleanly.
+    // 12b. Turn-scoped Review mode (For Turn header + single Agent Edits toggle + 300px prompt visibility & overlay rail).
+    const turnReviewBtn = page.getByRole("button", { name: /^Review$/ }).first();
+    await turnReviewBtn.waitFor();
+    await turnReviewBtn.click();
+    const turnHeader = page.getByTestId("turn-review-header");
+    await turnHeader.waitFor();
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--panel-w", "300px");
+    });
+    await page.waitForTimeout(100);
+    const turnReviewMetrics = await page.evaluate(() => {
+      const hdr = document.querySelector('[data-testid="turn-review-header"]');
+      const sheet = document.querySelector("[data-right-panel-sheet]");
+      const sidebarToggleButtons = [...(hdr?.querySelectorAll("button") ?? [])].filter((b) =>
+        /sidebar/i.test(b.getAttribute("aria-label") ?? ""),
+      );
+      const promptSpan = hdr?.querySelector("span.truncate");
+      return {
+        sidebarToggleCount: sidebarToggleButtons.length,
+        promptWidthAt300: Math.round(promptSpan?.getBoundingClientRect().width ?? 0),
+        sheetOverflowAt300: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
+      };
+    });
+    // Explicitly toggle Agent Edits rail at 300px: stays overlaid with 0 horizontal sheet overflow.
+    await page.getByTestId("toggle-agent-edits-rail").click();
+    await page.getByTestId("toggle-agent-edits-rail").click();
+    await page.getByTestId("agent-edits-rail").waitFor();
+    const railAt300 = await page.evaluate(() => {
+      const sheet = document.querySelector("[data-right-panel-sheet]");
+      const rail = document.querySelector('[data-testid="agent-edits-rail"]');
+      const sBox = sheet?.getBoundingClientRect();
+      const rBox = rail?.getBoundingClientRect();
+      return {
+        sheetOverflowWithRail: sheet ? sheet.scrollWidth > sheet.clientWidth + 1 : true,
+        railInsideSheet: !!sBox && !!rBox && rBox.left >= sBox.left - 1 && rBox.right <= sBox.right + 1 && rBox.width > 0,
+      };
+    });
+    await page.getByTestId("turn-review-clear").click();
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--panel-w", "420px");
+    });
+
+    // 12c. Direct 1-click Hide bottom terminal dock button hides the dock cleanly.
     await page.getByTestId("terminal-dock-hide").click();
     const dockHiddenAfterClick = (await page.getByTestId("panel-terminal").count()) === 0;
 
@@ -504,14 +644,24 @@ try {
     });
 
     failed += report(`right-panel-parity (${mode})`, {
-      "Vertical Overview Hub action list + default collapsed bottom terminal dock with Hide button":
+      "Vertical Overview Hub action list, live sections, 300px dock fit & Hide button":
         hubStripMetrics.listH > 0 &&
         !hubStripMetrics.listOverflow &&
         !hubStripMetrics.hubOverflow &&
+        hubStripMetrics.hasAllSections &&
+        hubStripMetrics.nativeControls === 0 &&
         hubStripMetrics.dockVisible &&
         hubStripMetrics.dockCollapsed &&
         hubStripMetrics.hasDockHide &&
+        !narrowOverview300.hubOverflow &&
+        narrowOverview300.dockFits &&
         dockHiddenAfterClick,
+      "Turn-scoped Review has single Agent Edits toggle, readable 300px prompt & non-overflowing overlay rail":
+        turnReviewMetrics.sidebarToggleCount === 1 &&
+        turnReviewMetrics.promptWidthAt300 >= 24 &&
+        !turnReviewMetrics.sheetOverflowAt300 &&
+        !railAt300.sheetOverflowWithRail &&
+        railAt300.railInsideSheet,
       'Changes tab renamed cleanly (no duplicate "Review" tab pill)':
         hubChangesText.includes("Changes") && changesTabText.includes("Changes") && !changesTabText.includes("Review"),
       "0px hover shift on Changes file row + click-through invisible scrim":
@@ -556,6 +706,9 @@ try {
       "no page errors": errors.length === 0,
     }, {
       hubStripMetrics,
+      narrowOverview300,
+      turnReviewMetrics,
+      railAt300,
       dockHiddenAfterClick,
       hubChangesText,
       changesTabText,

@@ -420,7 +420,7 @@ function ShellLeafCard({
       data-testid="shell-leaf-card"
     >
       <div
-        className="flex items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed select-text"
+        className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed select-text"
         data-testid="shell-leaf-command"
       >
         <span className="shrink-0 text-faint select-none">
@@ -450,7 +450,7 @@ function ShellLeafCard({
             aria-label={copied ? "Copied" : "Copy command and output"}
             title={copied ? "Copied" : "Copy command and output"}
             onClick={() => void copyText(copyPayload).then(() => setCopied(true))}
-            className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
             {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
           </button>
@@ -540,7 +540,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
   ) : null;
 
   return (
-    <div className="group/tool">
+    <div className="group/tool min-w-0">
       <div
         onClick={() => { if (expandable) setOpen((o) => !o); }}
         className={cn(
@@ -556,7 +556,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
             onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }}
             aria-expanded={open}
             aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
-            className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
             {leadingVisual}
             <span
@@ -636,7 +636,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
         )}
       </div>
       {open && hasBody && (
-        <div className={cn("mb-1.5 mr-1", shell ? "ml-2" : "ml-5")}>
+        <div className={cn("mb-1.5 mr-1 min-w-0", shell ? "ml-2" : "ml-5")}>
           {call.edits?.length ? (
             <InlineEditDiffs key={rowKey} edits={call.edits} cwd={cwd} resultText={call.result?.text} />
           ) : null}
@@ -702,7 +702,7 @@ function InlineEditDiffs({
         onClick={() => setShowDiff((open) => !open)}
         aria-expanded={showDiff}
         data-testid="tool-diff-toggle"
-        className="inline-flex items-center gap-1.5 rounded-control px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="inline-flex items-center gap-1.5 rounded-control px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", showDiff && "rotate-90")} />
         <span>{showDiff ? "Hide diff" : "Show diff"}</span>
@@ -784,7 +784,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
         className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors hover:bg-surface-hover"
         data-testid="tool-group-row"
       >
-        <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+        <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
           {!done && !open ? (
             paused ? (
               <Clock className="size-3.5 shrink-0 text-warning" />
@@ -814,7 +814,7 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
         <RowChevron open={open} />
       </div>
       {open && (
-        <div className="ml-2.5 border-l border-border-subtle/50 pl-2">
+        <div className="ml-2.5 min-w-0 border-l border-border-subtle/50 pl-2">
           {orderedCalls.map((c) => (
             <ToolCallRow key={`${c.callId}:${c.seq}`} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} paused={paused} />
           ))}

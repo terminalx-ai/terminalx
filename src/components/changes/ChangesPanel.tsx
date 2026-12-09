@@ -547,14 +547,14 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="@container flex h-full min-h-0 flex-col">
       {turnReview ? (
         <div
           data-testid="turn-review-header"
-          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-background px-2.5 py-1.5"
+          className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline bg-background px-2 py-1.5"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-hairline bg-well/75 px-2 py-0.5 text-xs">
+          <div className="flex min-w-36 flex-1 items-center gap-1.5">
+            <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-hairline bg-well/75 px-1.5 py-0.5 text-xs">
               <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-2xs font-medium text-foreground">
                 For Turn
               </span>
@@ -566,13 +566,13 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                 aria-label="Clear turn review filter"
                 data-testid="turn-review-clear"
                 onClick={clearTurnReview}
-                className="grid size-4 shrink-0 place-items-center rounded text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="grid size-4 shrink-0 place-items-center rounded text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
               >
                 <X aria-hidden className="size-3" />
               </button>
             </div>
             {turnSearchOpen && (
-              <div className="flex min-w-[130px] max-w-[220px] items-center gap-1 rounded-md border border-hairline bg-well/60 px-2 py-0.5">
+              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 rounded-full border border-hairline bg-well/60 px-2 py-0.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15">
                 <Search aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                 <input
                   type="text"
@@ -588,7 +588,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                     type="button"
                     aria-label="Clear file filter"
                     onClick={() => setTurnSearchQuery("")}
-                    className="text-muted-foreground hover:text-foreground"
+                    className="grid size-4 shrink-0 place-items-center rounded-full text-muted-foreground outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
                   >
                     <X aria-hidden className="size-3" />
                   </button>
@@ -597,21 +597,6 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
             )}
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            {!mergeOnly && !repo && (result?.files.length ?? 0) > 0 && diffViewMode === "combined" && (
-              <Button
-                size="icon-xs"
-                variant={agentEditsRailOpen ? "secondary" : "ghost"}
-                aria-label="Toggle changed files sidebar"
-                aria-pressed={agentEditsRailOpen}
-                title="Toggle changed files sidebar"
-                onClick={() => {
-                  setAgentEditsRailToggled(true);
-                  setAgentEditsRailOpen((prev) => !prev);
-                }}
-              >
-                <PanelRight className="size-3.5" />
-              </Button>
-            )}
             {editor && result?.range && result.files.length > 0 && !mergeOnly && !repo && (
               <Button
                 type="button"

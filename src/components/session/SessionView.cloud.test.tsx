@@ -1057,8 +1057,11 @@ describe("cloud session actions", () => {
 describe("the right panel of a cloud session", () => {
   it("reads Changes from the runtime's Git when Review is opened, switches repositories, and never calls a local path API", async () => {
     await openConnected();
-    const picker = (await screen.findByRole("combobox", { name: "Repository" })) as HTMLSelectElement;
-    expect([...picker.options].map((option) => option.value)).toEqual(["api", "web"]);
+    const picker = await screen.findByRole("combobox", { name: "Repository" });
+    fireEvent.click(picker);
+    const options = await screen.findAllByRole("option");
+    expect(options.map((option) => option.textContent?.trim())).toEqual(["api", "web"]);
+    fireEvent.click(options[0]!);
     // Review / Changes does not auto-open on cloud session connect.
     expect(screen.queryByTestId("panel-core-tab-changes")).toBeNull();
     fireEvent.click(screen.getByTestId("right-panel-new-tab"));
@@ -1068,7 +1071,8 @@ describe("the right panel of a cloud session", () => {
     expect(await screen.findByRole("button", { name: /login\.ts/ })).toBeTruthy();
     expect(runtime.methods("git.reviewRange").map((frame) => (frame.params as { repo: string }).repo)).toContain("api");
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Repository" }), { target: { value: "web" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "Repository" }));
+    fireEvent.click(await screen.findByRole("option", { name: "web" }));
     await waitFor(() => expect(runtime.methods("git.status").some((frame) => (frame.params as { repo: string }).repo === "web")).toBe(true));
     const reviewCalls = () => guard.calls.filter((call) => call.command === "review_comments").map((call) => call.args);
     await waitFor(() => expect(reviewCalls()).toContainEqual({ workspace: `cloud:${ORG}:${WS}|web`, action: { type: "list" } }));

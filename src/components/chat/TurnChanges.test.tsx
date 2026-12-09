@@ -266,3 +266,34 @@ it("renders the compact file-count + diff-stat summary bar, toggles the file lis
     paths: ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"],
   });
 });
+
+it("keeps inset focus rings, narrow-width truncation, and zero native form controls on TurnChanges", () => {
+  const { container } = render(
+    <TurnChanges
+      changes={[
+        { path: "/repo/src/components/chat/very-long-component-filename-for-narrow-check.tsx", kind: "update", added: 12, removed: 3 },
+      ]}
+      cwd="/repo"
+      linkContext={{ sessionId: "sess-narrow", cwd: "/repo" }}
+      range={{ base: "b1", head: "h1" }}
+      turnPrompt="Polish narrow layout"
+    />,
+  );
+
+  const cardEl = screen.getByTestId("turn-changes");
+  expect(cardEl.className).toContain("rounded-xl");
+  expect(cardEl.className).toContain("border-border-subtle");
+  expect(container.querySelectorAll("select")).toHaveLength(0);
+  expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+
+  const toggle = screen.getByTestId("turn-changes-toggle");
+  const reviewBtn = screen.getByTestId("turn-changes-review");
+  expect(toggle.className).toContain("focus-visible:ring-inset");
+  expect(toggle.className).toContain("min-w-0");
+  expect(reviewBtn.className).toContain("focus-visible:ring-inset");
+
+  fireEvent.click(toggle);
+  const fileRow = within(screen.getByTestId("turn-changes-list")).getByRole("button");
+  expect(fileRow.className).toContain("focus-visible:ring-inset");
+  expect(fileRow.className).toContain("min-w-0");
+});

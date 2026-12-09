@@ -984,3 +984,23 @@ it("includes file and terminal tabs in Close other tabs and Close all tabs conte
   expect(ptyKill).toHaveBeenCalledWith(pane2.id);
   expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 });
+
+it("uses OnyxSelect for multi-repository switching with zero native <select> elements", async () => {
+  const onSelect = vi.fn();
+  render(
+    <RightPanel
+      cwd="/repo"
+      isGit
+      branch="main"
+      sessionId="sess-repo-select"
+      repositories={{ list: ["apps/web", "packages/core"], selected: "apps/web", onSelect }}
+    />,
+  );
+
+  expect(document.querySelector("select")).toBeNull();
+  const repoPicker = screen.getByRole("combobox", { name: "Repository" });
+  expect(repoPicker.textContent).toContain("apps/web");
+  fireEvent.click(repoPicker);
+  fireEvent.click(await screen.findByRole("option", { name: "packages/core" }));
+  expect(onSelect).toHaveBeenCalledWith("packages/core");
+});

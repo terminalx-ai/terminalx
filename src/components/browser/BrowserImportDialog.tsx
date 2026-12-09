@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, CheckCircle2, Globe, KeyRound, Loader2, Plus, RefreshCw, Search } from "@/icons";
+import { Check, CheckCircle2, Globe, KeyRound, Loader2, Plus, RefreshCw, Search, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/controls";
@@ -86,6 +86,8 @@ export function BrowserImportDialog({
     setError(null);
     setDomainQuery("");
     setSelectedDomains(new Set());
+    setCreatingProfile(false);
+    setNewProfileLabel("");
     void loadSourcesAndProfiles();
   }, [open, loadSourcesAndProfiles]);
 
@@ -191,7 +193,19 @@ export function BrowserImportDialog({
       <DialogContent
         width="max-w-[36rem]"
         data-testid="browser-import-dialog"
-        className="flex flex-col gap-4"
+        onEscapeKeyDown={(event) => {
+          if (creatingProfile) {
+            event.preventDefault();
+            setCreatingProfile(false);
+            setNewProfileLabel("");
+            return;
+          }
+          if (domainQuery) {
+            event.preventDefault();
+            setDomainQuery("");
+          }
+        }}
+        className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 overflow-y-auto scrollbar-thin rounded-[24px]"
       >
         <div className="space-y-1 pr-6">
           <DialogTitle className="flex items-center gap-2 text-base font-semibold">
@@ -206,13 +220,14 @@ export function BrowserImportDialog({
         {/* 1. Source browser profile */}
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <label htmlFor="browser-import-source" className="text-xs font-medium text-foreground">
+            <span id="browser-import-source-label" className="text-xs font-medium text-foreground">
               Source browser profile
-            </label>
+            </span>
             <Button
               type="button"
               size="xs"
               variant="ghost"
+              className="rounded-full"
               disabled={loadingSources || importing}
               onClick={() => void loadSourcesAndProfiles()}
             >
@@ -231,7 +246,7 @@ export function BrowserImportDialog({
               No supported browser profiles were found on this computer. Sign in to Chrome, Arc, Brave, Edge, or Firefox first, then refresh.
             </div>
           ) : (
-            <div className="grid max-h-36 gap-1.5 overflow-y-auto pr-0.5 scrollbar-thin" role="radiogroup" aria-label="Source browser profile">
+            <div className="grid max-h-36 gap-1.5 overflow-y-auto pr-0.5 scrollbar-thin" role="radiogroup" aria-labelledby="browser-import-source-label">
               {sources.map((src) => {
                 const active = src.id === selectedSourceId;
                 return (
@@ -243,10 +258,10 @@ export function BrowserImportDialog({
                     data-testid={`import-source-${src.id}`}
                     onClick={() => setSelectedSourceId(src.id)}
                     className={cn(
-                      "flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                      "flex min-w-0 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                       active
                         ? "border-accent/60 bg-selected text-foreground"
-                        : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                        : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
                     )}
                   >
                     <span className="flex min-w-0 items-center gap-2">
@@ -287,8 +302,8 @@ export function BrowserImportDialog({
 
             {scope === "selected" && (
               <div className="space-y-2 rounded-lg border border-hairline bg-well p-2.5">
-                <div className="flex items-center gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-1 transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
                     <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
                     <input
                       aria-label="Filter sites"
@@ -297,12 +312,23 @@ export function BrowserImportDialog({
                       placeholder="Filter domains (e.g. github.com, linear.app)…"
                       className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
                     />
+                    {domainQuery && (
+                      <button
+                        type="button"
+                        aria-label="Clear domain filter"
+                        onClick={() => setDomainQuery("")}
+                        className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-faint outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    )}
                   </div>
                   {selectedDomains.size > 0 && (
                     <Button
                       type="button"
                       size="xs"
                       variant="ghost"
+                      className="rounded-full"
                       onClick={() => setSelectedDomains(new Set())}
                     >
                       Clear ({selectedDomains.size})
@@ -331,15 +357,15 @@ export function BrowserImportDialog({
                           data-testid={`import-domain-${item.domain}`}
                           onClick={() => toggleDomain(item.domain)}
                           className={cn(
-                            "inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                            "inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                             picked
                               ? "border-accent/70 bg-accent/15 text-foreground"
-                              : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                              : "border-hairline bg-card text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
                           )}
                         >
-                          {picked && <Check aria-hidden className="size-3 text-accent" />}
+                          {picked && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
                           <span className="max-w-[14rem] truncate font-mono text-2xs">{item.domain}</span>
-                          <span className="text-2xs text-faint tabular-nums">{item.count}</span>
+                          <span className="shrink-0 text-2xs text-faint tabular-nums">{item.count}</span>
                         </button>
                       );
                     })}
@@ -359,6 +385,7 @@ export function BrowserImportDialog({
                 type="button"
                 size="xs"
                 variant="ghost"
+                className="rounded-full"
                 onClick={() => setCreatingProfile(true)}
               >
                 <Plus className="size-3" />
@@ -378,21 +405,21 @@ export function BrowserImportDialog({
                   aria-checked={active}
                   onClick={() => setTargetProfile(profile.id)}
                   className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border px-3 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                     active
                       ? "border-accent/70 bg-selected font-medium text-foreground"
-                      : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:text-foreground",
+                      : "border-hairline bg-well text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground",
                   )}
                 >
-                  {active && <Check aria-hidden className="size-3 text-accent" />}
-                  {profile.label}
+                  {active && <Check aria-hidden className="size-3 shrink-0 text-accent" />}
+                  <span className="truncate">{profile.label}</span>
                 </button>
               );
             })}
           </div>
 
           {creatingProfile && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 autoFocus
                 aria-label="New profile name"
@@ -402,16 +429,15 @@ export function BrowserImportDialog({
                   if (e.key === "Enter") {
                     e.preventDefault();
                     void handleCreateProfile();
-                  } else if (e.key === "Escape") {
-                    setCreatingProfile(false);
                   }
                 }}
                 placeholder="e.g. Work, Staging, QA"
-                className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-well px-2.5 text-xs outline-none focus:border-accent/60"
+                className="h-8 min-w-40 flex-1 rounded-md border border-hairline-strong bg-well px-2.5 text-xs outline-none transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               />
               <Button
                 type="button"
                 size="xs"
+                className="rounded-full"
                 disabled={!newProfileLabel.trim() || creatingBusy}
                 onClick={() => void handleCreateProfile()}
               >
@@ -421,6 +447,7 @@ export function BrowserImportDialog({
                 type="button"
                 size="xs"
                 variant="ghost"
+                className="rounded-full"
                 onClick={() => {
                   setCreatingProfile(false);
                   setNewProfileLabel("");
@@ -462,13 +489,14 @@ export function BrowserImportDialog({
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2 border-t border-hairline pt-3">
-          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-hairline pt-3">
+          <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={() => onOpenChange(false)}>
             {result ? "Done" : "Cancel"}
           </Button>
           <Button
             type="button"
             size="sm"
+            className="rounded-full px-4"
             data-testid="browser-import-submit"
             disabled={!canImport}
             onClick={() => void handleImport()}
