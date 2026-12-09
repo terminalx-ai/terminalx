@@ -871,3 +871,59 @@ describe("Composer Plan Mode view, Quick Slots compact menu, and Microphone relo
     );
   });
 });
+
+describe("hidden composer tools within reach", () => {
+  function ToolsComposer({ narrow = false, initial = "", aiEditor = { run: vi.fn(async () => "Improved"), cancel: vi.fn() } as { run: () => Promise<string>; cancel: () => void } | null }) {
+    const [draft, setDraft] = useState(initial);
+    return <Composer tab={baseTab} narrow={narrow} aiEditor={aiEditor} history={["deploy the api", "fix the parser"]} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+  }
+
+  it("shows a visible AI Editor button at wide widths, disabled with a reason while the draft is empty", async () => {
+    const { unmount } = render(<ToolsComposer />);
+    const button = screen.getByTestId("ai-editor");
+    // Still focusable and hoverable, so its reason can be read; pressing it opens nothing.
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.getAttribute("title")).toBe("Type something to edit");
+    fireEvent.click(button);
+    expect(screen.queryByTestId("ai-editor-panel")).toBeNull();
+    unmount();
+    render(<ToolsComposer initial="fix teh draft" />);
+    const live = screen.getByTestId("ai-editor");
+    expect(live.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(live);
+    expect(await screen.findByTestId("ai-editor-panel")).toBeTruthy();
+  });
+
+  it("has no AI Editor button without a backend", () => {
+    render(<ToolsComposer aiEditor={null} />);
+    expect(screen.queryByTestId("ai-editor")).toBeNull();
+  });
+
+  it("toggles Autocorrect from the + menu", async () => {
+    act(() => setPrefs({ autocorrect: false }));
+    try {
+      render(<ToolsComposer />);
+      // Off turns the system's correction off on the field; on leaves the system's defaults.
+      expect(screen.getByRole("textbox").getAttribute("autocorrect")).toBe("off");
+      mouseClick(screen.getByTestId("composer-options-menu"));
+      fireEvent.click(await screen.findByTestId("composer-option-autocorrect"));
+      expect(screen.getByRole("textbox").getAttribute("autocorrect")).toBeNull();
+    } finally {
+      act(() => setPrefs({ autocorrect: false }));
+    }
+  });
+
+  it("opens history search from the + menu", async () => {
+    render(<ToolsComposer />);
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-option-search-history"));
+    expect(await screen.findByRole("combobox", { name: "Search messages" })).toBeTruthy();
+  });
+
+  it("offers Create snippet… when there are none, opening the snippet editor", async () => {
+    render(<ToolsComposer />);
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-option-create-snippet"));
+    expect(await screen.findByRole("dialog", { name: "New snippet" })).toBeTruthy();
+  });
+});

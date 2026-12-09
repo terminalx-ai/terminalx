@@ -6,7 +6,7 @@ import { dismissSetupCheckCoach } from "@/lib/setupCheckDraft";
 import { ContextPopover } from "./UsagePopovers";
 import type { Turn } from "@/lib/transcript";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { getPrefs, subscribePrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, subscribePrefs } from "@/lib/prefs";
 import { ArchiveRestore, ArrowRight, Bookmark, Check, ChevronDown, ChevronRight, CircleAlert, Eye, FileText, FolderOpen, Maximize2, MessageSquare, Square, Star, X } from "@/icons";
 import { showError } from "@/lib/errorToasts";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
@@ -56,7 +56,8 @@ import type { TabEntry } from "@/types/session";
 import { DictationStatus, MicButton, useDictationInto, useDictationShortcuts } from "./Dictation";
 import { useVoiceModeSession, VoiceModeTray } from "@/components/voice/VoiceModeToggle";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
-import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "./slashCommands";
+import { APP_SLASH_COMMANDS, buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName } from "./slashCommands";
+import { useCommandChip } from "./CommandChip";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
@@ -73,6 +74,7 @@ import { composerPlaceholder } from "./composerPlaceholder";
 import { filterModels, ModelSearchInput, nextEffortChoice } from "./ModelPickerSearch";
 import { RichComposerEditor } from "./RichComposerEditor";
 import { SnippetPickerDialog } from "./SnippetPickerDialog";
+import { SnippetEditorDialog } from "./SnippetEditorDialog";
 import { SnippetVariablesDialog } from "./SnippetVariablesDialog";
 import { snippetVariables } from "@/lib/snippetVariables";
 import { loadSnippets, matchSnippets, useSnippets, type Snippet } from "@/lib/snippets";
@@ -146,6 +148,7 @@ export function insertNewLine(el: HTMLTextAreaElement) {
 const MAX_HEIGHT = 240;
 const aiEditorOn = () => getPrefs().aiEditor;
 const richComposerOn = () => getPrefs().richComposer;
+const autocorrectPrefOn = () => getPrefs().autocorrect;
 /** A picker row that is a teammate (PRO-141): their user id follows. */
 const PERSON = "person:";
 const NO_HISTORY: string[] = [];
@@ -745,6 +748,7 @@ export function Composer({
     };
   }, [token?.kind, token?.query, fileSource]);
 
+  const swarmCommandShown = Boolean(allowSwarm || onSwarmCreated || (!remote && onAppSlashCommand));
   const items: PickerItem[] = useMemo(() => {
     if (!token) return [];
     if (token.kind === "snippet") {
@@ -764,7 +768,7 @@ export function Composer({
         snippets,
         includeAppCommands: !!onAppSlashCommand,
         availableAppCommands,
-        includeSwarmCommand: Boolean(allowSwarm || onSwarmCreated || (!remote && onAppSlashCommand)),
+        includeSwarmCommand: swarmCommandShown,
         fastEnabled: tab.fastMode === true,
       });
     }
@@ -809,6 +813,7 @@ export function Composer({
   // A snippet with `{{values}}` to ask for, and the part of the draft it replaces.
   const [filling, setFilling] = useState<{ text: string; start: number; end: number } | null>(null);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [creatingSnippet, setCreatingSnippet] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const placeInDraft = useCallback((next: string, position: number) => {
     onDraftChange(next);
@@ -911,6 +916,7 @@ export function Composer({
   const currentSwarmProblem = swarmError ? swarmCommandProblem(draft, !!sendable.length) : null;
   const showAiEditor = useSyncExternalStore(subscribePrefs, aiEditorOn, aiEditorOn);
   const richComposerPref = useSyncExternalStore(subscribePrefs, richComposerOn, richComposerOn);
+  const autocorrectOn = useSyncExternalStore(subscribePrefs, autocorrectPrefOn, autocorrectPrefOn);
   const contextQuotaIndicator = useSyncExternalStore(subscribePrefs, () => getPrefs().contextQuotaIndicator, () => getPrefs().contextQuotaIndicator);
   const useRichEditor = richEditorOverride ?? richComposerPref;
   const commandNames = useMemo(() => new Set(commands.map((c) => c.name)), [commands]);
@@ -918,6 +924,28 @@ export function Composer({
     () => new Set(commands.filter((c) => c.source === "skill" || c.source === "user" || c.source === "plugin").map((c) => c.name)),
     [commands],
   );
+  // A leading `/command ` known here shows as a chip in the plain textarea (the rich editor draws its own).
+  const chipSources = useMemo(() => {
+    const sources = new Map<string, "app" | SlashCommand["source"]>();
+    for (const cmd of commands) sources.set(cmd.name, cmd.source);
+    if (onAppSlashCommand) {
+      for (const cmd of APP_SLASH_COMMANDS) {
+        if (!availableAppCommands || availableAppCommands.includes(cmd.name)) sources.set(cmd.name, "app");
+      }
+    }
+    if (swarmCommandShown) sources.set(SWARM_SLASH_COMMAND.name, "app");
+    return sources;
+  }, [commands, onAppSlashCommand, availableAppCommands, swarmCommandShown]);
+  const chipNames = useMemo(() => new Set(chipSources.keys()), [chipSources]);
+  const commandChip = useCommandChip({
+    field: ref,
+    draft,
+    known: chipNames,
+    sourceOf: (name) => chipSources.get(name) ?? chipSources.get(name.toLowerCase()),
+    enabled: !useRichEditor,
+    onDraftChange,
+    onCaret: setCaret,
+  });
   const [aiEditorOpen, setAiEditorOpen] = useState(false);
   // What Apply replaced, for its one step of Undo while the draft is still what it wrote.
   const [aiApplied, setAiApplied] = useState<{ before: string; after: string; label: string } | null>(null);
@@ -1266,6 +1294,7 @@ export function Composer({
   });
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!useRichEditor && commandChip.onKeyDown(e)) return;
     if (e.nativeEvent.isComposing) return;
     // Screen 03.17: Backspace on an empty composer removes the last linked-directory chip.
     if (e.key === "Backspace" && !draft && linkedDirs?.length && onRemoveLinkedDir) {
@@ -1657,6 +1686,7 @@ export function Composer({
             title={token?.kind === "slash" ? "Commands" : token?.kind === "snippet" ? "Snippets" : terminalMenuExpanded ? "Attach what a shell printed" : "Files"}
             empty={token?.kind === "slash" ? "No matching command" : token?.kind === "snippet" ? `No snippets match ;${token.query}` : terminalMenuExpanded ? "No terminal output in this session yet" : mentioning ? "No matching person or file" : "No matching file"}
             note={token?.kind === "slash" ? (commandList?.note ?? null) : null}
+            highlight={token?.kind === "slash" || token?.kind === "snippet" ? token.query : undefined}
             emptyContent={terminalMenuExpanded && items.length === 0 ? (
               <div className="space-y-2 px-2 py-2 text-xs text-muted-foreground" data-testid="terminal-output-empty">
                 <div>No terminal output in this session yet.</div>
@@ -1855,6 +1885,8 @@ export function Composer({
             pasteChips={pasteChips}
           />
         ) : (
+          <div className="relative min-w-0">
+          {commandChip.overlay}
           <textarea
             ref={ref}
             data-composer
@@ -1869,44 +1901,26 @@ export function Composer({
               if (emptyGoal && !isEmptyGoal(e.target.value)) setEmptyGoal(false);
               if (swarmError && !swarmCommandProblem(e.target.value, !!sendable.length)) setSwarmError(null);
             }}
-            onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+            onSelect={(e) => {
+              setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0);
+              commandChip.onSelect(e);
+            }}
+            onScroll={commandChip.onScroll}
             onKeyDown={onKeyDown}
             disabled={disabled}
             aria-invalid={(goalMissing || !!currentSwarmProblem) || undefined}
             aria-describedby={goalMissing ? `${tab.id}-goal-missing` : currentSwarmProblem ? `${tab.id}-swarm-problem` : undefined}
             rows={1}
             placeholder={placeholder}
+            style={commandChip.textStyle}
             className="max-h-60 w-full resize-none scrollbar-visible bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-faint"
           />
+          </div>
         )}
         {/* Clean active chat composer toolbar: +, Model selector, and Bypass toggle on the left; Mic and circular → Send/Stop on the right. */}
         <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1" data-composer-toolbar>
-          {/* Hidden mounts preserve file input & AI Editor popover triggerable from the + menu and shortcuts. */}
+          {/* A hidden mount keeps the file input reachable from the + menu and shortcuts. */}
           <AttachButton attach={attach} disabled={disabled} hideButton />
-          {showAiEditor && (
-            <ComposerAiEditor
-              draft={draft}
-              backend={aiEditor}
-              open={aiEditorOpen}
-              onOpenChange={setAiEditorOpen}
-              hideTrigger
-              disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
-              reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
-              canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}
-              onApply={(text) => {
-                setAiApplied({ before: draft, after: text, label: "AI Editor changed your draft." });
-                onDraftChange(text);
-                setAiEditorOpen(false);
-                requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
-              }}
-              onApplyAndSend={(text) => {
-                setAiEditorOpen(false);
-                setAiApplied(null);
-                void send(false, text);
-              }}
-            />
-          )}
-
           <ComposerOptionsMenu
             disabled={disabled}
             narrow={isNarrow}
@@ -1918,6 +1932,11 @@ export function Composer({
             hasSnippets={snippets.length > 0}
             snippetsShortcut={snippetsShortcutHint}
             onOpenSnippets={() => setSnippetsOpen(true)}
+            onCreateSnippet={() => setCreatingSnippet(true)}
+            onSearchHistory={() => setHistoryOpen(true)}
+            historySearchShortcut={joinKeycaps(keysOf("composer.historySearch")) || undefined}
+            autocorrect={autocorrectOn}
+            onToggleAutocorrect={() => setPrefs({ autocorrect: !getPrefs().autocorrect })}
             onSlashCommand={startSlash}
             onMentionFile={fileSource || mentioning ? startMention : undefined}
             mentionLabel={mentioning ? "Mention a person or file" : "Mention a file"}
@@ -2449,6 +2468,30 @@ export function Composer({
               onOpenChange={setModeMenuOpen}
               onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
             />
+            {showAiEditor && (
+              <ComposerAiEditor
+                draft={draft}
+                backend={aiEditor}
+                open={aiEditorOpen}
+                onOpenChange={setAiEditorOpen}
+                // Its own button where it fits; a narrow composer keeps it in the + menu only.
+                hideTrigger={isNarrow || !aiEditor}
+                disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
+                reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
+                canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}
+                onApply={(text) => {
+                  setAiApplied({ before: draft, after: text, label: "AI Editor changed your draft." });
+                  onDraftChange(text);
+                  setAiEditorOpen(false);
+                  requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+                }}
+                onApplyAndSend={(text) => {
+                  setAiEditorOpen(false);
+                  setAiApplied(null);
+                  void send(false, text);
+                }}
+              />
+            )}
             {/* In narrow composers (< 460px), Dictate folds into the + menu unless actively dictating so the toolbar never overflows. */}
             {(!isNarrow || dictation.dictating) && <MicButton dictation={dictation} disabled={disabled} />}
             {/* One button: Stop while the agent works and nothing is typed, Send (a queued message while it works) once something is. Stop's shortcut works either way. */}
@@ -2498,6 +2541,17 @@ export function Composer({
             : "Type a goal after /swarm, like “/swarm build feature X --workers 3”"}
         </div>
       ) : null}
+      {creatingSnippet && (
+        <SnippetEditorDialog
+          initialPrompt={draft.trim() ? draft : ""}
+          onUseInChat={(body) => {
+            setCreatingSnippet(false);
+            insertSnippet({ id: "draft", name: "snippet", keyword: "snippet", body });
+          }}
+          onSaved={() => setCreatingSnippet(false)}
+          onClose={() => setCreatingSnippet(false)}
+        />
+      )}
       {snippetsOpen && (
         <SnippetPickerDialog
           lastPrompt={history[history.length - 1] ?? null}

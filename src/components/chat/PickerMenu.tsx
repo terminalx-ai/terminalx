@@ -12,10 +12,26 @@ export interface PickerItem {
   /** Optional group header label; items sharing consecutive groups appear under one heading. */
   group?: string;
   icon?: React.ReactNode;
+  /** Optional icon before the group header label, taken from the first row of the group. */
+  groupIcon?: React.ReactNode;
   /** A heading of its own above the first row of each section (People, then Files). */
   section?: string;
   /** Detail on its own line under the label (a person: email, role, where they are). */
   stacked?: boolean;
+}
+
+/** `text` with the first case-insensitive match of `query` marked in the accent colour. */
+function Highlighted({ text, query }: { text: string; query?: string }) {
+  const q = query?.trim();
+  const at = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  if (!q || at === -1) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark data-picker-match className="bg-transparent text-accent">{text.slice(at, at + q.length)}</mark>
+      {text.slice(at + q.length)}
+    </>
+  );
 }
 
 /**
@@ -34,6 +50,7 @@ export function PickerMenu({
   embedded = false,
   emptyContent = null,
   footer = null,
+  highlight,
 }: {
   items: PickerItem[];
   highlighted: number;
@@ -49,6 +66,8 @@ export function PickerMenu({
   emptyContent?: React.ReactNode;
   /** A quiet line pinned under the list (the @ menu's hint, design 13.02). */
   footer?: React.ReactNode;
+  /** The typed query, marked where it matches each row's label and detail. */
+  highlight?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -86,8 +105,10 @@ export function PickerMenu({
                 className={cn(
                   "px-2 py-1 text-xs font-medium uppercase tracking-wide text-faint",
                   i > 0 && "mt-1 border-t border-hairline pt-2",
+                  it.groupIcon && "flex items-center gap-1.5",
                 )}
               >
+                {it.groupIcon && <span className="flex shrink-0 items-center">{it.groupIcon}</span>}
                 {groupLabel}
               </div>
             )}
@@ -109,13 +130,13 @@ export function PickerMenu({
               {it.icon && <span className="shrink-0 text-muted-foreground">{it.icon}</span>}
               {it.stacked ? (
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-medium">{it.label}</span>
-                  {it.detail && <span className="truncate text-2xs text-muted-foreground">{it.detail}</span>}
+                  <span className="truncate font-medium"><Highlighted text={it.label} query={highlight} /></span>
+                  {it.detail && <span className="truncate text-2xs text-muted-foreground"><Highlighted text={it.detail} query={highlight} /></span>}
                 </span>
               ) : (
                 <>
-                  <span className="min-w-0 shrink-0 truncate font-medium">{it.label}</span>
-                  {it.detail && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{it.detail}</span>}
+                  <span className="min-w-0 shrink-0 truncate font-medium"><Highlighted text={it.label} query={highlight} /></span>
+                  {it.detail && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground"><Highlighted text={it.detail} query={highlight} /></span>}
                 </>
               )}
               {it.badge && (
