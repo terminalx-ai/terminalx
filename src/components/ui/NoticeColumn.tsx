@@ -14,6 +14,8 @@ const PEEK_OPACITIES = [1, 0.92, 0.8, 0.66] as const;
  * so users can always read/retry errors without losing access to the held tray or Send/Stop controls.
  */
 const AVOID = "[data-composer-box], [data-toast-avoid], [data-held-tray]";
+const MODAL_OVERLAY = "[data-dialog-overlay]";
+const RELEVANT_LAYOUT = `${AVOID}, ${MODAL_OVERLAY}`;
 const CLEARANCE = 12;
 const DEFAULT_BAND = 160;
 const TOP_SAFE_MARGIN = 16;
@@ -45,8 +47,8 @@ type BottomClearance = { bottom: number; maxHeight: number };
 
 function nodeAffectsAvoid(node: Node): boolean {
   if (!(node instanceof Element)) return false;
-  if (node.matches(AVOID)) return true;
-  return node.firstElementChild !== null && node.querySelector(AVOID) !== null;
+  if (node.matches(RELEVANT_LAYOUT)) return true;
+  return node.firstElementChild !== null && node.querySelector(RELEVANT_LAYOUT) !== null;
 }
 
 /**
@@ -77,7 +79,11 @@ function useBottomClearance(
     }
 
     const measure = () => {
-      const hasErrorToast = stackElement.querySelector("[data-error-toast]") !== null;
+      if (document.querySelector(MODAL_OVERLAY) !== null) {
+        setClearance((prev) => (prev === null ? prev : null));
+        return;
+      }
+      const hasErrorToast = stackElement.querySelector('[data-error-toast]:not([data-toast-tone="success"])') !== null;
       const avoidNodes = [...document.querySelectorAll<HTMLElement>(AVOID)];
       if (!hasErrorToast && !avoidNodes.some((node) => node.matches("[data-held-tray]"))) {
         setClearance((prev) => (prev === null ? prev : null));
