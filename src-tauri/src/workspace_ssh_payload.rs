@@ -354,7 +354,12 @@ impl InstallLock {
             remove_private_tree(scratch.path()).context("remove the failed OpenSSH stage")?;
             return Err(error);
         }
-        if let Err(error) = File::open(&self.root).and_then(|root| root.sync_all()) {
+        // Remove write access on the published version directory only after
+        // renaming: APFS refuses to rename a directory without write permission.
+        let hardened = fs::set_permissions(target, fs::Permissions::from_mode(0o555))
+            .and_then(|()| File::open(target)?.sync_all())
+            .and_then(|()| File::open(&self.root)?.sync_all());
+        if let Err(error) = hardened {
             remove_private_tree(target).context("remove the unsynced OpenSSH stage")?;
             return Err(error.into());
         }
@@ -504,8 +509,6 @@ fn unpack(payload: &[u8], directory: &Path) -> Result<()> {
     for path in directories.iter().rev() {
         fs::set_permissions(path, fs::Permissions::from_mode(0o555))?;
     }
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o555))?;
-    File::open(directory)?.sync_all()?;
     Ok(())
 }
 

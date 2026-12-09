@@ -1142,7 +1142,18 @@ mod tests {
         // The terminal records where it opened, then its window is closed.
         fixture(tools.path(), "xterm", &format!("pwd > '{}'; echo \"$DISPLAY\" >> '{}'", opened.display(), opened.display()));
         let mut desktop = Desktop::start_in(&dirs, Some(workspace.path())).await.unwrap();
-        let recorded = std::fs::read_to_string(&opened).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let recorded = loop {
+            if let Ok(content) = std::fs::read_to_string(&opened) {
+                if content.lines().count() >= 2 {
+                    break content;
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("timed out waiting for xterm fixture output at {}", opened.display());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
         let mut lines = recorded.lines();
         assert_eq!(Path::new(lines.next().unwrap()).canonicalize().unwrap(), workspace.path().canonicalize().unwrap());
         assert_eq!(lines.next(), Some(":42"));

@@ -63,6 +63,15 @@ impl Phone {
     fn tab(&self) -> index::TabEntry {
         index::get("phone-controls").unwrap().tab("tab").unwrap().clone()
     }
+
+    fn shutdown(&self) {
+        self.manager.closing();
+        for tab in index::get("phone-controls").map(|session| session.tabs).unwrap_or_default() {
+            let _ = self.manager.stop("phone-controls", &tab.id);
+        }
+        let panes: Vec<_> = self.manager.terminals.panes().into_iter().map(|pane| pane.id).collect();
+        self.manager.terminals.kill_all_and_wait(&panes, Duration::from_secs(5));
+    }
 }
 
 /// What each change carries beyond the tab.
@@ -154,8 +163,7 @@ struct Cli {
 
 impl Drop for Cli {
     fn drop(&mut self) {
-        self.phone.manager.closing();
-        self.phone.manager.terminals.kill_all();
+        self.phone.shutdown();
     }
 }
 
@@ -303,8 +311,7 @@ struct Codex {
 
 impl Drop for Codex {
     fn drop(&mut self) {
-        self.phone.manager.closing();
-        self.phone.manager.terminals.kill_all();
+        self.phone.shutdown();
     }
 }
 

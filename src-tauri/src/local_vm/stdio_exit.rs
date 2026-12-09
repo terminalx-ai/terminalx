@@ -82,6 +82,27 @@ mod tests {
 
     #[test]
     fn a_termination_signal_is_reported_and_a_child_keeps_its_default() {
+        // Non-interactive shells / CI runners can launch processes with SIGHUP
+        // ignored; XNU's sigwait drops ignored signals even when blocked.
+        struct RestoreIgnored(Vec<(libc::c_int, libc::sigaction)>);
+        impl Drop for RestoreIgnored {
+            fn drop(&mut self) {
+                for (sig, old) in self.0.drain(..).rev() {
+                    unsafe { libc::sigaction(sig, &old, std::ptr::null_mut()) };
+                }
+            }
+        }
+        let mut restored = RestoreIgnored(Vec::new());
+        for sig in SIGNALS {
+            let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::sigaction(sig, std::ptr::null(), &mut old) }, 0);
+            if old.sa_sigaction == libc::SIG_IGN {
+                let mut dfl: libc::sigaction = unsafe { std::mem::zeroed() };
+                dfl.sa_sigaction = libc::SIG_DFL;
+                assert_eq!(unsafe { libc::sigaction(sig, &dfl, std::ptr::null_mut()) }, 0);
+                restored.0.push((sig, old));
+            }
+        }
         let signals = watch().unwrap();
         for signal in SIGNALS {
             // A process-directed signal finds the watcher, the one thread not

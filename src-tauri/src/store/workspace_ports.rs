@@ -57,8 +57,8 @@ fn allocate(blocks: &mut BTreeMap<String, u16>, workspace: &str) -> Result<u16> 
 /// index lock so simultaneous launches (including in different runtimes) cannot
 /// choose the same block. Subdirectories inherit their closest workspace.
 pub fn environment(cwd: &str) -> Result<Vec<(String, String)>> {
-    super::with_file_lock(|| {
-        let mut file = super::load_file()?;
+    super::with_locked_path(|path| {
+        let mut file = super::load_file_at(path)?;
         let cwd = canonical(cwd);
         let paths: BTreeSet<_> = file.sessions.iter().map(|session| canonical(&session.cwd)).collect();
         let Some(workspace) = paths.iter().filter(|path| Path::new(&cwd).starts_with(path))
@@ -66,7 +66,7 @@ pub fn environment(cwd: &str) -> Result<Vec<(String, String)>> {
         let previous = file.workspace_ports.clone();
         file.workspace_ports.retain(|path, _| paths.contains(path));
         let first = allocate(&mut file.workspace_ports, workspace)?;
-        if file.workspace_ports != previous { super::save_file(&mut file)?; }
+        if file.workspace_ports != previous { super::save_file_at(path, &mut file)?; }
         Ok(vec![
             ("TERMINALX_PORT".into(), first.to_string()),
             ("TERMINALX_PORTS".into(), (first..first + COUNT).map(|port| port.to_string()).collect::<Vec<_>>().join(",")),
