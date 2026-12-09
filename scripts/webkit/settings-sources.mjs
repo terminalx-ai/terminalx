@@ -103,7 +103,7 @@ try {
     const row = settings.locator('[data-setting-id="general.linkActions"]');
     await row.scrollIntoViewIfNeeded();
     checks["Selected value beside a row the file sets"] = await row.locator('[data-source-badge="yours"]').filter({ hasText: "On" }).isVisible();
-    checks["no badge on a row the file does not set"] = await settings.locator('[data-setting-id="general.sounds"]').locator('[data-source-badge="yours"]').count() === 0;
+    checks["no badge on a row the file does not set"] = await settings.locator('[data-setting-id="general.animations"]').locator('[data-source-badge="yours"]').count() === 0;
     // PRO-374: one “…” per row, holding Reset to default (with the default), Copy setting link, Save for this project… and Saved in.
     checks["one row menu per row"] = await row.getByRole("button", { name: /actions/i }).count() === 1;
     await row.hover();
@@ -158,15 +158,18 @@ try {
     await openMenu.getByRole("menuitem", { name: "VS Code" }).click();
     await page.waitForFunction(() => window.__PW_CALLS__.some((call) => call[0] === "open_settings_file"));
     checks["Open in VS Code"] = JSON.stringify((await calls()).find((call) => call[0] === "open_settings_file")) === JSON.stringify(["open_settings_file", "/Users/demo/.raccoon/settings.json", "vscode"]);
-    const generalLegend = settings.getByRole("region", { name: "Badges" });
-    checks["General legend lists the four badges"] = JSON.stringify(await generalLegend.locator("li [data-source-badge]").evaluateAll((nodes) => nodes.map((node) => node.dataset.sourceBadge))) === JSON.stringify(["managed", "project", "overridesProject", "yours"]);
+    checks["General omits the removed Badges legend"] = await settings.getByRole("region", { name: "Badges" }).count() === 0;
     checks["no horizontal overflow"] = await editor.evaluate((element) => element.scrollWidth <= element.clientWidth + 1);
 
-    // 09.40: the legend on a page whose rows can only be user-selected values.
-    await nav.getByRole("button", { name: "Experimental", exact: true }).click();
-    const legend = settings.getByRole("region", { name: "Badges" });
-    await legend.scrollIntoViewIfNeeded();
-    checks["Experimental legend lists only Selected value"] = JSON.stringify(await legend.locator("li").allTextContents()) === JSON.stringify(["Selected valueyour own settings"]);
+    // Notifications holds the moved sound row with its registry metadata intact.
+    await nav.getByRole("button", { name: "Notifications", exact: true }).click();
+    checks["Notifications renders general.sounds without a user badge when unset"] = await settings.locator('[data-setting-id="general.sounds"]').count() === 1
+      && await settings.locator('[data-setting-id="general.sounds"]').locator('[data-source-badge="yours"]').count() === 0;
+
+    // 09.40: Experimental sub-tab omits the removed Badges legend as well.
+    await nav.getByRole("button", { name: "General", exact: true }).click();
+    await settings.getByRole("tab", { name: "Experimental", exact: true }).click();
+    checks["Experimental omits the removed Badges legend"] = await settings.getByRole("region", { name: "Badges" }).count() === 0;
     await shoot(browser, page, "09.40-badge-legend", mode);
 
     // 09.43: a save refused by an invalid file.

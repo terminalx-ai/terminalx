@@ -141,52 +141,57 @@ export function DesktopNotificationsRow() {
   );
 }
 
-export function CompletionSoundRow() {
+export function CompletionSoundControl() {
   const prefs = usePrefs();
   const selected = resolveCompletionSound(prefs);
+  const volume = Math.max(0, Math.min(100, Math.round(prefs.soundVolume ?? 100)));
 
   const onChange = (next: CompletionSoundId) => {
     setPrefs({ completionSound: next, sounds: next !== "none" });
   };
 
   return (
+    <div className="flex items-center gap-2">
+      <span className={`${SETTINGS_PILL_SELECT_WRAPPER_CLASS} min-w-[9.5rem]`}>
+        <select
+          aria-label="Completion sound"
+          value={selected}
+          onChange={(event) => onChange(event.target.value as CompletionSoundId)}
+          className={SETTINGS_PILL_SELECT_CLASS}
+        >
+          <option value="none">No sound</option>
+          {COMPLETION_SOUND_GROUPS.map((group) => (
+            <optgroup key={group.label} label={group.label}>
+              {group.options.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
+      </span>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="rounded-full"
+        disabled={selected === "none" || volume <= 0}
+        onClick={() => playCompletionSound(selected, { force: true })}
+      >
+        <Volume2 className="size-3.5" aria-hidden /> Test
+      </Button>
+    </div>
+  );
+}
+
+export function CompletionSoundRow() {
+  return (
     <RegisteredSetting
       setting="general.sounds"
       label="Completion sound"
-      control={
-        <div className="flex items-center gap-2">
-          <span className={`${SETTINGS_PILL_SELECT_WRAPPER_CLASS} min-w-[9.5rem]`}>
-            <select
-              aria-label="Completion sound"
-              value={selected}
-              onChange={(event) => onChange(event.target.value as CompletionSoundId)}
-              className={SETTINGS_PILL_SELECT_CLASS}
-            >
-              <option value="none">No sound</option>
-              {COMPLETION_SOUND_GROUPS.map((group) => (
-                <optgroup key={group.label} label={group.label}>
-                  {group.options.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-            <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="rounded-full"
-            disabled={selected === "none"}
-            onClick={() => playCompletionSound(selected, { force: true })}
-          >
-            <Volume2 className="size-3.5" aria-hidden /> Test
-          </Button>
-        </div>
-      }
+      control={<CompletionSoundControl />}
     />
   );
 }

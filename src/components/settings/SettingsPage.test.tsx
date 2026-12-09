@@ -599,24 +599,30 @@ describe("Centered Onyx Settings modal and row links", () => {
     const projectsGroup = within(nav.getByRole("group", { name: "Projects" }));
     const emptyProjectsButton = projectsGroup.getByRole("button", { name: "Projects" });
     expect(emptyProjectsButton.getAttribute("aria-expanded")).toBeNull();
-    expect(projectsGroup.getByRole("button", { name: "CLI Project" })).toBeTruthy();
     expect(within(nav.getByRole("group", { name: "Not in Project" })).getByRole("button", { name: "Conversations" })).toBeTruthy();
     expect(nav.getByRole("button", { name: "Give Feedback" })).toBeTruthy();
     expect(nav.getByRole("button", { name: "Account" })).toBeTruthy();
     // The search input lives in the nav rail and is always ready to type into.
     expect((nav.getByRole("combobox", { name: "Search settings" }) as HTMLInputElement).value).toBe("");
 
-    // Switching to Notifications, Environment, Browser, CLI Project, Conversations, and Give Feedback renders their dedicated panes.
+    // Switching to Notifications, Environment, Browser, Conversations, and Give Feedback renders their dedicated panes.
     fireEvent.click(nav.getByRole("button", { name: "Notifications" }));
     expect(screen.getByRole("heading", { level: 2, name: "Notifications" })).toBeTruthy();
     expect(screen.getByTestId("notifications-settings-tab")).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Enable notifications for agent" })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "Enable sounds for agent" })).toBeTruthy();
+    const soundsSwitch = screen.getByRole("switch", { name: "Enable sounds for agent" });
+    expect(soundsSwitch).toBeTruthy();
+    expect(document.querySelectorAll('[data-setting-id="general.sounds"]')).toHaveLength(1);
     const volumeSlider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
     expect(volumeSlider.value).toBe("100");
+    expect(volumeSlider.disabled).toBe(false);
     fireEvent.change(volumeSlider, { target: { value: "65" } });
     expect(getPrefs().soundVolume).toBe(65);
     expect(screen.getByTestId("notification-volume-value").textContent).toBe("65%");
+    fireEvent.click(soundsSwitch);
+    expect(volumeSlider.disabled).toBe(true);
+    fireEvent.click(soundsSwitch);
+    expect(volumeSlider.disabled).toBe(false);
 
     fireEvent.click(nav.getByRole("button", { name: "Environment" }));
     expect(screen.getByRole("heading", { level: 2, name: "Environment" })).toBeTruthy();
@@ -624,14 +630,6 @@ describe("Centered Onyx Settings modal and row links", () => {
     fireEvent.click(nav.getByRole("button", { name: "Browser" }));
     expect(screen.getByRole("heading", { level: 2, name: "Browser" })).toBeTruthy();
     expect(screen.getByTestId("browser-settings-tab")).toBeTruthy();
-
-    fireEvent.click(projectsGroup.getByRole("button", { name: "CLI Project" }));
-    expect(screen.getByRole("heading", { level: 2, name: "CLI Project" })).toBeTruthy();
-    expect(screen.getByTestId("cli-project-settings-tab")).toBeTruthy();
-    expect(screen.getByText("No folders added yet.")).toBeTruthy();
-    expect(screen.getByTestId("cli-project-add-folder")).toBeTruthy();
-    expect(screen.getByText("Swarm")).toBeTruthy();
-    expect(screen.getByTestId("cli-project-delete-btn")).toBeTruthy();
 
     fireEvent.click(nav.getByRole("button", { name: "Conversations" }));
     expect(screen.getByRole("heading", { level: 2, name: "Conversations" })).toBeTruthy();
@@ -643,7 +641,7 @@ describe("Centered Onyx Settings modal and row links", () => {
     const feedbackGroup = within(screen.getByRole("radiogroup", { name: "Feedback Type" }));
     expect(feedbackGroup.getByRole("radio", { name: "Bug Report" })).toBeTruthy();
     expect(feedbackGroup.getByRole("radio", { name: "Feature Request" })).toBeTruthy();
-    expect(feedbackGroup.getByRole("radio", { name: "Auth and Billing" })).toBeTruthy();
+    expect(feedbackGroup.queryByRole("radio", { name: "Auth and Billing" })).toBeNull();
     expect(feedbackGroup.getByRole("radio", { name: "Remote Control Issue" })).toBeTruthy();
     expect(feedbackGroup.getByRole("radio", { name: "General Feedback" })).toBeTruthy();
     expect(screen.getByLabelText("Description")).toBeTruthy();
@@ -885,5 +883,21 @@ describe("Settings modal dialog semantics, focus trap & visibility toggles", () 
     expect(getSidebarVisibilityOverrides().showRowExtras).toBe(true);
 
     setSidebarVisibilityOverrides(null);
+  });
+
+  it("groups Notifications search results under Notifications with live controls and opens deep links", () => {
+    render(<TooltipProvider><SettingsPage initialTab="general" onBack={vi.fn()} /></TooltipProvider>);
+    const input = screen.getByRole("combobox", { name: "Search settings" });
+    fireEvent.change(input, { target: { value: "sounds" } });
+
+    const notificationsGroup = screen.getByRole("rowgroup", { name: "Notifications" });
+    const soundsRow = within(notificationsGroup).getByRole("row", { name: /Sounds/ });
+    const liveSwitch = within(soundsRow).getByRole("switch", { name: "Enable sounds for agent" });
+    expect(liveSwitch).toBeTruthy();
+
+    fireEvent.click(soundsRow);
+    expect(screen.getByRole("heading", { level: 2, name: "Notifications" })).toBeTruthy();
+    expect(document.querySelectorAll('[data-setting-id="general.sounds"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(document.querySelector('[data-setting-id="general.sounds"]'));
   });
 });

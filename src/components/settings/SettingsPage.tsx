@@ -76,10 +76,8 @@ import {
   type OrganizationPage,
 } from "./OrganizationSettings";
 import { BrowserSettingsTab } from "./BrowserSettingsTab";
-import { CliProjectSettingsTab, readCliProjectState, writeCliProjectState, type CliProjectState } from "./CliProjectSettingsTab";
 import { ConversationsSettingsTab } from "./ConversationsSettingsTab";
 import { GiveFeedbackSettingsTab } from "./GiveFeedbackSettingsTab";
-import { NotificationsSettingsTab } from "./NotificationsSettingsTab";
 import { AGENTS_SUBTITLE } from "./SettingsSections";
 import { signIn, useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
@@ -107,7 +105,6 @@ export type PrimarySettingsTab =
   | "environment"
   | "browser"
   | "project"
-  | "cliProject"
   | "conversations"
   | "feedback"
   | "account";
@@ -116,13 +113,7 @@ export type PrimarySettingsTab =
 export type SettingsTab = SettingsSection | SettingId | PrimarySettingsTab;
 export const DEFAULT_SETTINGS_TAB: SettingsTab = "general";
 
-type DedicatedView = "notifications" | "browser" | "cliProject" | "conversations" | "feedback" | null;
-
-const NOTIFICATION_ROW_IDS: ReadonlySet<string> = new Set([
-  "general.notifications",
-  "general.sounds",
-  "general.mentionNotifications",
-]);
+type DedicatedView = "browser" | "conversations" | "feedback" | null;
 
 export interface PrimarySettingsTabSpec {
   id: PrimarySettingsTab;
@@ -138,29 +129,20 @@ export const PRIMARY_SETTINGS_TABS: readonly PrimarySettingsTabSpec[] = [
   { id: "application", label: "Application", icon: AppWindow, defaultSection: "about", sections: ["about", "machines", "devices", "storage"] },
   { id: "appearance", label: "Appearance", icon: Palette, defaultSection: "appearance", sections: ["appearance"] },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard, defaultSection: "shortcuts", sections: ["shortcuts"] },
-  { id: "notifications", label: "Notifications", icon: Bell, defaultSection: "general", dedicated: "notifications", sections: [] },
+  { id: "notifications", label: "Notifications", icon: Bell, defaultSection: "notifications", sections: ["notifications"] },
   { id: "models", label: "Models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "stats", "transcription", "mcp", "orchestrator", "localVms"] },
   { id: "environment", label: "Environment", icon: KeyRound, defaultSection: "environment", sections: ["environment"] },
   { id: "browser", label: "Browser", icon: Globe, defaultSection: "general", dedicated: "browser", sections: [] },
   { id: "project", label: "Project", icon: FolderGit2, defaultSection: "repositories", sections: ["repositories", "git", "projects"] },
-  { id: "cliProject", label: "CLI Project", icon: FolderGit2, defaultSection: "repositories", dedicated: "cliProject", sections: [] },
   { id: "conversations", label: "Conversations", icon: MessageSquare, defaultSection: "general", dedicated: "conversations", sections: ["prompts"] },
   { id: "feedback", label: "Give Feedback", icon: MessageSquare, defaultSection: "general", dedicated: "feedback", sections: [] },
   { id: "account", label: "Account", icon: UserRound, defaultSection: "account", sections: ["account", "integrations", "organizations"] },
 ];
 
 const DEDICATED_COPY: Record<Exclude<DedicatedView, null>, { title: string; subtitle?: string }> = {
-  notifications: {
-    title: "Notifications",
-    subtitle: "Manage your notification preferences.",
-  },
   browser: {
     title: "Browser",
     subtitle: "Built-in browser runtime, website link routing, link actions, and preview defaults.",
-  },
-  cliProject: {
-    title: "CLI Project",
-    subtitle: "Manage project folders and settings.",
   },
   conversations: {
     title: "Conversations",
@@ -193,6 +175,7 @@ const SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
   machines: Laptop,
   stats: BarChart3,
   general: Settings,
+  notifications: Bell,
   appearance: Palette,
   agents: Bot,
   defaultModels: Sparkles,
@@ -240,15 +223,6 @@ function resolveInitialTab(initialTab: SettingsTab): {
     };
   }
   const resolved = resolveSetting(initialTab);
-  if (isRowLink(initialTab) && NOTIFICATION_ROW_IDS.has(resolved.id)) {
-    return {
-      primaryTab: "notifications",
-      section: "general",
-      dedicated: "notifications",
-      target: resolved.id,
-      scope: resolved.scope,
-    };
-  }
   return {
     primaryTab: primaryTabForSection(resolved.section),
     section: resolved.section,
@@ -267,7 +241,7 @@ export const SETTING_HIGHLIGHT_FADE_MS = 700;
  * Only pages whose mount reads local settings and nothing more: a page that scans disk or the network on mount
  * (Storage's leftover scan, Agents' install checks, Account, Machines…) is not started by typing a query.
  */
-const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["general", "appearance", "orchestrator", "experimental"]);
+const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["general", "notifications", "appearance", "orchestrator", "experimental"]);
 
 /** The row kept at a user-file key, for the Can't save toast to name. */
 const userKeySettingTitle = (key: string) => SETTINGS_ROWS.find((row) => row.layout !== "content" && userFileKeys(row.storage.location).includes(key))?.title;
@@ -439,18 +413,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const repositories = projects.filter((project) => !project.archived);
   const project = repositories.find((candidate) => candidate.path === projectPath)
     ?? (section === "repositories" && target ? repositories[0] : undefined);
-  const [cliProject, setCliProject] = useState<CliProjectState>(() => readCliProjectState());
-  const updateCliProject = useCallback((next: CliProjectState) => {
-    setCliProject(next);
-    writeCliProjectState(next);
-  }, []);
   const [projectsOpen, setProjectsOpen] = useState(
-    () => (initial.section === "repositories" && Boolean(project?.path)) || initial.dedicated === "cliProject",
+    () => initial.section === "repositories" && Boolean(project?.path),
   );
-  const hasActiveProject = !searching && (
-    (!dedicated && section === "repositories" && Boolean(project?.path))
-    || dedicated === "cliProject"
-  );
+  const hasActiveProject = !searching && !dedicated && section === "repositories" && Boolean(project?.path);
 
   const organizationPageShown: OrganizationPage = organization
     ? (() => {
@@ -501,10 +467,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   }, [section, target, activeOrganizationId, openRequest]);
 
   useEffect(() => {
-    if ((section === "repositories" && project?.path) || dedicated === "cliProject") {
+    if (section === "repositories" && project?.path) {
       setProjectsOpen(true);
     }
-  }, [section, project?.path, dedicated, openRequest]);
+  }, [section, project?.path, openRequest]);
 
   const hasChildOverlay = useCallback(
     () =>
@@ -685,9 +651,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   }), [canLeave, takeRequestedOrganization]);
 
   const open = (match: SettingSearchMatch) => {
-    if (NOTIFICATION_ROW_IDS.has(match.id)) {
-      return choose("general", { primaryTab: "notifications", dedicated: "notifications", row: match.id });
-    }
     if (match.section === "organizations") {
       return choose("organizations", { row: match.id, organization: match.row.scope === "organization" ? organization?.id ?? activeOrganizationId ?? undefined : undefined });
     }
@@ -711,7 +674,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const mountedSectionForSearch = dedicated ? null : section;
   const mainSettingsTabs = MAIN_SETTINGS_TAB_IDS.map((id) => PRIMARY_SETTINGS_TABS.find((tab) => tab.id === id)!);
   const projectTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "project")!;
-  const cliProjectTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "cliProject")!;
   const conversationsTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "conversations")!;
   const feedbackTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "feedback")!;
   const accountTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "account")!;
@@ -977,43 +939,19 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           </button>
                         );
                       })}
-                      {projectsOpen && !cliProject.deleted && (
-                        <button
-                          type="button"
-                          data-testid="settings-cli-project-nav"
-                          aria-current={!searching && dedicated === "cliProject" ? "page" : undefined}
-                          onClick={() => choosePrimaryTab(cliProjectTabSpec)}
-                          className={projectNavClass(!searching && dedicated === "cliProject")}
-                        >
-                          <span className="truncate">{cliProject.name}</span>
-                        </button>
-                      )}
                     </div>
                   </>
                 ) : (
                   <>
                     <div id="settings-group-projects" className={navSectionHeadingClass}>Projects</div>
-                    <div className="flex flex-col gap-0.5">
-                      <button
-                        type="button"
-                        aria-current={!searching && primaryTab === "project" ? "page" : undefined}
-                        onClick={() => choosePrimaryTab(projectTabSpec)}
-                        className={navClass(!searching && primaryTab === "project")}
-                      >
-                        <span className="truncate">Projects</span>
-                      </button>
-                      {!cliProject.deleted && (
-                        <button
-                          type="button"
-                          data-testid="settings-cli-project-nav"
-                          aria-current={!searching && dedicated === "cliProject" ? "page" : undefined}
-                          onClick={() => choosePrimaryTab(cliProjectTabSpec)}
-                          className={navClass(!searching && dedicated === "cliProject")}
-                        >
-                          <span className="truncate">{cliProject.name}</span>
-                        </button>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      aria-current={!searching && primaryTab === "project" ? "page" : undefined}
+                      onClick={() => choosePrimaryTab(projectTabSpec)}
+                      className={navClass(!searching && primaryTab === "project")}
+                    >
+                      <span className="truncate">Projects</span>
+                    </button>
                   </>
                 )}
               </div>
@@ -1158,7 +1096,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
                   )}
                 >
-                  {dedicated !== "cliProject" && (
                   <div className={cn(
                     "flex flex-wrap items-start justify-between gap-3 pr-8",
                     showSubTabs || (!dedicated && ((section === "repositories" && project) || section === "organizations")) ? "mb-4" : "mb-6",
@@ -1200,7 +1137,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     )}
                     <div ref={setHeaderSlot} className="flex flex-wrap justify-end gap-2 empty:hidden" />
                   </div>
-                  )}
 
                   {showingProjectPages && project && (
                     <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-3">
@@ -1341,21 +1277,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   <SettingsHeaderSlotProvider value={headerSlot}>
                     <SettingControlSlots.Provider value={searching ? slots : null}>
                       <Suspense fallback={<div className="py-6 text-xs text-faint">Loading section…</div>}>
-                        {dedicated === "notifications" ? (
-                          <NotificationsSettingsTab />
-                        ) : dedicated === "browser" ? (
+                        {dedicated === "browser" ? (
                           <BrowserSettingsTab
                             onOpenProjectPreview={repositories[0] ? () => choose("repositories", { path: repositories[0].path, page: "general" }) : undefined}
                             onOpenPortForwarding={() => choose("integrations")}
-                          />
-                        ) : dedicated === "cliProject" ? (
-                          <CliProjectSettingsTab
-                            state={cliProject}
-                            onChange={updateCliProject}
-                            onDelete={() => {
-                              updateCliProject({ ...cliProject, folders: [], deleted: true });
-                              choose("general");
-                            }}
                           />
                         ) : dedicated === "conversations" ? (
                           <ConversationsSettingsTab />

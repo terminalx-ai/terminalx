@@ -158,7 +158,7 @@ describe("registry navigation", () => {
     const group = within(screen.getByRole("group", { name: "Projects" }));
     expect(group.getByRole("button", { name: "Projects" }).getAttribute("aria-expanded")).toBe("true");
     const list = within(document.getElementById("settings-projects-list")!);
-    expect(list.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes", "CLI Project"]);
+    expect(list.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-current")).toBe("page");
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
@@ -340,7 +340,7 @@ describe("collapsible Projects sidebar group", () => {
     const list = document.getElementById("settings-projects-list");
     expect(list).toBeTruthy();
     expect(list?.hidden).toBe(false);
-    expect(within(list!).getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes", "CLI Project"]);
+    expect(within(list!).getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");

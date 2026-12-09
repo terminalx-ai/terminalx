@@ -12,10 +12,13 @@ import {
   type FeedbackAttachment,
 } from "@/lib/localDiagnostics";
 
+/** Backend enforces 5 MiB on the base64 string (`MAX_FEEDBACK_ATTACHMENT_BYTES`). */
+const MAX_FEEDBACK_ATTACHMENT_BASE64_BYTES = 5 * 1024 * 1024;
+const MAX_FEEDBACK_IMAGE_BYTES = Math.floor((MAX_FEEDBACK_ATTACHMENT_BASE64_BYTES * 3) / 4);
+
 type FeedbackTypeId =
   | "bug"
   | "feature"
-  | "auth-billing"
   | "remote-control"
   | "general";
 
@@ -35,12 +38,6 @@ const FEEDBACK_TYPES: readonly {
     id: "feature",
     label: "Feature Request",
     placeholder: "Describe the feature you would like to see...",
-    showSteps: false,
-  },
-  {
-    id: "auth-billing",
-    label: "Auth and Billing",
-    placeholder: "Describe your authentication or billing issue...",
     showSteps: false,
   },
   {
@@ -96,54 +93,96 @@ export function GiveFeedbackSettingsTab() {
       setError(`You can attach up to ${MAX_FEEDBACK_ATTACHMENTS} images.`);
       return;
     }
-    const chosen = files.filter((file) => file.type.startsWith("image/")).slice(0, remaining);
-    if (files.length > remaining) {
-      setError(`Only up to ${MAX_FEEDBACK_ATTACHMENTS} images can be attached.`);
+
+    const errors: string[] = [];
+    const valid: File[] = [];
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) {
+        errors.push(`"${file.name}" is not an image file.`);
+        continue;
+      }
+      if (file.size > MAX_FEEDBACK_IMAGE_BYTES) {
+        errors.push(`"${file.name}" exceeds the 3.7 MB image limit.`);
+        continue;
+      }
+      valid.push(file);
     }
+
+    const chosen = valid.slice(0, remaining);
+    if (valid.length > remaining) {
+      errors.push(`Only up to ${MAX_FEEDBACK_ATTACHMENTS} images can be attached.`);
+    }
+
     try {
-      const loaded = await Promise.all(
-        chosen.map(async (file) => ({
+      const loaded: FeedbackAttachment[] = [];
+      for (const file of chosen) {
+        const dataBase64 = await readFileAsBase64(file);
+        if (dataBase64.length > MAX_FEEDBACK_ATTACHMENT_BASE64_BYTES) {
+          errors.push(`"${file.name}" exceeds the 5 MB encoded attachment limit.`);
+          continue;
+        }
+        loaded.push({
           name: file.name,
           mimeType: file.type || "image/png",
-          dataBase64: await readFileAsBase64(file),
-        })),
-      );
-      setAttachments((current) => [...current, ...loaded].slice(0, MAX_FEEDBACK_ATTACHMENTS));
+          dataBase64,
+        });
+      }
+      if (loaded.length > 0) {
+        setAttachments((current) => [...current, ...loaded].slice(0, MAX_FEEDBACK_ATTACHMENTS));
+      }
+      if (errors.length > 0) {
+        setError(errors[0]);
+      }
     } catch (failure) {
       setError(errorMessage(failure));
     }
   };
 
   const handleSubmit = async () => {
-    if (!description.trim()) {
+    const trimmedDescription = description.trim();
+    if (!trimmedDescription) {
       setError("Please describe your feedback before submitting.");
       return;
     }
     setBusy(true);
     setError(null);
     try {
+      const [firstLine, ...restLines] = trimmedDescription.split(/\r?\n/);
+      const remainingBody = restLines.join("\n").trim();
       const parts = [
-        `[${selectedSpec.label}]`,
-        description.trim(),
-        steps.trim() ? `Steps to Reproduce:\n${steps.trim()}` : null,
+        `[${selectedSpec.label}] ${firstLine.trim()}`,
+        remainingBody || null,
+        selectedSpec.showSteps && steps.trim() ? `Steps to Reproduce:\n${steps.trim()}` : null,
       ].filter(Boolean);
       const result = await sendLocalFeedback({
         message: parts.join("\n\n"),
         includeLogs,
         attachments,
       });
-      if (!result.submitted && result.fallbackUrl) {
+      if (result.submitted) {
+        showError("", undefined, {
+          title: "Thanks, your feedback was sent",
+          key: "send-feedback",
+          tone: "success",
+          copy: false,
+        });
+        setDescription("");
+        setSteps("");
+        setAttachments([]);
+      } else if (result.fallbackUrl) {
         await openExternalWebUrl(result.fallbackUrl);
+        showError("", undefined, {
+          title: "Opened GitHub issue draft",
+          key: "send-feedback",
+          tone: "success",
+          copy: false,
+        });
+        setDescription("");
+        setSteps("");
+        setAttachments([]);
+      } else {
+        setError("Could not submit feedback. Please try sending a support report instead.");
       }
-      showError("", undefined, {
-        title: "Thanks, your feedback was sent",
-        key: "send-feedback",
-        tone: "success",
-        copy: false,
-      });
-      setDescription("");
-      setSteps("");
-      setAttachments([]);
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -170,12 +209,12 @@ export function GiveFeedbackSettingsTab() {
                   value={item.id}
                   checked={checked}
                   onChange={() => setFeedbackType(item.id)}
-                  className="sr-only"
+                  className="peer sr-only"
                 />
                 <span
                   aria-hidden
                   className={cn(
-                    "flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors",
+                    "flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-ring/50 peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-background",
                     checked
                       ? "border-accent bg-accent/15"
                       : "border-hairline-strong bg-transparent",
@@ -190,6 +229,17 @@ export function GiveFeedbackSettingsTab() {
             );
           })}
         </div>
+        <p className="text-xs text-muted-foreground">
+          For private account, authentication, or billing issues, use{" "}
+          <button
+            type="button"
+            onClick={openSupportReport}
+            className="text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            Send a support report
+          </button>{" "}
+          instead of public feedback.
+        </p>
       </fieldset>
 
       {/* Description */}

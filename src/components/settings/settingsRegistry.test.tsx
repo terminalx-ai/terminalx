@@ -17,7 +17,10 @@ describe("settings registry", () => {
     const rows = settingsInSection(section);
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
-      expect(row.id.startsWith(`${section}.`)).toBe(true);
+      const legacyNotificationId = section === "notifications" && (
+        row.id === "general.notifications" || row.id === "general.sounds" || row.id === "general.mentionNotifications"
+      );
+      expect(row.id.startsWith(`${section}.`) || legacyNotificationId, row.id).toBe(true);
       expect(row.title.trim()).not.toBe("");
       expect(row.description.trim()).not.toBe("");
       expect(row.searchTerms.length).toBeGreaterThan(0);

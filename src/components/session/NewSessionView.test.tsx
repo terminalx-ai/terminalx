@@ -1207,21 +1207,24 @@ describe("full-screen Home / New Session layout", () => {
     expect(screen.getByRole("heading", { level: 1, name: "What should we build today?" })).toBeTruthy();
     const starters = screen.getByTestId("home-starter-prompts");
     expect(within(starters).getByRole("button", { name: "Build me a web app" })).toBeTruthy();
-    expect(within(starters).getByRole("button", { name: "Add a Gemini feature to my app" })).toBeTruthy();
-    expect(within(starters).getByRole("button", { name: "Bring over my setup from other Agentic Developer Tools" })).toBeTruthy();
+    expect(within(starters).getByRole("button", { name: "Explore and explain this codebase" })).toBeTruthy();
+    expect(within(starters).getByRole("button", { name: "Review my recent changes" })).toBeTruthy();
+
     fireEvent.click(within(starters).getByRole("button", { name: "Build me a web app" }));
-    expect(screen.getByTestId("home-starter-badge").textContent).toContain("Chrome DevTools");
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Build me a web app that does <describe your app>");
-
-    fireEvent.click(within(starters).getByRole("button", { name: "Add a Gemini feature to my app" }));
-    expect(screen.getByTestId("home-starter-badge").textContent).toContain("Gemini API");
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Suggest and add a Gemini API feature to my open project");
-
-    fireEvent.click(within(starters).getByRole("button", { name: "Bring over my setup from other Agentic Developer Tools" }));
     expect(screen.queryByTestId("home-starter-badge")).toBeNull();
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Import my MCP servers, skills, and instructions from Claude Code, Codex, Cursor, and Gemini CLI into TerminalX");
+    const promptInput = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(promptInput.value).toBe("Build me a web app that does <describe your app>");
+    await waitFor(() => {
+      expect(promptInput.value.slice(promptInput.selectionStart, promptInput.selectionEnd)).toBe("<describe your app>");
+    });
 
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+    fireEvent.click(within(starters).getByRole("button", { name: "Explore and explain this codebase" }));
+    expect(promptInput.value).toBe("Walk me through this repository's architecture, key entry points, and how to run tests");
+
+    fireEvent.click(within(starters).getByRole("button", { name: "Review my recent changes" }));
+    expect(promptInput.value).toBe("Review my current branch changes for bugs, regressions, and missing tests");
+
+    fireEvent.change(promptInput, { target: { value: "" } });
     const card = container.querySelector("[data-composer-box]");
     expect(card?.className).toContain("rounded-[20px]");
     expect(screen.queryByTestId("new-session-footer")).toBeNull();

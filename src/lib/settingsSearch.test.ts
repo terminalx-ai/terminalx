@@ -133,8 +133,8 @@ describe("settings row search", () => {
   it("returns the row, its page and highlight ranges for title and description", () => {
     const [sounds] = searchSettings("sounds");
     expect(sounds.id).toBe("general.sounds");
-    expect(sounds.section).toBe("general");
-    expect(sounds.sectionTitle).toBe("General");
+    expect(sounds.section).toBe("notifications");
+    expect(sounds.sectionTitle).toBe("Notifications");
     expect(sounds.row.title).toBe("Sounds");
     expect(sounds.titleRanges).toEqual([{ start: 0, end: 6 }]);
 
