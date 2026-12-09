@@ -85,6 +85,7 @@ pub struct SideQuestionResponse {
 
 struct CancelGuard {
     request_id: String,
+    cancel: Arc<AtomicBool>,
 }
 
 impl CancelGuard {
@@ -92,35 +93,57 @@ impl CancelGuard {
         RUNNING
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(request_id.clone(), cancel);
-        Self { request_id }
+            .insert(request_id.clone(), cancel.clone());
+        Self { request_id, cancel }
     }
 }
 
 impl Drop for CancelGuard {
     fn drop(&mut self) {
-        RUNNING
+        let mut running = RUNNING
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.request_id);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if running
+            .get(&self.request_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, &self.cancel))
+        {
+            running.remove(&self.request_id);
+        }
     }
 }
 
-/// Ordered candidate providers to try based on the requested harness.
-pub fn provider_candidates(harness: Option<&str>) -> [SideQuestionProvider; 2] {
-    match harness.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("codex") => [SideQuestionProvider::Codex, SideQuestionProvider::Claude],
-        _ => [SideQuestionProvider::Claude, SideQuestionProvider::Codex],
+/// Resolve the strict provider for a requested harness without cross-provider fallback.
+pub fn provider_for_harness(harness: Option<&str>) -> Result<SideQuestionProvider, String> {
+    let Some(raw) = harness.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("Choose a Claude Code or Codex tab to ask a side question.".into());
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "claude" => Ok(SideQuestionProvider::Claude),
+        "codex" => Ok(SideQuestionProvider::Codex),
+        _ => Err("Side questions work in Claude Code and Codex tabs for now.".into()),
     }
+}
+
+fn strip_context_suffix(model: &str) -> &str {
+    model
+        .strip_suffix("[1m]")
+        .or_else(|| model.strip_suffix("[1M]"))
+        .unwrap_or(model)
 }
 
 fn is_safe_model_token(model: &str) -> bool {
     !model.is_empty()
+        && !model.starts_with('-')
         && model.len() <= MAX_MODEL_LEN
-        && model.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
 }
 
 fn model_matches_provider(provider: SideQuestionProvider, model: &str) -> bool {
+    if model.starts_with('-') {
+        return false;
+    }
     let lower = model.to_ascii_lowercase();
     match provider {
         SideQuestionProvider::Claude => {
@@ -144,8 +167,9 @@ pub fn resolve_model(provider: SideQuestionProvider, requested: Option<&str>) ->
     let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
         return provider.default_model().to_string();
     };
-    if is_safe_model_token(raw) && model_matches_provider(provider, raw) {
-        raw.to_string()
+    let candidate = strip_context_suffix(raw);
+    if is_safe_model_token(candidate) && model_matches_provider(provider, candidate) {
+        candidate.to_string()
     } else {
         provider.default_model().to_string()
     }
@@ -239,16 +263,14 @@ fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            if matches!(chars.peek(), Some('[')) {
-                chars.next();
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
+        if ch == '\x1b' && matches!(chars.peek(), Some('[')) {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
                 }
-                continue;
             }
+            continue;
         }
         out.push(ch);
     }
@@ -303,47 +325,83 @@ fn validate_request(req: &SideQuestionRequest) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_provider_program(
-    harness: Option<&str>,
-) -> Result<(SideQuestionProvider, PathBuf), String> {
-    for candidate in provider_candidates(harness) {
-        if let Some(path) = crate::binpath::resolve(candidate.as_str()) {
-            return Ok((candidate, path));
-        }
+type EnvOverlay = Vec<(String, Option<String>)>;
+
+struct ResolvedAccount {
+    provider: SideQuestionProvider,
+    cwd: String,
+    env: EnvOverlay,
+}
+
+impl std::fmt::Debug for ResolvedAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedAccount")
+            .field("provider", &self.provider)
+            .field("cwd", &self.cwd)
+            .field("env_len", &self.env.len())
+            .finish()
     }
-    Err("Could not start a side question. Check that Claude Code or Codex CLI is installed.".into())
+}
+
+fn resolve_provider_program(provider: SideQuestionProvider) -> Result<PathBuf, String> {
+    crate::binpath::resolve(provider.as_str()).ok_or_else(|| {
+        format!(
+            "{} could not start. Check that its CLI is installed.",
+            provider.display_name()
+        )
+    })
+}
+
+fn resolve_launch_env(
+    provider: SideQuestionProvider,
+    grant_result: anyhow::Result<crate::cloud_grants::LaunchGrant>,
+) -> Result<EnvOverlay, String> {
+    let grant = grant_result
+        .map_err(|_| format!("{}'s sign-in could not be read.", provider.display_name()))?;
+    // A workspace's route is for its own sessions: a side question must not bypass it.
+    if grant.route.is_some() {
+        return Err("Side questions aren't available for a routed workspace.".into());
+    }
+    Ok(grant.env)
 }
 
 fn account_env_for(
-    provider: SideQuestionProvider,
     session_id: Option<&str>,
     tab_id: Option<&str>,
-    cwd: Option<&str>,
-) -> Vec<(String, Option<String>)> {
-    let (Some(sid), Some(tid)) = (session_id, tab_id) else {
-        return Vec::new();
+    requested_harness: Option<&str>,
+) -> Result<ResolvedAccount, String> {
+    let (Some(sid), Some(tid)) = (
+        session_id.map(str::trim).filter(|s| !s.is_empty()),
+        tab_id.map(str::trim).filter(|s| !s.is_empty()),
+    ) else {
+        return Err("Side questions work in local tabs for now.".into());
     };
-    let Ok(entry) = crate::store::index::get(sid) else {
-        return Vec::new();
-    };
-    let Some(tab) = entry.tabs.iter().find(|t| t.id == tid) else {
-        return Vec::new();
-    };
-    if tab.harness != provider.as_str() {
-        return Vec::new();
+    let entry =
+        crate::store::index::get(sid).map_err(|_| "This chat is no longer available.".to_string())?;
+    let tab = entry
+        .tabs
+        .iter()
+        .find(|t| t.id == tid)
+        .ok_or_else(|| "This tab is no longer available.".to_string())?;
+    let provider = provider_for_harness(Some(&tab.harness))?;
+    if let Some(requested) = requested_harness.map(str::trim).filter(|s| !s.is_empty()) {
+        if !requested.eq_ignore_ascii_case(provider.as_str()) {
+            return Err("Side question provider does not match this tab.".into());
+        }
     }
     let choice = crate::agent_keys::Choice {
         account: crate::session_ops::tab_account(tab),
         project: crate::session_ops::project_key(&entry),
     };
-    let grant_cwd = cwd
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&entry.cwd);
-    match crate::agent_keys::launch_grant_on(provider.as_str(), Path::new(grant_cwd), choice) {
-        Ok(grant) if grant.route.is_none() => grant.env,
-        _ => Vec::new(),
-    }
+    // Always derive the grant cwd from the indexed session entry, never caller-supplied `req.cwd`.
+    let grant_result =
+        crate::agent_keys::launch_grant_on(provider.as_str(), Path::new(&entry.cwd), choice);
+    let env = resolve_launch_env(provider, grant_result)?;
+    Ok(ResolvedAccount {
+        provider,
+        cwd: entry.cwd,
+        env,
+    })
 }
 
 fn run_with_program(
@@ -418,49 +476,90 @@ fn run_with_program(
     })
 }
 
-fn execute_side_question(req: &SideQuestionRequest) -> Result<SideQuestionResponse, String> {
+fn execute_side_question_with<FEnv, FProg, FRun>(
+    req: &SideQuestionRequest,
+    cancel: &AtomicBool,
+    resolve_env: FEnv,
+    resolve_program: FProg,
+    runner: FRun,
+) -> Result<SideQuestionResponse, String>
+where
+    FEnv: FnOnce() -> Result<ResolvedAccount, String>,
+    FProg: FnOnce(SideQuestionProvider) -> Result<PathBuf, String>,
+    FRun: FnOnce(
+        SideQuestionProvider,
+        &Path,
+        &str,
+        EnvOverlay,
+        &SideQuestionRequest,
+        Duration,
+        &AtomicBool,
+    ) -> Result<SideQuestionResponse, String>,
+{
     validate_request(req)?;
-    let (provider, program) = resolve_provider_program(req.harness.as_deref())?;
-    let model = resolve_model(provider, req.model.as_deref());
-    let env = account_env_for(
-        provider,
-        req.session_id.as_deref(),
-        req.tab_id.as_deref(),
-        req.cwd.as_deref(),
-    );
-    let request_id = req
-        .request_id
-        .clone()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _guard = CancelGuard::register(request_id, cancel.clone());
-    run_with_program(provider, &program, &model, env, req, TIMEOUT, &cancel)
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Side question cancelled.".into());
+    }
+    let account = resolve_env()?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Side question cancelled.".into());
+    }
+    let program = resolve_program(account.provider)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Side question cancelled.".into());
+    }
+    let model = resolve_model(account.provider, req.model.as_deref());
+    let mut scoped_req = req.clone();
+    scoped_req.cwd = Some(account.cwd).filter(|s| !s.trim().is_empty());
+    runner(
+        account.provider,
+        &program,
+        &model,
+        account.env,
+        &scoped_req,
+        TIMEOUT,
+        cancel,
+    )
+}
+
+fn execute_side_question(
+    req: &SideQuestionRequest,
+    cancel: &AtomicBool,
+) -> Result<SideQuestionResponse, String> {
+    execute_side_question_with(
+        req,
+        cancel,
+        || {
+            account_env_for(
+                req.session_id.as_deref(),
+                req.tab_id.as_deref(),
+                req.harness.as_deref(),
+            )
+        },
+        resolve_provider_program,
+        run_with_program,
+    )
 }
 
 #[tauri::command]
 pub async fn ask_side_question(
-    question: String,
-    context_summary: Option<String>,
-    cwd: Option<String>,
-    harness: Option<String>,
-    model: Option<String>,
-    session_id: Option<String>,
-    tab_id: Option<String>,
-    request_id: Option<String>,
+    request: SideQuestionRequest,
 ) -> Result<SideQuestionResponse, String> {
-    let req = SideQuestionRequest {
-        question,
-        context_summary,
-        cwd,
-        harness,
-        model,
-        session_id,
-        tab_id,
-        request_id,
-    };
-    tauri::async_runtime::spawn_blocking(move || execute_side_question(&req))
-        .await
-        .map_err(|error| error.to_string())?
+    validate_request(&request)?;
+    let request_id = request
+        .request_id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let cancel = Arc::new(AtomicBool::new(false));
+    // Register cancellation synchronously before `spawn_blocking` and any PATH/keychain I/O
+    // so an immediate `cancel_side_question` call cannot miss the RUNNING registry.
+    let guard = CancelGuard::register(request_id, cancel.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        execute_side_question(&request, &cancel)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -510,31 +609,34 @@ mod tests {
     }
 
     #[test]
-    fn provider_selection_prefers_requested_harness_with_fallback() {
-        assert_eq!(
-            provider_candidates(Some("codex")),
-            [SideQuestionProvider::Codex, SideQuestionProvider::Claude]
-        );
-        assert_eq!(
-            provider_candidates(Some("claude")),
-            [SideQuestionProvider::Claude, SideQuestionProvider::Codex]
-        );
-        assert_eq!(
-            provider_candidates(None),
-            [SideQuestionProvider::Claude, SideQuestionProvider::Codex]
-        );
-        assert_eq!(
-            provider_candidates(Some("opencode")),
-            [SideQuestionProvider::Claude, SideQuestionProvider::Codex]
-        );
+    fn provider_for_harness_is_strict_without_cross_provider_fallback() {
+        assert_eq!(provider_for_harness(Some("codex")), Ok(SideQuestionProvider::Codex));
+        assert_eq!(provider_for_harness(Some("claude")), Ok(SideQuestionProvider::Claude));
+        assert_eq!(provider_for_harness(Some("  Claude ")), Ok(SideQuestionProvider::Claude));
+        assert!(provider_for_harness(None).is_err());
+        assert!(provider_for_harness(Some("")).is_err());
+        assert!(provider_for_harness(Some("opencode")).is_err());
+        assert!(provider_for_harness(Some("cursor")).is_err());
     }
 
     #[test]
-    fn model_resolution_validates_provider_and_sanitizes_input() {
+    fn model_resolution_validates_provider_sanitizes_leading_dash_and_strips_1m_suffix() {
         assert_eq!(resolve_model(SideQuestionProvider::Claude, None), "haiku");
         assert_eq!(
             resolve_model(SideQuestionProvider::Claude, Some("claude-sonnet-4-6")),
             "claude-sonnet-4-6"
+        );
+        assert_eq!(
+            resolve_model(SideQuestionProvider::Claude, Some("claude-opus-4-6[1m]")),
+            "claude-opus-4-6"
+        );
+        assert_eq!(
+            resolve_model(SideQuestionProvider::Claude, Some("sonnet[1M]")),
+            "sonnet"
+        );
+        assert_eq!(
+            resolve_model(SideQuestionProvider::Claude, Some("[1m]")),
+            "haiku"
         );
         assert_eq!(
             resolve_model(SideQuestionProvider::Claude, Some("gpt-5.4")),
@@ -549,6 +651,18 @@ mod tests {
         assert_eq!(
             resolve_model(SideQuestionProvider::Codex, Some("gpt-5.4")),
             "gpt-5.4"
+        );
+        assert_eq!(
+            resolve_model(SideQuestionProvider::Codex, Some("gpt-5.3-codex")),
+            "gpt-5.3-codex"
+        );
+        assert_eq!(
+            resolve_model(SideQuestionProvider::Codex, Some("--codex")),
+            "gpt-5-mini"
+        );
+        assert_eq!(
+            resolve_model(SideQuestionProvider::Codex, Some("-codex-exec")),
+            "gpt-5-mini"
         );
         assert_eq!(
             resolve_model(SideQuestionProvider::Codex, Some("claude-opus-4-6")),
@@ -702,5 +816,148 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(cancelled_err, "Side question cancelled.");
+    }
+
+    #[test]
+    fn resolve_launch_env_fails_closed_on_routed_workspace_and_grant_errors() {
+        let mut routed = crate::cloud_grants::LaunchGrant::default();
+        routed.route = Some(crate::cloud_grants::RouteLaunch::default());
+        let routed_err = resolve_launch_env(SideQuestionProvider::Claude, Ok(routed)).unwrap_err();
+        assert_eq!(routed_err, "Side questions aren't available for a routed workspace.");
+
+        let grant_err = resolve_launch_env(
+            SideQuestionProvider::Codex,
+            Err(anyhow::anyhow!("keychain locked")),
+        )
+        .unwrap_err();
+        assert_eq!(grant_err, "Codex's sign-in could not be read.");
+
+        let mut ok_grant = crate::cloud_grants::LaunchGrant::default();
+        ok_grant.env = vec![("ANTHROPIC_API_KEY".into(), Some("sk-test".into()))];
+        let env = resolve_launch_env(SideQuestionProvider::Claude, Ok(ok_grant)).unwrap();
+        assert_eq!(env, vec![("ANTHROPIC_API_KEY".into(), Some("sk-test".into()))]);
+    }
+
+    #[test]
+    fn account_env_for_rejects_missing_session_or_tab() {
+        assert_eq!(
+            account_env_for(None, None, Some("claude")).unwrap_err(),
+            "Side questions work in local tabs for now."
+        );
+        assert_eq!(
+            account_env_for(Some("sess-1"), None, Some("claude")).unwrap_err(),
+            "Side questions work in local tabs for now."
+        );
+        assert_eq!(
+            account_env_for(None, Some("tab-1"), Some("claude")).unwrap_err(),
+            "Side questions work in local tabs for now."
+        );
+    }
+
+    #[test]
+    fn execute_side_question_aborts_before_io_when_cancelled_early() {
+        let req = SideQuestionRequest {
+            question: "Quick question?".into(),
+            context_summary: None,
+            cwd: Some("/caller/untrusted".into()),
+            harness: Some("claude".into()),
+            model: Some("haiku".into()),
+            session_id: Some("sess-1".into()),
+            tab_id: Some("tab-1".into()),
+            request_id: Some("req-early-cancel".into()),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _guard = CancelGuard::register("req-early-cancel".into(), cancel.clone());
+        // Cancel fires before `execute_side_question_with` even starts resolving PATH/env.
+        cancel_side_question("req-early-cancel".into());
+
+        let err = execute_side_question_with(
+            &req,
+            &cancel,
+            || panic!("resolve_env must not run after early cancel"),
+            |_| panic!("resolve_program must not run after early cancel"),
+            |_, _, _, _, _, _, _| panic!("runner must not execute after early cancel"),
+        )
+        .unwrap_err();
+        assert_eq!(err, "Side question cancelled.");
+    }
+
+    #[test]
+    fn execute_side_question_uses_indexed_session_cwd_not_caller_cwd() {
+        let req = SideQuestionRequest {
+            question: "Quick question?".into(),
+            context_summary: None,
+            cwd: Some("/caller/untrusted".into()),
+            harness: Some("claude".into()),
+            model: Some("claude-sonnet-4-6[1m]".into()),
+            session_id: Some("sess-1".into()),
+            tab_id: Some("tab-1".into()),
+            request_id: Some("req-cwd-check".into()),
+        };
+        let cancel = AtomicBool::new(false);
+        let resp = execute_side_question_with(
+            &req,
+            &cancel,
+            || {
+                Ok(ResolvedAccount {
+                    provider: SideQuestionProvider::Claude,
+                    cwd: "/indexed/repo".into(),
+                    env: Vec::new(),
+                })
+            },
+            |_| Ok(PathBuf::from("/usr/local/bin/claude")),
+            |provider, _prog, model, _env, scoped_req, _timeout, _cancel| {
+                assert_eq!(provider, SideQuestionProvider::Claude);
+                assert_eq!(model, "claude-sonnet-4-6");
+                assert_eq!(scoped_req.cwd.as_deref(), Some("/indexed/repo"));
+                Ok(SideQuestionResponse {
+                    answer: "Scoped cleanly.".into(),
+                    harness: provider.as_str().into(),
+                    model: model.into(),
+                    duration_ms: 5,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(resp.answer, "Scoped cleanly.");
+    }
+
+    #[test]
+    fn cancel_guard_drop_does_not_remove_newer_entry_with_same_id() {
+        let id = format!("test-dup-{}", uuid::Uuid::new_v4());
+        let first_flag = Arc::new(AtomicBool::new(false));
+        let second_flag = Arc::new(AtomicBool::new(false));
+        let first_guard = CancelGuard::register(id.clone(), first_flag);
+        let second_guard = CancelGuard::register(id.clone(), second_flag.clone());
+        drop(first_guard);
+        cancel_side_question(id.clone());
+        assert!(second_flag.load(Ordering::SeqCst));
+        drop(second_guard);
+        assert!(
+            !RUNNING
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&id)
+        );
+    }
+
+    #[test]
+    fn request_deserializes_from_camel_case_json() {
+        let parsed: SideQuestionRequest = serde_json::from_value(serde_json::json!({
+            "question": "Why did it retry?",
+            "contextSummary": "User: check retries",
+            "cwd": "/repo/app",
+            "harness": "claude",
+            "model": "haiku",
+            "sessionId": "sess-1",
+            "tabId": "tab-1",
+            "requestId": "sq-123"
+        }))
+        .unwrap();
+        assert_eq!(parsed.question, "Why did it retry?");
+        assert_eq!(parsed.context_summary.as_deref(), Some("User: check retries"));
+        assert_eq!(parsed.session_id.as_deref(), Some("sess-1"));
+        assert_eq!(parsed.tab_id.as_deref(), Some("tab-1"));
+        assert_eq!(parsed.request_id.as_deref(), Some("sq-123"));
     }
 }

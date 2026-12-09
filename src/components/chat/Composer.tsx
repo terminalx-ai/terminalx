@@ -119,7 +119,7 @@ import {
   type UnifiedModelChoice,
 } from "@/lib/modelLoadouts";
 import { ModelLoadoutsPicker } from "./ModelLoadoutsPicker";
-import { formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
+import { cancelSideQuestionThread, formatSideAnswerForDraft, type SideQuestionResponder } from "@/lib/sideQuestions";
 import { SideQuestionDrawer } from "./SideQuestionDrawer";
 
 const NO_COMMANDS: ComposerCommandList = { commands: [], note: null };
@@ -254,6 +254,7 @@ export function Composer({
   onApplyModelLoadout,
   unifiedModels,
   onAskSideQuestion,
+  onCancelSideQuestion,
 }: {
   attachmentDraft?: AttachmentDraft;
   /** Optional MCP status popover trigger rendered in the toolbar (PRO-224). */
@@ -298,6 +299,8 @@ export function Composer({
   unifiedModels?: readonly UnifiedModelChoice[];
   /** Responder powering the ephemeral Side Question drawer without interrupting the main turn (PRO-611). */
   onAskSideQuestion?: SideQuestionResponder;
+  /** Best-effort cancel hook for an in-flight side question when the drawer closes or cancels. */
+  onCancelSideQuestion?: () => void;
   tab: TabEntry;
   /** Stable backend/tab identity; pending sends survive view replacement. */
   sendScope?: string;
@@ -896,6 +899,15 @@ export function Composer({
   const [expandedPasteId, setExpandedPasteId] = useState<string | null>(null);
   const sessionStashes = useSessionStashes(tab.id);
   const [sideQuestionOpen, setSideQuestionOpen] = useState(false);
+  const toggleSideQuestion = useCallback(() => {
+    setSideQuestionOpen((prev) => {
+      if (prev) {
+        onCancelSideQuestion?.();
+        cancelSideQuestionThread(tab.id);
+      }
+      return !prev;
+    });
+  }, [onCancelSideQuestion, tab.id]);
   const [localTurnTrackOverride, setLocalTurnTrackOverride] = useState<TurnTrackMode | null>(null);
   useEffect(() => {
     setLocalTurnTrackOverride(null);
@@ -1290,7 +1302,7 @@ export function Composer({
     }
     if (onAskSideQuestion && !disabled && !dictation.dictating && matchesShortcut(e.nativeEvent, "composer.sideQuestion")) {
       e.preventDefault();
-      setSideQuestionOpen((prev) => !prev);
+      toggleSideQuestion();
       return;
     }
     if (!dictation.dictating && matchesShortcut(e.nativeEvent, "composer.historySearch")) {
@@ -1503,11 +1515,13 @@ export function Composer({
           sessionId={tab.id}
           open={sideQuestionOpen}
           onClose={() => {
+            onCancelSideQuestion?.();
             setSideQuestionOpen(false);
             requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
           }}
           turns={turns}
           onAsk={onAskSideQuestion}
+          onCancel={onCancelSideQuestion}
           mainTurnBusy={busy}
           onInsertIntoDraft={(answer) => {
             onDraftChange(formatSideAnswerForDraft(answer, draft));
@@ -1809,7 +1823,7 @@ export function Composer({
             canStashDraft={Boolean(draft.trim() || pasteChips.length > 0)}
             stashedCount={sessionStashes.length}
             onRestoreStash={restoreLatestStash}
-            onToggleSideQuestion={onAskSideQuestion ? () => setSideQuestionOpen((prev) => !prev) : undefined}
+            onToggleSideQuestion={onAskSideQuestion ? toggleSideQuestion : undefined}
             sideQuestionOpen={sideQuestionOpen}
             sideQuestionShortcut={sideQuestionShortcutHint}
             onToggleVoiceMode={!disabled ? voiceMode.toggleOpen : undefined}

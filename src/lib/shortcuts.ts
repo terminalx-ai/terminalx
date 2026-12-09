@@ -218,7 +218,8 @@ const STANDARD_ACTIONS = [
   // Right Option is AltGr on many Windows and Linux layouts, so holding it to dictate is a macOS default only.
   { id: "composer.dictate", label: "Start or stop dictation", group: "Composer", keys: ["mod+shift+d"], macKeys: ["hold:AltRight", "mod+shift+d"], hold: true },
   { id: "composer.aiEditor", label: "Open the AI Editor", group: "Composer", keys: ["mod+alt+e"], scope: "context" },
-  { id: "composer.sideQuestion", label: "Toggle side question", group: "Composer", keys: ["mod+alt+q"], scope: "context" },
+  // Avoid mod+alt+q: macOS reserves ⌥⌘Q for Quit and Keep Windows, and shortcutSearch tests treat mod+alt+q as unbound.
+  { id: "composer.sideQuestion", label: "Toggle side question", group: "Composer", keys: ["mod+alt+s"], scope: "context" },
   { id: "composer.togglePlanMode", label: "Toggle plan mode", group: "Composer", keys: ["shift+tab"], scope: "context" },
   { id: "composer.toggleFastMode", label: "Toggle Fast mode", group: "Composer", keys: ["mod+shift+e"], scope: "context" },
   { id: "composer.favouriteModel1", label: "Apply favourite model slot 1", group: "Composer", keys: ["alt+shift+1"], macKeys: ["mod+ctrl+1"] },

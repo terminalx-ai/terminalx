@@ -272,8 +272,8 @@ describe("Composer PRO-611 end-to-end integration", () => {
     render(<ShortcutHarness />);
     const box = screen.getByRole("textbox") as HTMLTextAreaElement;
 
-    // Open via mod+alt+q keyboard shortcut.
-    fireEvent.keyDown(box, { key: "q", code: "KeyQ", ctrlKey: !isMac, metaKey: isMac, altKey: true });
+    // Open via mod+alt+s keyboard shortcut.
+    fireEvent.keyDown(box, { key: "s", code: "KeyS", ctrlKey: !isMac, metaKey: isMac, altKey: true });
     const sqInput = await screen.findByTestId("side-question-input");
     fireEvent.change(sqInput, { target: { value: "Does this mutate main chat?" } });
     fireEvent.click(screen.getByTestId("side-question-submit"));
@@ -283,20 +283,76 @@ describe("Composer PRO-611 end-to-end integration", () => {
         "Clean up the socket listener",
       ),
     );
-    expect(invoke).toHaveBeenCalledWith(
-      "ask_side_question",
-      expect.objectContaining({
+    expect(invoke).toHaveBeenCalledWith("ask_side_question", {
+      request: expect.objectContaining({
         question: "Does this mutate main chat?",
         cwd: "/repo/demo",
         harness: "claude",
         model: "claude-opus-5-5",
         contextSummary: expect.stringContaining("Check why websocket reconnects twice"),
       }),
-    );
+    });
     expect(onSend).not.toHaveBeenCalled();
 
     // Toggle closed via the same shortcut from inside the side-question input.
-    fireEvent.keyDown(sqInput, { key: "q", code: "KeyQ", ctrlKey: !isMac, metaKey: isMac, altKey: true });
+    fireEvent.keyDown(sqInput, { key: "s", code: "KeyS", ctrlKey: !isMac, metaKey: isMac, altKey: true });
     await waitFor(() => expect(screen.queryByTestId("side-question-drawer")).toBeNull());
+  });
+
+  it("cancels an in-flight side question cleanly from the Cancel button and when closing the drawer", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let rejectSecond!: (err: Error) => void;
+    const onAsk = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((_, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((_, reject) => {
+            rejectSecond = reject;
+          }),
+      );
+    const onCancel = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <SideQuestionDrawer
+        sessionId="sess-cancel-ui"
+        open
+        onClose={onClose}
+        turns={sampleTurns}
+        onAsk={onAsk}
+        onCancel={onCancel}
+      />,
+    );
+
+    const input = screen.getByTestId("side-question-input");
+    fireEvent.change(input, { target: { value: "First slow question" } });
+    fireEvent.click(screen.getByTestId("side-question-submit"));
+
+    const cancelBtn = await screen.findByTestId("side-question-cancel");
+    fireEvent.click(cancelBtn);
+
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId("side-question-thinking")).toBeNull());
+
+    // Late rejection from cancelled backend call must not surface a stale error banner.
+    rejectFirst(new Error("Side question cancelled."));
+    await Promise.resolve();
+    expect(screen.queryByTestId("side-question-error")).toBeNull();
+
+    // Closing mid-request also invokes onCancel cleanly.
+    fireEvent.change(input, { target: { value: "Second slow question" } });
+    fireEvent.click(screen.getByTestId("side-question-submit"));
+    await screen.findByTestId("side-question-thinking");
+    fireEvent.click(screen.getByTestId("side-question-close"));
+
+    expect(onCancel).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    rejectSecond(new Error("Side question cancelled."));
   });
 });

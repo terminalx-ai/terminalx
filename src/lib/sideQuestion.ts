@@ -38,13 +38,19 @@ export interface SideQuestionResponderOptions {
   harness?: string;
   model?: string;
   maxContextChars?: number;
-  /** Invoked with the active requestId while in flight, and `null` once settled. */
-  onActiveRequestChange?: (requestId: string | null) => void;
+  /**
+   * Invoked with the active requestId while in flight, and `(null, settledRequestId)` once that
+   * request settles so callers can avoid clobbering a newer in-flight request ID.
+   */
+  onActiveRequestChange?: (requestId: string | null, settledRequestId?: string) => void;
 }
 
 let requestCounter = 0;
 
 function nextRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `sq-${crypto.randomUUID()}`;
+  }
   return `sq-${Date.now().toString(36)}-${++requestCounter}`;
 }
 
@@ -126,7 +132,9 @@ export async function invokeAskSideQuestion(
   if (tabId) payload.tabId = tabId;
   if (requestId) payload.requestId = requestId;
 
-  const response = await invoke<AskSideQuestionResponse | string>("ask_side_question", payload);
+  const response = await invoke<AskSideQuestionResponse | string>("ask_side_question", {
+    request: payload,
+  });
   if (typeof response === "string") {
     const trimmed = response.trim();
     if (!trimmed) throw new Error("No answer was returned. Try again.");
@@ -185,7 +193,7 @@ export function createSideQuestionResponder(
       });
       return response.answer;
     } finally {
-      options.onActiveRequestChange?.(null);
+      options.onActiveRequestChange?.(null, requestId);
     }
   };
 }

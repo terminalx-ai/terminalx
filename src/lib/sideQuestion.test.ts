@@ -55,14 +55,16 @@ describe("sideQuestion IPC wrapper", () => {
     });
 
     expect(invoke).toHaveBeenCalledWith("ask_side_question", {
-      question: "How do I cancel cleanly?",
-      contextSummary: "Recent session turns:\nUser: Why does reconnect trigger twice?",
-      cwd: "/repo/app",
-      harness: "claude",
-      model: "haiku",
-      sessionId: "sess-1",
-      tabId: "tab-1",
-      requestId: "sq-1",
+      request: {
+        question: "How do I cancel cleanly?",
+        contextSummary: "Recent session turns:\nUser: Why does reconnect trigger twice?",
+        cwd: "/repo/app",
+        harness: "claude",
+        model: "haiku",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        requestId: "sq-1",
+      },
     });
     expect(result).toEqual({
       answer: "Use an AbortController inside the effect cleanup.",
@@ -84,8 +86,10 @@ describe("sideQuestion IPC wrapper", () => {
       harness: "codex",
     });
     expect(invoke).toHaveBeenCalledWith("ask_side_question", {
-      question: "Quick check?",
-      harness: "codex",
+      request: {
+        question: "Quick check?",
+        harness: "codex",
+      },
     });
   });
 
@@ -149,17 +153,79 @@ describe("sideQuestion IPC wrapper", () => {
     expect(seenIds).toHaveLength(2);
     expect(seenIds[0]).toMatch(/^sq-/);
     expect(seenIds[1]).toBeNull();
-    expect(invoke).toHaveBeenCalledWith(
-      "ask_side_question",
-      expect.objectContaining({
+    expect(invoke).toHaveBeenCalledWith("ask_side_question", {
+      request: expect.objectContaining({
         question: "How to close WebSocket?",
         cwd: "/workspace/demo",
         harness: "claude",
         model: "claude-sonnet-4-6",
         sessionId: "sess-live",
         tabId: "tab-live",
+        requestId: seenIds[0],
         contextSummary: expect.stringContaining("StrictMode mounts the effect twice"),
       }),
-    );
+    });
+  });
+
+  it("does not clobber a newer active request ID when an earlier cancelled request settles late", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: (value: { answer: string; harness: string; model: string; durationMs: number }) => void;
+
+    invoke
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    let activeRef: string | null = null;
+    const onActiveRequestChange = (requestId: string | null, settledRequestId?: string) => {
+      if (requestId !== null) {
+        activeRef = requestId;
+      } else if (!settledRequestId || activeRef === settledRequestId) {
+        activeRef = null;
+      }
+    };
+
+    const responderA = createSideQuestionResponder({
+      sessionId: "sess-1",
+      tabId: "tab-a",
+      harness: "claude",
+      onActiveRequestChange,
+    });
+    const responderB = createSideQuestionResponder({
+      sessionId: "sess-1",
+      tabId: "tab-b",
+      harness: "claude",
+      onActiveRequestChange,
+    });
+
+    const firstPromise = askSideQuestion("tab-a", "Question A", responderA, sampleTurns);
+    const reqA = activeRef;
+    expect(reqA).toMatch(/^sq-/);
+
+    // Switch to tab B and start a second request before request A settles.
+    const secondPromise = askSideQuestion("tab-b", "Question B", responderB, sampleTurns);
+    const reqB = activeRef;
+    expect(reqB).toMatch(/^sq-/);
+    expect(reqB).not.toBe(reqA);
+
+    // Request A settles late with cancellation error: must NOT clear activeRef holding reqB.
+    rejectFirst(new Error("Side question cancelled."));
+    await firstPromise;
+    expect(activeRef).toBe(reqB);
+
+    // Once request B settles, activeRef clears cleanly.
+    resolveSecond({ answer: "Answer B", harness: "claude", model: "haiku", durationMs: 25 });
+    const replyB = await secondPromise;
+    expect(replyB?.text).toBe("Answer B");
+    expect(activeRef).toBeNull();
   });
 });
