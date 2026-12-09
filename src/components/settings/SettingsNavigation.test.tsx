@@ -116,10 +116,9 @@ describe("registry navigation", () => {
     expect(mocks.updateProject).toHaveBeenCalledWith("/repos/two", { scripts: { setup: "", archive: "docker compose down" } });
   });
 
-  it("opens Environment under Models, keeps repository overrides, and resolves its row link", async () => {
+  it("opens Environment from the Settings sidebar, keeps repository overrides, and resolves its row link", async () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Models" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Environment" }));
+    fireEvent.click(screen.getByRole("button", { name: "Environment" }));
     expect(screen.getByRole("heading", { name: "Environment" })).toBeTruthy();
     await waitFor(() => expect(mocks.environmentList).toHaveBeenLastCalledWith(null));
     fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "/repos/two" } });
@@ -159,7 +158,7 @@ describe("registry navigation", () => {
     const group = within(screen.getByRole("group", { name: "Projects" }));
     expect(group.getByRole("button", { name: "Projects" }).getAttribute("aria-expanded")).toBe("true");
     const list = within(document.getElementById("settings-projects-list")!);
-    expect(list.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
+    expect(list.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes", "CLI Project"]);
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-current")).toBe("page");
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
@@ -341,7 +340,7 @@ describe("collapsible Projects sidebar group", () => {
     const list = document.getElementById("settings-projects-list");
     expect(list).toBeTruthy();
     expect(list?.hidden).toBe(false);
-    expect(within(list!).getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
+    expect(within(list!).getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes", "CLI Project"]);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");

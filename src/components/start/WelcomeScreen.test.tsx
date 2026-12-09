@@ -53,7 +53,7 @@ it("renders the unified calm Home / New Session composer instead of the legacy w
   render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
   expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
   expect(screen.getByTestId("home-emblem")).toBeTruthy();
-  expect(screen.getByRole("heading", { level: 1, name: "Welcome back. Where should we pick up?" })).toBeTruthy();
+  expect(screen.getByRole("heading", { level: 1, name: "What should we build today?" })).toBeTruthy();
   expect(screen.getByTestId("project-chip").textContent).toContain("demo-workspace");
   expect(screen.getByPlaceholderText("Ask anything, @ to mention, / for actions")).toBeTruthy();
   expect(screen.queryByText("Add a project to begin.")).toBeNull();

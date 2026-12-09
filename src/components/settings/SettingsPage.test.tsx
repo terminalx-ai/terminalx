@@ -591,26 +591,63 @@ describe("Centered Onyx Settings modal and row links", () => {
       "Application",
       "Appearance",
       "Shortcuts",
+      "Notifications",
       "Models",
+      "Environment",
       "Browser",
     ]);
     const projectsGroup = within(nav.getByRole("group", { name: "Projects" }));
     const emptyProjectsButton = projectsGroup.getByRole("button", { name: "Projects" });
     expect(emptyProjectsButton.getAttribute("aria-expanded")).toBeNull();
+    expect(projectsGroup.getByRole("button", { name: "CLI Project" })).toBeTruthy();
     expect(within(nav.getByRole("group", { name: "Not in Project" })).getByRole("button", { name: "Conversations" })).toBeTruthy();
     expect(nav.getByRole("button", { name: "Give Feedback" })).toBeTruthy();
     expect(nav.getByRole("button", { name: "Account" })).toBeTruthy();
     // The search input lives in the nav rail and is always ready to type into.
     expect((nav.getByRole("combobox", { name: "Search settings" }) as HTMLInputElement).value).toBe("");
 
-    // Switching to Browser and Conversations renders their dedicated calm settings panes.
+    // Switching to Notifications, Environment, Browser, CLI Project, Conversations, and Give Feedback renders their dedicated panes.
+    fireEvent.click(nav.getByRole("button", { name: "Notifications" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Notifications" })).toBeTruthy();
+    expect(screen.getByTestId("notifications-settings-tab")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Enable notifications for agent" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Enable sounds for agent" })).toBeTruthy();
+    const volumeSlider = screen.getByRole("slider", { name: "Volume" }) as HTMLInputElement;
+    expect(volumeSlider.value).toBe("100");
+    fireEvent.change(volumeSlider, { target: { value: "65" } });
+    expect(getPrefs().soundVolume).toBe(65);
+    expect(screen.getByTestId("notification-volume-value").textContent).toBe("65%");
+
+    fireEvent.click(nav.getByRole("button", { name: "Environment" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Environment" })).toBeTruthy();
+
     fireEvent.click(nav.getByRole("button", { name: "Browser" }));
     expect(screen.getByRole("heading", { level: 2, name: "Browser" })).toBeTruthy();
     expect(screen.getByTestId("browser-settings-tab")).toBeTruthy();
 
+    fireEvent.click(projectsGroup.getByRole("button", { name: "CLI Project" }));
+    expect(screen.getByRole("heading", { level: 2, name: "CLI Project" })).toBeTruthy();
+    expect(screen.getByTestId("cli-project-settings-tab")).toBeTruthy();
+    expect(screen.getByText("No folders added yet.")).toBeTruthy();
+    expect(screen.getByTestId("cli-project-add-folder")).toBeTruthy();
+    expect(screen.getByText("Swarm")).toBeTruthy();
+    expect(screen.getByTestId("cli-project-delete-btn")).toBeTruthy();
+
     fireEvent.click(nav.getByRole("button", { name: "Conversations" }));
     expect(screen.getByRole("heading", { level: 2, name: "Conversations" })).toBeTruthy();
     expect(screen.getByTestId("conversations-settings-tab")).toBeTruthy();
+
+    fireEvent.click(nav.getByRole("button", { name: "Give Feedback" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Give Feedback" })).toBeTruthy();
+    expect(screen.getByTestId("give-feedback-settings-tab")).toBeTruthy();
+    const feedbackGroup = within(screen.getByRole("radiogroup", { name: "Feedback Type" }));
+    expect(feedbackGroup.getByRole("radio", { name: "Bug Report" })).toBeTruthy();
+    expect(feedbackGroup.getByRole("radio", { name: "Feature Request" })).toBeTruthy();
+    expect(feedbackGroup.getByRole("radio", { name: "Auth and Billing" })).toBeTruthy();
+    expect(feedbackGroup.getByRole("radio", { name: "Remote Control Issue" })).toBeTruthy();
+    expect(feedbackGroup.getByRole("radio", { name: "General Feedback" })).toBeTruthy();
+    expect(screen.getByLabelText("Description")).toBeTruthy();
+    expect(screen.getByLabelText("Steps to Reproduce")).toBeTruthy();
 
     // Switching to Appearance renders grouped pill-row cards and collapsed Advanced Settings fold.
     fireEvent.click(nav.getByRole("button", { name: "Appearance" }));

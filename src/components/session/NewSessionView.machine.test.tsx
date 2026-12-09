@@ -107,7 +107,7 @@ describe("NewSessionView on a paired remote machine", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByTestId("new-session-heading").textContent).toContain("Welcome back. Where should we pick up?");
+    expect(screen.getByTestId("new-session-heading").textContent).toContain("What should we build today?");
     expect(screen.getByTestId("machine-project").textContent).toContain("cloud-demo");
     expect(screen.getByTestId("machine-branch").textContent).toContain("from main");
 
@@ -130,7 +130,7 @@ describe("NewSessionView on a paired remote machine", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByTestId("new-session-heading").textContent).toContain("Welcome back. Where should we pick up?");
+    expect(screen.getByTestId("new-session-heading").textContent).toContain("What should we build today?");
     expect(screen.getByTestId("machine-project").textContent).toContain("cloud-demo");
     expect(screen.queryByTestId("machine-no-agents")).toBeNull();
     expect(screen.queryByTestId("machine-form-line")).toBeNull();

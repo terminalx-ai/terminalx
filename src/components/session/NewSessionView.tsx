@@ -133,31 +133,136 @@ const HOME_GLOW_STYLE = {
 function TerminalXEmblem({ className }: { className?: string }) {
   return (
     <svg
-      viewBox="0 0 48 48"
+      viewBox="0 0 64 64"
       fill="none"
       aria-hidden="true"
       data-testid="home-emblem"
-      className={cn("size-12 text-foreground opacity-20", className)}
+      className={cn("size-16 text-foreground", className)}
     >
+      <defs>
+        <linearGradient id="tx-home-emblem-grad" x1="32" y1="8" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.34" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.1" />
+        </linearGradient>
+      </defs>
       <path
-        d="M9 14L20 24L9 34"
-        stroke="currentColor"
-        strokeWidth="4.25"
+        d="M12 19L27 32L12 45"
+        stroke="url(#tx-home-emblem-grad)"
+        strokeWidth="5.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
       <path
-        d="M27 16L39 28M39 16L27 28"
-        stroke="currentColor"
-        strokeWidth="4"
+        d="M36 21L52 37M52 21L36 37"
+        stroke="url(#tx-home-emblem-grad)"
+        strokeWidth="5"
         strokeLinecap="round"
       />
       <path
-        d="M27 34H39"
-        stroke="currentColor"
-        strokeWidth="3.5"
+        d="M36 45H52"
+        stroke="url(#tx-home-emblem-grad)"
+        strokeWidth="4.5"
         strokeLinecap="round"
       />
+    </svg>
+  );
+}
+
+/** Deterministic subtle starry particle field rising above the full-screen Home composer. */
+const HOME_STAR_POINTS: readonly [number, number, number, number][] = [
+  [8, 72, 1.1, 0.35], [14, 58, 0.8, 0.22], [19, 84, 1.3, 0.4], [24, 66, 0.9, 0.25],
+  [29, 78, 1.0, 0.3], [33, 52, 0.8, 0.2], [38, 88, 1.4, 0.45], [42, 62, 1.0, 0.28],
+  [47, 74, 1.2, 0.38], [51, 48, 0.8, 0.18], [55, 82, 1.3, 0.42], [60, 68, 0.9, 0.26],
+  [64, 90, 1.5, 0.48], [68, 56, 1.0, 0.3], [73, 76, 1.2, 0.38], [77, 64, 0.9, 0.24],
+  [82, 86, 1.3, 0.42], [86, 54, 0.8, 0.2], [91, 70, 1.1, 0.32], [95, 80, 1.0, 0.28],
+  [12, 92, 1.0, 0.3], [27, 94, 1.2, 0.36], [45, 95, 1.1, 0.34], [58, 93, 1.4, 0.44],
+  [71, 91, 1.2, 0.36], [84, 94, 1.0, 0.3], [22, 44, 0.7, 0.16], [49, 40, 0.8, 0.16],
+  [75, 42, 0.7, 0.16], [62, 46, 0.9, 0.18], [36, 70, 0.8, 0.22], [66, 79, 1.1, 0.35],
+];
+
+function HomeStarfieldBackdrop() {
+  return (
+    <svg
+      aria-hidden="true"
+      data-testid="home-starfield"
+      viewBox="0 0 1000 320"
+      preserveAspectRatio="xMidYMax slice"
+      className="pointer-events-none absolute inset-x-0 bottom-0 h-80 w-full text-foreground opacity-80"
+    >
+      {HOME_STAR_POINTS.map(([cx, cy, r, opacity], idx) => (
+        <circle key={idx} cx={cx * 10} cy={cy * 3.2} r={r * 1.15} fill="currentColor" fillOpacity={opacity} />
+      ))}
+    </svg>
+  );
+}
+
+interface HomeStarterPrompt {
+  id: string;
+  label: string;
+  prompt: string;
+  icon: "webapp" | "gemini" | "migrate";
+  badge?: { kind: "webapp" | "gemini"; label: string };
+  selectToken?: string;
+}
+
+const HOME_STARTER_PROMPTS: readonly HomeStarterPrompt[] = [
+  {
+    id: "web-app",
+    label: "Build me a web app",
+    prompt: "Build me a web app that does <describe your app>",
+    icon: "webapp",
+    badge: { kind: "webapp", label: "Chrome DevTools" },
+    selectToken: "<describe your app>",
+  },
+  {
+    id: "gemini-feature",
+    label: "Add a Gemini feature to my app",
+    prompt: "Suggest and add a Gemini API feature to my open project",
+    icon: "gemini",
+    badge: { kind: "gemini", label: "Gemini API" },
+  },
+  {
+    id: "migrate-setup",
+    label: "Bring over my setup from other Agentic Developer Tools",
+    prompt: "Import my MCP servers, skills, and instructions from Claude Code, Codex, Cursor, and Gemini CLI into TerminalX",
+    icon: "migrate",
+  },
+];
+
+function HomeStarterIcon({ kind }: { kind: HomeStarterPrompt["icon"] }) {
+  if (kind === "webapp") {
+    return (
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className="size-4 shrink-0">
+        <circle cx="10" cy="10" r="8" fill="#4285F4" />
+        <path d="M10 2A8 8 0 0 1 16.93 6H10a4 4 0 0 0-3.46 2L3.07 6A8 8 0 0 1 10 2Z" fill="#EA4335" />
+        <path d="M3.07 6A8 8 0 0 0 10 18l3.46-6A4 4 0 0 1 6.54 12L3.07 6Z" fill="#34A853" />
+        <path d="M16.93 6H10a4 4 0 0 1 3.46 6L10 18a8 8 0 0 0 6.93-12Z" fill="#FBBC05" />
+        <circle cx="10" cy="10" r="3.2" fill="#4285F4" stroke="#FFFFFF" strokeWidth="1.2" />
+      </svg>
+    );
+  }
+  if (kind === "gemini") {
+    return (
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className="size-4 shrink-0">
+        <defs>
+          <linearGradient id="tx-starter-gemini" x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#4285F4" />
+            <stop offset="45%" stopColor="#9B72CB" />
+            <stop offset="100%" stopColor="#D96570" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M10 1.5C10.55 6.1 13.9 9.45 18.5 10C13.9 10.55 10.55 13.9 10 18.5C9.45 13.9 6.1 10.55 1.5 10C6.1 9.45 9.45 6.1 10 1.5Z"
+          fill="url(#tx-starter-gemini)"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className="size-4 shrink-0 text-muted-foreground">
+      <path d="M3.5 6L8.5 10L3.5 14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M11 7L16.5 12.5M16.5 7L11 12.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <path d="M11 14.5H16.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   );
 }
@@ -1488,6 +1593,29 @@ export function NewSessionView({
   const modeText = permission?.label ?? menuSelection.mode;
   const bypass = modeIsUnguarded(menuSelection.mode);
 
+  const [starterBadge, setStarterBadge] = useState<HomeStarterPrompt["badge"] | null>(null);
+
+  const firstName = account.state === "signed-in"
+    ? (account.identity?.name?.trim().split(/\s+/)[0] || null)
+    : null;
+  const homeGreeting = firstName
+    ? `Hey ${firstName}, what should we build today?`
+    : "What should we build today?";
+
+  const pickStarterPrompt = (item: HomeStarterPrompt) => {
+    setStarterBadge(item.badge ?? null);
+    updateText(item.prompt);
+    const tokenStart = item.selectToken ? item.prompt.indexOf(item.selectToken) : -1;
+    const start = tokenStart >= 0 ? tokenStart : item.prompt.length;
+    const end = tokenStart >= 0 && item.selectToken ? tokenStart + item.selectToken.length : item.prompt.length;
+    setCaret(end);
+    const el = ref.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(start, end);
+    }
+  };
+
   if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
   return (
@@ -1500,6 +1628,7 @@ export function NewSessionView({
           style={HOME_GLOW_STYLE}
         />
       )}
+      {!compact && !modal && <HomeStarfieldBackdrop />}
       <div
         className={cn(
           "relative flex min-h-0 flex-1 flex-col",
@@ -1507,23 +1636,45 @@ export function NewSessionView({
           modal ? "" : compact ? "justify-center p-3" : "px-6",
         )}
       >
-        {/* Vertically centered monochrome emblem + calm heading in full-screen Home / New Session view. */}
+        {/* Vertically centered monochrome emblem + personalized greeting in full-screen Home / New Session view. */}
         {!compact && !modal && (
           <header className="flex flex-1 flex-col items-center justify-center py-8 text-center" data-testid="new-session-heading">
             <TerminalXEmblem className="mb-5" />
-            <h1 className="text-2xl font-medium tracking-tight text-foreground">
-              Welcome back. Where should we pick up?
+            <h1 className="text-[1.75rem] font-medium leading-tight tracking-tight text-foreground">
+              {homeGreeting}
             </h1>
           </header>
         )}
 
         <div className={cn("mx-auto w-full max-w-[720px]", !compact && !modal && "mt-auto pb-6")}>
+          {!compact && !modal && (
+            <div
+              className="mb-4 flex flex-col items-start gap-1"
+              data-testid="home-starter-prompts"
+            >
+              {HOME_STARTER_PROMPTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={busy}
+                  data-testid={`home-starter-${item.id}`}
+                  onClick={() => pickStarterPrompt(item)}
+                  className="inline-flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm text-foreground/85 outline-none transition-colors hover:bg-surface-hover/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
+                >
+                  <HomeStarterIcon kind={item.icon} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           <DictationStatus dictation={dictation} />
 
-          {/* Two-layer quiet composer card: outer subtle tray (20px) wrapping the inner rounded textarea box (16px). */}
+          {/* Two-layer quiet composer card: outer subtle tray (20px) with luminous top-edge sheen wrapping the inner rounded textarea box (16px). */}
           <div
             className={cn(
               "relative overflow-hidden rounded-[20px] border-[0.5px] border-hairline-strong bg-frame p-1 shadow-surface",
+              !modal && "border-t-foreground/25 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.22),0_12px_36px_-16px_rgba(0,0,0,0.65)]",
               modal && "border-border shadow-2xl",
               attach.dragging && "ring-2 ring-accent/60",
             )}
@@ -1711,52 +1862,73 @@ export function NewSessionView({
                 {slashPicker.menu}
                 {picker.menu}
                 <AttachmentChips attach={attach} />
-                <textarea
-                  ref={ref}
-                  autoFocus
-                  aria-label="Prompt"
-                  aria-invalid={!!currentSwarmProblem || undefined}
-                  aria-describedby={currentSwarmProblem ? "new-session-swarm-problem" : undefined}
-                  disabled={busy}
-                  data-new-session-prompt
-                  {...textProps}
-                  value={text}
-                  onFocus={() => void preloadChatChunksNow()}
-                  onChange={(e) => { updateText(e.target.value); setCaret(e.target.selectionStart); }}
-                  onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
-                    if (prMention.onKeyDown(e) || slashPicker.onKeyDown(e) || picker.onKeyDown(e)) return;
-                    // Escape takes back what Start from picked before it closes the form.
-                    if (e.key === "Escape" && picked && !busy) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      picked.clear();
-                      return;
+                <div className={cn(starterBadge && "flex items-start gap-1.5")}>
+                  {starterBadge && (
+                    <span
+                      data-testid="home-starter-badge"
+                      className="inline-flex h-6 shrink-0 items-center gap-1.5 text-sm font-semibold leading-6 text-foreground"
+                    >
+                      <HomeStarterIcon kind={starterBadge.kind} />
+                      <span>{starterBadge.label}</span>
+                    </span>
+                  )}
+                  <textarea
+                    ref={ref}
+                    autoFocus
+                    aria-label="Prompt"
+                    aria-invalid={!!currentSwarmProblem || undefined}
+                    aria-describedby={currentSwarmProblem ? "new-session-swarm-problem" : undefined}
+                    disabled={busy}
+                    data-new-session-prompt
+                    {...textProps}
+                    value={text}
+                    onFocus={() => void preloadChatChunksNow()}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (!next) setStarterBadge(null);
+                      updateText(next);
+                      setCaret(e.target.selectionStart);
+                    }}
+                    onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Backspace" && starterBadge && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+                        e.preventDefault();
+                        setStarterBadge(null);
+                        return;
+                      }
+                      if (prMention.onKeyDown(e) || slashPicker.onKeyDown(e) || picker.onKeyDown(e)) return;
+                      // Escape takes back what Start from picked before it closes the form.
+                      if (e.key === "Escape" && picked && !busy) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        picked.clear();
+                        return;
+                      }
+                      if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
+                        e.preventDefault();
+                        void attach.pasteCopiedPaths();
+                        return;
+                      }
+                      if (matchesShortcut(e.nativeEvent, "composer.send")) {
+                        e.preventDefault();
+                        void create();
+                      } else if (matchesShortcut(e.nativeEvent, "composer.newLine") && e.key !== "Enter") {
+                        e.preventDefault();
+                        insertNewLine(e.currentTarget);
+                      }
+                    }}
+                    rows={compact ? 2 : 3}
+                    placeholder={
+                      machine && !machine.project
+                        ? `Add a project on ${machine.name} to get started`
+                        : issue
+                          ? "Add notes for the agent (optional)"
+                          : "Ask anything, @ to mention, / for actions"
                     }
-                    if (matchesShortcut(e.nativeEvent, "composer.pastePaths")) {
-                      e.preventDefault();
-                      void attach.pasteCopiedPaths();
-                      return;
-                    }
-                    if (matchesShortcut(e.nativeEvent, "composer.send")) {
-                      e.preventDefault();
-                      void create();
-                    } else if (matchesShortcut(e.nativeEvent, "composer.newLine") && e.key !== "Enter") {
-                      e.preventDefault();
-                      insertNewLine(e.currentTarget);
-                    }
-                  }}
-                  rows={compact ? 2 : 3}
-                  placeholder={
-                    machine && !machine.project
-                      ? `Add a project on ${machine.name} to get started`
-                      : issue
-                        ? "Add notes for the agent (optional)"
-                        : "Ask anything, @ to mention, / for actions"
-                  }
-                  className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-placeholder"
-                />
+                    className="block w-full min-w-0 flex-1 resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-placeholder"
+                  />
+                </div>
                 {setupCommand && (
                   <p className="mt-2 flex min-w-0 items-center gap-2 pb-1 text-xs text-muted-foreground" data-testid="setup-script-line">
                     <FileCode2 className="size-[13px] shrink-0" aria-hidden />

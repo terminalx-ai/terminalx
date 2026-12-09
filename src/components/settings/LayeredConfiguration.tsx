@@ -11,7 +11,6 @@ import { SettingsFiles } from "./SettingsFiles";
 import { ValueSource } from "./ValueSource";
 import { RegisteredSetting } from "./settingsRegistry";
 import { useRepositoryMutation } from "./repositoryEditor";
-import { BadgeLegend, LAYERED_BADGES } from "./SettingSources";
 import { SettingRowActions } from "./SettingRowActions";
 import { isLocalKey } from "@/types/target";
 
@@ -201,7 +200,6 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
       </select>
     </div>}
     {notice?.startsWith("Automatic refresh") && <div><Button size="sm" variant="outline" className="rounded-full" disabled={busy} onClick={() => void run(async () => { install(await configuration.resolve(project)); setLoadError(null); })}>Refresh configuration</Button></div>}
-    <BadgeLegend kinds={LAYERED_BADGES} />
     {resolved && Object.keys(resolved.values).some((key) => key.startsWith("environment.")) && <table className="w-full text-left text-xs" aria-label="Resolved environment sources">
       <thead><tr><th className="py-2">Variable</th><th>Source</th><th>Status</th></tr></thead>
       <tbody>{Object.entries(resolved.values).filter(([key]) => key.startsWith("environment.")).map(([key, entry]) => <tr key={key}><td className="break-all py-1 font-mono">{key.slice(12)}</td><td>{layerLabels[entry.source]}</td><td>{entry.locked ? "Locked" : "Value hidden"}</td></tr>)}</tbody>
