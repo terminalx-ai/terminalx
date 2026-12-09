@@ -257,14 +257,19 @@ export function SimulatorScreen({
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "group/sim relative flex flex-col overflow-hidden bg-black select-none",
-        variant === "floating"
-          ? "rounded-[26px] border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
-          : "rounded-[24px] border border-hairline shadow-lg",
+        "group/sim relative flex flex-col items-center select-none",
         className,
       )}
-      style={{ aspectRatio: String(aspect) }}
     >
+      <div
+        className={cn(
+          "relative flex w-full flex-col overflow-hidden bg-black",
+          variant === "floating"
+            ? "rounded-[26px] border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
+            : "rounded-[24px] border border-hairline shadow-lg",
+        )}
+        style={{ aspectRatio: String(aspect) }}
+      >
       {/* Interactive screen surface */}
       <div
         ref={surfaceRef}
@@ -438,18 +443,20 @@ export function SimulatorScreen({
         <div
           role={inputError ? "alert" : "status"}
           className={cn(
-            "absolute inset-x-2.5 bottom-11 z-30 truncate rounded-md px-2 py-1 text-center text-2xs backdrop-blur-md",
+            "pointer-events-none absolute inset-x-2.5 bottom-3 z-30 truncate rounded-md px-2 py-1 text-center text-2xs backdrop-blur-md",
             inputError ? "bg-destructive/90 text-white" : "bg-black/80 text-white/95",
           )}
         >
           {inputError ?? notice}
         </div>
       )}
+      </div>
 
-      {/* Hover-only bottom quick-controls pill (hover-only so it never obscures the Dock while tapping) */}
+      {/* Slim hover-only quick-controls pill BELOW the phone bezel so 100% of the
+          screen (including iOS/Android bottom tab bars) stays unobstructed for touch */}
       <div
         className={cn(
-          "pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-center px-2 pt-3 pb-1.5 transition-opacity duration-150",
+          "mt-1 flex items-center justify-center transition-opacity duration-150",
           "opacity-0 group-hover/sim:opacity-100",
         )}
       >
@@ -459,7 +466,7 @@ export function SimulatorScreen({
             e.preventDefault();
             e.stopPropagation();
           }}
-          className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/75 px-1.5 py-0.5 backdrop-blur-md"
+          className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/80 px-1.5 py-0.5 shadow-lg backdrop-blur-md"
         >
           {target.platform === "android" && (
             <button

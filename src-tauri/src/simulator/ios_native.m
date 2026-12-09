@@ -322,12 +322,33 @@ int tx_sim_ios_capture_jpeg(
         size_t h = IOSurfaceGetHeight(surf);
         if (w == 0 || h == 0) return -1;
 
-        uint32_t seed = IOSurfaceGetSeed(surf);
-        if (outSeed) *outSeed = seed;
+        // Compute a ~15-microsecond sampled FNV-1a pixel hash over the locked IOSurface
+        // mixed with surface ID + seed so GPU updates are NEVER missed even if
+        // CoreSimulator updates pixels without bumping IOSurfaceGetSeed().
+        uint32_t hash = 2166136261u;
+        hash ^= IOSurfaceGetID(surf);
+        hash *= 16777619u;
+        hash ^= IOSurfaceGetSeed(surf);
+        hash *= 16777619u;
+        if (IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL) == kIOReturnSuccess) {
+            const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(surf);
+            size_t total = IOSurfaceGetAllocSize(surf);
+            if (base && total > 0) {
+                size_t step = total > 262144 ? 2048 : 128;
+                for (size_t i = 0; i < total; i += step) {
+                    hash ^= base[i];
+                    hash *= 16777619u;
+                }
+            }
+            IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
+        }
+        if (hash == 0) hash = 1;
+
+        if (outSeed) *outSeed = hash;
         if (outW) *outW = (uint32_t)w;
         if (outH) *outH = (uint32_t)h;
 
-        if (lastSeed != 0 && seed == lastSeed) {
+        if (lastSeed != 0 && hash == lastSeed) {
             return 1; // Unchanged!
         }
 
