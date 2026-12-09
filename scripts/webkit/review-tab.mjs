@@ -108,7 +108,8 @@ try {
     // Changes (Review tab): opening a file must leave the panel there, on its scope.
     await openRightPanelTab(page, "changes");
     const scope = page.getByRole("button", { name: "Changes scope", exact: true });
-    await page.getByText("slug.js", { exact: true }).first().click();
+    await page.getByText("slug.js", { exact: true }).first().waitFor();
+    await page.getByRole("button", { name: "Open full Review tab", exact: true }).click();
     const stack = page.getByTestId("review-stack").filter({ visible: true });
     await stack.waitFor();
     await stack.locator(".cm-content").first().waitFor();

@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, La
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
+import { api } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import {
@@ -35,7 +36,7 @@ import {
   useLineRangeSelection,
 } from "./InlineDiffComments";
 import { FileReviewedToggle, type ReviewedFilesFilter } from "./ReviewedFilesBar";
-import { DiffStats, TOO_LARGE } from "./FileDiff";
+import { DiffStats, formatSize, TOO_LARGE, TooLargeState } from "./FileDiff";
 import { STATUS_LETTER } from "./FileList";
 
 export type CombinedDiffLayoutMode = "unified" | "split";
@@ -72,6 +73,8 @@ export interface CombinedDiffViewProps {
   focusPath?: string | null;
   /** Monotonic sequence counter to re-trigger scrolling when re-clicking the same file. */
   focusSeq?: number;
+  /** Optional callback to open a file directly in the workspace editor (e.g. when too large to diff). */
+  openFileAction?: (path: string) => (() => void) | undefined;
   /** Whether the user explicitly toggled the Agent Edits rail open (forces visible even on narrow panels). */
   forceAgentEditsRail?: boolean;
   className?: string;
@@ -174,6 +177,7 @@ export function CombinedDiffView({
   searchQuery = "",
   focusPath = null,
   focusSeq = 0,
+  openFileAction,
   forceAgentEditsRail = false,
   className,
 }: CombinedDiffViewProps) {
@@ -187,7 +191,7 @@ export function CombinedDiffView({
   const [reviewedFilter, setReviewedFilter] = useState<ReviewedFilesFilter>("all");
   const [showFileJump, setShowFileJump] = useState(false);
   const [loadedMap, setLoadedMap] = useState<
-    Record<string, { before: string; after: string; isTooLarge?: boolean; error?: string }>
+    Record<string, { before: string; after: string; isTooLarge?: boolean; size?: number | null; error?: string }>
   >({});
   const [loadingContents, setLoadingContents] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -219,14 +223,24 @@ export function CombinedDiffView({
     void Promise.all(
       filesToLoad.map(async (file) => {
         try {
-          const next = await source.fileContentsAt(file.path, base, head);
+          const readFileContents =
+            typeof source.fileContentsAt === "function"
+              ? (p: string) => source.fileContentsAt(p, base, head)
+              : source.key.startsWith("local:")
+                ? (p: string) => api.fileContentsAt(source.key.slice(6), p, base, head)
+                : null;
+          if (!readFileContents) {
+            return [file.path, { before: "", after: "" }] as const;
+          }
+          const next = await readFileContents(file.path);
           const prev = file.oldPath
-            ? await source.fileContentsAt(file.oldPath, base, head)
+            ? await readFileContents(file.oldPath)
             : next;
           const before = prev.before;
           const after = next.after;
           if (before === TOO_LARGE || after === TOO_LARGE) {
-            return [file.path, { before: "", after: "", isTooLarge: true }] as const;
+            const size = after === TOO_LARGE ? next.afterSize : prev.beforeSize;
+            return [file.path, { before: "", after: "", isTooLarge: true, size }] as const;
           }
           return [file.path, { before: before ?? "", after: after ?? "" }] as const;
         } catch (err) {
@@ -777,6 +791,7 @@ export function CombinedDiffView({
               const fileStatus = reviewed.getStatus(file.path, file.contentHash);
               const fileComments = commentApi.getCommentsForFile(file.path);
               const loadError = loadedMap[file.path]?.error;
+              const fileSize = loadedMap[file.path]?.size;
               const rawLines = rawFileLinesByPath.get(file.path);
 
               return (
@@ -792,6 +807,8 @@ export function CombinedDiffView({
                   fileComments={fileComments}
                   loading={loadingContents && !loadedMap[file.path]}
                   loadError={loadError}
+                  fileSize={fileSize}
+                  onOpenFile={openFileAction?.(file.path)}
                   rawAfterLines={rawLines?.after ?? null}
                   rawBeforeLines={rawLines?.before ?? null}
                   expandedGaps={expandedGaps}
@@ -901,6 +918,8 @@ interface CombinedFileSectionProps {
   fileComments: readonly InlineDiffComment[];
   loading?: boolean;
   loadError?: string;
+  fileSize?: number | null;
+  onOpenFile?: () => void;
   rawAfterLines: readonly string[] | null;
   rawBeforeLines: readonly string[] | null;
   expandedGaps: Record<string, GapExpansionState>;
@@ -934,6 +953,8 @@ function CombinedFileSection({
   fileComments,
   loading = false,
   loadError,
+  fileSize,
+  onOpenFile,
   rawAfterLines,
   rawBeforeLines,
   expandedGaps,
@@ -1135,7 +1156,7 @@ function CombinedFileSection({
           >
             +{remaining} more {remaining === 1 ? "line" : "lines"}
           </button>
-          <div className="inline-flex flex-col overflow-hidden rounded border border-hairline bg-card/85 font-mono text-[10px] leading-none">
+          <div className="inline-flex flex-col overflow-hidden rounded border border-hairline bg-card/85 font-mono text-2xs leading-none">
             {options.allowTop && (
               <button
                 type="button"
@@ -1324,6 +1345,12 @@ function CombinedFileSection({
             </span>
           )}
 
+          {file.isTooLarge && fileSize != null && (
+            <span className="shrink-0 font-mono text-xs text-faint tabular-nums">
+              {formatSize(fileSize)}
+            </span>
+          )}
+
           <DiffStats additions={file.additions} deletions={file.deletions} pill />
 
           <div onClick={(e) => e.stopPropagation()}>
@@ -1349,9 +1376,7 @@ function CombinedFileSection({
               {loadError}
             </p>
           ) : file.isTooLarge ? (
-            <p className="p-3 font-sans text-xs text-muted-foreground">
-              File is over the text preview limit.
-            </p>
+            <TooLargeState path={file.path} size={fileSize} onOpenFile={onOpenFile} />
           ) : file.isBinary ? (
             <p className="p-3 font-sans text-xs text-muted-foreground">
               Binary file changed.

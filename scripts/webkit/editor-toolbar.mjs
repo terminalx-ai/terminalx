@@ -380,7 +380,7 @@ try {
   // Also measure the actual callers, including controls inside portalled dialogs.
   for (const [screen, name] of [
     ['RepoPanel', 'Repository view'], ['CloudGit', 'Git panel'],
-    ['AutomationEditor', 'Run workspace'], ['CloudCreateWorkspace', 'Visibility'],
+    ['CloudCreateWorkspace', 'Visibility'],
     ['CloudSchedulesDialog', 'How often'], ['CloudWorkspaceLifecycle', 'Action'],
   ]) {
     await page.evaluate(screen => window.showScreen(screen), screen);

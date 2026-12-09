@@ -104,11 +104,11 @@ try {
       if (dialog === "bearer") {
         await settings.getByRole("tab", { name: "Recommended" }).click();
         await settings.getByRole("group", { name: "GitHub" }).getByRole("button", { name: "Add" }).click();
-        await page.getByRole("dialog").getByLabel("Token").fill("ghp_example");
+        await page.getByRole("dialog").last().getByLabel("Token").fill("ghp_example");
       }
       if (dialog === "oauth") {
         await settings.getByRole("button", { name: "Add MCP server" }).first().click();
-        const form = page.getByRole("dialog");
+        const form = page.getByRole("dialog").last();
         await form.getByLabel("Name").fill("sentry");
         await form.getByLabel("URL or command").fill("https://mcp.sentry.dev/mcp");
         await form.getByRole("button", { name: "Advanced client identity" }).click();
@@ -117,7 +117,7 @@ try {
       if (tab === "Recommended") await settings.getByRole("group", { name: "Playwright" }).waitFor();
       await page.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running" || animation.effect?.getComputedTiming().iterations === Infinity));
       const layout = await page.evaluate((inDialog) => {
-        const root = inDialog ? document.querySelector("[role=dialog]") : document.querySelector("main[aria-label=Settings] section[aria-labelledby]");
+        const root = inDialog ? [...document.querySelectorAll("[role=dialog]")].at(-1) : document.querySelector("main[aria-label=Settings] section[aria-labelledby]");
         const controls = [...root.querySelectorAll("button, input, textarea, [role=tab]")].filter((element) => element.getBoundingClientRect().width > 0);
         const overlaps = [];
         for (let a = 0; a < controls.length; a++)

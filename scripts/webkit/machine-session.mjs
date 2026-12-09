@@ -244,7 +244,7 @@ for (const colorScheme of ["light", "dark"]) {
 
   // ---- The "+" menu: a terminal on the machine, and what stays on this Mac.
   {
-    await header.getByRole("button", { name: "New tab" }).click();
+    await header.getByRole("button", { name: "New tab", exact: true }).click();
     const menu = page.getByRole("menu");
     await menu.waitFor();
     const items = await menu.getByRole("menuitem").allTextContents();

@@ -68,7 +68,7 @@ pub(crate) fn parse(tokens: &mut Tokens) -> Result<Action, ControlError> {
         }
         "swipe" => {
             for (flag, key) in [("--x1", "x1"), ("--y1", "y1"), ("--x2", "x2"), ("--y2", "y2")] {
-                let v = tokens.option(flag)?.ok_or_else(|| invalid(&format!("Missing {flag}")))?;
+                let v = tokens.option(flag)?.ok_or_else(|| invalid(format!("Missing {flag}")))?;
                 params.insert(key.into(), Value::String(v));
             }
             if let Some(d) = tokens.option("--duration")? {
@@ -123,7 +123,7 @@ pub(crate) fn parse(tokens: &mut Tokens) -> Result<Action, ControlError> {
             }
             "simulator.logs"
         }
-        other => return Err(invalid(&format!("Unknown simulator subcommand '{other}'."))),
+        other => return Err(invalid(format!("Unknown simulator subcommand '{other}'."))),
     };
 
     tokens.finish()?;

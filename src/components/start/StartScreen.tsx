@@ -80,7 +80,7 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
           size="xs"
           variant="outline"
           data-testid="start-setup-guide-btn"
-          className="pointer-events-auto rounded-full bg-card/80 text-muted-foreground backdrop-blur-sm hover:text-foreground"
+          className="pointer-events-auto rounded-full bg-card/80 text-xs text-muted-foreground backdrop-blur-sm hover:text-foreground"
           onClick={() => setSetupOpen(true)}
         >
           <ListChecks className="size-3.5" />

@@ -103,7 +103,7 @@ pub async fn simulator_stream(
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SimulatorInputPayload {
     Tap { x: f64, y: f64 },
     Swipe { x1: f64, y1: f64, x2: f64, y2: f64, duration_ms: Option<u32> },
@@ -141,7 +141,7 @@ pub async fn simulator_input(
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SimulatorActionPayload {
     OpenUrl { url: String },
     InstallApp { path: String },

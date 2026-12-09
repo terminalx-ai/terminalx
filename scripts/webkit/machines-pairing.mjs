@@ -107,7 +107,7 @@ const fixture = `(() => {
 /** Layout facts about the open dialog. */
 function measure(page) {
   return page.evaluate(() => {
-    const dialog = document.querySelector('[role="dialog"]');
+    const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
     const out = { viewport: { width: innerWidth, height: innerHeight } };
     if (!dialog) return out;
     const shown = (element) => {
