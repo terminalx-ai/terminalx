@@ -118,14 +118,25 @@ describe("SwarmMessageCard clean chat rendering", () => {
     expect(screen.getByTestId("swarm-message-details").textContent).toContain("Isolated worktree directory: /worktrees/chat-composer");
   });
 
-  it("renders swarm wake prompts as compact sync cards without boilerplate", () => {
+  it("renders swarm wake prompts as a quiet one-line marker, not a card, with details on demand", () => {
     const wakePrompt = "Swarm wake through sequence 14. Read the board, respond to relevant messages, and continue your assigned work.";
     render(<TurnBlock turn={makeTurn(wakePrompt)} sessionId="s1" stream={[]} working={false} />);
 
-    const card = screen.getByTestId("swarm-message-card");
-    expect(card.getAttribute("data-swarm-message-kind")).toBe("wake");
-    expect(screen.getByTestId("swarm-wake-summary").textContent).toBe("Checking swarm board updates through #14");
-    expect(card.textContent).not.toContain("Read the board, respond to relevant messages");
+    expect(screen.queryByTestId("swarm-message-card")).toBeNull();
+    const marker = screen.getByTestId("swarm-wake-marker");
+    expect(marker.getAttribute("data-swarm-message-kind")).toBe("wake");
+    expect(screen.getByTestId("swarm-wake-summary").textContent).toBe("Synced board · #14");
+    expect(marker.textContent).not.toContain("Read the board, respond to relevant messages");
+    expect(marker.textContent).not.toContain("Show details");
+    expect(screen.queryByTestId("swarm-message-details")).toBeNull();
+
+    const toggle = screen.getByTestId("swarm-wake-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-message-details").textContent).toContain(
+      "Read the board, respond to relevant messages",
+    );
   });
 
   it("renders structured swarm board relay lines with sender, mentions, and done badge", () => {

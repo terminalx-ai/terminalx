@@ -776,3 +776,29 @@ it("does not submit or advance QuestionCard on Enter when typing in an external 
   expect(answer).not.toHaveBeenCalled();
   composer.remove();
 });
+
+it("keeps Answer and Enter from sending an empty answer, so Skip is the only empty path", () => {
+  const answer = vi.fn();
+  render(<QuestionCard ask={questionsAsk([{ question: "Ship it?", multiSelect: false, freeText: false, options: [{ label: "Yes" }, { label: "No" }] }])} onAnswer={answer} />);
+  const primary = screen.getByTestId("question-primary-action") as HTMLButtonElement;
+  expect(primary.textContent).toContain("Answer");
+  expect(primary.disabled).toBe(true);
+  expect(primary.getAttribute("title")).toBe("Choose an option or Skip");
+
+  fireEvent.keyDown(window, { key: "Enter" });
+  fireEvent.click(primary);
+  expect(answer).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(primary.disabled).toBe(false);
+  fireEvent.keyDown(window, { key: "Enter" });
+  expect(answer).toHaveBeenCalledWith({ "Ship it?": "Yes" });
+
+});
+
+it("still lets Skip send the empty answer set with nothing chosen", () => {
+  const answer = vi.fn();
+  render(<QuestionCard ask={questionsAsk([{ question: "Ship it?", multiSelect: false, freeText: false, options: [{ label: "Yes" }] }])} onAnswer={answer} />);
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  expect(answer).toHaveBeenCalledWith({});
+});

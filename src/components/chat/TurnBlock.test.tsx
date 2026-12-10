@@ -273,6 +273,16 @@ it("shows the per-turn file-change summary bar by default, expands files on clic
   expect(screen.queryByTestId("turn-changes")).toBeNull();
 });
 
+it("counts only files inside the session workspace in the file-change bar", () => {
+  setPrefs({ foldToolCalls: false, turnChanges: true });
+  const value = turn([]);
+  const edit = (path: string) => ({ kind: "tool", key: path, call: { callId: path, name: "Edit", toolType: "file_edit", input: { file_path: path }, edits: [{ path, kind: "update", oldText: "a", newText: "b" }], result: { text: "" } } });
+  value.work = ["/repo/a.ts", "/elsewhere/notes.md", "/repo-other/b.ts"].map(edit) as Turn["work"];
+  value.completed = { status: "ok", ts: "2026-10-03T00:00:01Z" };
+  render(<TooltipProvider><TurnBlock turn={value} sessionId="s" cwd="/repo" stream={[]} working={false} /></TooltipProvider>);
+  expect(screen.getByTestId("turn-changes").textContent).toContain("1 file changed");
+});
+
 // #722: what became of a message on its way to the agent.
 describe("a message on its way to the agent", () => {
   it("marks a dropped prompt as never answered and offers to send it again", () => {

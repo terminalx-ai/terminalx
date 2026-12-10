@@ -584,4 +584,146 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("swarm-overview-task-task-stopped").getAttribute("data-task-state")).toBe("failed");
     expect(screen.getByTestId("swarm-overview-task-task-done").getAttribute("data-task-state")).toBe("done");
   });
+
+  it("lists blocked tasks in their own Blocked group, not under Running", () => {
+    const state: SwarmBoardState = {
+      ...mockBoardState,
+      overview: {
+        revision: 1,
+        source: "coordinator",
+        updatedAt: "2026-12-03T18:20:00Z",
+        overview: {
+          version: 1,
+          goal: { title: "Goal" },
+          tasks: [
+            { id: "task-ui", title: "Render overview", owners: ["p3-orchestration"], state: "active" },
+            {
+              id: "task-rpc",
+              title: "Verify RPC contract",
+              owners: ["p3-rpc"],
+              state: "blocked",
+              note: "Waiting for schema",
+            },
+          ],
+          threads: [],
+        },
+      },
+    };
+    render(<SwarmBoardView state={state} />);
+
+    const running = screen.getByTestId("swarm-overview-running");
+    expect(running.textContent).toContain("Render overview");
+    expect(running.textContent).not.toContain("Verify RPC contract");
+    expect(screen.getByTestId("swarm-overview-running-count").textContent).toBe("1");
+
+    const blocked = screen.getByTestId("swarm-overview-blocked");
+    expect(blocked.textContent).toContain("Blocked");
+    expect(blocked.textContent).toContain("Verify RPC contract");
+    expect(blocked.textContent).toContain("Waiting for schema");
+    expect(screen.getByTestId("swarm-overview-blocked-count").textContent).toBe("1");
+  });
+
+  it("lists tasks waiting on the person in their own calm Needs you group", () => {
+    const state: SwarmBoardState = {
+      ...mockBoardState,
+      overview: {
+        revision: 1,
+        source: "coordinator",
+        updatedAt: "2026-12-03T18:20:00Z",
+        overview: {
+          version: 1,
+          goal: { title: "Goal" },
+          tasks: [
+            { id: "task-ui", title: "Render overview", owners: ["p3-orchestration"], state: "active" },
+            {
+              id: "task-rpc",
+              title: "Verify RPC contract",
+              owners: ["p3-rpc"],
+              state: "blocked",
+            },
+            {
+              id: "task-date",
+              title: "Pick a release date",
+              owners: ["p3-orchestration"],
+              state: "needs_you",
+              note: "Two options ready",
+            },
+            {
+              id: "task-copy",
+              title: "Approve the copy",
+              owners: ["p3-rpc"],
+              state: "needs_you",
+            },
+          ],
+          threads: [],
+        },
+      },
+    };
+    render(<SwarmBoardView state={state} />);
+
+    const needsYou = screen.getByTestId("swarm-overview-needs-you");
+    expect(needsYou.textContent).toContain("Needs you");
+    expect(needsYou.textContent).toContain("Pick a release date");
+    expect(needsYou.textContent).toContain("Two options ready");
+    expect(needsYou.textContent).toContain("Approve the copy");
+    expect(screen.getByTestId("swarm-overview-needs-you-count").textContent).toBe("2");
+    // An attention style, never the destructive one used for Blocked.
+    expect(needsYou.innerHTML).toContain("warning");
+    expect(needsYou.innerHTML).not.toContain("destructive");
+
+    expect(screen.getByTestId("swarm-overview-running").textContent).not.toContain(
+      "Pick a release date",
+    );
+    expect(screen.getByTestId("swarm-overview-running-count").textContent).toBe("1");
+    expect(screen.getByTestId("swarm-overview-blocked").textContent).not.toContain(
+      "Pick a release date",
+    );
+    expect(screen.getByTestId("swarm-overview-blocked-count").textContent).toBe("1");
+    expect(screen.getByTestId("swarm-overview-blocked").innerHTML).toContain("destructive");
+  });
+
+  it("rolls a thread whose open work waits on the person up to Needs you, and blocked still wins", () => {
+    const overviewWith = (tasks: NonNullable<SwarmBoardState["overview"]>["overview"]["tasks"]) => ({
+      ...mockBoardState,
+      overview: {
+        revision: 1,
+        source: "coordinator" as const,
+        updatedAt: "2026-12-03T18:20:00Z",
+        overview: {
+          version: 1 as const,
+          goal: { title: "Goal" },
+          tasks,
+          threads: [{ id: "th-proof", title: "Verify + proof", tasks: tasks.map((t) => t.id) }],
+        },
+      },
+    });
+
+    const { unmount } = render(
+      <SwarmBoardView
+        state={overviewWith([
+          { id: "t-shots", title: "Approve the screenshots", owners: ["p3-rpc"], state: "needs_you" },
+          { id: "t-pr", title: "Open the PR", owners: ["p3-rpc"], state: "queued" },
+          { id: "t-tests", title: "Run the tests", owners: ["p3-rpc"], state: "done" },
+        ])}
+      />,
+    );
+    const calm = screen.getByTestId("swarm-overview-thread-th-proof");
+    expect(calm.textContent).toContain("Needs you");
+    expect(calm.textContent).not.toContain("Blocked");
+    expect(calm.innerHTML).toContain("warning");
+    expect(calm.innerHTML).not.toContain("destructive");
+    unmount();
+
+    render(
+      <SwarmBoardView
+        state={overviewWith([
+          { id: "t-shots", title: "Approve the screenshots", owners: ["p3-rpc"], state: "needs_you" },
+          { id: "t-schema", title: "Wait for schema", owners: ["p3-rpc"], state: "blocked" },
+        ])}
+      />,
+    );
+    const blocked = screen.getByTestId("swarm-overview-thread-th-proof");
+    expect(blocked.textContent).toContain("Blocked");
+    expect(blocked.innerHTML).toContain("destructive");
+  });
 });

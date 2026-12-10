@@ -21,7 +21,7 @@ use crate::swarm_board::{
     normalize_handle, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
     SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
     SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmSummary, SwarmThread,
-    SwarmWakeMode, SwarmWorkspaceMode, SWARM_BOARD_EVENT,
+    SwarmTurnOutcome, SwarmWakeMode, SwarmWorkspaceMode, SWARM_BOARD_EVENT,
 };
 
 /// Deep-link URL identifying a live swarm board inside TerminalX.
@@ -507,15 +507,38 @@ impl SwarmHost {
         tab_id: &str,
         err_msg: Option<&str>,
     ) -> Result<Option<SwarmMember>> {
+        let outcome = match err_msg {
+            Some(err) => SwarmTurnOutcome::Failed(err.to_string()),
+            None => SwarmTurnOutcome::Completed,
+        };
+        self.on_turn_finished(session_id, tab_id, outcome)
+    }
+
+    /// [`Self::on_turn_completed`] with the full outcome, so a stopped turn is not a failure.
+    ///
+    /// The pump that follows skips a member parked quietly (after a stop or a failed wake
+    /// turn), so an idle tab is not re-woken in a tight loop. There is no delayed retry: a
+    /// wake kept for it goes out with the next pump (a new post or another turn ending),
+    /// and its next clean turn rescans for anything still unread.
+    pub fn on_turn_finished(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        outcome: SwarmTurnOutcome,
+    ) -> Result<Option<SwarmMember>> {
         let Some((swarm_id, member_name)) =
             self.manager.lookup_member_by_tab(session_id, tab_id)
         else {
             return Ok(None);
         };
-        let updated = self
+        let (updated, parked_quietly) = self
             .manager
-            .on_turn_completed(&swarm_id, &member_name, err_msg)?;
-        self.pump(&swarm_id);
+            .on_turn_finished_detailed(&swarm_id, &member_name, outcome)?;
+        let mut skip = HashSet::new();
+        if parked_quietly {
+            skip.insert(updated.name.clone());
+        }
+        self.pump_skipping(&swarm_id, skip);
         Ok(Some(updated))
     }
 
@@ -524,9 +547,14 @@ impl SwarmHost {
     ///
     /// Returns the number of wakes successfully delivered in this pass.
     pub fn pump(&self, swarm_id: &str) -> usize {
+        self.pump_skipping(swarm_id, HashSet::new())
+    }
+
+    /// [`Self::pump`] that leaves the named members' wakes queued for a later pass.
+    fn pump_skipping(&self, swarm_id: &str, skip: HashSet<String>) -> usize {
         let _guard = self.pump_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut delivered = 0usize;
-        let mut failed_this_pass = HashSet::new();
+        let mut failed_this_pass = skip;
 
         loop {
             let wake = self.manager.take_wake_if(swarm_id, |member| {
@@ -833,7 +861,7 @@ pub fn on_turn_completed(
     sessions: &crate::session::SessionManager,
     session_id: &str,
     tab_id: &str,
-    err_msg: Option<&str>,
+    outcome: SwarmTurnOutcome,
 ) {
     let Some(host) = sessions.swarm_host_if_loaded() else {
         return;
@@ -847,9 +875,8 @@ pub fn on_turn_completed(
     }
     let sid = session_id.to_string();
     let tid = tab_id.to_string();
-    let err_owned = err_msg.map(str::to_owned);
     std::thread::spawn(move || {
-        if let Err(err) = host.on_turn_completed(&sid, &tid, err_owned.as_deref()) {
+        if let Err(err) = host.on_turn_finished(&sid, &tid, outcome) {
             log::warn!("swarm on_turn_completed failed for {sid}/{tid}: {err:#}");
         }
     });
@@ -961,6 +988,184 @@ mod tests {
                 .copied()
                 .unwrap_or(false)
         }
+    }
+
+    /// A coordinator tab plus one worker, with the coordinator parked and idle.
+    fn host_with_parked_coordinator(
+        tmp: &tempfile::TempDir,
+    ) -> (SwarmHost, Arc<SwarmManager>, Arc<MockSessionDriver>, String) {
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let driver = Arc::new(MockSessionDriver::new());
+        driver.insert_tab(
+            TabMeta {
+                session_id: "sess-1".into(),
+                tab_id: "tab-coord".into(),
+                harness: "claude".into(),
+                model: "coord-model-v1".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                permission_mode: None,
+                transport: AgentTransport::StructuredStdio,
+                title: None,
+            },
+            true,
+        );
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+        let (snap, _) = host
+            .ensure_coordinator("sess-1", "tab-coord", Some("Swarm"), Some("Goal"))
+            .unwrap();
+        host.spawn_worker(
+            &snap.swarm_id,
+            SpawnWorkerInput {
+                name: "backend".into(),
+                brief: "Backend slice".into(),
+                workspace_mode: Some(SwarmWorkspaceMode::Inherit),
+                max_members: Some(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        driver.set_busy("sess-1", "tab-coord", false);
+        host.on_turn_completed("sess-1", "tab-coord", None).unwrap();
+        (host, mgr, driver, snap.swarm_id)
+    }
+
+    fn prompts_to_coordinator(driver: &MockSessionDriver) -> usize {
+        driver
+            .dispatched_prompts()
+            .iter()
+            .filter(|(_, tab, _)| tab == "tab-coord")
+            .count()
+    }
+
+    #[test]
+    fn stopped_wake_turn_is_not_rewoken_and_unread_arrives_with_the_next_post() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+
+        let first = host
+            .post_message_and_pump(
+                &swarm_id,
+                "backend",
+                "@coordinator need a decision".into(),
+                PostMessageOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(prompts_to_coordinator(&driver), 1);
+
+        // The person presses Stop before the coordinator reads the board.
+        driver.set_busy("sess-1", "tab-coord", false);
+        let parked = host
+            .on_turn_finished("sess-1", "tab-coord", SwarmTurnOutcome::Stopped { as_error: None })
+            .unwrap()
+            .unwrap();
+        assert!(parked.is_live());
+        assert_eq!(parked.state, SwarmMemberState::Waiting);
+        assert_eq!(parked.wake_mode, SwarmWakeMode::Mentions);
+        assert_eq!(prompts_to_coordinator(&driver), 1, "a stop must not re-wake the tab");
+        assert!(mgr.get_host_stats(&swarm_id).unwrap().errors.is_empty());
+
+        // The next mention wakes it, and the stopped turn's message is still unread.
+        let next = host
+            .post_message_and_pump(
+                &swarm_id,
+                "backend",
+                "@coordinator also this".into(),
+                PostMessageOptions::default(),
+            )
+            .unwrap();
+        let prompts = driver.dispatched_prompts();
+        assert_eq!(prompts_to_coordinator(&driver), 2);
+        assert_eq!(prompts.last().unwrap().2, wake_prompt(next.seq));
+        let read = mgr
+            .read_for_member(&swarm_id, "coordinator", parked.last_read_seq, None)
+            .unwrap();
+        assert!(read.messages.iter().any(|m| m.seq == first.seq));
+    }
+
+    #[test]
+    fn failed_wake_turn_is_not_rewoken_immediately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        host.post_message_and_pump(
+            &swarm_id,
+            "backend",
+            "@coordinator need a decision".into(),
+            PostMessageOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(prompts_to_coordinator(&driver), 1);
+
+        driver.set_busy("sess-1", "tab-coord", false);
+        let parked = host
+            .on_turn_completed("sess-1", "tab-coord", Some("overloaded"))
+            .unwrap()
+            .unwrap();
+        assert!(parked.is_live());
+        assert_eq!(prompts_to_coordinator(&driver), 1, "an idle tab must not be re-woken in a loop");
+        assert!(mgr
+            .lookup_member_by_tab("sess-1", "tab-coord")
+            .is_some());
+    }
+
+    #[test]
+    fn wake_queued_during_a_stopped_turn_is_delivered_after_the_next_clean_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, _mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+
+        // The person is chatting with the coordinator when a worker reports in.
+        driver.set_busy("sess-1", "tab-coord", true);
+        let report = host
+            .post_message_and_pump(
+                &swarm_id,
+                "backend",
+                "@coordinator done".into(),
+                PostMessageOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(prompts_to_coordinator(&driver), 0);
+
+        // They press Stop: the queued wake is kept but not sent straight away.
+        driver.set_busy("sess-1", "tab-coord", false);
+        host.on_turn_finished(
+            "sess-1",
+            "tab-coord",
+            SwarmTurnOutcome::Stopped { as_error: None },
+        )
+        .unwrap();
+        assert_eq!(prompts_to_coordinator(&driver), 0);
+
+        // Their next turn ends cleanly: the kept wake goes out.
+        host.on_turn_completed("sess-1", "tab-coord", None).unwrap();
+        let prompts = driver.dispatched_prompts();
+        assert_eq!(prompts_to_coordinator(&driver), 1);
+        assert_eq!(prompts.last().unwrap().2, wake_prompt(report.seq));
+    }
+
+    #[test]
+    fn failed_final_wake_is_delivered_after_the_next_clean_typed_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, _mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let report = host
+            .post_message_and_pump(
+                &swarm_id,
+                "backend",
+                "@coordinator final report".into(),
+                PostMessageOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(prompts_to_coordinator(&driver), 1);
+
+        // The wake turn hits an overload error; no worker posts again.
+        driver.set_busy("sess-1", "tab-coord", false);
+        host.on_turn_completed("sess-1", "tab-coord", Some("overloaded"))
+            .unwrap();
+        assert_eq!(prompts_to_coordinator(&driver), 1);
+
+        // The person types a turn that ends cleanly without reading the board.
+        host.on_turn_completed("sess-1", "tab-coord", None).unwrap();
+        let prompts = driver.dispatched_prompts();
+        assert_eq!(prompts_to_coordinator(&driver), 2);
+        assert_eq!(prompts.last().unwrap().2, wake_prompt(report.seq));
     }
 
     #[test]

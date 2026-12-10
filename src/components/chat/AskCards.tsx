@@ -584,6 +584,10 @@ export function QuestionCard({
     [questions, chosen, free],
   );
   const activeAnswered = (chosen[clampedTab]?.length ?? 0) > 0 || !!free[clampedTab]?.trim();
+  // Nothing chosen anywhere: Answer would send an empty set, which is what Skip is for.
+  const nothingToSend = answeredCount === 0;
+  const primaryDisabled = disabled || (!hasNext && nothingToSend);
+  const primaryHint = blockedReason ?? (!hasNext && nothingToSend ? "Choose an option or Skip" : undefined);
   const activeHeader = activeQuestion?.header?.trim() || null;
 
   useEffect(() => {
@@ -620,9 +624,9 @@ export function QuestionCard({
   );
 
   const submit = useCallback(() => {
-    if (disabled) return;
+    if (disabled || nothingToSend) return;
     void dispatchAnswers(questionAnswers(questions, chosen, free));
-  }, [disabled, dispatchAnswers, questions, chosen, free]);
+  }, [disabled, nothingToSend, dispatchAnswers, questions, chosen, free]);
 
   const advanceOrSubmit = useCallback(() => {
     if (disabled) return;
@@ -1000,8 +1004,8 @@ export function QuestionCard({
                   size="sm"
                   variant={blocked ? "outline" : "accent"}
                   type="submit"
-                  disabled={disabled}
-                  title={blockedReason ?? undefined}
+                  disabled={primaryDisabled}
+                  title={primaryHint}
                   data-testid="question-primary-action"
                   className={cn("rounded-full px-3.5", blocked && "text-muted-foreground")}
                 >
