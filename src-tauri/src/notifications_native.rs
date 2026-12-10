@@ -383,10 +383,75 @@ pub async fn show_native(
     {
         linux::show(app, request).await
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::show(app, request).await
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (app, request);
         Ok(false)
+    }
+}
+
+/// The Windows app identity a toast is sent under. An installed app has one
+/// (its bundle identifier); a binary run from a source tree's `target\debug` or
+/// `target\release` has none registered, so Windows' generic identity is used
+/// there (`None`), as the notification plugin does.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_toast_app_id(exe_dir: &Path, identifier: &str) -> Option<String> {
+    let mut parts = exe_dir.components().rev().filter_map(|part| part.as_os_str().to_str());
+    let leaf = parts.next().unwrap_or_default();
+    let parent = parts.next().unwrap_or_default();
+    let dev_build = parent.eq_ignore_ascii_case("target")
+        && (leaf.eq_ignore_ascii_case("debug") || leaf.eq_ignore_ascii_case("release"));
+    (!dev_build).then(|| identifier.to_string())
+}
+
+#[cfg(all(target_os = "windows", feature = "desktop"))]
+mod windows {
+    use tauri::AppHandle;
+    use tauri_winrt_notification::{Sound, Toast};
+
+    use super::{handle_click, windows_toast_app_id, NativeNotificationRequest};
+
+    /// Shows a toast whose click brings the app forward and opens the session it
+    /// is about. The click handler runs in this process, so it covers clicks on
+    /// the banner while the app runs; a click from the notification centre may
+    /// instead relaunch the app through its registered identity.
+    pub(super) async fn show(
+        app: &AppHandle,
+        request: NativeNotificationRequest,
+    ) -> Result<bool, String> {
+        let app = app.clone();
+        let identifier = app.config().identifier.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let app_id = tauri::utils::platform::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| windows_toast_app_id(dir, &identifier)))
+                .flatten()
+                .unwrap_or_else(|| Toast::POWERSHELL_APP_ID.to_string());
+            let subtitle = request.subtitle.clone().filter(|s| !s.is_empty());
+            let mut toast = Toast::new(&app_id).title(&request.title);
+            toast = match subtitle.as_deref() {
+                Some(sub) => toast.text1(sub).text2(&request.body),
+                None => toast.text1(&request.body),
+            };
+            toast = toast.sound(if request.silent { None } else { Some(Sound::Default) });
+            let target = request.target.clone();
+            let click_app = app.clone();
+            toast = toast.on_activated(move |_action| {
+                match target.clone() {
+                    Some(target) => handle_click(&click_app, target),
+                    None => crate::account::focus_main_window(&click_app),
+                }
+                Ok(())
+            });
+            toast.show().map_err(|err| format!("{err:?}"))?;
+            Ok(true)
+        })
+        .await
+        .map_err(|err| err.to_string())?
     }
 }
 
@@ -796,6 +861,18 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_toast_uses_the_app_identity_only_for_an_installed_binary() {
+        let id = "ai.terminalx.app";
+        // A build run from the source tree has no registered app identity.
+        assert_eq!(windows_toast_app_id(Path::new(r"C:\src\terminalx\src-tauri\target\debug"), id), None);
+        assert_eq!(windows_toast_app_id(Path::new(r"C:\src\terminalx\target\release"), id), None);
+        assert_eq!(windows_toast_app_id(Path::new("/src/terminalx/target/debug"), id), None);
+        // An installed app speaks as itself.
+        assert_eq!(windows_toast_app_id(Path::new(r"C:\Program Files\TerminalX"), id), Some(id.to_string()));
+        assert_eq!(windows_toast_app_id(Path::new(r"C:\Apps\debug"), id), Some(id.to_string()));
+    }
 
     #[test]
     fn dnd_assertions_parser_detects_active_focus() {

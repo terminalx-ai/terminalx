@@ -211,7 +211,10 @@ impl Core {
         Some(self.generation)
     }
 
-    fn checked(&mut self, generation: u64, status: StarStatus, now: i64) -> Result<()> {
+    /// `direct_available`: the GitHub CLI is there to star from the app. A lookup
+    /// that could not answer still offers the in-app star then: starring is
+    /// idempotent, and a failed attempt falls back to opening GitHub.
+    fn checked(&mut self, generation: u64, status: StarStatus, direct_available: bool, now: i64) -> Result<()> {
         self.checking = false;
         if status == StarStatus::Starred {
             return self.complete();
@@ -219,7 +222,8 @@ impl Core {
         if generation != self.generation || self.suppressed(now) {
             return Ok(());
         }
-        self.prepared = Some(if status == StarStatus::NotStarred { Mode::Direct } else { Mode::Browser });
+        let direct = status == StarStatus::NotStarred || (status == StarStatus::Unknown && direct_available);
+        self.prepared = Some(if direct { Mode::Direct } else { Mode::Browser });
         self.show_prepared(now)
     }
 
@@ -411,8 +415,9 @@ impl StarNag {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let status = crate::github::star_status().await;
+            let direct_available = crate::github::gh_available();
             let mut core = owner.core.lock().unwrap();
-            if let Err(e) = core.checked(ticket, status, now()) {
+            if let Err(e) = core.checked(ticket, status, direct_available, now()) {
                 log::warn!("star reminder lookup: {e:#}");
             }
             Self::emit(&mut core, &app);
