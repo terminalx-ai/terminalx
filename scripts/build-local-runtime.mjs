@@ -156,8 +156,12 @@ function main() {
   const env = { ...process.env }
   if (plan.macos) env.SDKROOT = run('xcrun', ['--sdk', 'macosx', '--show-sdk-path']).trim()
   const manifestPath = path.join(root, 'src-tauri/serve/Cargo.toml')
+  const cargoCwd = path.join(root, 'src-tauri')
+  // Run Cargo inside src-tauri/ so it loads src-tauri/.cargo/config.toml
+  // (e.g. rust-lld on Windows) and matches the dependency hashes `tauri dev`
+  // and `tauri build` produce from the same directory.
   const executables = plan.targets.map(target => cargoArtifact(run('cargo', cargoBuildArgs(manifestPath, plan, target, { host, env }), {
-    env, stdio: ['ignore', 'pipe', 'inherit'],
+    cwd: cargoCwd, env, stdio: ['ignore', 'pipe', 'inherit'],
   })))
   const directory = path.join(root, 'src-tauri/target/local-runtime')
   const destination = path.join(directory, plan.windows ? 'terminalx-serve.exe' : 'terminalx-serve')
