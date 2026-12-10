@@ -54,3 +54,58 @@ describe("ComposerOptionsMenu tooltip & focus hygiene", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });
+
+describe("ComposerOptionsMenu composer tools", () => {
+  const open = async () => {
+    mouseClick(screen.getByTestId("composer-options-menu"));
+    return screen.findByTestId("composer-plus-popover");
+  };
+
+  it("shows an Autocorrect checkbox bound to the pref", async () => {
+    const onToggleAutocorrect = vi.fn();
+    const { rerender } = render(<TooltipProvider><ComposerOptionsMenu autocorrect={false} onToggleAutocorrect={onToggleAutocorrect} /></TooltipProvider>);
+    await open();
+    const row = screen.getByTestId("composer-option-autocorrect");
+    expect(row.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(row.getAttribute("aria-checked")).toBe("false");
+    expect(row.textContent).toContain("Autocorrect");
+    fireEvent.click(row);
+    expect(onToggleAutocorrect).toHaveBeenCalledOnce();
+    // A checkbox row keeps the menu open, so the new state shows in place.
+    rerender(<TooltipProvider><ComposerOptionsMenu autocorrect onToggleAutocorrect={onToggleAutocorrect} /></TooltipProvider>);
+    expect(screen.getByTestId("composer-option-autocorrect").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("offers Search history with its shortcut", async () => {
+    const onSearchHistory = vi.fn();
+    render(<TooltipProvider><ComposerOptionsMenu onSearchHistory={onSearchHistory} historySearchShortcut="⇧⌘G" /></TooltipProvider>);
+    await open();
+    const row = screen.getByTestId("composer-option-search-history");
+    expect(row.textContent).toContain("Search history");
+    expect(row.textContent).toContain("⇧⌘G");
+    fireEvent.click(row);
+    expect(onSearchHistory).toHaveBeenCalledOnce();
+  });
+
+  it("always offers snippets: the picker when some exist, Create snippet… when none", async () => {
+    const onOpenSnippets = vi.fn();
+    const onCreateSnippet = vi.fn();
+    const { unmount } = render(<TooltipProvider><ComposerOptionsMenu hasSnippets onOpenSnippets={onOpenSnippets} onCreateSnippet={onCreateSnippet} snippetsShortcut="⌘;" /></TooltipProvider>);
+    await open();
+    const pick = screen.getByTestId("composer-option-add-snippet");
+    expect(pick.textContent).toContain("Snippets");
+    expect(pick.textContent).toContain("⌘;");
+    expect(screen.queryByTestId("composer-option-create-snippet")).toBeNull();
+    fireEvent.click(pick);
+    expect(onOpenSnippets).toHaveBeenCalledOnce();
+    unmount();
+
+    render(<TooltipProvider><ComposerOptionsMenu hasSnippets={false} onOpenSnippets={onOpenSnippets} onCreateSnippet={onCreateSnippet} /></TooltipProvider>);
+    await open();
+    expect(screen.queryByTestId("composer-option-add-snippet")).toBeNull();
+    const create = screen.getByTestId("composer-option-create-snippet");
+    expect(create.textContent).toContain("Create snippet…");
+    fireEvent.click(create);
+    expect(onCreateSnippet).toHaveBeenCalledOnce();
+  });
+});

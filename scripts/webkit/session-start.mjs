@@ -208,7 +208,12 @@ try {
     const prompt = page.locator("[data-new-session-prompt]");
     await prompt.fill("Keep this draft while choosing where it runs.");
     if (!ready) {
-      assert.equal(await page.getByTestId("where-it-runs").count(), 0);
+      // Where it runs is always the first chip once a project is chosen, on This Computer until changed.
+      const header = page.getByTestId("new-session-header");
+      const where = header.getByTestId("where-it-runs");
+      await where.waitFor();
+      assert.ok(await header.evaluate((el) => el.firstElementChild?.getAttribute("data-testid") === "where-it-runs"), "Where it runs leads the header");
+      assert.match(await where.getAttribute("aria-label"), /^Where it runs: This /);
       assert.deepEqual(await page.evaluate(() => window.__placementCalls), []);
     } else {
       const where = page.getByTestId("where-it-runs");

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ThisComputer, thisComputer } from "@/lib/platform";
-import { Check, ChevronDown, Folder, GitBranch, Laptop, Plus, RefreshCw } from "@/icons";
+import { ThisComputer } from "@/lib/platform";
+import { Check, ChevronDown, Cloud, Folder, GitBranch, Laptop, Plus, RefreshCw, Server } from "@/icons";
 import { WorkspaceRpcError, type MachineProject, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { RemoteGit, type RemoteBranch } from "@terminalx/portable/workspaceGit";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { cloudProviderIcon, useCloudProviderDescriptors } from "@/lib/cloudProviders";
 import { MachineIcon, machineViewStatus } from "@/components/machines/connectionStatus";
@@ -203,11 +203,14 @@ export interface CloudWhere {
   detail?: string | null;
 }
 
+/** Why Remote cannot be chosen when no organization offers a cloud. */
+export const NO_CLOUD_REASON = "No cloud organization yet";
+
 /**
- * The "Where it runs" chip and its menu (21.07; 01.07 for This Mac): This
- * Mac, each paired machine, each organization's cloud, and "Add a
- * machine…". `lead` draws it first in the header, chosen (a machine);
- * otherwise it sits at the header's end.
+ * The "Where it runs" chip and its menu: This Computer, Remote (each
+ * organization's cloud, or one disabled row saying why there is none), and an
+ * "SSH Host" submenu with each paired machine and "Add SSH host…". `lead`
+ * draws it first in the header; otherwise it sits at the header's end.
  */
 export function WhereMenu({
   lead,
@@ -269,51 +272,80 @@ export function WhereMenu({
           icon={<Laptop />}
           name={ThisComputer}
           detail={
-            localProject ? (
-              <>
-                {localWorktree ? "New worktree in " : "In "}
-                <span className="font-mono text-xs">{homePath(localProject.path)}</span>
-              </>
-            ) : (
-              `Your projects on ${thisComputer}`
-            )
+            <>
+              Runs on this machine
+              {localProject && (
+                <>
+                  {" · "}
+                  {localWorktree ? "New worktree in " : "In "}
+                  <span className="font-mono text-xs">{homePath(localProject.path)}</span>
+                </>
+              )}
+            </>
           }
           chosen={current.kind === "local"}
-          onSelect={onHere ?? runNewSessionHere}
+          onSelect={() => (onHere ? onHere() : runNewSessionHere())}
         />
-        {machines.map((machine) => (
-          <MachineWhereItem
-            key={machine.machineId}
-            machine={machine}
-            chosen={current.kind === "machine" && current.machineId === machine.machineId}
-            wantedProject={localProject?.name ?? null}
-            onSelect={() => startMachineSessionIn(machine.machineId, null)}
+        {cloud.length === 0 ? (
+          <WhereItem
+            testId="where-remote"
+            icon={<Cloud />}
+            name="Remote"
+            detail={`Runs in a cloud environment · ${NO_CLOUD_REASON}`}
+            chosen={false}
+            disabled
+            onSelect={() => {}}
           />
-        ))}
-        {cloud.map((org) => {
-          const Icon = cloudProviderIcon(org.provider);
-          return (
-            <WhereItem
-              key={JSON.stringify([org.orgId, org.provider])}
-              testId={`where-cloud-${org.orgId}${org.provider ? `-${org.provider}` : ""}`}
-              icon={<Icon className="!text-info" />}
-              name={org.providerLabel ? `${org.orgName} · ${org.providerLabel}` : `${org.orgName} cloud`}
-              detail={org.locked ?? org.detail ?? `A cloud workspace of ${org.orgName} · ${org.projectCount} project${org.projectCount === 1 ? "" : "s"}`}
-              chosen={current.kind === "cloud" && current.orgId === org.orgId && current.provider === org.provider}
-              disabled={!org.startKey || (!!org.provider && !!org.locked)}
-              onSelect={() => onCloud ? onCloud(org) : org.startKey && startCloudSessionIn(org.startKey)}
-            />
-          );
-        })}
+        ) : (
+          cloud.map((org) => {
+            const Icon = cloudProviderIcon(org.provider);
+            const where = org.providerLabel ? `${org.orgName} · ${org.providerLabel}` : org.orgName;
+            return (
+              <WhereItem
+                key={JSON.stringify([org.orgId, org.provider])}
+                testId={`where-cloud-${org.orgId}${org.provider ? `-${org.provider}` : ""}`}
+                icon={<Icon className="!text-info" />}
+                name={`Remote · ${where}`}
+                detail={org.locked ?? org.detail ?? `Runs in a cloud environment of ${org.orgName} · ${org.projectCount} project${org.projectCount === 1 ? "" : "s"}`}
+                chosen={current.kind === "cloud" && current.orgId === org.orgId && current.provider === org.provider}
+                disabled={!org.startKey || (!!org.provider && !!org.locked)}
+                onSelect={() => onCloud ? onCloud(org) : org.startKey && startCloudSessionIn(org.startKey)}
+              />
+            );
+          })
+        )}
         <DropdownMenuSeparator />
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger
+            data-testid="where-ssh-host"
+            className={cn("h-8 gap-2.5 px-2.5 text-xs", current.kind === "machine" && "bg-sel")}
+          >
+            <Server className="!size-3.5" />
+            <span className="min-w-0 flex-1 truncate">SSH Host</span>
+            {current.kind === "machine" && <span className="min-w-0 max-w-[10rem] truncate text-faint">{current.name}</span>}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-80 max-w-[calc(100vw-2rem)] p-1.5" data-testid="where-ssh-menu">
+            {machines.length === 0 && <div className="px-2.5 py-1.5 text-xs text-faint">No SSH hosts paired yet.</div>}
+            {machines.map((machine) => (
+              <MachineWhereItem
+                key={machine.machineId}
+                machine={machine}
+                chosen={current.kind === "machine" && current.machineId === machine.machineId}
+                wantedProject={localProject?.name ?? null}
+                onSelect={() => startMachineSessionIn(machine.machineId, null)}
+              />
+            ))}
+            {machines.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-xs" onSelect={onAddMachine} data-testid="where-add-machine">
+              <Plus className="!size-3.5" />
+              Add SSH host…
+            </DropdownMenuItem>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
         {onRecheckCloud && <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-xs" onSelect={onRecheckCloud}>
           <RefreshCw className="!size-3.5" />
           Recheck cloud placement
         </DropdownMenuItem>}
-        <DropdownMenuItem className="h-8 gap-2.5 px-2.5 text-xs" onSelect={onAddMachine} data-testid="where-add-machine">
-          <Plus className="!size-3.5" />
-          Add a machine…
-        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <div className="px-2.5 py-1.5 text-xs leading-[17px] text-faint">
           {showCloudPlacementNote ? <p>Cloud placement works with GitHub repositories.</p> : <p>A session runs where it is created and uses that machine’s files, agent sign-ins and git.</p>}

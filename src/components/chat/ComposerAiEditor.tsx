@@ -123,13 +123,22 @@ export function ComposerAiEditor({ draft, backend, disabled, reason, open, onOpe
   const usable = !!done && !stale && !unchanged;
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover open={open} onOpenChange={(next) => (next && disabled && !hideTrigger ? undefined : onOpenChange(next))}>
       <PopoverTrigger asChild>
         {hideTrigger ? (
           <span aria-hidden className="sr-only" />
         ) : (
-          <Button variant="ghost" size="icon-sm" className="shrink-0" aria-label="AI Editor" title={reason ?? "AI Editor: fix, restyle or translate"} disabled={disabled} data-testid="ai-editor">
-            <Sparkles />
+          // aria-disabled, not disabled: the button stays focusable and hoverable so its reason can be read.
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="size-7 shrink-0 rounded-full text-muted-foreground hover:bg-veil-raised hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
+            aria-label="AI Editor"
+            title={reason ?? "AI Editor: fix, restyle or translate"}
+            aria-disabled={disabled || undefined}
+            data-testid="ai-editor"
+          >
+            <Sparkles className="size-3.5" aria-hidden />
           </Button>
         )}
       </PopoverTrigger>

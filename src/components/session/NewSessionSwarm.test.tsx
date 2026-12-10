@@ -250,6 +250,8 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
     fireEvent.mouseDown(filteredOption);
 
     await waitFor(() => expect(box.value).toBe("/swarm "));
+    const chip = await screen.findByTestId("composer-command-chip");
+    expect(chip.querySelector("[data-testid='slash-icon-swarm-bee']")).not.toBeNull();
   });
 
   it("validates bare /swarm and invalid --workers with an inline alert while preserving the draft", async () => {

@@ -290,4 +290,35 @@ describe("NewSessionView unified /, ;, and @ pickers on remote targets", () => {
     await waitFor(() => expect(box.value).toBe("Read @README.md "));
     expect(call).toHaveBeenCalledWith("fs.list", { path: "" });
   });
+  it("shows a known leading command as a chip, marks the query in the menu, and Backspace removes it", async () => {
+    const { client } = makeFsClient();
+    machineDraft.value = {
+      machineId: "ssh-1",
+      machine: null,
+      name: "Dev Server",
+      state: { state: "direct", route: "lan", since: Date.now(), rttMs: 5 } as unknown as MachineDraft["state"],
+      client,
+      projects: [{ projectId: "proj-1", name: "api", path: "/srv/api", kind: "git", archived: false } as MachineDraft["projects"][number]],
+      project: { projectId: "proj-1", name: "api", path: "/srv/api", kind: "git", archived: false } as MachineDraft["projects"][number],
+      missingProject: null,
+      agents: [],
+      harnesses: [claudeHarness],
+    };
+
+    render(<NewSessionView />);
+    const box = screen.getByRole("textbox", { name: "Prompt" }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "/pl", selectionStart: 3 } });
+    const option = await screen.findByRole("option", { name: /\/plan/ });
+    expect(option.querySelector("mark[data-picker-match]")?.textContent).toBe("pl");
+
+    fireEvent.change(box, { target: { value: "/plan tidy up", selectionStart: 13 } });
+    const chip = await screen.findByTestId("composer-command-chip");
+    expect(chip.getAttribute("data-command-chip")).toBe("plan");
+    expect(box.value).toBe("/plan tidy up");
+
+    box.setSelectionRange(6, 6);
+    fireEvent.keyDown(box, { key: "Backspace" });
+    await waitFor(() => expect(box.value).toBe("tidy up"));
+    expect(screen.queryByTestId("composer-command-chip")).toBeNull();
+  });
 });

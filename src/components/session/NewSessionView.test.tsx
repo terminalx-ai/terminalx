@@ -1283,3 +1283,13 @@ describe("full-screen Home / New Session layout", () => {
     expect(document.activeElement).toBe(field);
   });
 });
+
+describe("where it runs", () => {
+  it("is the first chip in the header once a project is chosen, even with no machine paired", async () => {
+    render(<NewSessionView />);
+    const header = screen.getByTestId("new-session-header");
+    const where = await within(header).findByTestId("where-it-runs");
+    expect(header.firstElementChild?.contains(where) || header.firstElementChild === where).toBe(true);
+    expect(where.getAttribute("aria-label")).toMatch(/^Where it runs: This /);
+  });
+});
