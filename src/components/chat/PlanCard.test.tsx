@@ -190,3 +190,17 @@ describe("PlanCard header and actions", () => {
     expect(onAnswer).toHaveBeenCalledWith("allow");
   });
 });
+
+describe("PlanCard chips", () => {
+  it("draws the plan status pill without an outline", () => {
+    const ask: PendingAsk = { requestId: "p", toolUseId: "t", seq: 1, kind: "permission", toolName: "ExitPlanMode", input: { plan: "# Plan\n\n- Step" },
+      options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] };
+    render(<PlanCard ask={ask} onAnswer={vi.fn()} />);
+    const pills = [...document.querySelectorAll(".tx-status-pill")];
+    expect(pills.length).toBeGreaterThan(0);
+    for (const pill of pills) expect(pill.classList.contains("tx-pill-flat")).toBe(true);
+    cleanup();
+    render(<PlanCard ask={{ ...ask, input: { plan: "" } }} onAnswer={vi.fn()} />);
+    for (const pill of document.querySelectorAll(".tx-status-pill")) expect(pill.classList.contains("tx-pill-flat")).toBe(true);
+  });
+});

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserPage } from "@/lib/api";
 
-const state = { loaded: true, pages: [] as BrowserPage[], screencast: {} };
+const state = { loaded: true, pages: [] as BrowserPage[], screencast: {}, focusedPanelPageId: null as string | null, focusedPanelSeq: 0 };
 const openBrowserPage = vi.fn(async () => "p2");
 const focusBrowserPage = vi.fn(async () => undefined);
 const portCheck = vi.fn<(port: number) => Promise<boolean>>(async () => false);
@@ -40,6 +40,8 @@ import { BrowserPanel, extractLocalhostPort } from "./BrowserPanel";
 
 afterEach(() => {
   cleanup();
+  state.focusedPanelPageId = null;
+  state.focusedPanelSeq = 0;
   openBrowserPage.mockClear();
   focusBrowserPage.mockClear();
   portCheck.mockReset().mockResolvedValue(false);
@@ -96,5 +98,31 @@ describe("the side panel's browser", () => {
     expect(screen.getByTestId("browser-view").textContent).toBe("http://localhost:3000/");
     // The agent's current page follows the pick.
     expect(focusBrowserPage).toHaveBeenCalledWith("p1");
+  });
+
+  it("shows the page a chat link just opened over the page picked earlier", () => {
+    state.pages = [page("pa", "http://localhost:3000/"), page("pb", "https://example.com/docs")];
+    const view = draw();
+    fireEvent.click(screen.getAllByRole("tab")[0]);
+    expect(screen.getByTestId("browser-view").textContent).toBe("http://localhost:3000/");
+    // A link opens page B for the panel.
+    state.focusedPanelPageId = "pb";
+    state.focusedPanelSeq = 1;
+    view.rerender(<TooltipProvider><BrowserPanel sessionId="s" cwd="/repo" active /></TooltipProvider>);
+    expect(screen.getByTestId("browser-view").textContent).toBe("https://example.com/docs");
+  });
+
+  it("keeps the reader's own later pick when more pages arrive", () => {
+    state.pages = [page("pa", "http://localhost:3000/"), page("pb", "https://example.com/docs")];
+    state.focusedPanelPageId = "pb";
+    state.focusedPanelSeq = 1;
+    const view = draw();
+    expect(screen.getByTestId("browser-view").textContent).toBe("https://example.com/docs");
+    fireEvent.click(screen.getAllByRole("tab")[0]);
+    expect(screen.getByTestId("browser-view").textContent).toBe("http://localhost:3000/");
+    // An agent opens another page without asking the panel to show it.
+    state.pages = [...state.pages, page("pc", "https://other.example/")];
+    view.rerender(<TooltipProvider><BrowserPanel sessionId="s" cwd="/repo" active /></TooltipProvider>);
+    expect(screen.getByTestId("browser-view").textContent).toBe("http://localhost:3000/");
   });
 });

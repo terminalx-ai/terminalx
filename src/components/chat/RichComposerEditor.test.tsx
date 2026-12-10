@@ -129,6 +129,11 @@ describe("PRO-205 rich inline-chip composer", () => {
     expect(container.querySelector('[data-composer-chip="file"]')?.getAttribute("title")).toBe("src/components/chat/Composer.tsx");
     expect(container.querySelector('[data-composer-chip="skill"]')?.getAttribute("data-chip-raw")).toBe("$tdd");
     expect(container.querySelector('[data-composer-chip="dir"]')?.getAttribute("title")).toBe("~/code/server/");
+    // Inline chips keep their fill and draw no outline.
+    for (const chip of container.querySelectorAll(".tx-composer-chip")) {
+      expect([...chip.classList].filter((c) => /^(border|ring)(-|$)/.test(c))).toEqual([]);
+      expect([...chip.classList].some((c) => c.startsWith("bg-"))).toBe(true);
+    }
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));

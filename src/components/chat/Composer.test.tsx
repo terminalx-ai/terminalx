@@ -1791,7 +1791,9 @@ describe("attaching any file (PRO-290)", () => {
     });
     expect(refused.textContent).toBe("terminalx.jsonreserved name");
     expect(within(refused).getByText("reserved name").className).toContain("text-destructive");
-    expect(refused.className).toContain("border-destructive");
+    // A refused chip reads red by its fill and its note, with no outline (chips in the chat are borderless).
+    expect(refused.className).toContain("bg-destructive/12");
+    expect(refused.className).not.toMatch(/(^|\s)border(-|\s|$)/);
     expect(notices.result.current).toEqual([expect.objectContaining({
       kind: "refused",
       title: "terminalx.json is a name TerminalX uses for session files",
@@ -2252,3 +2254,42 @@ describe("the command chip", () => {
     expect(screen.queryByTestId("composer-command-chip")).toBeNull();
   });
 });
+
+describe("chat-only chips", () => {
+  // A border or ring drawn at rest; focus-visible and other state variants stay allowed.
+  const restingOutline = (el: Element) =>
+    [el, ...el.querySelectorAll("*")].flatMap((node) => [...node.classList]).filter((cls) => /^(border|ring)(-|$)/.test(cls));
+
+  it("draws the command chip without a border or ring", async () => {
+    const list = { commands: [{ name: "review", description: "Review a pull request", source: "builtin" as const }], note: null };
+    function ChipComposer() {
+      const [draft, setDraft] = useState("");
+      return <Composer tab={tab} commands={{ key: "chip-outline", known: () => list, load: async () => list }} busy={false} draft={draft} onDraftChange={setDraft} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    render(<ChipComposer />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/review the open PR", selectionStart: 19 } });
+    const chip = await screen.findByTestId("composer-command-chip");
+    expect(chip.querySelector("svg")).toBeTruthy();
+    expect(restingOutline(chip)).toEqual([]);
+  });
+
+  it("draws a pasted-snippet chip without a border or ring", async () => {
+    const pasteTab = { ...tab, id: "paste-chip-outline" };
+    const { createPasteSnippetChip } = await import("@/lib/composerChips");
+    const { saveSessionDraftSnapshot } = await import("@/lib/composerDrafts");
+    const snippet = createPasteSnippetChip(Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n"));
+    saveSessionDraftSnapshot(pasteTab.id, "", [snippet]);
+    render(<Composer tab={pasteTab} busy={false} draft="" onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />);
+    const chip = await screen.findByTestId(`paste-chip-${snippet.id}`);
+    expect(restingOutline(chip)).toEqual([]);
+    saveSessionDraftSnapshot(pasteTab.id, "", []);
+  });
+
+  it("draws a linked-folder chip without a border or ring", () => {
+    render(<Composer tab={tab} busy={false} draft="" onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} linkedDirs={["~/code/other"]} onRemoveLinkedDir={vi.fn()} />);
+    const chip = screen.getByTestId("linked-dir-chip");
+    expect(chip.textContent).toContain("Linked ~/code/other");
+    expect(restingOutline(chip)).toEqual([]);
+  });
+});
+

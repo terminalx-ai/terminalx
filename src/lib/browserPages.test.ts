@@ -4,7 +4,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@/lib/api", () => ({ browser: { pages: vi.fn(), openTab: vi.fn(), closePage: vi.fn(), activatePage: vi.fn(), navigate: vi.fn(), screencast: vi.fn() } }));
 vi.mock("@/lib/terminal", () => ({ setSelectedBrowser: vi.fn(), clearSelectedBrowser: vi.fn() }));
 
-const { isPanelBrowserPage, markPanelBrowserPage, pagesFor, sameWorkspace, subscribeFrames } = await import("@/lib/browser");
+const { getBrowserState, isPanelBrowserPage, markPanelBrowserPage, openBrowserPage, pagesFor, sameWorkspace, subscribeFrames } = await import("@/lib/browser");
+const apiMock = (await import("@/lib/api")) as unknown as { browser: { pages: ReturnType<typeof vi.fn>; openTab: ReturnType<typeof vi.fn> } };
 const { browserPageLabel, peerOrder } = await import("@/lib/sessionTabs");
 
 const page = (id: string, workspacePath: string | null, created: string, title = "", url = "https://example.com/a") => ({
@@ -66,5 +67,30 @@ describe("browser pages in the tab model", () => {
     markPanelBrowserPage("bp-panel-1");
     expect(isPanelBrowserPage("bp-panel-1")).toBe(true);
     expect(isPanelBrowserPage("bp-center-1")).toBe(false);
+  });
+
+  it("makes a page opened for the side panel the one the panel shows, over an earlier pick", async () => {
+    apiMock.browser.pages.mockResolvedValue([]);
+    apiMock.browser.openTab.mockResolvedValueOnce({ browserPageId: "bp-link-a" }).mockResolvedValueOnce({ browserPageId: "bp-link-b" });
+    await openBrowserPage("/repo", "https://a.example", { showInPanel: true });
+    const afterA = getBrowserState();
+    expect(afterA.focusedPanelPageId).toBe("bp-link-a");
+    await openBrowserPage("/repo", "https://b.example", { showInPanel: true });
+    const afterB = getBrowserState();
+    expect(afterB.focusedPanelPageId).toBe("bp-link-b");
+    expect(afterB.focusedPanelSeq).toBe(afterA.focusedPanelSeq + 1);
+    expect(isPanelBrowserPage("bp-link-b")).toBe(true);
+  });
+
+  it("leaves the side panel's page alone when a page is opened for somewhere else, such as a split pane", async () => {
+    apiMock.browser.pages.mockResolvedValue([]);
+    apiMock.browser.openTab.mockResolvedValueOnce({ browserPageId: "bp-shown" }).mockResolvedValueOnce({ browserPageId: "bp-split" });
+    await openBrowserPage("/repo", "https://shown.example", { showInPanel: true });
+    const before = getBrowserState();
+    await openBrowserPage("/repo");
+    const after = getBrowserState();
+    expect(after.focusedPanelPageId).toBe("bp-shown");
+    expect(after.focusedPanelSeq).toBe(before.focusedPanelSeq);
+    expect(isPanelBrowserPage("bp-split")).toBe(true);
   });
 });

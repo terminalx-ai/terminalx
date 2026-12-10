@@ -101,7 +101,7 @@ export function isSecretQuestion(q: Pick<Question, "question" | "header" | "secr
 const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; tone: "warning" | "info"; children: ReactNode; actions: ReactNode; aside?: ReactNode; note?: ReactNode; heading?: ReactNode; badge?: ReactNode; meta?: string | null; onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void }>(
   function AskShell({ icon, label, tone, children, actions, aside, note, heading, badge, meta, onKeyDown }, ref) {
     const labelText = (
-      <span className={cn("tx-status-pill shrink-0 text-2xs uppercase tracking-wide", tone === "warning" ? "tx-pill-waiting" : "tx-pill-working")}>
+      <span className={cn("tx-status-pill tx-pill-flat shrink-0 text-2xs uppercase tracking-wide", tone === "warning" ? "tx-pill-waiting" : "tx-pill-working")}>
         {icon}
         {label}
       </span>
@@ -287,7 +287,7 @@ export function PermissionCard({
       badge={
         subagentLabel ? (
           <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-2xs text-muted-foreground"
             data-testid="permission-subagent-badge"
           >
             <Users className="size-3 text-thinking" />
@@ -391,7 +391,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
       tone="warning"
       heading={<>
         <span data-testid="permission-title">Use the browser on the cloud desktop?</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md border border-hairline px-1.5 py-0.5 text-2xs font-normal text-muted-foreground" data-testid="ask-meta">
+        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-2xs font-normal text-muted-foreground" data-testid="ask-meta">
           <Monitor className="size-3" aria-hidden /> Cloud browser
         </span>
       </>}

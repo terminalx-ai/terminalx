@@ -45,9 +45,9 @@ export function FileChip({ name, refused, onRemove, onOpen, title, className }: 
     </>
   );
   const frame = cn(
-    "inline-flex h-7 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border pl-2 text-xs",
+    "inline-flex h-7 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md pl-2 text-xs",
     onRemove ? "pr-1.5" : "pr-2",
-    refused ? "border-destructive/45 bg-destructive/[.07]" : "border-hairline bg-raised",
+    refused ? "bg-destructive/12" : "bg-veil-strong",
     className,
   );
   return (

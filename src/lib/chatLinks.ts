@@ -1,9 +1,9 @@
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { fs, type LocalPathInfo } from "@/lib/api";
-import { openBrowserTab } from "@/lib/browser";
-import { fileKind, openFile } from "@/lib/editors";
+import { focusBrowserPage, openBrowserPage, openBrowserTab } from "@/lib/browser";
+import { fileKind, hasFileTabs, openFile, openPanelFile } from "@/lib/editors";
 import { validateExternalWebUrl } from "@/lib/externalUrl";
-import { showPanelTab } from "@/lib/panelTab";
+import { showPanelFile, showPanelTab } from "@/lib/panelTab";
 import { fileManager } from "@/lib/platform";
 import { getPrefs } from "@/lib/prefs";
 import { scrollToInOwnScroller } from "@/lib/shellScroll";
@@ -295,10 +295,32 @@ export async function openChatLink(destination: ChatLinkDestination, context: Ch
   }
 }
 
-export async function openChatLinkInBrowser(destination: ChatLinkDestination, context: ChatLinkContext, browser: "terminalx" | "system") {
+export async function openChatLinkInBrowser(destination: ChatLinkDestination, context: ChatLinkContext, browser: "terminalx" | "system"): Promise<void> {
   if (destination.kind !== "web") throw new Error("This destination is not a website link.");
-  if (browser === "terminalx") await openBrowserTab(context.sessionId, context.cwd, destination.href);
-  else await openUrl(destination.href);
+  if (browser !== "terminalx") return openUrl(destination.href);
+  if (!hasFileTabs(context.sessionId)) {
+    await openBrowserTab(context.sessionId, context.cwd, destination.href);
+    return;
+  }
+  // A local session's page opens in the side panel, so the chat stays in view. The panel opens as soon as the page
+  // exists; making it the browser's front page follows on its own and never holds the panel back.
+  const pageId = await openBrowserPage(context.cwd, destination.href, { showInPanel: true });
+  showPanelTab("browser");
+  void focusBrowserPage(pageId).catch(() => {
+    // The page is open either way; only the browser's front page stays as it was.
+  });
+}
+
+/**
+ * Opens a file from the chat: in a local session, as a tab of the side panel
+ * beside the chat; a checkout's or cloud session's in its editor pane.
+ */
+export function openChatFile(context: ChatLinkContext, root: string, rel: string, at?: { line: number; col?: number }) {
+  if (hasFileTabs(context.sessionId)) {
+    showPanelFile(openPanelFile(context.sessionId, root, rel, at, context.cwd));
+    return;
+  }
+  openFile(context.sessionId, root, rel, at, context.cwd);
 }
 
 export async function openChatLinkExternally(destination: ChatLinkDestination, context: ChatLinkContext, info?: LocalPathInfo): Promise<void> {
