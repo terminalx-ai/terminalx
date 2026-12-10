@@ -8,7 +8,10 @@ license = "MIT"
 
 [lib]
 name = "raccoon_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop binaries (`raccoon`, `terminalx-serve`) and tests only link `rlib`.
+# Omitting Tauri's mobile-only `staticlib`/`cdylib` targets avoids building an
+# unused ~1 GB static archive and extra DLL/PDB link on every compile.
+crate-type = ["rlib"]
 
 [features]
 # The desktop app. `terminalx-serve` builds the library without it, so a
@@ -206,19 +209,21 @@ transcribe-cpp = { version = "0.2", default-features = false, features = ["metal
 terminalx-dictation-detector = { path = "src/transcription/native-detector", optional = true }
 
 [profile.dev]
-# Keep local builds and per-worktree caches from consuming tens of GB each.
-incremental = false
+# Enable incremental compilation so small edits rebuild only changed CGUs
+# instead of recompiling the entire crate; `pnpm clean:build` prunes old caches.
+incremental = true
 # Preserve file/line backtraces without full type and variable debug data.
 debug = "line-tables-only"
-opt-level = 1
+# Keep the app crate unoptimised in dev: opt-level = 1 on this crate spikes
+# rustc past 19 GB RAM (causing 40+ min swap thrashing on 16 GB machines).
+# Third-party crates stay at opt-level = 2 below so runtime stays responsive.
+opt-level = 0
 
 [profile.dev.package."*"]
 opt-level = 2
 
 [profile.test]
-# The tests wait on processes, terminals and files far more than they compute:
-# unoptimised, the suite runs as fast, and this crate's test build takes a
-# fraction of the processor time and memory. Dependencies keep the level above.
+# Inherits opt-level = 0 from [profile.dev]; dependencies stay at opt-level = 2.
 opt-level = 0
 
 [profile.release]
