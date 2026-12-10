@@ -24,6 +24,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: ({ compact }: { compact?: boolean }) => (compact ? <span data-testid="sidebar-account-compact" /> : null) }));
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
+// A stand-in usage trigger that always renders, so a footer that still mounts one is caught whatever the quota data.
+vi.mock("./StatusBar", async (importOriginal) => ({ ...(await importOriginal<typeof import("./StatusBar")>()), SidebarUsageButton: () => <button type="button" aria-label="Usage" data-testid="sidebar-footer-usage" /> }));
 
 const { ProjectRail } = await import("./ProjectRail");
 const { orderConversations, rowStatusPill } = await import("./SessionSidebar");
@@ -597,7 +599,7 @@ describe("the conversation list", () => {
     expect(within(screen.getByTestId("conversation-list")).getByRole("button", { name: /Start a chat/ })).toBeTruthy();
   });
 
-  it("keeps compact top destinations (New session, Automations, Customizations), titlebar Home/Search icons, and labeled Settings footer with Usage", async () => {
+  it("keeps compact top destinations (New session, Automations, Customizations), titlebar Home/Search icons, and the icon-only footer row", async () => {
     await boot([]);
     mount();
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });
@@ -610,9 +612,12 @@ describe("the conversation list", () => {
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Search" })).toBeTruthy();
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
     const footer = screen.getByTestId("sidebar-footer");
-    expect(footer.textContent).toContain("Settings");
-    expect(within(footer).getByRole("button", { name: "Settings" })).toBeTruthy();
-    // Idle state hides the Usage chip so no mystery icon appears when no quota data is active.
+    // Icons with no visible text label, every one named for assistive tech; Settings' key hint is the only text.
+    const settingsHint = within(footer).getByTestId("sidebar-footer-settings-kbd").textContent;
+    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual([settingsHint, "", ""]);
+    expect([...footer.children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.textContent).join("")).toBe(settingsHint);
+    expect(within(footer).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Settings", "Pull requests", "Issues"]);
+    // Usage lives in the status bar only; the footer has no usage control.
     expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
     expect(screen.queryByTestId("sidebar-account-row")).toBeNull();
     expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
@@ -1256,17 +1261,36 @@ describe("the archive (#718)", () => {
     await boot([session("here", "/repos/web", at(5))]);
     mount();
     const footer = screen.getByTestId("sidebar-footer");
-    expect(footer.className).toContain("@container/sidebar-footer");
+    // The container is the frame around the row: a container query never styles the container itself, so the row's
+    // own narrow padding and gap only apply when it sits inside it.
+    expect(footer.className).not.toContain("@container/sidebar-footer");
+    expect(footer.parentElement!.className).toContain("@container/sidebar-footer");
     expect(footer.className).toContain("overflow-hidden");
     expect(footer.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
+    expect(footer.className).toContain("flex-nowrap");
+    // Settings holds its key hint: the row's height and inset focus ring, never resized by hover or focus.
     const settingsBtn = screen.getByTestId("sidebar-footer-settings");
-    expect(settingsBtn.className).toContain("mr-auto");
-    expect(settingsBtn.className).toContain("min-w-0");
-    expect(settingsBtn.className).toContain("shrink");
+    expect(settingsBtn.className).toContain("shrink-0");
+    expect(settingsBtn.className).toContain("h-7");
     expect(settingsBtn.className).toContain("focus-visible:ring-inset");
-    const settingsLabel = within(settingsBtn).getByText("Settings");
-    expect(settingsLabel.className).toContain("truncate");
-    expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
+    expect(settingsBtn.className).toContain("@max-[220px]/sidebar-footer:h-6");
+    expect(settingsBtn.className).not.toMatch(/(hover|focus-visible):(size|w|h|p[xy]?|m[lrxy]?|gap)-/);
+    expect(within(settingsBtn).getByTestId("sidebar-footer-settings-kbd").className).toContain("whitespace-nowrap");
+    for (const id of ["sidebar-footer-prs", "sidebar-footer-issues"]) {
+      const btn = screen.getByTestId(id);
+      expect(btn.className).toContain("shrink-0");
+      expect(btn.className).toContain("focus-visible:ring-inset");
+      // Shrinks with the footer's container query, never with hover or focus.
+      expect(btn.className).toContain("@max-[220px]/sidebar-footer:size-6");
+      // A square icon: no text-button padding left over to widen it past its size.
+      expect(btn.className).not.toMatch(/(^|\s)px-\d/);
+      expect(btn.className).not.toMatch(/(hover|focus-visible):(size|w|h|p[xy]?|m[lrxy]?)-/);
+    }
+    // Update and Account sit at the far end, after a spacer.
+    const spacer = within(footer).getByTestId("sidebar-footer-spacer");
+    expect(spacer.className).toContain("flex-1");
+    expect(spacer.compareDocumentPosition(within(footer).getByTestId("sidebar-account-compact")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("sidebar-footer-issues").compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // Titlebar Home and Search buttons share consistent optical icon sizing and inset focus rings.
     const titlebar = screen.getByTestId("sidebar-titlebar");
@@ -1275,6 +1299,70 @@ describe("the archive (#718)", () => {
       expect(btn.className).toContain("focus-visible:ring-inset");
       expect(btn.className).toContain("[&_svg]:size-4");
     }
+  });
+});
+
+describe("sidebar footer icon row", () => {
+  it.each(["simple", "list"] as const)("shows Settings' shortcut beside its icon and no usage button in the %s layout's footer", async (sidebarLayout) => {
+    const { isMac } = await import("@/lib/platform");
+    await boot([]);
+    prefs.setPrefs({ sidebarLayout });
+    mount();
+    const footer = screen.getByTestId("sidebar-footer");
+    const settings = within(footer).getByRole("button", { name: "Settings" });
+    const hint = within(settings).getByTestId("sidebar-footer-settings-kbd");
+    expect(hint.textContent).toBe(isMac ? "⌘," : "Ctrl+,");
+    // The hint is visual; the shortcut reaches assistive tech through aria-keyshortcuts, the name stays "Settings".
+    expect(hint.getAttribute("aria-hidden")).toBe("true");
+    expect(settings.getAttribute("aria-keyshortcuts")).toBe(isMac ? "Meta+," : "Control+,");
+    // Never wraps; the label may only collapse at the narrowest container width.
+    expect(hint.className).toContain("whitespace-nowrap");
+    expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
+    expect(within(footer).queryByRole("button", { name: /usage/i })).toBeNull();
+  });
+
+  it.each(["simple", "list"] as const)("opens Settings, Pull requests and Issues from the %s layout's footer icons", async (sidebarLayout) => {
+    const { takePanelTab } = await import("@/lib/panelTab");
+    await boot([session("here", "/repos/web", "2026-11-05T00:00:00Z")]);
+    act(() => store.selectSession("here"));
+    prefs.setPrefs({ sidebarLayout, panelOpen: false });
+    const onOpenSettings = vi.fn();
+    const onOpenIssues = vi.fn();
+    render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={onOpenSettings} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={onOpenIssues} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
+    const footer = screen.getByTestId("sidebar-footer");
+    fireEvent.click(within(footer).getByRole("button", { name: "Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(footer).getByRole("button", { name: "Issues" }));
+    expect(onOpenIssues).toHaveBeenCalledTimes(1);
+    takePanelTab();
+    fireEvent.click(within(footer).getByRole("button", { name: "Pull requests" }));
+    expect(prefs.getPrefs().panelOpen).toBe(true);
+    expect(takePanelTab()).toBe("branch");
+  });
+
+  it.each(["simple", "list"] as const)("keeps Pull requests focusable but inert, with its reason, when no session is open in the %s layout", async (sidebarLayout) => {
+    const { takePanelTab } = await import("@/lib/panelTab");
+    await boot([]);
+    prefs.setPrefs({ sidebarLayout, panelOpen: false });
+    takePanelTab();
+    mount();
+    const prs = within(screen.getByTestId("sidebar-footer")).getByRole("button", { name: "Pull requests" });
+    expect(prs.getAttribute("aria-disabled")).toBe("true");
+    // aria-disabled, not disabled: it stays in the Tab order so its tooltip can still be read.
+    expect(prs.hasAttribute("disabled")).toBe(false);
+    expect(prs.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(prs.getAttribute("aria-describedby")!)?.textContent).toBe("Open a session to see pull requests");
+    fireEvent.click(prs);
+    fireEvent.keyDown(prs, { key: "Enter" });
+    expect(prefs.getPrefs().panelOpen).toBe(false);
+    expect(takePanelTab()).toBeNull();
+  });
+
+  it("keeps the full account bar variant with Settings when showAccountFooter is on", async () => {
+    await boot([]);
+    mount({ showAccountFooter: true });
+    expect(screen.queryByTestId("sidebar-footer")).toBeNull();
+    expect(within(screen.getByTestId("sidebar-account-row")).getByRole("button", { name: "Settings" })).toBeTruthy();
   });
 });
 

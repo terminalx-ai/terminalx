@@ -43,7 +43,7 @@ for (const { name, fixture, last, extra = "" } of fixtures) {
     const footerEl = element.nextElementSibling;
     const footer = footerEl.getBoundingClientRect();
     const box = element.getBoundingClientRect();
-    return { overflowY: style.overflowY, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight, bottom: box.bottom, footerTop: footer.top, footerIsSidebarFooter: footerEl.dataset.testid === "sidebar-footer", viewport: innerHeight };
+    return { overflowY: style.overflowY, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight, bottom: box.bottom, footerTop: footer.top, footerIsSidebarFooter: footerEl.dataset.testid === "sidebar-footer" || (footerEl.hasAttribute("data-sidebar-footer-frame") && footerEl.firstElementChild?.dataset.testid === "sidebar-footer"), viewport: innerHeight };
   });
   const before = await frame();
   const scrolled = await list.evaluate((element) => {

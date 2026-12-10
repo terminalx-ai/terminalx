@@ -119,8 +119,10 @@ import { ZenModeBar } from "./ZenModeHint";
 import { bootNavigationHistory, recordSettingsClosed, recordSettingsNavigation, registerSettingsNavigation } from "@/lib/navigationHistory";
 import { useNavigationShortcuts } from "@/lib/useNavigationShortcuts";
 import { isMac } from "@/lib/platform";
+// Loaded with the shell, not lazily: a lazy bar would hold its row while it loads, then drop it when it has nothing to show,
+// moving the sidebar footer and every column's bottom edge.
+import { StatusBar } from "@/components/layout/StatusBar";
 
-const StatusBar = lazy(() => import("@/components/layout/StatusBar").then((module) => ({ default: module.StatusBar })));
 const CloudWorkspaceMain = lazy(() => import("@/components/cloud/CloudWorkspaceMain").then((module) => ({ default: module.CloudWorkspaceMain })));
 const MachineMain = lazy(() => import("@/components/machines/MachineMain").then((module) => ({ default: module.MachineMain })));
 const CloudSetupFlow = lazy(() => import("@/components/cloudSetup/CloudSetupFlow").then((module) => ({ default: module.CloudSetupFlow })));

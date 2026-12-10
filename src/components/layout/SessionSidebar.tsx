@@ -13,6 +13,8 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { UpdateButton } from "./UpdateNotice";
+import { showPanelTab } from "@/lib/panelTab";
+import { ariaKeyShortcut, joinKeycaps, keycaps, useKeymap } from "@/lib/shortcuts";
 import { WithTooltip } from "@/components/ui/tooltip";
 import {
   AsyncContextMenu,
@@ -83,7 +85,6 @@ import { rowMeta, StatusMarkIcon } from "@/components/ui/SessionStatus";
 import { statusText, statusTooltip, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { useSessionRowStatus } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
-import { SidebarUsageButton } from "./StatusBar";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { MachinesSection } from "@/components/machines/MachinesSection";
 import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
@@ -878,6 +879,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         showAccountFooter={visibility.showAccountFooter}
         onOpenAccount={onOpenAccount}
         onOpenSettings={onOpenSettings}
+        onOpenIssues={onOpenIssues}
       />
     </div>
   );
@@ -1177,15 +1179,24 @@ export function ArchivedSidebarView({
   );
 }
 
-/** Quiet bottom-left Settings footer with compact Usage popover trigger and account icon; the full account bar stays behind `showAccountFooter`. */
+/** Shared look of the footer's icon buttons: square, calm, inset focus ring; narrower only through the footer's container query. */
+const FOOTER_ICON =
+  "size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:size-6";
+
+/**
+ * The sidebar's footer: one quiet row of icons. Settings (with its key hint), Pull requests and Issues lead; Update and the account
+ * sit at the far end. The full account bar stays behind `showAccountFooter`.
+ */
 export function SidebarFooter({
   showAccountFooter,
   onOpenAccount,
   onOpenSettings,
+  onOpenIssues,
 }: {
   showAccountFooter: boolean;
   onOpenAccount: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
+  onOpenIssues: () => void;
 }) {
   if (showAccountFooter) {
     return (
@@ -1203,35 +1214,94 @@ export function SidebarFooter({
       </div>
     );
   }
+  return <SidebarIconFooter onOpenAccount={onOpenAccount} onOpenSettings={onOpenSettings} onOpenIssues={onOpenIssues} />;
+}
+
+/** Why Pull requests waits: the panel it opens belongs to a session. */
+const PRS_NEED_SESSION = "Open a session to see pull requests";
+
+function SidebarIconFooter({
+  onOpenAccount,
+  onOpenSettings,
+  onOpenIssues,
+}: {
+  onOpenAccount: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
+  onOpenIssues: () => void;
+}) {
+  const store = useSessionStore();
+  const hasSession = store.selectedSessionId != null && store.sessions.some((entry) => entry.id === store.selectedSessionId);
+  const prsReasonId = useId();
+  const settingsBinding = useKeymap()["app.settings"][0];
+  const settingsKeys = settingsBinding ? keycaps(settingsBinding) : [];
+  // A pointer click drops focus so the tooltip does not linger; the keyboard keeps it for the next Tab.
+  const run = (action: () => void) => (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (event.detail > 0) event.currentTarget.blur();
+    action();
+  };
   return (
+    // The frame is the container, so the row inside it can tighten its own padding and gap at narrow widths.
+    <div className="@container/sidebar-footer shrink-0 border-t border-hairline" data-sidebar-footer-frame>
     <div
-      className="@container/sidebar-footer flex shrink-0 items-center gap-1 overflow-hidden border-t border-hairline px-2 pb-2 pt-1.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5"
+      className="flex flex-nowrap items-center gap-1 overflow-hidden px-2 pb-2 pt-1.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5"
       data-testid="sidebar-footer"
     >
-      <WithTooltip label="Settings" shortcut="app.settings" side="top">
+      {/* Its key hint sits beside the icon, so the tooltip only names it. */}
+      <WithTooltip label="Settings" side="top">
         <Button
           variant="ghost"
-          className="mr-auto h-8 min-w-0 shrink justify-start gap-2 rounded-lg px-2.5 text-sm font-normal text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:gap-1.5 @max-[220px]/sidebar-footer:px-1.5"
+          size="sm"
+          // The row's icon look, widened to hold the hint: the same height and padding at rest, hover and focus.
+          className="h-7 shrink-0 gap-1.5 rounded-lg px-1.5 text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:h-6 @max-[220px]/sidebar-footer:gap-1 @max-[220px]/sidebar-footer:px-1"
           aria-label="Settings"
+          aria-keyshortcuts={settingsBinding ? ariaKeyShortcut(settingsBinding) : undefined}
           data-testid="sidebar-footer-settings"
-          onClick={(event) => {
-            if (event.detail > 0) event.currentTarget.blur();
-            onOpenSettings();
-          }}
+          onClick={run(() => onOpenSettings())}
         >
-          <Settings />
-          <span className="min-w-0 truncate">Settings</span>
+          <Settings aria-hidden />
+          {settingsKeys.length > 0 && (
+            // Never wraps; only at the narrowest width, where it cannot fit, does it give way to the icon alone.
+            <kbd
+              aria-hidden
+              className="whitespace-nowrap font-sans text-2xs font-medium text-faint @max-[168px]/sidebar-footer:hidden"
+              data-testid="sidebar-footer-settings-kbd"
+            >
+              {joinKeycaps(settingsKeys)}
+            </kbd>
+          )}
         </Button>
       </WithTooltip>
-      <SidebarUsageButton
-        onOpenAgentSettings={() => onOpenSettings("agents")}
-        onOpenUsageDetails={() => onOpenSettings("stats")}
-      />
-      <div className="contents @max-[220px]/sidebar-footer:[&_button]:min-w-0 @max-[220px]/sidebar-footer:[&_button]:gap-1 @max-[220px]/sidebar-footer:[&_button]:px-1.5">
-        <UpdateButton />
+      <WithTooltip label={hasSession ? "Pull requests" : PRS_NEED_SESSION} shortcut={hasSession ? "panel.repository" : undefined} side="top">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          // aria-disabled rather than disabled: it stays focusable, so its tooltip says why it waits.
+          className={cn(FOOTER_ICON, "aria-disabled:cursor-default aria-disabled:text-faint aria-disabled:hover:bg-transparent aria-disabled:hover:text-faint")}
+          aria-label="Pull requests"
+          aria-disabled={hasSession ? undefined : true}
+          aria-describedby={hasSession ? undefined : prsReasonId}
+          data-testid="sidebar-footer-prs"
+          onClick={run(() => {
+            if (hasSession) showPanelTab("branch");
+          })}
+        >
+          <GitPullRequest aria-hidden />
+        </Button>
+      </WithTooltip>
+      {!hasSession && <span id={prsReasonId} hidden>{PRS_NEED_SESSION}</span>}
+      <WithTooltip label="Issues" shortcut="app.issues" side="top">
+        <Button variant="ghost" size="icon-sm" className={FOOTER_ICON} aria-label="Issues" data-testid="sidebar-footer-issues" onClick={run(onOpenIssues)}>
+          <CircleDot aria-hidden />
+        </Button>
+      </WithTooltip>
+      <span aria-hidden className="min-w-0 flex-1" data-testid="sidebar-footer-spacer" />
+      <UpdateButton compact />
+      {/* The account menu (who is signed in, Log out), or Sign in, as one quiet icon at the far end. */}
+      {/* Its wrapper is a flex box, so no line box makes it taller than the icon and lifts it off the row's centre. */}
+      <div className="contents @max-[220px]/sidebar-footer:[&_button]:size-6 [&>div]:flex [&>div]:items-center">
+        <AccountSidebarEntry onOpenAccount={onOpenAccount} compact />
       </div>
-      {/* The account menu (who is signed in, Log out), or Sign in, kept to one quiet icon beside Settings. */}
-      <AccountSidebarEntry onOpenAccount={onOpenAccount} compact />
+    </div>
     </div>
   );
 }
