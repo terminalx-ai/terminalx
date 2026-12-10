@@ -92,30 +92,40 @@ test('full targets must independently match the Tauri architecture and platform'
 })
 
 test('cargoBuildArgs omits --target for native host builds so target/<profile> caches are shared', () => {
+  const manifest = '/fixture/serve/Cargo.toml'
   const winHost = 'x86_64-pc-windows-msvc'
   const devPlan = buildPlan(['--dev'], { TAURI_ENV_PLATFORM: 'windows', TAURI_ENV_ARCH: 'x86_64', TAURI_ENV_DEBUG: 'true' }, winHost)
-  const nativeArgs = cargoBuildArgs('src-tauri/serve/Cargo.toml', devPlan, winHost, { host: winHost, env: {} })
+  const nativeArgs = cargoBuildArgs(manifest, devPlan, winHost, { host: winHost, env: {} })
   assert.equal(nativeArgs.includes('--target'), false)
 
+  // macOS and Linux native host builds also omit --target.
+  const macPlan = buildPlan(['--dev'], { TAURI_ENV_PLATFORM: 'darwin', TAURI_ENV_ARCH: 'aarch64', TAURI_ENV_DEBUG: 'true' }, host)
+  assert.equal(cargoBuildArgs(manifest, macPlan, host, { host, env: {} }).includes('--target'), false)
+  const linuxHost = 'x86_64-unknown-linux-gnu'
+  const linuxPlan = buildPlan(['--dev'], { TAURI_ENV_PLATFORM: 'linux', TAURI_ENV_ARCH: 'x86_64', TAURI_ENV_DEBUG: 'true' }, linuxHost)
+  assert.equal(cargoBuildArgs(manifest, linuxPlan, linuxHost, { host: linuxHost, env: {} }).includes('--target'), false)
+
   // Cross-compiling, explicit CARGO_BUILD_TARGET, or universal slices keep --target.
-  const crossArgs = cargoBuildArgs('src-tauri/serve/Cargo.toml', devPlan, 'aarch64-pc-windows-msvc', { host: winHost, env: {} })
+  const crossArgs = cargoBuildArgs(manifest, devPlan, 'aarch64-pc-windows-msvc', { host: winHost, env: {} })
   assert.deepEqual(crossArgs.slice(crossArgs.indexOf('--target'), crossArgs.indexOf('--target') + 2), ['--target', 'aarch64-pc-windows-msvc'])
 
-  const envTargetArgs = cargoBuildArgs('src-tauri/serve/Cargo.toml', devPlan, winHost, { host: winHost, env: { CARGO_BUILD_TARGET: winHost } })
+  const envTargetArgs = cargoBuildArgs(manifest, devPlan, winHost, { host: winHost, env: { CARGO_BUILD_TARGET: winHost } })
   assert.equal(envTargetArgs.includes('--target'), true)
 
   const universalPlan = buildPlan(['--target', 'universal-apple-darwin'], {}, host)
-  const sliceArgs = cargoBuildArgs('src-tauri/serve/Cargo.toml', universalPlan, host, { host, env: {} })
+  const sliceArgs = cargoBuildArgs(manifest, universalPlan, host, { host, env: {} })
   assert.equal(sliceArgs.includes('--target'), true)
 })
 
-test('isRuntimeFresh detects unchanged unsigned and stamped signed outputs without rewriting them', () => {
+test('isRuntimeFresh detects unchanged unsigned and stamped macOS dev outputs while never skipping signed releases', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'local-runtime-fresh-'))
   try {
     const src = path.join(dir, 'built.exe')
     const dest = path.join(dir, 'terminalx-serve.exe')
     const stampPath = path.join(dir, '.local-runtime-stamp.json')
+    const entitlementsPath = path.join(dir, 'Entitlements.plist')
     writeFileSync(src, 'binary-v1')
+    writeFileSync(entitlementsPath, '<plist>v1</plist>')
 
     const winPlan = buildPlan(['--dev'], { TAURI_ENV_PLATFORM: 'windows', TAURI_ENV_ARCH: 'x86_64', TAURI_ENV_DEBUG: 'true' }, 'x86_64-pc-windows-msvc')
     assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: winPlan }), false)
@@ -123,20 +133,28 @@ test('isRuntimeFresh detects unchanged unsigned and stamped signed outputs witho
     writeFileSync(dest, 'binary-v1')
     assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: winPlan }), true)
 
+    // Signed Windows releases always re-sign.
+    assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: winPlan, thumbprint: 'ABC123' }), false)
+
     writeFileSync(src, 'binary-v2')
     assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: winPlan }), false)
 
-    // Signed / macOS outputs use the external stamp file so post-sign content diffs stay cached.
+    // macOS dev outputs use the external stamp file so post-sign content diffs stay cached.
     const macPlan = buildPlan(['--dev'], { TAURI_ENV_PLATFORM: 'darwin', TAURI_ENV_ARCH: 'aarch64', TAURI_ENV_DEBUG: 'true' }, host)
     writeFileSync(dest, 'signed-binary-v2')
-    assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: macPlan }), false)
+    assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: macPlan, entitlementsPath }), false)
 
-    writeRuntimeStamp({ executables: [src], destination: dest, stampPath, plan: macPlan })
-    assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: macPlan }), true)
+    writeRuntimeStamp({ executables: [src], destination: dest, stampPath, plan: macPlan, entitlementsPath })
+    assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: macPlan, entitlementsPath }), true)
 
-    // Changing signing identity invalidates freshness even when the input binary is unchanged.
+    // Updating Entitlements.plist invalidates macOS dev freshness.
+    writeFileSync(entitlementsPath, '<plist>v2</plist>')
+    assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: macPlan, entitlementsPath }), false)
+
+    // Production macOS releases always re-sign even with a matching stamp.
     const prodMacPlan = buildPlan([], { TERMINALX_MAC_RELEASE: '1', APPLE_SIGNING_IDENTITY: 'cert-id' }, host)
-    assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: prodMacPlan }), false)
+    writeRuntimeStamp({ executables: [src], destination: dest, stampPath, plan: prodMacPlan, entitlementsPath })
+    assert.equal(isRuntimeFresh({ executables: [src], destination: dest, stampPath, plan: prodMacPlan, entitlementsPath }), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

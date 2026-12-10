@@ -96,19 +96,26 @@ function fileDigest(filePath) {
   return { size: statSync(filePath).size, sha256: sha256File(filePath) }
 }
 
-export function isRuntimeFresh({ executables, destination, stampPath, plan, thumbprint = '' }) {
+export function isRuntimeFresh({ executables, destination, stampPath, plan, thumbprint = '', entitlementsPath }) {
+  // Always re-stage and re-sign production / Authenticode release builds so
+  // timestamps and signatures are freshly verified every release.
+  if (plan.production || Boolean(plan.windows && thumbprint)) return false
   if (!existsSync(destination)) return false
-  const transformsOutput = executables.length > 1 || plan.macos || Boolean(plan.windows && thumbprint)
+  const transformsOutput = executables.length > 1 || plan.macos
   if (!transformsOutput) {
     const source = executables[0]
-    if (statSync(destination).size !== statSync(source).size) return false
+    const destStat = statSync(destination)
+    if (!plan.windows && (destStat.mode & 0o111) === 0) return false
+    if (destStat.size !== statSync(source).size) return false
     return sha256File(destination) === sha256File(source)
   }
   if (!stampPath || !existsSync(stampPath)) return false
   try {
     const stamp = JSON.parse(readFileSync(stampPath, 'utf8'))
+    const entitlementsSha256 = plan.macos && entitlementsPath && existsSync(entitlementsPath) ? sha256File(entitlementsPath) : ''
     if (stamp.profile !== plan.profile || stamp.identity !== plan.identity || stamp.production !== plan.production ||
         stamp.identifier !== plan.identifier || stamp.thumbprint !== thumbprint ||
+        stamp.entitlementsSha256 !== entitlementsSha256 ||
         JSON.stringify(stamp.targets) !== JSON.stringify(plan.targets)) {
       return false
     }
@@ -124,9 +131,10 @@ export function isRuntimeFresh({ executables, destination, stampPath, plan, thum
   }
 }
 
-export function writeRuntimeStamp({ executables, destination, stampPath, plan, thumbprint = '' }) {
+export function writeRuntimeStamp({ executables, destination, stampPath, plan, thumbprint = '', entitlementsPath }) {
   if (!stampPath) return
   const dest = fileDigest(destination)
+  const entitlementsSha256 = plan.macos && entitlementsPath && existsSync(entitlementsPath) ? sha256File(entitlementsPath) : ''
   const payload = {
     inputs: executables.map(fileDigest),
     profile: plan.profile,
@@ -135,6 +143,7 @@ export function writeRuntimeStamp({ executables, destination, stampPath, plan, t
     production: plan.production,
     identifier: plan.identifier,
     thumbprint,
+    entitlementsSha256,
     destSize: dest.size,
     destSha256: dest.sha256,
   }
@@ -166,11 +175,12 @@ function main() {
   const directory = path.join(root, 'src-tauri/target/local-runtime')
   const destination = path.join(directory, plan.windows ? 'terminalx-serve.exe' : 'terminalx-serve')
   const stampPath = path.join(root, 'src-tauri/target/.local-runtime-stamp.json')
+  const entitlementsPath = path.join(root, 'src-tauri/Entitlements.plist')
   const thumbprint = process.env.TERMINALX_WINDOWS_CERTIFICATE_THUMBPRINT || ''
   // Avoid touching target/local-runtime when the binary is unchanged: build.rs
   // watches that directory, so rewriting an identical file invalidates Cargo
   // and forces a full raccoon rebuild on every `pnpm tauri:dev` launch.
-  if (isRuntimeFresh({ executables, destination, stampPath, plan, thumbprint })) {
+  if (isRuntimeFresh({ executables, destination, stampPath, plan, thumbprint, entitlementsPath })) {
     console.log(`Local runtime: ${destination} (${plan.targets.join(', ')}, ${plan.profile}, up to date)`)
     return
   }
@@ -182,7 +192,7 @@ function main() {
     if (!plan.windows) chmodSync(staging, 0o755)
     if (plan.macos) {
       const signing = ['--force', '--sign', plan.identity, '--identifier', plan.identifier,
-        '--options', 'runtime', '--entitlements', path.join(root, 'src-tauri/Entitlements.plist')]
+        '--options', 'runtime', '--entitlements', entitlementsPath]
       if (plan.production) signing.push('--timestamp')
       run('codesign', [...signing, staging], { stdio: 'inherit' })
       run('codesign', ['--verify', '--strict', staging], { stdio: 'inherit' })
@@ -197,7 +207,7 @@ function main() {
       run(signtool, ['verify', '/pa', staging], { stdio: 'inherit' })
     }
     renameSync(staging, destination)
-    writeRuntimeStamp({ executables, destination, stampPath, plan, thumbprint })
+    writeRuntimeStamp({ executables, destination, stampPath, plan, thumbprint, entitlementsPath })
     console.log(`Local runtime: ${destination} (${plan.targets.join(', ')}, ${plan.profile}, ${plan.macos ? (plan.production ? 'release signing' : 'development signing') : plan.windows ? 'Windows executable' : 'Linux executable'})`)
   } finally {
     rmSync(staging, { force: true })
