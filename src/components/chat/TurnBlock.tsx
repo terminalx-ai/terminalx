@@ -5,7 +5,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, Users, X } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, CheckCircle2, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, Ellipsis, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Loader2, Navigation, Pencil, RefreshCw, RotateCcw, Send, Shrink, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton } from "./MessageActions";
 import { copyText } from "@/lib/clipboard";
@@ -41,6 +41,7 @@ import { turnFileChanges } from "@/lib/turnChanges";
 import { TurnChanges } from "./TurnChanges";
 import { DisclosureScope, useDisclosure, useSearchSection } from "./disclosures";
 import { ChatMedia } from "./ChatMedia";
+import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { MessageFiles } from "./MessageFiles";
 import { mediaMentions } from "@/lib/chatMedia";
 import { CONTEXT_LIMIT_MESSAGE, classifyRecovery, isContextLimitError } from "@/lib/recovery";
@@ -536,6 +537,7 @@ function TurnBody({
             ) : isLiveActivelyWorking ? (
               isLiveThinkingOnly ? (
                 <>
+                  <StatusPinwheel state="thinking" decorative />
                   <span className="min-w-0 truncate tabular-nums">
                     Thinking<ThinkingElapsed since={liveHeaderSince} active={isActivelyProgressing} />
                   </span>
@@ -543,6 +545,7 @@ function TurnBody({
                 </>
               ) : (
                 <>
+                  <StatusPinwheel state="working" decorative />
                   <span className={cn("min-w-0 truncate", !expanded && "text-shimmer")}>
                     {liveHeaderLabel}
                   </span>
@@ -722,7 +725,8 @@ function ThinkingElapsed({ since, active = true }: { since?: number; active?: bo
 type Failure = { text: string; detail?: string; merged: Set<string>; seq?: number };
 
 function failureOf(turn: Turn): Failure | null {
-  if (!turn.completed || turn.completed.status === "ok") return null;
+  // A stopped turn did not fail: its reply reads as an answer and its footer says it stopped.
+  if (!turn.completed || turn.completed.status === "ok" || turn.completed.status === "aborted") return null;
   const errors = turn.work.filter((w): w is Extract<WorkItem, { kind: "error" }> => w.kind === "error");
   const text = turn.finalText ?? errors.at(-1)?.text;
   if (!text?.trim()) return null;
@@ -867,8 +871,8 @@ function turnOutcome(turn: Turn): Outcome | null {
 
 function OutcomeIcon({ tone }: { tone: Outcome["tone"] }) {
   if (tone === "ok") return <Check className="size-3.5 shrink-0" />;
-  if (tone === "stopped") return <X className="size-3.5 shrink-0" />;
-  return <CircleAlert className="size-3.5 shrink-0 text-destructive" />;
+  // The label beside it names the outcome, so the glyph stays out of the reading order.
+  return <StatusPinwheel state={tone === "stopped" ? "stopped" : "failed"} decorative />;
 }
 
 /**
@@ -1165,9 +1169,8 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
     case "subagent":
       return (
         <div className="flex min-w-0 items-center gap-2 -mx-1.5 px-1.5 py-1 text-xs text-muted-foreground">
-          <Users className="size-3.5 shrink-0" />
+          <StatusPinwheel state={item.done ? "done" : "subagent"} label={item.done ? "Subagent done" : "Subagent running"} />
           <span className={cn("min-w-0 truncate", !item.done && "text-shimmer")}><LinkedText text={item.label ?? "Subagent"} context={linkContext} /></span>
-          {item.done && <Check className="size-3.5 shrink-0 text-faint" />}
         </div>
       );
     case "shell":

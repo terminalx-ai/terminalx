@@ -818,3 +818,56 @@ describe("tool_call_started deduplication across harnesses", () => {
     }
   });
 });
+
+describe("a stopped turn's final reply", () => {
+  const ev = (seq: number, payload: Payload): AgentEvent => ({
+    id: `stop-${seq}`, seq, sessionId: "s", tabId: "t", harness: "claude", ts: "2026-12-01T10:00:00Z", payload,
+  });
+  const texts = (turn: { work: { kind: string }[] }) => turn.work.flatMap((item) => (item.kind === "text" ? [(item as { text: string }).text] : []));
+
+  it("reads as an answer, not as an error, when nothing streamed before the stop", () => {
+    const transcript = buildTranscript([
+      ev(1, { type: "user_message", text: "go", queued: false }),
+      ev(2, { type: "turn_started" }),
+      ev(3, { type: "turn_completed", status: "aborted", finalText: "Here is **what** I found so far.", authFailed: false }),
+    ], false);
+    const turn = transcript.turns.at(-1)!;
+    expect(texts(turn)).toEqual(["Here is **what** I found so far."]);
+    expect(turn.finalText).toBeUndefined();
+  });
+
+  it("adds a reply that differs from the last streamed text once", () => {
+    const transcript = buildTranscript([
+      ev(1, { type: "user_message", text: "go", queued: false }),
+      ev(2, { type: "turn_started" }),
+      ev(3, { type: "assistant_text", text: "Looking at the logs." }),
+      ev(4, { type: "turn_completed", status: "aborted", finalText: "The build broke in step two.", authFailed: false }),
+    ], false);
+    const turn = transcript.turns.at(-1)!;
+    expect(texts(turn)).toEqual(["Looking at the logs.", "The build broke in step two."]);
+    expect(turn.finalText).toBeUndefined();
+  });
+
+  it("does not repeat a reply that already streamed", () => {
+    const transcript = buildTranscript([
+      ev(1, { type: "user_message", text: "go", queued: false }),
+      ev(2, { type: "turn_started" }),
+      ev(3, { type: "assistant_text", text: "Half way there." }),
+      ev(4, { type: "turn_completed", status: "aborted", finalText: " Half way there. ", authFailed: false }),
+    ], false);
+    const turn = transcript.turns.at(-1)!;
+    expect(texts(turn)).toEqual(["Half way there."]);
+    expect(turn.finalText).toBeUndefined();
+  });
+
+  it("keeps a failed turn's last words as its error", () => {
+    const transcript = buildTranscript([
+      ev(1, { type: "user_message", text: "go", queued: false }),
+      ev(2, { type: "turn_started" }),
+      ev(3, { type: "turn_completed", status: "error", finalText: "API error: overloaded", authFailed: false }),
+    ], false);
+    const turn = transcript.turns.at(-1)!;
+    expect(texts(turn)).toEqual([]);
+    expect(turn.finalText).toBe("API error: overloaded");
+  });
+});
