@@ -405,10 +405,13 @@ try {
     await settle(page);
     const statusHov = await measureSession(page, "s2");
 
-    // Live subtle indicator present on working/waiting rows in default Onyx view, absent on idle rows
+    // One status mark per row: an active row shows a single trailing status pinwheel and no leading mark; idle rows show none
     const liveIndicators = await page.evaluate(() => ({
-      workingHasLiveDot: !!document.querySelector('[data-row-sessions~="s2"] [data-testid="live-row-status"]'),
-      idleHasNoLiveDot: !document.querySelector('[data-row-sessions~="s3"] [data-testid="live-row-status"]'),
+      workingHasLiveDot:
+        document.querySelectorAll('[data-row-sessions~="s2"] [data-status-pinwheel]').length === 1 &&
+        !!document.querySelector('[data-row-sessions~="s2"] [data-testid="row-status-dot"] [data-status-pinwheel]') &&
+        !document.querySelector('[data-row-sessions~="s2"] [data-testid="live-row-status"]'),
+      idleHasNoLiveDot: !document.querySelector('[data-row-sessions~="s3"] [data-status-pinwheel]'),
     }));
 
     // Narrow 680px Settings modal a11y + collapsed drawer
@@ -441,7 +444,7 @@ try {
       {
         "ChatListSidebar status row hover delta is 0px": statusRest.row.height === statusHov.row.height && statusRest.title.width === statusHov.title.width,
         "ChatListSidebar has zero horizontal overflow": !statusRest.navOverflowX && !statusHov.navOverflowX,
-        "subtle live indicator shows on active rows and stays hidden on idle rows": liveIndicators.workingHasLiveDot && liveIndicators.idleHasNoLiveDot,
+        "one trailing status pinwheel on active rows, none on idle rows": liveIndicators.workingHasLiveDot && liveIndicators.idleHasNoLiveDot,
         "Settings modal has role=dialog and aria-modal=true": narrowSettings.role === "dialog" && narrowSettings.ariaModal === "true",
         "Settings modal collapses sidebar below 720px with zero overflow": narrowSettings.navHiddenAtRest && narrowSettings.toggleVisible && !narrowSettings.dialogOverflowX,
         "Settings narrow nav drawer opens and closes on Escape": drawerOpened && drawerClosedByEsc,
