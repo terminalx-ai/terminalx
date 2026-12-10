@@ -12,6 +12,8 @@ import { cn } from "@/lib/cn";
  *
  * Every top strip ends with one of these, and only the strip at the window's top right shows its buttons, so they sit
  * in the corner whichever views are open: the session's header, or the right panel's tabs when that panel is open.
+ * The main area is an inset card a small gap in from the window's edges, so the strip at the card's top right counts
+ * as the corner too; there the buttons are compact and rounded, to sit inside the card's rounded corner.
  * The floating panel has Close only, which hides it as its shortcut does.
  */
 export function WindowControls({ mac = isMac }: { mac?: boolean }) {
@@ -26,9 +28,10 @@ export function WindowControls({ mac = isMac }: { mac?: boolean }) {
   return (
     // Out of the layout (no box, no gap) unless this strip has the corner. There it goes to the end, unless a group
     // before it is already pushed right with ml-auto: two would split the free space between them.
-    <div ref={ref} className={cn("h-full shrink-0 self-stretch", corner ? "ml-auto flex [.ml-auto~&]:ml-0" : "hidden")} data-testid="window-controls" data-corner={corner || undefined}>
+    <div ref={ref} className={cn("h-full shrink-0 self-stretch", corner ? "ml-auto flex items-center gap-0.5 [.ml-auto~&]:ml-0" : "hidden")} data-testid="window-controls" data-corner={corner || undefined}>
       {corner && (
         <>
+          <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-hairline" />
           {!floating && (
             <>
               <ControlButton label="Minimize" onClick={() => void window().minimize().catch(failed)}>
@@ -58,8 +61,8 @@ function ControlButton({ label, close, onClick, children }: { label: string; clo
       // Not a drag handle: a press here is the button's, and a double press does not maximize.
       onDoubleClick={(event) => event.stopPropagation()}
       className={cn(
-        "flex h-full w-11 items-center justify-center text-muted-foreground transition-colors [&_svg]:size-3.5",
-        close ? "hover:bg-[#c42b1c] hover:text-white" : "hover:bg-foreground/10 hover:text-foreground",
+        "flex h-7 w-8.5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-3.5",
+        close ? "hover:bg-destructive hover:text-destructive-foreground" : "hover:bg-surface-hover hover:text-foreground",
       )}
     >
       {children}
@@ -67,9 +70,17 @@ function ControlButton({ label, close, onClick, children }: { label: string; clo
   );
 }
 
+/** The gap between the window's edges and the main area's inset card, read from its frame; 8px when unset. */
+function cardGap(frame: HTMLElement): number {
+  const gap = Number.parseFloat(getComputedStyle(frame).getPropertyValue("--card-gap"));
+  return Number.isFinite(gap) && gap >= 0 ? gap : 8;
+}
+
 /**
- * Whether the strip holding `ref` reaches the window's top right corner. Its right edge is the strip's (its padding
- * pulled back, so the buttons meet the corner), measured again when the strip or the window changes size.
+ * Whether the strip holding `ref` reaches the window's top right corner, or the top right corner of the main area's
+ * inset card (within the card's gap of the window's corner). At the window's own corner the strip's padding is pulled
+ * back, so the buttons meet the corner; inside the card they keep it, clear of the card's rounded edge. Measured
+ * again when the strip or the window changes size.
  */
 export function useAtTopRight(ref: React.RefObject<HTMLElement | null>, enabled: boolean): boolean {
   const [corner, setCorner] = useState(false);
@@ -79,9 +90,13 @@ export function useAtTopRight(ref: React.RefObject<HTMLElement | null>, enabled:
     if (!enabled || !element || !strip) return;
     const measure = () => {
       const box = strip.getBoundingClientRect();
-      const at = box.top <= 1 && box.width > 0 && box.right >= document.documentElement.clientWidth - 1;
-      element.style.marginRight = at ? `-${getComputedStyle(strip).paddingRight}` : "";
-      setCorner(at);
+      const width = document.documentElement.clientWidth;
+      const atWindow = box.top <= 1 && box.width > 0 && box.right >= width - 1;
+      const frame = atWindow ? null : strip.closest<HTMLElement>("[data-inset-sheet-frame]");
+      const gap = frame ? cardGap(frame) : 0;
+      const atSheet = !!frame && box.width > 0 && box.top <= gap + 1 && box.right >= width - gap - 1;
+      element.style.marginRight = atWindow ? `-${getComputedStyle(strip).paddingRight}` : "";
+      setCorner(atWindow || atSheet);
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);

@@ -27,6 +27,23 @@ function strip(right: number, top = 0) {
   return view;
 }
 
+/**
+ * A top strip inside the main area's inset card: the card sits `gap` px in from the window's edges (the frame's
+ * `--card-gap`), so its top right corner is not the window's. `gap: null` leaves the frame without the property.
+ */
+function sheetStrip(right: number, top: number, gap: string | null = "8px") {
+  const view = render(
+    <div data-inset-sheet-frame style={gap ? ({ "--card-gap": gap } as React.CSSProperties) : undefined}>
+      <div data-inset-sheet>
+        <header style={{ paddingRight: "8px" }}><WindowControls mac={false} /></header>
+      </div>
+    </div>,
+  );
+  const header = view.container.querySelector("header")!;
+  header.getBoundingClientRect = () => ({ top, right, width: right, left: 0, bottom: top + 40, height: 40, x: 0, y: top, toJSON: () => ({}) });
+  return view;
+}
+
 beforeEach(() => {
   Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: 1000 });
   mocks.floating = false;
@@ -63,6 +80,74 @@ describe("WindowControls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(mocks.hide).toHaveBeenCalledOnce();
     expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it("shows the controls in the strip at the top right of the inset card, inside its rounded corner", async () => {
+    const view = sheetStrip(992, 8);
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    const controls = view.getByTestId("window-controls");
+    expect(controls.dataset.corner).toBe("true");
+    // The buttons stay inside the card's padding rather than being pulled to its rounded edge.
+    expect(controls.style.marginRight).toBe("");
+    expect(screen.getByRole("button", { name: "Minimize" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Maximize" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(mocks.close).toHaveBeenCalledOnce();
+  });
+
+  it("reads the card's gap from the frame, and falls back to 8px when the frame has none", async () => {
+    sheetStrip(988, 12, "12px");
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    cleanup();
+    sheetStrip(992, 8, null);
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
+  it("shows nothing in an inset card's strip that is not at the card's top right", async () => {
+    // Left of a right panel: the panel's own strip has the corner.
+    sheetStrip(640, 8);
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    cleanup();
+    // Lower down the card, under the header.
+    sheetStrip(992, 48);
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  });
+
+  it("does not stretch the window corner's tolerance outside an inset card", async () => {
+    strip(992, 8);
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  });
+
+  it("still shows them when zen mode drops the card's gap and the strip meets the window corner", async () => {
+    const view = sheetStrip(1000, 0);
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    expect(view.getByTestId("window-controls").dataset.corner).toBe("true");
+    expect(screen.getByRole("button", { name: "Minimize" })).toBeTruthy();
+  });
+
+  it("draws compact rounded buttons after a divider, Close turning to the destructive colour on hover", async () => {
+    const view = sheetStrip(992, 8);
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+    const controls = view.getByTestId("window-controls");
+    const divider = controls.firstElementChild as HTMLElement;
+    expect(divider.getAttribute("aria-hidden")).toBe("true");
+    expect(divider.className).toContain("bg-hairline");
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close.className).toContain("hover:bg-destructive");
+    expect(close.className).toContain("hover:text-destructive-foreground");
+    expect(close.className).not.toMatch(/#[0-9a-f]{3,6}/i);
+    for (const name of ["Minimize", "Maximize", "Close"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button.className).toContain("h-7");
+      expect(button.className).toContain("rounded-md");
+      expect(button.className).toContain("focus-visible:ring-2");
+    }
+    expect(screen.getByRole("button", { name: "Minimize" }).className).toContain("hover:bg-surface-hover");
   });
 
   it("draws nothing on a Mac", () => {

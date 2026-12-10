@@ -40,8 +40,8 @@ import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
 import { AppMenu } from "./AppMenu";
 
 /**
- * The sidebar's titlebar, the same in every layout: AppMenu (Win/Linux) and Hide sidebar on the left,
- * with compact right-aligned Home and Search icon buttons to keep top chrome to a single 38px row.
+ * The sidebar's titlebar, the same in every layout: AppMenu (Win/Linux), then compact Home and Search icon
+ * buttons on the left, and Hide sidebar at the right end, keeping top chrome to a single 38px row.
  */
 export function SidebarTitlebar({
   onHide,
@@ -60,21 +60,6 @@ export function SidebarTitlebar({
   return (
     <div data-tauri-drag-region="deep" className="flex h-(--titlebar-h) shrink-0 items-center gap-1 pr-2" style={{ paddingLeft: unscaledTitlebarInset(TITLEBAR_INSET) }} data-testid="sidebar-titlebar">
       <AppMenu />
-      <WithTooltip label="Hide sidebar" shortcut="app.toggleSidebar">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Hide sidebar"
-          onClick={(event) => {
-            if (event.detail > 0) event.currentTarget.blur();
-            onHide();
-          }}
-          className="rounded-lg text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
-        >
-          <PanelLeft />
-        </Button>
-      </WithTooltip>
-      <div className="min-w-0 flex-1" />
       {(onOpenHome || onSearch) && (
         <div className="flex shrink-0 items-center gap-0.5">
           {onOpenHome && (
@@ -121,6 +106,21 @@ export function SidebarTitlebar({
           )}
         </div>
       )}
+      <div className="min-w-0 flex-1" />
+      <WithTooltip label="Hide sidebar" shortcut="app.toggleSidebar">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Hide sidebar"
+          onClick={(event) => {
+            if (event.detail > 0) event.currentTarget.blur();
+            onHide();
+          }}
+          className="rounded-lg text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4"
+        >
+          <PanelLeft />
+        </Button>
+      </WithTooltip>
     </div>
   );
 }

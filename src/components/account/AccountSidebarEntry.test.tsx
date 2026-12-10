@@ -1,18 +1,20 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PairingStatus } from "@/types/pairing";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listener: null as null | ((event: { payload: PairingStatus }) => void) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (_event, listener) => { mocks.listener = listener; return () => {}; }) }));
-const access = vi.hoisted(() => ({ plans: false, privacy: { ready: true, enabled: false, managed: false } }));
+const access = vi.hoisted(() => ({ plans: false, signingIn: false, privacy: { ready: true, enabled: false, managed: false } }));
 vi.mock("@/lib/dataPrivacy", async (original) => ({
   ...await original<typeof import("@/lib/dataPrivacy")>(),
   useDataPrivacy: () => access.privacy,
 }));
 vi.mock("@/lib/account", () => ({
-  signIn: vi.fn(), signOut: vi.fn(), openPasteLink: vi.fn(),
-  useAccount: () => ({
+  signIn: vi.fn(), signOut: vi.fn(), openPasteLink: vi.fn(), cancelSignIn: vi.fn(),
+  // Read by the app's key handling, which a key press in a menu reaches.
+  getAccount: () => ({ ready: true, busy: false, status: { state: "signed-out", identity: null, organizations: [] } }),
+  useAccount: () => access.signingIn ? { ready: true, busy: false, status: { state: "signing-in", identity: null, lastError: null } } : ({
     ready: true, busy: false,
     status: {
       state: "signed-in", identity: { name: "Ada", email: "ada@example.invalid", organizationId: "org-a" },
@@ -36,9 +38,10 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   access.plans = false;
+  access.signingIn = false;
   access.privacy.enabled = false;
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
 
 it("explains a drop on hover and retries through the native supervisor without opening Account", async () => {
   publish(offline);
@@ -141,4 +144,45 @@ it("opens the same account menu, with Log out, from the quiet footer's compact i
   fireEvent.click(screen.getByRole("menuitem", { name: "Log out" }));
   fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
   expect(signOut).toHaveBeenCalledOnce();
+});
+
+describe.each([false, true])("a sign-in waiting on the browser (compact: %s)", (compact) => {
+  const entry = () => (compact ? screen.getByTestId("sidebar-account-compact") : screen.getByRole("button", { name: /Finish signing in/ }));
+
+  it("says it is waiting, and its menu reopens the sign-in page or cancels it", async () => {
+    const account = await import("@/lib/account");
+    access.signingIn = true;
+    render(<AccountSidebarEntry onOpenAccount={mocks.open} compact={compact} />);
+    expect(entry().getAttribute("title")).toBe("Waiting for sign-in in your browser");
+    fireEvent.keyDown(entry(), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Reopen the sign-in page" }));
+    expect(account.signIn).toHaveBeenCalledOnce();
+    fireEvent.keyDown(entry(), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Cancel sign-in" }));
+    expect(account.cancelSignIn).toHaveBeenCalledOnce();
+    expect(mocks.open).not.toHaveBeenCalled();
+  });
+
+  it("keeps the dev app's paste-link dialog one step away", async () => {
+    const account = await import("@/lib/account");
+    access.signingIn = true;
+    render(<AccountSidebarEntry onOpenAccount={mocks.open} compact={compact} />);
+    fireEvent.keyDown(entry(), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Paste the sign-in link" }));
+    expect(account.openPasteLink).toHaveBeenCalledOnce();
+    expect(account.signIn).not.toHaveBeenCalled();
+  });
+
+  it("opens the menu once when the app is back in focus after 20 seconds of waiting", async () => {
+    vi.useFakeTimers();
+    access.signingIn = true;
+    render(<AccountSidebarEntry onOpenAccount={mocks.open} compact={compact} />);
+    act(() => { vi.advanceTimersByTime(10_000); globalThis.dispatchEvent(new Event("focus")); });
+    expect(screen.queryByRole("menuitem", { name: "Cancel sign-in" })).toBeNull();
+    act(() => { vi.advanceTimersByTime(10_000); globalThis.dispatchEvent(new Event("focus")); });
+    expect(screen.getByRole("menuitem", { name: "Cancel sign-in" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    act(() => { vi.advanceTimersByTime(60_000); globalThis.dispatchEvent(new Event("focus")); });
+    expect(screen.queryByRole("menuitem", { name: "Cancel sign-in" })).toBeNull();
+  });
 });

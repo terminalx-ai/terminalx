@@ -44,6 +44,8 @@ export interface TabLog {
   /** Epoch ms when the initial prompt was sent, kept through the first turn so the Working timer does not reset on handoff. */
   firstTurnStartedAt?: number;
   loaded: boolean;
+  /** Why the last history read failed; cleared when a read succeeds or the log is read again from scratch. */
+  loadError?: string;
   /**
    * True only after a manager history read reconciled current ownership, or,
    * for a cloud tab, while a live feed that caught up from its runtime's own
@@ -236,6 +238,7 @@ function admitHistoryRead(sessionId: string, tabId: string, token: ReturnType<ty
   const current = logs.get(key(sessionId, tabId));
   if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return;
   current.compactionContinuityKnown = true;
+  current.loadError = undefined;
   mergeTabEvents(sessionId, tabId, events);
 }
 
@@ -481,6 +484,7 @@ export async function loadTab(sessionId: string, tabId: string, resetGeneration?
     const fresh = logs.get(k);
     if (fresh && fresh.admission === token.incarnation && fresh.admission.generation === token.generation) {
       fresh.loaded = true;
+      fresh.loadError = error instanceof Error ? error.message : String(error);
       touch(k, true);
     }
     throw error;
@@ -625,6 +629,14 @@ function syncHistoryGeneration(sessionId: string, tabId: string, generation: str
 export async function reloadTabHistory(sessionId: string, tabId: string, resetGeneration?: string) {
   clearTabLog(key(sessionId, tabId));
   await loadTab(sessionId, tabId, resetGeneration);
+}
+
+/**
+ * Read a tab's history again from scratch after a read failed or is taking too long. An outstanding read is
+ * invalidated; a failure is recorded on the log as `loadError` rather than thrown.
+ */
+export async function retryLoadTab(sessionId: string, tabId: string) {
+  await reloadTabHistory(sessionId, tabId).catch(() => undefined);
 }
 
 /** Forget a tab's log, e.g. a cloud tab that was closed. */

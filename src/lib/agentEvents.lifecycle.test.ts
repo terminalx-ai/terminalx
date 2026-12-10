@@ -59,3 +59,32 @@ it("replaces reset history and rejects a read started before the reset", async (
   await loading;
   expect(store.getTabLog("s1", "t1").events).toEqual([first]);
 });
+
+it("records why history could not be read, and a retry reads it again and clears the error", async () => {
+  const store = await import("./agentEvents");
+  mocks.loadEvents.mockRejectedValueOnce(new Error("database is locked"));
+  await expect(store.loadTab("s1", "t1")).rejects.toThrow("database is locked");
+  expect(store.getTabLog("s1", "t1")).toMatchObject({ loaded: true, loadError: "database is locked" });
+
+  let finish!: (value: unknown[]) => void;
+  mocks.loadEvents.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  const retrying = store.retryLoadTab("s1", "t1");
+  // While the retry reads, the tab is loading again, with no error standing.
+  expect(store.getTabLog("s1", "t1").loaded).toBe(false);
+  expect(store.getTabLog("s1", "t1").loadError).toBeUndefined();
+  const event = { id: "e1", sessionId: "s1", tabId: "t1", harness: "claude", seq: 1, ts: "now", payload: { type: "assistant_text" as const, text: "back" } };
+  finish([event]);
+  await retrying;
+  expect(store.getTabLog("s1", "t1")).toMatchObject({ loaded: true, events: [event] });
+  expect(store.getTabLog("s1", "t1").loadError).toBeUndefined();
+});
+
+it("clears a standing load error once a later read succeeds", async () => {
+  const store = await import("./agentEvents");
+  mocks.loadEvents.mockRejectedValueOnce("unreadable");
+  await expect(store.loadTab("s1", "t1")).rejects.toBe("unreadable");
+  expect(store.getTabLog("s1", "t1").loadError).toBe("unreadable");
+  mocks.loadEvents.mockResolvedValueOnce([]);
+  await store.loadTab("s1", "t1");
+  expect(store.getTabLog("s1", "t1").loadError).toBeUndefined();
+});

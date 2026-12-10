@@ -1,6 +1,6 @@
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowDown, ChevronRight, Loader2 } from "@/icons";
+import { ArrowDown, ChevronRight, Loader2, TriangleAlert } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, type Transcript, type Turn } from "@/lib/transcript";
@@ -121,6 +121,8 @@ export const Chat = memo(function Chat({
   askMeta = null,
   takesKeys = active,
   loading = false,
+  loadError = null,
+  onRetryLoad,
   footer,
   onSendQueuedNow,
   sending = null,
@@ -173,6 +175,10 @@ export const Chat = memo(function Chat({
   takesKeys?: boolean;
   /** The conversation is on its way (a cloud tab opened here for the first time): empty is not "nothing yet". */
   loading?: boolean;
+  /** Why the saved conversation could not be read: drawn in place of the empty state, with Retry. */
+  loadError?: string | null;
+  /** Read the saved conversation again, offered once a load fails or runs long. */
+  onRetryLoad?: () => void;
   footer: React.ReactNode;
   /** Send a message queued behind the running turn now, where the backend can (local). */
   onSendQueuedNow?: (seq: number) => void;
@@ -848,14 +854,13 @@ export const Chat = memo(function Chat({
           <DisclosureMemory value={disclosures}>
           <DisclosureBulk value={bulkDisclosures}>
           <SearchDisclosures value={find.disclosures}>
-          {!turns.length && !live && !sending && !pending && !firstMessage && loading && (
-            // Loading is a label alone; the scene is for a conversation that really is empty.
-            <p role="status" className="flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
-              <Loader2 className="size-3 animate-spin" aria-hidden />
-              Loading the conversation…
-            </p>
+          {!turns.length && !live && !sending && !pending && !firstMessage && loadError != null && (
+            <ConversationLoadFailed onRetry={onRetryLoad} />
           )}
-          {!turns.length && !live && !sending && !pending && !firstMessage && !loading && (
+          {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
+            <ConversationLoading onRetry={onRetryLoad} />
+          )}
+          {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && !loading && (
             <div className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center" data-testid="empty-chat-state">
               <p className="text-center text-xs text-faint">Nothing here yet. Ask for something below.</p>
             </div>
@@ -911,12 +916,12 @@ export const Chat = memo(function Chat({
           {sending && <SendingMessage message={sending} cwd={cwd} onCancel={onCancelSending} />}
           {pending}
           {transcript.compacting && (
-            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-working text-xs">
+            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-flat tx-pill-working text-xs">
               <span className="text-shimmer">{COMPACTING_LINE}</span>
             </div>
           )}
           {transcript.retry && progressing && (
-            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-waiting text-xs">
+            <div className="mb-3.5 inline-flex items-center gap-1.5 tx-status-pill tx-pill-flat tx-pill-waiting text-xs">
               Retrying ({transcript.retry.attempt}/{transcript.retry.maxRetries})
               {transcript.retry.reason ? ` · ${transcript.retry.reason}` : ""}
             </div>
@@ -1066,6 +1071,62 @@ export function resetTarget(turns: Turn[], index: number): ResetTarget {
   const later = turns.slice(index + 1);
   const files = new Set(later.flatMap((t) => (t.completed ? turnFileChanges(t).map((change) => change.path) : [])));
   return { turn: index + 1, removed: later.map((_, i) => index + 2 + i), files: files.size };
+}
+
+/** How long the plain loading label stands before the wait is counted and Retry offered. */
+const SLOW_LOAD_MS = 8_000;
+
+function elapsedLabel(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/**
+ * The saved conversation on its way. A label alone at first; after a few seconds the wait is counted, with a
+ * hint why it can be slow and a Retry that reads it again.
+ */
+function ConversationLoading({ onRetry }: { onRetry?: () => void }) {
+  const [startedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(startedAt);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const elapsed = now - startedAt;
+  if (elapsed < SLOW_LOAD_MS) {
+    // Loading is a label alone; the scene is for a conversation that really is empty.
+    return (
+      <p role="status" className="flex h-[40vh] min-h-[160px] items-center justify-center gap-1.5 text-xs text-faint">
+        <Loader2 className="size-3 animate-spin" aria-hidden />
+        Loading the conversation…
+      </p>
+    );
+  }
+  return (
+    <div role="status" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-slow">
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Loader2 className="size-3 animate-spin" aria-hidden />
+        Still loading the conversation…
+        <span className="tabular-nums text-faint" data-testid="chat-load-elapsed">{elapsedLabel(elapsed)}</span>
+      </p>
+      <p className="max-w-80 text-xs text-faint">This can take a while after the app or PC closed unexpectedly.</p>
+      {onRetry && <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>}
+    </div>
+  );
+}
+
+/** The saved conversation could not be read: said plainly, never drawn as an empty chat. */
+function ConversationLoadFailed({ onRetry }: { onRetry?: () => void }) {
+  return (
+    <div role="alert" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-error">
+      <p className="flex items-center gap-1.5 text-xs text-foreground">
+        <span aria-hidden className="flex text-warning" data-testid="chat-load-error-icon"><TriangleAlert className="size-3.5" /></span>
+        Couldn't load this conversation.
+      </p>
+      <p className="max-w-80 text-xs text-faint">Your messages are still saved. Try again in a moment.</p>
+      {onRetry && <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>}
+    </div>
+  );
 }
 
 /** Subtle status line below the last reply when background tasks/processes are still running for this session. */
