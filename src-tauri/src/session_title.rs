@@ -30,9 +30,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::sink::EventSink;
@@ -58,6 +57,34 @@ const SYSTEM_PROMPT: &str = "You name coding sessions. You receive the opening m
 
 /// Sessions asked for in this process: each is named once, even when the run fails.
 static ASKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+/// Hidden runs at once. A pipeline that starts many sessions together queues
+/// their titles rather than starting an agent for each.
+const MAX_RUNNING: usize = 2;
+static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// A place among the [`MAX_RUNNING`] hidden runs, held until dropped.
+struct Slot;
+
+impl Slot {
+    fn take() -> Self {
+        let (count, freed) = &RUNNING;
+        let mut running = count.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *running >= MAX_RUNNING {
+            running = freed.wait(running).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *running += 1;
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let (count, freed) = &RUNNING;
+        let mut running = count.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *running = running.saturating_sub(1);
+        freed.notify_one();
+    }
+}
 
 /// What the title should be like. The reader's taste lives here: tune it to
 /// change every new session's name.
@@ -287,6 +314,8 @@ fn wants_title(session: &SessionEntry) -> bool {
 /// Write a title for `session_id` and give it to the session (and to its only
 /// tab). `None` when there was nothing to name or the reader named it meanwhile.
 fn name(session_id: &str) -> Result<Option<SessionEntry>, String> {
+    // Waits its turn first, so what is read below is current.
+    let _slot = Slot::take();
     let session = index::get(session_id).map_err(|error| error.to_string())?;
     if !wants_title(&session) {
         return Ok(None);
@@ -367,8 +396,8 @@ fn run_cli(
             None => command.env_remove(name),
         };
     }
-    let never = AtomicBool::new(false);
-    crate::git::output_feeding_until(command, asked.into_bytes(), TIMEOUT, &never).map_err(
+    // Built into the headless runtime too: the ungated runner.
+    crate::git::output_feeding(command, asked.into_bytes(), TIMEOUT).map_err(
         |error| match error {
             crate::git::RunError::TimedOut => "timed out".to_string(),
             _ => format!("{} could not write a title", route.name()),
@@ -823,6 +852,31 @@ mod tests {
         assert!(!forget_cursor_session(sessions.path(), "missing", folder.path()));
         assert!(forget_cursor_session(sessions.path(), "hidden", folder.path()));
         assert!(!sessions.path().join("hidden").exists());
+    }
+
+    #[test]
+    fn at_most_two_hidden_runs_go_at_once() {
+        let peak = Arc::new(Mutex::new((0usize, 0usize)));
+        let runs: Vec<_> = (0..6)
+            .map(|_| {
+                let peak = peak.clone();
+                std::thread::spawn(move || {
+                    let _slot = Slot::take();
+                    {
+                        let mut now = peak.lock().unwrap();
+                        now.0 += 1;
+                        now.1 = now.1.max(now.0);
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                    peak.lock().unwrap().0 -= 1;
+                })
+            })
+            .collect();
+        for run in runs {
+            run.join().unwrap();
+        }
+        assert_eq!(peak.lock().unwrap().1, MAX_RUNNING);
+        assert_eq!(*RUNNING.0.lock().unwrap(), 0, "every slot is given back");
     }
 }
 
