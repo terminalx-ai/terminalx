@@ -30,7 +30,7 @@ const TRAILING_STOPWORDS: &[&str] = &["a", "an", "the", "of", "to", "and", "or",
 const CLAUSE_ENDS: &[char] = &[',', ';', ':', '—', '–', '('];
 
 /// The prompt without the attribution line a mobile or shared send puts first.
-fn body(prompt: &str) -> &str {
+pub(crate) fn body(prompt: &str) -> &str {
     let prompt = prompt.trim();
     match prompt.strip_prefix(ATTRIBUTION).and_then(|rest| rest.split_once('\n')) {
         Some((_, text)) => text.trim(),
