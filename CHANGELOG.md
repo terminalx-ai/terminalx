@@ -1,5 +1,31 @@
 # TerminalX changelog
 
+## 0.2.60
+
+- Google Workspace plugins: the Customizations view is now Plugins, with
+  end-to-end Google Docs, Sheets, Slides, Drive, Calendar and Gmail
+  marketplace plugins using loopback OAuth, Keychain token storage, a
+  built-in MCP server, managed skills and `/` commands (#1883).
+- Undo, edit and rewind: Undo to this point shows a real file-diff preview
+  before it changes anything, Edit Message edits the prompt inline, and
+  rewind works for every agent carrier; plus P0 desktop UI polish (#1885).
+- Composer: each `/` command has its own icon, a picked command shows as a
+  chip, the run-location picker is always visible, and composer tools stay
+  reachable (#1877).
+- Sidebar footer is an icon-only row with Settings and its shortcut hint,
+  Pull requests, Issues, Update and Account (#1878).
+- Stopped turns read as Stopped instead of Failed, the swarm coordinator
+  keeps its swarm after an errored or stopped turn, and swarm board and
+  question states are clearer (#1879).
+- Chat, shell and usage fixes: stopped replies, the status pinwheel,
+  right-panel links, window controls, per-limit usage reset times and
+  Windows notification clicks (#1882).
+- Automations: expired Monitor tasks no longer keep a run open, and a stale
+  run can no longer overwrite the summary, so successful runs stop showing
+  as Failed (#1884).
+- Faster `pnpm tauri:dev` startup and no more Windows dev-build stack
+  overflow (#1880).
+
 ## 0.2.59
 
 - Native iOS and Android simulator dock with agent browser and simulator
