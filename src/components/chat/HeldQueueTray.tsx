@@ -175,7 +175,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50";
   return <>
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
-    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs shadow-sm" data-held-tray="">
+    {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="group/tray mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs shadow-sm" data-held-tray="">
     <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="shrink-0 text-xs font-medium text-foreground/90">Queued Messages</span>
@@ -207,7 +207,16 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
               className={cn(headerButton, "px-2 text-foreground ring-1 ring-accent/45 hover:ring-accent")}>
               <Play aria-hidden className="size-3" />Resume
             </button>
-          : <button type="button" disabled={locked || !!pauseOff} title={pauseOff ?? undefined} onClick={() => void change({ type: "pause", paused: true })} className={headerButton}>
+          : <button
+              type="button"
+              disabled={locked || !!pauseOff}
+              title={pauseOff ?? undefined}
+              onClick={() => void change({ type: "pause", paused: true })}
+              className={cn(
+                headerButton,
+                count <= 1 && "opacity-0 transition-opacity group-hover/tray:opacity-100 focus-visible:opacity-100",
+              )}
+            >
               <Pause aria-hidden className="size-3" />Pause queue
             </button>}
         <button type="button" aria-expanded={expanded} aria-label={expanded ? "Hide held follow-ups" : "Show held follow-ups"}
@@ -257,10 +266,12 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
             if (e.key === "ArrowUp" && index > 0) move(item.id, queue.items[index - 1].id);
             if (e.key === "ArrowDown" && index < count - 1) move(item.id, queue.items[index + 2]?.id ?? null);
           }}
-          className={cn("group/held flex min-h-9 min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-sm text-foreground transition-colors hover:bg-surface-hover", wentBack && "bg-pill-waiting-bg/40 ring-1 ring-inset ring-warning/40")}>
-          <button type="button" aria-label={`Drag follow-up ${index + 1}`} title={moveOff ?? "Drag to reorder (Alt+Up and Alt+Down from the keyboard)"} disabled={locked || !!moveOff}
-            tabIndex={-1} draggable={!locked && !moveOff && !editing} onDragStart={e => { setDragging(item.id); e.dataTransfer.setData("text/plain", item.id); e.dataTransfer.effectAllowed = "move"; }}
-            onDragEnd={() => setDragging(null)} className="-ml-1 shrink-0 cursor-grab text-faint opacity-0 transition-opacity group-hover/held:opacity-70 focus-visible:opacity-100 disabled:pointer-events-none"><GripVertical className="size-3.5" /></button>
+          className={cn("group/held -mx-1.5 flex min-h-9 min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-sm text-foreground transition-colors hover:bg-surface-hover", wentBack && "bg-pill-waiting-bg/40 ring-1 ring-inset ring-warning/40")}>
+          {count > 1 && !moveOff && (
+            <button type="button" aria-label={`Drag follow-up ${index + 1}`} title="Drag to reorder (Alt+Up and Alt+Down from the keyboard)" disabled={locked}
+              tabIndex={-1} draggable={!locked && !editing} onDragStart={e => { setDragging(item.id); e.dataTransfer.setData("text/plain", item.id); e.dataTransfer.effectAllowed = "move"; }}
+              onDragEnd={() => setDragging(null)} className="-ml-1 shrink-0 cursor-grab text-faint opacity-0 transition-opacity group-hover/held:opacity-70 focus-visible:opacity-100 disabled:pointer-events-none"><GripVertical className="size-3.5" /></button>
+          )}
           {count > 1 && <span className="w-4 shrink-0 font-mono text-2xs tabular-nums text-faint">{index + 1}</span>}
           {about?.author && <span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground" data-held-author="">{about.author}:</span>}
           <span className="min-w-0 flex-1 truncate text-sm text-foreground/95" title={item.text}>{item.text || (item.images.length ? "Image attachment" : "Attached files")}</span>
@@ -271,7 +282,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
           {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-pill-waiting-bg px-1.5 text-2xs text-pill-waiting-fg" data-testid="held-moved-back">
             <Undo2 aria-hidden className="size-2.5" />moved back
           </span>}
-          <span className="ml-auto flex shrink-0 items-center gap-0.5 text-muted-foreground">
+          <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
             <RowButton label={`Send follow-up ${index + 1} now`} title={about?.locked ?? "Send now"} disabled={rowLocked || !!editing} onClick={() => void change({ type: "sendNow", id: item.id })}><ArrowRight /></RowButton>
             <RowButton label={`Edit follow-up ${index + 1}`} title={about?.locked ?? about?.editLocked ?? "Edit"} editId={item.id} disabled={rowLocked || !!about?.editLocked || !!editing || queue.next === item.id} onClick={() => {
               lastEdited.current = item.id;

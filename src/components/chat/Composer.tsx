@@ -2510,7 +2510,7 @@ export function Composer({
                 open={aiEditorOpen}
                 onOpenChange={setAiEditorOpen}
                 // Its own button where it fits; a narrow composer keeps it in the + menu only.
-                hideTrigger={isNarrow || !aiEditor}
+                hideTrigger={isNarrow}
                 disabled={disabled || !aiEditor || dictation.dictating || reviewsReady > 0 || !draft.trim()}
                 reason={!aiEditor ? aiEditorUnavailable : dictation.dictating ? "Finish dictating first" : reviewsReady > 0 ? "Send or remove the review comments first" : !draft.trim() ? "Type something to edit" : null}
                 canSend={!disabled && !heldReason && !sending && !checkingMentions && !prMention.attaching}

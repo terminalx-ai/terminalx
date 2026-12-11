@@ -271,3 +271,13 @@ it("draws the count, paused and attachment chips without an outline", () => {
   expect(outline(attachment)).toEqual([]);
   expect(attachment.className).toContain("bg-veil-strong");
 });
+
+it("omits the drag handle spacer when only one message is queued", () => {
+  const single: HeldQueue = { ...initial, items: [initial.items[0]] };
+  render(<HeldQueueTray queue={single} busy onChange={vi.fn()} />);
+  expect(screen.queryByLabelText("Drag follow-up 1")).toBeNull();
+  expect(screen.getByText("first")).toBeTruthy();
+  expect(screen.getByLabelText("Send follow-up 1 now")).toBeTruthy();
+  expect(screen.getByLabelText("Edit follow-up 1")).toBeTruthy();
+  expect(screen.getByLabelText("Delete follow-up 1")).toBeTruthy();
+});

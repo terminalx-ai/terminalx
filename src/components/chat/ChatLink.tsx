@@ -27,7 +27,8 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { copyText } from "@/lib/clipboard";
 import { fileManager, isMac, revealInFileManager } from "@/lib/platform";
 import { citedFileKind, type CitedFileKind } from "@/lib/codexCitations";
-import { AgentsSwarm, File, FileImage, FilePdf, FileSpreadsheet, FileText, Presentation } from "@/icons";
+import { File, FileImage, FilePdf, FileSpreadsheet, FileText, Presentation } from "@/icons";
+import { SwarmBeeIcon } from "./SwarmBeeIcon";
 
 /** `file`: drawn as the chip of a file the agent handed over (#776), not as an inline link. */
 type Props = AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps & { context?: ChatLinkContext; file?: boolean };
@@ -206,7 +207,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
         <FileIcon kind={citedFileKind(originalHref)} />
         <span className="min-w-0 truncate">{children}</span>
       </> : isSwarmLink ? <>
-        <AgentsSwarm aria-hidden className="size-3.5 shrink-0 translate-y-[2px]" />
+        <SwarmBeeIcon className="translate-y-[2px]" />
         <span>{children}</span>
       </> : children}
     </a>

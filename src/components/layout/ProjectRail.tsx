@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { SessionRowData } from "./SessionRowExtras";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Bot as BotIcon, CalendarClock, CircleDot, Folder, Home, Plus, Search, Sliders } from "@/icons";
+import { Bot as BotIcon, CalendarClock, CircleDot, Folder, Home, Plus, Puzzle, Search } from "@/icons";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -240,7 +240,7 @@ export function AppDestinations({
     count: automationStatus.failures || undefined,
   };
   const customizations = onOpenSkills
-    ? ({ id: "skills", label: "Plugins", shortcut: "app.skills", icon: <Sliders />, onOpen: onOpenSkills } satisfies Destination)
+    ? ({ id: "skills", label: "Plugins", shortcut: "app.skills", icon: <Puzzle />, onOpen: onOpenSkills } satisfies Destination)
     : null;
   // Bots (PRO-467) remain gated behind Settings → Experimental → Bots and sidebar visibility.
   const botsOn = useExperimentalSettings()?.bots === true;

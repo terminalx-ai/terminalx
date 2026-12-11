@@ -6,7 +6,7 @@ import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
 import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
 import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, usePrefs } from "@/lib/prefs";
-import { localAiEditor } from "@/lib/aiEdit";
+import { draftAiEditor, localAiEditor } from "@/lib/aiEdit";
 import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
@@ -1915,8 +1915,8 @@ export function TabView({
             waking: outbox?.workspaceStatus === "resuming",
             onLinkIssue: local && session.kind !== "quick" ? () => openLinkIssue(session.id) : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
-            aiEditor: local && tab.harness === "claude" ? localAiEditor(session.id, tab.id) : null,
-            aiEditorUnavailable: local ? "The AI Editor works in Claude Code tabs for now" : "The AI Editor works in local tabs for now",
+            aiEditor: local ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd)) : null,
+            aiEditorUnavailable: "The AI Editor works in local tabs for now",
             setupRunning: setup?.status === "running" || setup?.status === "pending" || setup?.status === "stopping",
             followUps: backend.changeHeldQueue ? followUps : undefined,
             sendScope,

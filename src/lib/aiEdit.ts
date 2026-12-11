@@ -22,3 +22,13 @@ export function localAiEditor(sessionId: string, tabId: string): AiEditorBackend
     },
   };
 }
+
+/** A draft-only one-shot AI Editor for Home and non-Claude local tabs. */
+export function draftAiEditor(cwd?: string | null): AiEditorBackend {
+  return {
+    run: (edit, text, requestId) => invoke<string>("ai_edit_draft", { cwd: cwd ?? null, requestId, edit, text }),
+    cancel: (requestId) => {
+      void invoke("ai_edit_cancel", { requestId }).catch(() => undefined);
+    },
+  };
+}

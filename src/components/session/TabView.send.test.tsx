@@ -89,6 +89,8 @@ afterEach(() => {
 });
 
 describe("sending a message (#727)", () => {
+  beforeEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "now" }); });
+  afterEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "hold" }); });
   it("keeps an unsent screenshot through a round trip to terminal view", async () => {
     runtime(false);
     vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:shot", revokeObjectURL: vi.fn() }));
@@ -379,7 +381,7 @@ async function sendCost({ times = 1 }: { times?: number } = {}) {
 
 // PRO-254: exercise the real composer, route, backend command and queue tray.
 describe("held follow-ups", () => {
-  afterEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "now" }); });
+  afterEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "hold" }); });
   it.each([
     ["hold", false, false], ["now", true, false], ["hold", true, true],
   ] as const)("routes setting %s, alternate shortcut=%s through the queue (send now=%s)", async (setting, alternate, sendNow) => {
@@ -405,6 +407,8 @@ describe("held follow-ups", () => {
 });
 
 describe("sending files (PRO-290)", () => {
+  beforeEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "now" }); });
+  afterEach(async () => { const { setPrefs } = await import("@/lib/prefs"); setPrefs({ followUps: "hold" }); });
   const notes = () => new File([new Uint8Array([1, 2, 3])], "notes.md", { type: "text/markdown" });
   const drop = (files: File[]) => fireEvent.drop(field().parentElement!, { dataTransfer: { files, types: ["Files"] } });
   const stored = (folder: string) => [{ path: `/home/.terminalx/attachments/${session.id}/${folder}/notes.md`, name: "notes.md", mediaType: "text/markdown", size: 3 }];
