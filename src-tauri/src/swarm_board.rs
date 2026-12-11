@@ -2103,7 +2103,7 @@ impl SwarmManager {
             .filter(|c| !c.is_empty() && c != "*");
         let now = Utc::now().to_rfc3339();
 
-        let (message, tx) = {
+        let (message, tx, updated_overview) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get_mut(swarm_id)
@@ -2149,8 +2149,10 @@ impl SwarmManager {
                 }
             }
 
-            // S1: When a worker reports [done], move its open active/needs_you overview tasks to review
-            // so the Overview board stays live instead of going stale.
+            // S1: When a worker reports [done], move its open active overview tasks to review
+            // (preserving needs_you tasks that still await user input), persist overview.json,
+            // and emit OverviewPublished so the live UI updates immediately.
+            let mut updated_overview = None;
             if is_done && sender != "coordinator" {
                 if let Some(ref mut published) = inst.overview {
                     let mut changed = false;
@@ -2159,9 +2161,7 @@ impl SwarmManager {
                             .owners
                             .iter()
                             .any(|o| normalize_handle(o) == sender);
-                        if owned_by_sender
-                            && matches!(task.state.as_deref(), Some("active") | Some("needs_you"))
-                        {
+                        if owned_by_sender && task.state.as_deref() == Some("active") {
                             task.state = Some("review".to_string());
                             changed = true;
                         }
@@ -2169,6 +2169,7 @@ impl SwarmManager {
                     if changed {
                         published.revision = published.revision.saturating_add(1);
                         published.updated_at = now.clone();
+                        updated_overview = Some(published.clone());
                     }
                 }
             }
@@ -2192,8 +2193,11 @@ impl SwarmManager {
             inst.plan.updated_at = now;
             inst.persist_board_atomic()?;
             inst.persist_state_files()?;
+            if updated_overview.is_some() {
+                inst.persist_overview()?;
+            }
 
-            (message, inst.tx.clone())
+            (message, inst.tx.clone(), updated_overview)
         };
 
         self.emit_event(
@@ -2203,6 +2207,16 @@ impl SwarmManager {
                 message: message.clone(),
             },
         );
+
+        if let Some(overview) = updated_overview {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::OverviewPublished {
+                    swarm_id: swarm_id.to_string(),
+                    overview,
+                },
+            );
+        }
 
         Ok(message)
     }
@@ -3256,10 +3270,10 @@ impl SwarmManager {
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
 
-        if matches!(member.workspace_mode, SwarmWorkspaceMode::Branch) {
-            if let Some(path) = member.worktree_path.as_deref() {
-                cleanup_worker_workspace(&root_dir, &worktrees_dir, Path::new(path));
-            }
+        // Clean up any isolated worktree under worktrees_dir regardless of workspace_mode
+        // so legacy Share-mode worktrees from older builds are also removed safely.
+        if let Some(path) = member.worktree_path.as_deref() {
+            cleanup_worker_workspace(&root_dir, &worktrees_dir, Path::new(path));
         }
 
         self.emit_event(
@@ -5374,17 +5388,34 @@ mod tests {
         )
         .unwrap();
 
-        mgr.post_message(&swarm.swarm_id, "alpha", "@coordinator [done] finished both tasks")
+        let mut rx = mgr.subscribe_all();
+        mgr.post_message(&swarm.swarm_id, "alpha", "@coordinator [done] finished active task")
             .unwrap();
 
         let snap = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap();
         let ov = snap.overview.expect("overview present");
         assert_eq!(ov.revision, 2);
-        assert!(ov
-            .overview
-            .tasks
-            .iter()
-            .all(|t| t.state.as_deref() == Some("review")));
+        assert_eq!(ov.overview.tasks[0].state.as_deref(), Some("review"));
+        assert_eq!(
+            ov.overview.tasks[1].state.as_deref(),
+            Some("needs_you"),
+            "needs_you tasks must stay open until the user answers"
+        );
+        // Verify OverviewPublished was emitted and persisted to overview.json
+        let mut saw_overview_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, SwarmBoardEvent::OverviewPublished { .. }) {
+                saw_overview_event = true;
+            }
+        }
+        assert!(saw_overview_event, "expected OverviewPublished event on auto-move");
+        let ov_path = dir
+            .path()
+            .join("swarms")
+            .join(&swarm.swarm_id)
+            .join("overview.json");
+        let saved_ov = fs::read_to_string(&ov_path).expect("overview.json persisted");
+        assert!(saved_ov.contains("\"review\""));
     }
 
     #[test]

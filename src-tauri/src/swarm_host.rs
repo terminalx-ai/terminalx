@@ -297,7 +297,7 @@ impl SwarmHost {
             .count();
         if live_count >= max_members as usize {
             bail!(
-                "Swarm member limit reached ({live_count}/{max_members}). Kill a running worker or raise orchestrator.swarmMaxMembers."
+                "Swarm member limit reached ({live_count}/{max_members}). Wait for a worker to finish, kill one, or raise orchestrator.swarmMaxMembers."
             );
         }
 
@@ -505,8 +505,18 @@ impl SwarmHost {
             Err(err)
                 if format!("{err:#}").contains(crate::swarm_board::ERR_READ_REQUIRED_BEFORE_PARK) =>
             {
-                // S8: Implicitly catch up read_for_member after a delivered wake so swarm_wait
-                // does not fail with a redundant read_board requirement.
+                // S8: Only auto-catch-up when there are no unread messages after `since` that
+                // mention the member or @all; never silently drop unread messages.
+                let unread = self.manager.read_board(swarm_id, Some(since), None, None)?;
+                let handle = name.trim().trim_start_matches('@').to_ascii_lowercase();
+                let has_unread_for_member = unread.iter().any(|m| {
+                    m.sender != handle
+                        && (m.mentions.iter().any(|t| t == &handle || t == "all")
+                            || mode == SwarmWakeMode::Anything)
+                });
+                if has_unread_for_member {
+                    return Err(err);
+                }
                 let _ = self.manager.read_for_member(swarm_id, name, since, Some(0))?;
                 self.manager.park(swarm_id, name, since, mode)?
             }
