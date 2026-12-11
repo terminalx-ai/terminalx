@@ -27,10 +27,11 @@ import {
 import { loadNotificationSettings, onNotificationSettingsChanged } from "../notifications/store";
 import { accountHostIdentityMatches } from "../pairing/account-identity";
 import type { AccountHost } from "../pairing/account-client";
+import { ACCOUNT_PAIRING_CAPABILITY } from "../pairing/contracts";
 import { pairingStep } from "../pairing/errors";
 import { pairFromOffer, recoverPendingPairing, type PairingProgress } from "../pairing/pair";
 import { extractPairingNameFromUrl, parsePairingCodeOrThrow } from "../pairing/parse";
-import { readHostCredential, readHosts, removeHost, setHostKind, setHostNames, type StoredHost } from "../store/hosts";
+import { readHostCredential, readHosts, removeHost, setHostKind, setHostNames, type HostCredential, type StoredHost } from "../store/hosts";
 import { readAccountMachinePrefs, setAccountMachineHidden, setAccountMachineName, takeAccountMachinePrefs, type AccountMachinePrefs } from "../store/account-machines";
 import { cleanHostName, FALLBACK_HOST_LABEL, hostDisplayName } from "../store/host-name";
 import { CONNECTION_LOG_CAPACITY, HostConnection, type ConnectionLogEntry, type ConnectionStage } from "../transport/connection";
@@ -179,15 +180,32 @@ export function AppProvider({ children }: PropsWithChildren) {
   const connection = useMemo(() => new HostConnection(device), [device]);
   const api = useMemo(() => new HostApi(connection), [connection]);
   const [ready, setReady] = useState(false);
-  const [session, setSession] = useState<CloudSession | null>(null);
+  const [session, setSessionState] = useState<CloudSession | null>(null);
+  const sessionRef = useRef<CloudSession | null>(null);
+  const setSession = useCallback((next: CloudSession | null) => {
+    sessionRef.current = next;
+    setSessionState(next);
+  }, []);
   const signingOutRef = useRef(false);
   const [hosts, setHosts] = useState<StoredHost[]>([]);
-  const [accountHosts, setAccountHosts] = useState<AccountHost[]>([]);
+  const [accountHosts, setAccountHostsState] = useState<AccountHost[]>([]);
+  const accountHostsRef = useRef<AccountHost[]>([]);
+  const setAccountHosts = useCallback((next: AccountHost[]) => {
+    accountHostsRef.current = next;
+    setAccountHostsState(next);
+  }, []);
   const [accountMachinePrefs, setAccountMachinePrefs] = useState<AccountMachinePrefs>({});
-  const [installationState, setInstallationState] = useState<InstallationState>("ready");
+  const [installationState, setInstallationStateState] = useState<InstallationState>("ready");
+  const installationStateRef = useRef<InstallationState>("ready");
+  const setInstallationState = useCallback((next: InstallationState) => {
+    installationStateRef.current = next;
+    setInstallationStateState(next);
+  }, []);
   const [activeHost, setActiveHost] = useState<StoredHost | null>(null);
   const activeHostRef = useRef<StoredHost | null>(null);
   const selectionGeneration = useRef(0);
+  const pendingCredentialHostRef = useRef<StoredHost | null>(null);
+  const recoveringHostsRef = useRef<Map<string, Promise<void>>>(new Map());
   const [connectionStage, setConnectionStage] = useState<ConnectionStage>("idle");
   const connectionStageRef = useRef<ConnectionStage>("idle");
   const [connectionAttempt, setConnectionAttempt] = useState(0);
@@ -231,7 +249,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     }
     held.current = result.hold;
     setAccessCode({ id: ++holds.current, email: result.hold.email });
-  }, []);
+  }, [setSession]);
 
   const loadHosts = useCallback(async () => {
     const storedHosts = await readHosts();
@@ -293,6 +311,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const outcome = await refreshStoredSession();
     if (outcome.status === "rejected") {
       selectionGeneration.current++;
+      pendingCredentialHostRef.current = null;
       connection.stop();
       void clearAllLiveActivities();
       activeHostRef.current = null;
@@ -314,25 +333,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     // Refreshed here or elsewhere: the copy in state is the stored one again, or it would be refreshed with a spent token.
     if (outcome.session.accessToken !== stored.accessToken || outcome.session.refreshToken !== stored.refreshToken) setSession(outcome.session);
     return outcome.session;
-  }, [api, connection, loadHosts]);
-
-  const refreshMachines = useCallback(async () => {
-    if (!session) return;
-    setLoadingMachines(true);
-    setError(null);
-    try {
-      const currentSession = await refreshCloudSession(session);
-      if (!currentSession) return;
-      const result = await discoverMachines(currentSession);
-      setAccountHosts(result.hosts);
-      setInstallationState(result.installationState);
-      await loadHosts();
-    } catch (cause) {
-      setError(readableError(cause));
-    } finally {
-      setLoadingMachines(false);
-    }
-  }, [loadHosts, refreshCloudSession, session]);
+  }, [api, connection, loadHosts, setAccountHosts, setSession, setSessions]);
 
   const restoringSessions = useRef<Promise<void> | null>(null);
   const summariesRun = useRef<Promise<void> | null>(null);
@@ -382,6 +383,66 @@ export function AppProvider({ children }: PropsWithChildren) {
     return run;
   }, [api, connection, showSessions]);
 
+  const recoverHostCredential = useCallback(async (
+    host: StoredHost,
+    generation: number,
+    signal?: AbortSignal,
+  ): Promise<
+    | { status: "recovered"; host: StoredHost; credential: HostCredential }
+    | { status: "offline" }
+    | { status: "blocked" }
+    | { status: "missing" }
+    | { status: "aborted" }
+  > => {
+    const stale = () => Boolean(signal?.aborted) || generation !== selectionGeneration.current;
+    const activeSession = sessionRef.current;
+    if (!activeSession || signingOutRef.current) return { status: "missing" };
+    const findMatch = (list: readonly AccountHost[]) =>
+      list.find((item) => item.hostPublicKeyB64 === host.publicKeyB64 && accountHostIdentityMatches(item)) ?? null;
+
+    const currentSession = await refreshCloudSession(activeSession);
+    if (stale()) return { status: "aborted" };
+    if (!currentSession) return { status: "missing" };
+
+    let match = findMatch(accountHostsRef.current);
+    let state = installationStateRef.current;
+    if (state !== "ready" || !match || match.reachability !== "live") {
+      const result = await discoverMachines(currentSession);
+      if (stale()) return { status: "aborted" };
+      setAccountHosts(result.hosts);
+      setInstallationState(result.installationState);
+      state = result.installationState;
+      match = findMatch(result.hosts);
+    }
+    if (state !== "ready") return { status: "blocked" };
+    if (!match || !match.capabilities.includes(ACCOUNT_PAIRING_CAPABILITY)) return { status: "missing" };
+    if (match.reachability !== "live") return { status: "offline" };
+
+    let inFlight = recoveringHostsRef.current.get(match.hostId);
+    if (!inFlight) {
+      const target = match;
+      inFlight = pairDiscoveredMachine(currentSession, target).finally(() => {
+        if (recoveringHostsRef.current.get(target.hostId) === inFlight) recoveringHostsRef.current.delete(target.hostId);
+      });
+      recoveringHostsRef.current.set(match.hostId, inFlight);
+    }
+    try {
+      await inFlight;
+    } catch (cause) {
+      await loadHosts().catch(() => undefined);
+      throw cause;
+    }
+    if (stale()) return { status: "aborted" };
+    const storedHosts = await readHosts();
+    if (stale()) return { status: "aborted" };
+    setHosts(storedHosts);
+    const updatedHost = storedHosts.find((item) => item.id === match.hostId || item.publicKeyB64 === host.publicKeyB64) ?? host;
+    const credential = await readHostCredential(updatedHost.id);
+    if (stale()) return { status: "aborted" };
+    if (!credential) return { status: "missing" };
+    return { status: "recovered", host: updatedHost, credential };
+  }, [loadHosts, refreshCloudSession, setAccountHosts, setInstallationState]);
+
   const connectHost = useCallback(async (host: StoredHost, signal?: AbortSignal) => {
     if (signal?.aborted) return false;
     const generation = ++selectionGeneration.current;
@@ -392,20 +453,35 @@ export function AppProvider({ children }: PropsWithChildren) {
       return true;
     }
     try {
-      const list = readSaved(host.id, "summaries", isSummaryList);
-      const version = readSaved(host.id, "summariesVersion", isSavedVersion);
-      const credential = await readHostCredential(host.id);
+      let targetHost = host;
+      let list = readSaved(host.id, "summaries", isSummaryList);
+      let version = readSaved(host.id, "summariesVersion", isSavedVersion);
+      let credential = await readHostCredential(host.id);
       if (signal?.aborted || generation !== selectionGeneration.current) return false;
       if (!credential) {
-        setError("The device credential is unavailable. Pair this computer again.");
-        return false;
+        const recovery = await recoverHostCredential(host, generation, signal);
+        if (signal?.aborted || generation !== selectionGeneration.current || recovery.status === "aborted") return false;
+        if (recovery.status === "recovered") {
+          targetHost = recovery.host;
+          credential = recovery.credential;
+          if (targetHost.id !== host.id) {
+            list = readSaved(targetHost.id, "summaries", isSummaryList);
+            version = readSaved(targetHost.id, "summariesVersion", isSavedVersion);
+          }
+        } else {
+          pendingCredentialHostRef.current = host;
+          if (recovery.status === "offline") setError("Open TerminalX on that machine to reconnect it with your account.");
+          else if (recovery.status === "missing") setError("The device credential is unavailable. Pair this computer again.");
+          return false;
+        }
       }
+      pendingCredentialHostRef.current = null;
       api.resetConnection(true);
-      activeHostRef.current = host;
-      setActiveHost(host);
+      activeHostRef.current = targetHost;
+      setActiveHost(targetHost);
       setSessions([]);
       setLoadingSessions(true);
-      const current = (): boolean => !signal?.aborted && activeHostRef.current?.id === host.id && restoringSessions.current === restore;
+      const current = (): boolean => !signal?.aborted && activeHostRef.current?.id === targetHost.id && restoringSessions.current === restore;
       const shown = list.then((saved) => {
         if (saved && current()) {
           setSessions(saved);
@@ -420,14 +496,44 @@ export function AppProvider({ children }: PropsWithChildren) {
         if (restoringSessions.current === restore) restoringSessions.current = null;
       });
       restoringSessions.current = restore;
-      connection.start(host, credential);
+      connection.start(targetHost, credential);
       await shown;
       return !signal?.aborted && generation === selectionGeneration.current;
     } catch (cause) {
       if (!signal?.aborted && generation === selectionGeneration.current && !isTransportError(cause)) setError(readableError(cause));
       return false;
     }
-  }, [api, connection, refreshSessions, setSessions]);
+  }, [api, connection, recoverHostCredential, refreshSessions, setSessions]);
+
+  const refreshMachines = useCallback(async () => {
+    const activeSession = sessionRef.current;
+    if (!activeSession) return;
+    setLoadingMachines(true);
+    setError(null);
+    let retryHost: StoredHost | null = null;
+    try {
+      const currentSession = await refreshCloudSession(activeSession);
+      if (!currentSession) return;
+      const result = await discoverMachines(currentSession);
+      setAccountHosts(result.hosts);
+      setInstallationState(result.installationState);
+      await loadHosts();
+      const pending = pendingCredentialHostRef.current;
+      if (pending && !activeHostRef.current && result.installationState === "ready") {
+        const match = result.hosts.find((item) => item.hostPublicKeyB64 === pending.publicKeyB64 && accountHostIdentityMatches(item));
+        if (match && match.reachability === "live" && match.capabilities.includes(ACCOUNT_PAIRING_CAPABILITY)) {
+          retryHost = pending;
+        }
+      }
+    } catch (cause) {
+      setError(readableError(cause));
+    } finally {
+      setLoadingMachines(false);
+    }
+    if (retryHost && !activeHostRef.current && pendingCredentialHostRef.current?.id === retryHost.id) {
+      await connectHost(retryHost);
+    }
+  }, [connectHost, loadHosts, refreshCloudSession, setAccountHosts, setInstallationState]);
 
   useEffect(() => {
     const startup = new AbortController();
@@ -489,7 +595,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       void finishSignIn(url).then(land).catch((cause: unknown) => setError(readableError(cause))).finally(() => setSigningIn(false));
     });
     return () => { startup.abort(); selectionGeneration.current++; restoringSessions.current = null; linking.remove(); };
-  }, [api, connectHost, device, land, loadHosts]);
+  }, [api, connectHost, device, land, loadHosts, setSession]);
 
   useEffect(() => {
     const catchUp = () => {
@@ -691,7 +797,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     }
     if (outcome.status === "ticket_dead" && held.current === hold) held.current = null;
     return outcome;
-  }, [refreshNetwork]);
+  }, [refreshNetwork, setSession]);
   const cancelAccessCode = useCallback(() => {
     held.current = null;
     setAccessCode(null);
@@ -703,6 +809,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     signingOutRef.current = true;
     try {
       selectionGeneration.current++;
+      pendingCredentialHostRef.current = null;
       connection.stop();
       void clearAllLiveActivities();
       activeHostRef.current = null;
@@ -726,7 +833,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     } finally {
       signingOutRef.current = false;
     }
-  }, [api, connection, loadHosts, session]);
+  }, [api, connection, loadHosts, session, setAccountHosts, setSession, setSessions]);
   const signOut = useCallback(() => endSession(true), [endSession]);
   const forgetDeletedAccount = useCallback(() => endSession(false), [endSession]);
 
@@ -772,6 +879,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       // The link may say what the computer is called; an older desktop's does not, and the fallback label stays until it does.
       const hostName = cleanHostName(extractPairingNameFromUrl(code));
       const paired = await pairFromOffer({ offer, label: FALLBACK_HOST_LABEL, provenance: { kind: "explicit" }, onProgress: setPairingProgress, device });
+      if (pendingCredentialHostRef.current?.id === paired.id || pendingCredentialHostRef.current?.publicKeyB64 === paired.publicKeyB64) pendingCredentialHostRef.current = null;
       if (hostName) await pairingStep("persistence", () => setHostNames(paired.id, { hostName }));
       await pairingStep("persistence", loadHosts);
     } catch (cause) {
@@ -801,14 +909,16 @@ export function AppProvider({ children }: PropsWithChildren) {
   const disconnectHost = useCallback(() => {
     const previousHostId = activeHostRef.current?.id;
     selectionGeneration.current++;
+    pendingCredentialHostRef.current = null;
     connection.stop();
     activeHostRef.current = null;
     setActiveHost(null);
     setSessions([]);
     if (previousHostId) void clearHostLiveActivities(previousHostId);
-  }, [connection]);
+  }, [connection, setSessions]);
 
   const forgetHost = useCallback(async (hostId: string) => {
+    if (pendingCredentialHostRef.current?.id === hostId) pendingCredentialHostRef.current = null;
     // A machine still on the account would be offered again at once under "Available to pair":
     // forgetting it also hides it on this phone (#987). Pairing it again shows it again.
     const forgotten = (await readHosts()).find((host) => host.id === hostId);
