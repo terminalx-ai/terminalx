@@ -207,8 +207,11 @@ describe("cloud organizations in the sidebar", () => {
     expect(headings).toEqual(["Local", "Acme", "Beta"]);
     expect(within(list).queryByRole("button", { name: "Projects" })).toBeNull();
     const acme = orgSection(ORG);
-    // A repository with two workspaces is one project; each workspace names its sessions. A blank project is listed by its name.
-    expect(within(acme).getAllByRole("group").map((group) => group.getAttribute("aria-label"))).toEqual(["My workspaces section", "Shared with me section", "acme/api", "image-only"]);
+    // When viewer ownership is unresolved, omit empty built-in sections ("—" / "No workspaces yet") above fallback projects.
+    expect(within(acme).getAllByRole("group").map((group) => group.getAttribute("aria-label"))).toEqual(["acme/api", "image-only"]);
+    expect(within(acme).queryByText("—")).toBeNull();
+    expect(within(acme).queryByText("No workspaces yet")).toBeNull();
+    expect(within(acme).queryByText("No shared workspaces")).toBeNull();
     const api = within(acme).getByRole("group", { name: "acme/api" });
     expect(within(api).queryAllByTestId("cloud-workspace-group")).toHaveLength(0);
     const fix = within(api).getByRole("button", { name: /^Fix login redirect/, description: /Status: Backlog$/ });

@@ -501,7 +501,7 @@ export function CombinedDiffView({
       {!turnReviewMode && (
       <div
         data-testid="combined-sticky-header"
-        className="shrink-0 border-b border-hairline bg-card/85 text-xs"
+        className="shrink-0 border-b border-hairline bg-popover text-xs"
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-1.5">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -1243,7 +1243,7 @@ function CombinedFileSection({
       {turnReviewMode ? (
         <header
           className={cn(
-            "sticky top-0 z-10 flex items-center gap-2 bg-card/95 px-3 py-2 text-xs backdrop-blur-xs",
+            "sticky top-0 z-10 flex items-center gap-2 bg-popover px-3 py-2 text-xs",
             !collapsed && "border-b border-hairline",
           )}
         >
@@ -1306,7 +1306,7 @@ function CombinedFileSection({
       ) : (
         <header
           className={cn(
-            "sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-card/95 px-3 py-2 text-xs backdrop-blur-xs",
+            "sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover px-3 py-2 text-xs",
             collapsed ? "rounded-xl" : "rounded-t-xl border-b border-hairline",
           )}
         >

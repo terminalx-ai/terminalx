@@ -329,6 +329,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   const resultsRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [narrowSearchOpen, setNarrowSearchOpen] = useState(false);
   const [narrowNavOpen, setNarrowNavOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
@@ -457,6 +458,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     setOrganizationPage(null);
     setQuery("");
     setSearchOpen(false);
+    setNarrowSearchOpen(false);
     setSelected(0);
     setSelectionRequest((request) => request + 1);
   }, [initial.primaryTab, initial.section, initial.dedicated, initial.target, initial.scope, initialTab, initialProjectPath, openRequest]);
@@ -518,15 +520,19 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
   const openSearch = useCallback(() => {
     setSearchOpen(true);
+    if (typeof window !== "undefined" && window.innerWidth < 720) {
+      setNarrowNavOpen(false);
+      setNarrowSearchOpen(true);
+    }
     inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
 
   useEffect(() => {
-    if (!searchOpen) return;
+    if (!searchOpen && !narrowSearchOpen) return;
     inputRef.current?.focus();
     inputRef.current?.select();
-  }, [searchOpen]);
+  }, [searchOpen, narrowSearchOpen]);
 
   // Focus the dialog on mount and restore focus to the element that opened Settings when it unmounts.
   useEffect(() => {
@@ -583,8 +589,9 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
       inputRef.current?.focus();
       return;
     }
-    if (searchOpen) {
+    if (searchOpen || narrowSearchOpen) {
       setSearchOpen(false);
+      setNarrowSearchOpen(false);
       return;
     }
     close();
@@ -609,6 +616,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     setTarget(to.row ?? null);
     changeQuery("");
     setSearchOpen(false);
+    setNarrowSearchOpen(false);
     setNarrowNavOpen(false);
     setSelectionRequest((request) => request + 1);
   };
@@ -633,6 +641,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     setTarget(null);
     changeQuery("");
     setSearchOpen(false);
+    setNarrowSearchOpen(false);
     setNarrowNavOpen(false);
     setSelectionRequest((request) => request + 1);
   };
@@ -681,6 +690,76 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     ? (account.identity?.name?.trim() || account.identity?.email?.trim() || "A")[0]?.toUpperCase()
     : null;
 
+  const renderSearchField = (compactHeader = false) => (
+    <div
+      data-testid={compactHeader ? "settings-narrow-search" : "settings-nav-search"}
+      className={cn(
+        "flex h-8 w-full min-w-0 items-center gap-2 rounded-full border px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
+        searchOpen || searching
+          ? "border-ring/40 bg-selected text-foreground"
+          : "border-hairline bg-well text-muted-foreground hover:border-border-control",
+      )}
+    >
+      <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
+      <input
+        ref={inputRef}
+        role="combobox"
+        aria-label="Search settings"
+        aria-autocomplete="list"
+        aria-expanded={searching}
+        aria-controls={searching ? "settings-search-results" : undefined}
+        aria-activedescendant={searching && results[selected] ? resultId(results[selected].id) : undefined}
+        aria-keyshortcuts="Meta+F Control+F"
+        placeholder="Search settings"
+        autoComplete="off"
+        spellCheck={false}
+        value={query}
+        onFocus={() => setSearchOpen(true)}
+        onChange={(event) => changeQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || !searching) return;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setSelected((current) => movePaletteSelection(current, results.length, event.key as PaletteNavigationKey));
+          } else if (event.key === "Enter" && results[selected]) {
+            event.preventDefault();
+            open(results[selected]);
+          }
+        }}
+        className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
+      />
+      {query ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Clear settings search"
+          className="-mr-1.5 size-6 rounded-full"
+          onClick={() => {
+            changeQuery("");
+            inputRef.current?.focus();
+          }}
+        >
+          <X />
+        </Button>
+      ) : compactHeader ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Close settings search"
+          className="-mr-1.5 size-6 rounded-full"
+          onClick={() => {
+            setNarrowSearchOpen(false);
+            setSearchOpen(false);
+          }}
+        >
+          <X />
+        </Button>
+      ) : (
+        <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-2xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
+      )}
+    </div>
+  );
+
   return (
     <SettingsLeaveGuardContext.Provider value={leaveGuards}>
       <main
@@ -709,21 +788,45 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           onKeyDown={trapDialogTab}
           className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 flex-col overflow-hidden rounded-[24px] border border-border-control bg-background text-foreground outline-none shadow-elevated min-[720px]:flex-row"
         >
-          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-chrome/95 px-3 pr-12 min-[720px]:hidden">
+          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-chrome/95 px-3 pr-12 min-[720px]:hidden" data-testid="settings-narrow-header">
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
               aria-label="Toggle settings navigation"
               aria-expanded={narrowNavOpen}
-              onClick={() => setNarrowNavOpen((open) => !open)}
-              className="text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+              onClick={() => {
+                setNarrowSearchOpen(false);
+                setNarrowNavOpen((open) => !open);
+              }}
+              className="shrink-0 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
             >
               <PanelLeft />
             </Button>
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-              {activePrimarySpec.label}
-            </span>
+            {narrowSearchOpen ? (
+              <div className="min-w-0 flex-1">{renderSearchField(true)}</div>
+            ) : (
+              <>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                  {searching ? "Search results" : activePrimarySpec.label}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Search settings"
+                  data-testid="settings-narrow-search-trigger"
+                  onClick={() => {
+                    setNarrowNavOpen(false);
+                    setNarrowSearchOpen(true);
+                    setSearchOpen(true);
+                  }}
+                  className="shrink-0 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                >
+                  <Search className="size-4" />
+                </Button>
+              </>
+            )}
           </div>
           {narrowNavOpen && (
             <div
@@ -742,129 +845,12 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           >
             <nav aria-label="Settings sections" className="flex min-h-0 flex-1 flex-col">
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 scrollbar-thin">
-              {/* Search stays pinned at the top of the scrollable rail on every tab. */}
-              <div className="sticky top-0 z-10 -mx-3 shrink-0 bg-chrome/95 px-3 pb-3 pt-4">
-                <div
-                  data-testid="settings-nav-search"
-                  className={cn(
-                    "flex h-8 w-full min-w-0 items-center gap-2 rounded-full border px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
-                    searchOpen || searching
-                      ? "border-ring/40 bg-selected text-foreground"
-                      : "border-hairline bg-well text-muted-foreground hover:border-border-control",
-                  )}
-                >
-                  <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
-                  <input
-                    ref={inputRef}
-                    role="combobox"
-                    aria-label="Search settings"
-                    aria-autocomplete="list"
-                    aria-expanded={searching}
-                    aria-controls={searching ? "settings-search-results" : undefined}
-                    aria-activedescendant={searching && results[selected] ? resultId(results[selected].id) : undefined}
-                    aria-keyshortcuts="Meta+F Control+F"
-                    placeholder="Search settings"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={query}
-                    onFocus={() => setSearchOpen(true)}
-                    onChange={(event) => changeQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing || event.keyCode === 229 || !searching) return;
-                      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                        event.preventDefault();
-                        setSelected((current) => movePaletteSelection(current, results.length, event.key as PaletteNavigationKey));
-                      } else if (event.key === "Enter" && results[selected]) {
-                        event.preventDefault();
-                        open(results[selected]);
-                      }
-                    }}
-                    className="h-7 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-faint"
-                  />
-                  {query ? (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Clear settings search"
-                      className="-mr-1.5 size-6 rounded-full"
-                      onClick={() => {
-                        changeQuery("");
-                        inputRef.current?.focus();
-                      }}
-                    >
-                      <X />
-                    </Button>
-                  ) : (
-                    <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-2xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
-                  )}
+              {/* Search stays pinned at the top of the scrollable rail on every tab; results render in the wide main pane. */}
+              {!narrowSearchOpen && (
+                <div className="sticky top-0 z-10 -mx-3 shrink-0 bg-chrome/95 px-3 pb-3 pt-4">
+                  {renderSearchField(false)}
                 </div>
-              </div>
-              {searching ? (
-                <div className="pt-1">
-                  {results.length > 0 && <p className="px-1 pb-1 text-2xs text-muted-foreground">{settingsSearchSummary(results)} · ↑↓ to move · ↵ opens the setting · esc clears</p>}
-                  <div ref={resultsRef} id="settings-search-results" role="grid" aria-label="Settings search results">
-                    {pages.map((pageGroup) => {
-                      const Icon = SECTION_ICONS[pageGroup.section];
-                      return (
-                        <div key={pageGroup.section} role="rowgroup" aria-labelledby={`settings-results-${pageGroup.section}`}>
-                          <div id={`settings-results-${pageGroup.section}`} className="mb-1 mt-3 px-1 text-2xs font-medium uppercase tracking-[0.07em] text-faint">{pageGroup.title}</div>
-                          {pageGroup.matches.map((match) => {
-                            const index = results.indexOf(match);
-                            const current = selected === index;
-                            return (
-                              <div
-                                key={match.id}
-                                id={resultId(match.id)}
-                                role="row"
-                                aria-selected={current}
-                                onMouseEnter={() => setSelected(index)}
-                                onClick={() => open(match)}
-                                className={cn(
-                                  "flex w-full cursor-default flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors",
-                                  current ? "bg-selected ring-1 ring-inset ring-accent/35" : "hover:bg-surface-hover",
-                                )}
-                              >
-                                <div role="gridcell" className="flex min-w-[6.5rem] flex-1 items-center gap-2">
-                                  <button
-                                    type="button"
-                                    tabIndex={-1}
-                                    onClick={(event) => { event.stopPropagation(); open(match); }}
-                                    className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
-                                  >
-                                    <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                                    <span className="flex min-w-0 flex-1 flex-col [&_mark]:rounded-[3px] [&_mark]:bg-accent/25 [&_mark]:px-px [&_mark]:[font-weight:inherit]">
-                                      <span className="truncate text-xs font-medium text-foreground"><HighlightedText text={match.row.title} ranges={match.titleRanges} /></span>
-                                      <span title={match.row.description} className="truncate text-2xs text-muted-foreground"><HighlightedText text={match.row.description} ranges={match.descriptionRanges} /></span>
-                                    </span>
-                                  </button>
-                                </div>
-                                <div role="gridcell" ref={slotRef(match.id)} data-result-control="" className="flex max-w-full min-w-0 shrink-0 items-center overflow-hidden empty:hidden [&>*]:max-w-full [&>*]:min-w-0" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} />
-                                {current && <Return aria-hidden className="size-3 shrink-0 text-faint" />}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {!results.length && (
-                    <div role="status" className="tx-card-calm mt-3 rounded-xl px-3 py-5 text-center">
-                      <p className="text-xs font-medium text-foreground">No settings match “{query.trim()}”</p>
-                      <p className="mt-1 text-2xs text-muted-foreground">
-                        Try fewer letters, or{" "}
-                        <button
-                          type="button"
-                          className="rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-                          onClick={() => choose("shortcuts")}
-                        >
-                          search keyboard shortcuts
-                        </button>.
-                      </p>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <>
+              )}
               <div role="group" aria-labelledby="settings-group-settings" className="flex flex-col gap-0.5">
                 <div id="settings-group-settings" className={navSectionHeadingClass}>Settings</div>
                 {mainSettingsTabs.map((tab) => {
@@ -967,8 +953,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   <span className="truncate">{conversationsTabSpec.label}</span>
                 </button>
               </div>
-                </>
-              )}
               </div>
 
               <div className="mt-auto flex shrink-0 flex-col">
@@ -1076,7 +1060,81 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
                 {searching && (
                   <>
-                    <div className="mx-auto w-full max-w-[44rem] px-5 pt-3 empty:hidden min-[720px]:px-10"><SearchPageAlerts root={content} pages={pages} /></div>
+                    <div className="mx-auto w-full max-w-[44rem] px-5 pb-10 pt-5 min-[720px]:px-10 min-[720px]:pb-12 min-[720px]:pt-9">
+                      <div className="mb-4 pr-8">
+                        <h2 id="settings-section-title" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                          Search results
+                        </h2>
+                        {results.length > 0 && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {settingsSearchSummary(results)} · ↑↓ to move · ↵ opens the setting · esc clears
+                          </p>
+                        )}
+                      </div>
+                      <SearchPageAlerts root={content} pages={pages} />
+                      <div ref={resultsRef} id="settings-search-results" role="grid" aria-label="Settings search results" className="mt-2">
+                        {pages.map((pageGroup) => {
+                          const Icon = SECTION_ICONS[pageGroup.section];
+                          return (
+                            <div key={pageGroup.section} role="rowgroup" aria-labelledby={`settings-results-${pageGroup.section}`} className="mb-4 last:mb-0">
+                              <div id={`settings-results-${pageGroup.section}`} className="mb-1.5 mt-3 px-1 text-2xs font-medium uppercase tracking-[0.07em] text-faint">{pageGroup.title}</div>
+                              <div className="flex flex-col gap-1">
+                                {pageGroup.matches.map((match) => {
+                                  const index = results.indexOf(match);
+                                  const current = selected === index;
+                                  return (
+                                    <div
+                                      key={match.id}
+                                      id={resultId(match.id)}
+                                      role="row"
+                                      aria-selected={current}
+                                      onMouseEnter={() => setSelected(index)}
+                                      onClick={() => open(match)}
+                                      className={cn(
+                                        "flex w-full cursor-default flex-wrap items-start gap-x-4 gap-y-2.5 rounded-xl px-3 py-2.5 text-left outline-none transition-colors",
+                                        current ? "bg-selected ring-1 ring-inset ring-accent/35" : "hover:bg-surface-hover",
+                                      )}
+                                    >
+                                      <div role="gridcell" className="flex min-w-[14rem] flex-1 items-center gap-2.5 pt-0.5">
+                                        <button
+                                          type="button"
+                                          tabIndex={-1}
+                                          onClick={(event) => { event.stopPropagation(); open(match); }}
+                                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none"
+                                        >
+                                          <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                                          <span className="flex min-w-0 flex-1 flex-col [&_mark]:rounded-[3px] [&_mark]:bg-accent/25 [&_mark]:px-px [&_mark]:[font-weight:inherit]">
+                                            <span className="truncate text-sm font-medium text-foreground"><HighlightedText text={match.row.title} ranges={match.titleRanges} /></span>
+                                            <span title={match.row.description} className="truncate text-xs text-muted-foreground"><HighlightedText text={match.row.description} ranges={match.descriptionRanges} /></span>
+                                          </span>
+                                        </button>
+                                      </div>
+                                      <div role="gridcell" ref={slotRef(match.id)} data-result-control="" className="flex max-w-full min-w-0 shrink-0 items-center justify-end overflow-hidden empty:hidden [&>*]:max-w-full [&>*]:min-w-0" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} />
+                                      {current && <Return aria-hidden className="mt-1 size-3.5 shrink-0 text-faint" />}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {!results.length && (
+                        <div role="status" className="tx-card-calm mt-3 rounded-xl px-4 py-8 text-center">
+                          <p className="text-sm font-medium text-foreground">No settings match “{query.trim()}”</p>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Try fewer letters, or{" "}
+                            <button
+                              type="button"
+                              className="rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                              onClick={() => choose("shortcuts")}
+                            >
+                              search keyboard shortcuts
+                            </button>.
+                          </p>
+                        </div>
+                      )}
+                    </div>
                     <SettingControlSlots.Provider value={slots}>
                       <div hidden aria-hidden>
                         {pages
@@ -1090,6 +1148,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 )}
 
                 <div
+                  hidden={searching}
+                  aria-hidden={searching || undefined}
                   className={cn(
                     "mx-auto w-full px-5 pb-10 min-[720px]:px-10 min-[720px]:pb-12",
                     showStickySubTabs ? "pt-5 min-[720px]:pt-6" : "pt-5 min-[720px]:pt-9",
@@ -1102,7 +1162,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   )}>
                     {dedicated ? (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby={DEDICATED_COPY[dedicated].subtitle ? "settings-section-subtitle" : undefined} className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby={DEDICATED_COPY[dedicated].subtitle ? "settings-section-subtitle" : undefined} className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
                           {DEDICATED_COPY[dedicated].title}
                         </h2>
                         {DEDICATED_COPY[dedicated].subtitle && (
@@ -1113,19 +1173,19 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       </div>
                     ) : section === "repositories" && project ? (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
                           {page === "general" ? project.name : pageLabel}
                         </h2>
                         <ProjectPageSubtitle project={project} page={page} id="settings-section-subtitle" />
                       </div>
                     ) : organization ? (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">{organizationPageLabel}</h2>
+                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">{organizationPageLabel}</h2>
                         <p id="settings-section-subtitle" className="mt-1 break-words text-xs leading-relaxed text-muted-foreground">{organizationName(organization)} · you are {ORGANIZATION_ROLE[organization.role] ?? organization.role}</p>
                       </div>
                     ) : (
                       <div className="min-w-0 flex-1 basis-48">
-                        <h2 ref={headingRef} tabIndex={-1} id="settings-section-title" aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
+                        <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
                           {section === "about" ? "Application" : SETTINGS_SECTIONS[section].title}
                         </h2>
                         {section === "agents" ? (

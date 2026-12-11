@@ -60,7 +60,7 @@ export function ReviewFileList({ workspace, base, files, groups, selected, onSel
     }}
     overlayTrailing={trailing ? (file) => trailing(file) : undefined} />;
   return <>
-    <div className="sticky top-0 z-10 bg-card/85 backdrop-blur-xs text-xs">
+    <div className="sticky top-0 z-10 bg-popover text-xs">
       <div className="flex h-9 min-w-0 items-center gap-2 border-b border-hairline px-2.5 text-muted-foreground">
         <span className="min-w-0 truncate font-medium tabular-nums text-foreground/90">{count} of {files.length} viewed{query && ` · ${visible.length} matching`}</span>
         <div role="progressbar" aria-label="Files viewed" aria-valuemin={0} aria-valuemax={files.length} aria-valuenow={count} className="h-1.5 min-w-6 flex-1 overflow-hidden rounded-full bg-well ring-1 ring-inset ring-hairline">

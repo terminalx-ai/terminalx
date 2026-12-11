@@ -1077,8 +1077,11 @@ describe("the archive (#718)", () => {
     expect(within(screen.getByTestId("sidebar-archived-entry")).getByTestId("sidebar-archived-count").textContent).toBe("3");
 
     showArchived();
-    expect(screen.getByRole("button", { name: "View: showing archived" })).toBeTruthy();
     const archivedView = screen.getByTestId("sidebar-archived-view");
+    // Archived sub-view stays focused on archived conversations — no leaked ViewMenu, Machines, or Cloud orgs.
+    expect(within(archivedView).queryByRole("button", { name: /^View/ })).toBeNull();
+    expect(within(archivedView).queryByTestId("machines-section")).toBeNull();
+    expect(within(archivedView).queryByTestId("cloud-org-list")).toBeNull();
     expect(within(archivedView).getByText("Archived (3)")).toBeTruthy();
     // Active sessions are hidden while inside the dedicated Archived sub-view.
     expect(screen.queryByRole("button", { name: "main, Talk here" })).toBeNull();

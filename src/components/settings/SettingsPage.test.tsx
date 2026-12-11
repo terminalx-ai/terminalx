@@ -82,8 +82,10 @@ describe("Settings search", () => {
     const before = control.getAttribute("aria-checked");
     fireEvent.click(control);
     await waitFor(() => expect(control.getAttribute("aria-checked")).not.toBe(before));
-    // The right pane keeps showing the last-opened panel while searching.
-    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Appearance");
+    // Search results render inside the wide main pane while keeping the left rail nav intact.
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Search results");
+    expect(resultRow.closest("aside")).toBeNull();
+    expect(resultRow.closest("section")).toBeTruthy();
     // The description is one line; the full text is its tooltip.
     expect(resultRow.querySelector("[title]")?.className).toContain("truncate");
   });
@@ -127,11 +129,13 @@ describe("Settings search", () => {
   it("lists matching rows grouped by page under the query, a count and the keys (design 09.31)", () => {
     render(<SettingsPage initialTab="general" onBack={vi.fn()} />);
     fireEvent.change(search(), { target: { value: "text size" } });
-    // The right pane keeps showing the last-opened panel (General) while searching.
-    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("General");
+    // Search results render inside the wide main right pane instead of the narrow 224px nav rail.
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Search results");
     const expected = groupSettingsByPage(searchSettings("text size"));
     expect(screen.getByText(`${settingsSearchSummary(searchSettings("text size"))} · ↑↓ to move · ↵ opens the setting · esc clears`)).toBeTruthy();
     const grid = screen.getByRole("grid", { name: "Settings search results" });
+    expect(grid.closest("aside")).toBeNull();
+    expect(grid.closest("section")).toBeTruthy();
     const pages = within(grid).getAllByRole("rowgroup");
     expect(pages.map((page) => document.getElementById(page.getAttribute("aria-labelledby")!)?.textContent)).toEqual(expected.map((page) => page.title));
     expect(pages[0].textContent).toContain("General");
@@ -152,8 +156,8 @@ describe("Settings search", () => {
     const expected = groupSettingsByPage(found);
     expect(found.length).toBeGreaterThan(0);
     expect(found.length).toBeLessThanOrEqual(SETTINGS_SEARCH_LIMIT);
-    // The right pane keeps showing the last-opened panel (General) while searching.
-    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("General");
+    // Search results render in the wide main pane while searching.
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Search results");
     // The app's font setting is General › Text size (PRO-377); it is listed under its page.
     expect(within(screen.getByRole("rowgroup", { name: "General" })).getByRole("row", { name: /Text size/ })).toBeTruthy();
     expect(screen.getByText(/^\d+ settings? on \d+ pages? · /)).toBeTruthy();
@@ -346,6 +350,28 @@ describe("Settings search", () => {
     fireEvent.click(screen.getByRole("button", { name: "search keyboard shortcuts" }));
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Keyboard shortcuts");
     expect((screen.getByRole("combobox", { name: "Search settings" }) as HTMLInputElement).value).toBe("");
+  });
+
+  it("offers a Search trigger button in the <720px compact header that searches directly into the wide main pane", () => {
+    render(<SettingsPage initialTab="appearance" onBack={vi.fn()} />);
+    const narrowHeader = screen.getByTestId("settings-narrow-header");
+    const trigger = within(narrowHeader).getByTestId("settings-narrow-search-trigger");
+    expect(trigger.getAttribute("aria-label")).toBe("Search settings");
+
+    fireEvent.click(trigger);
+    const compactInput = within(narrowHeader).getByRole("combobox", { name: "Search settings" }) as HTMLInputElement;
+    expect(document.activeElement).toBe(compactInput);
+
+    fireEvent.change(compactInput, { target: { value: "text size" } });
+    const grid = screen.getByRole("grid", { name: "Settings search results" });
+    expect(grid.closest("aside")).toBeNull();
+    expect(grid.closest("section")).toBeTruthy();
+    expect(within(grid).getByRole("row", { name: /Text size/ })).toBeTruthy();
+
+    fireEvent.keyDown(compactInput, { key: "Escape" });
+    expect(compactInput.value).toBe("");
+    fireEvent.keyDown(compactInput, { key: "Escape" });
+    expect(within(narrowHeader).getByTestId("settings-narrow-search-trigger")).toBeTruthy();
   });
 
   it("lets overlays keep Escape and find while search is active", () => {
