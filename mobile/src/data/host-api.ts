@@ -8,6 +8,103 @@ import type { HostConnection } from "../transport/connection";
 import { recordStartedSessionOn } from "../notifications/store";
 import { HostRefusal } from "./host-refusal";
 import { readAnswer, readHome, readOverview, type BotAnswerResult, type BotHome, type BotsOverview } from "./bots";
+import type {
+  FsDeleteParams,
+  FsDeleteResult,
+  FsMkdirParams,
+  FsMkdirResult,
+  FsRenameParams,
+  FsRenameResult,
+  FsWriteParams,
+  FsWriteResult,
+  GitAbortMergeParams,
+  GitAbortMergeResult,
+  GitCheckoutParams,
+  GitCheckoutResult,
+  GitConflictsParams,
+  GitConflictsResult,
+  GitDiscardParams,
+  GitDiscardResult,
+  GitFetchParams,
+  GitFetchResult,
+  GitPullParams,
+  GitPullResult,
+  GitPushParams,
+  GitPushResult,
+  GitRenameBranchParams,
+  GitRenameBranchResult,
+  IssuesClaimsParams,
+  IssuesClaimsResult,
+  IssuesCommentParams,
+  IssuesCommentResult,
+  IssuesCommentsParams,
+  IssuesCommentsResult,
+  IssuesCreateParams,
+  IssuesGetParams,
+  IssuesGetResult,
+  IssuesListParams,
+  IssuesListResult,
+  IssuesUpdateParams,
+  NewSessionIssueRef,
+  PipelineCancelResult,
+  PipelineConfigureParams,
+  PipelineConfigureResult,
+  PipelineControlResult,
+  PipelineStartParams,
+  PipelineStartResult,
+  PipelineStatusParams,
+  PipelineStatusResult,
+  PrCheckLogParams,
+  PrCheckLogResult,
+  PrChecksParams,
+  PrChecksResult,
+  PrCommentParams,
+  PrCommentResult,
+  PrConversationParams,
+  PrConversationResult,
+  PrCreateParams,
+  PrCreateResult,
+  PrInfoParams,
+  PrInfoResult,
+  PrMarkReadyParams,
+  PrMarkReadyResult,
+  PrMergeParams,
+  PrMergeResult,
+  PrReplyThreadParams,
+  PrReplyThreadResult,
+  PrReviewThreadsParams,
+  PrReviewThreadsResult,
+  PrSetAutopilotParams,
+  PrSetAutopilotResult,
+  PrStackParams,
+  PrStackResult,
+  ReviewAddCommentParams,
+  ReviewDeleteCommentParams,
+  ReviewDeleteCommentResult,
+  ReviewListCommentsParams,
+  ReviewListCommentsResult,
+  ReviewMutateCommentResult,
+  ReviewReviewedFilesParams,
+  ReviewReviewedFilesResult,
+  ReviewSetFileReviewedParams,
+  ReviewSetFileReviewedResult,
+  ReviewSubmitToAgentParams,
+  ReviewSubmitToAgentResult,
+  ReviewUpdateCommentParams,
+  RpcMutationResult,
+  SshFleetListParams,
+  SshFleetListResult,
+  TransferCancelParams,
+  TransferCancelResult,
+  TransferStartParams,
+  TransferStartResult,
+  TransferStatusParams,
+  TransferStatusResult,
+  TransferTargetsParams,
+  TransferTargetsResult,
+} from "./phase2-types";
+
+export * from "./phase2-types";
 
 
 /** A computer's answer to `host.describe`. */
@@ -130,6 +227,16 @@ export interface HostFeatures {
   transcriptTools?: number;
   /** PRO-633: standalone session-scoped shell terminals (`pty.list/spawn/resize/rename/kill`). */
   shellTerminals?: number;
+  /** PRO-634: PRs, CI checks, check logs, PR threads/stack, and git network/branch/conflict ops. */
+  gitNetworkPr?: number;
+  /** PRO-635: inline diff review comments, reviewed-files tracking, and batch submit to agent. */
+  diffReview?: number;
+  /** PRO-635: worktree-confined filesystem writes (`fs.write`, `fs.mkdir`, `fs.rename`, `fs.delete`). */
+  fsWrite?: number;
+  /** PRO-636: multi-tracker issues, work claims, issue pipeline, and `sessions.create.issue`. */
+  issuesPipeline?: number;
+  /** PRO-637: SSH fleet listing and host-to-host workspace transfers. */
+  multiMachineTransfer?: number;
 }
 /** A terminal observation: retained output first, then live output, and the pane's size when it changes; `error` when the Mac refused or ended it. */
 export interface TerminalPacket { type: string; chunk?: string; serialized?: string; cols?: number; rows?: number; message?: string }
@@ -230,6 +337,8 @@ export interface NewSessionRequest {
   attachments?: AttachmentInput[];
   /** Initial image attachments (PRO-629; combined with `attachments`, max 8 items / 5 MiB decoded). */
   images?: AttachmentInput[];
+  /** Linked issue reference from GitHub, Linear, or Jira (PRO-636, requires `issuesPipeline: 1`). */
+  issue?: NewSessionIssueRef | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,8 +1149,18 @@ export class HostApi {
 
   /** `messageId` names the draft (#675): starting it again after a lost reply gets the first session, not a second one. */
   async createSession(request: NewSessionRequest, messageId?: string): Promise<NewSessionResult> {
-    if ((await this.features()).sessionCreate !== 1) return { created: false, message: "Update TerminalX on this computer to start sessions from your phone." };
+    const features = await this.features();
+    if (features.sessionCreate !== 1) return { created: false, message: "Update TerminalX on this computer to start sessions from your phone." };
     const where = "quick" in request.where ? { quick: true } : { projectId: request.where.projectId, useWorktree: request.where.useWorktree };
+    const issue = request.issue && features.issuesPipeline === 1
+      ? {
+          provider: request.issue.provider,
+          id: request.issue.id,
+          identifier: request.issue.identifier,
+          title: request.issue.title,
+          url: request.issue.url,
+        }
+      : undefined;
     const result = await this.connection.request<Record<string, unknown>>("sessions.create", {
       ...where,
       agent: request.agent,
@@ -1057,6 +1176,7 @@ export class HostApi {
       text: request.text,
       ...(request.attachments?.length ? { attachments: request.attachments } : {}),
       ...(request.images?.length ? { images: request.images } : {}),
+      ...(issue ? { issue } : {}),
       ...(messageId ? { clientMessageId: messageId } : {}),
     });
     if (!result.ok) return { created: false, message: result.refusal.message };
@@ -1639,6 +1759,519 @@ export class HostApi {
     if (!result.ok) return { done: false, message: result.refusal.message, code: result.refusal.code };
     return result.value?.killed === true ? { done: true } : { done: false, message: "The host did not close the shell terminal." };
   }
+
+  // -------------------------------------------------------------------------
+  // Phase 2 Capability Queries (PRO-634, PRO-635, PRO-636, PRO-637)
+  // -------------------------------------------------------------------------
+
+  /** Whether this computer supports PRO-634 PR, CI checks, and git network/branch RPCs (`gitNetworkPr: 1`). */
+  async hasGitNetworkPr(): Promise<boolean> {
+    return (await this.features()).gitNetworkPr === 1;
+  }
+
+  /** Whether this computer supports PRO-635 inline diff comments & reviewed-files RPCs (`diffReview: 1`). */
+  async hasDiffReview(): Promise<boolean> {
+    return (await this.features()).diffReview === 1;
+  }
+
+  /** Whether this computer supports PRO-635 worktree-confined filesystem writes (`fsWrite: 1`). */
+  async hasFsWrite(): Promise<boolean> {
+    return (await this.features()).fsWrite === 1;
+  }
+
+  /** Whether this computer supports PRO-636 multi-tracker issues, work claims & pipeline RPCs (`issuesPipeline: 1`). */
+  async hasIssuesPipeline(): Promise<boolean> {
+    return (await this.features()).issuesPipeline === 1;
+  }
+
+  /** Whether this computer supports PRO-637 SSH fleet & workspace transfer RPCs (`multiMachineTransfer: 1`). */
+  async hasMultiMachineTransfer(): Promise<boolean> {
+    return (await this.features()).multiMachineTransfer === 1;
+  }
+
+  private async phase2Read<T>(method: string, params: Record<string, unknown>): Promise<T> {
+    const result = await this.connection.request<T>(method, compactParams(params));
+    if (!result.ok) throw new HostRefusal(result.refusal.message, result.refusal.code);
+    return result.value;
+  }
+
+  private async phase2Mutate<T>(method: string, params: Record<string, unknown>): Promise<RpcMutationResult<T>> {
+    const result = await this.connection.request<T>(method, compactParams(params));
+    if (!result.ok) return { ok: false, message: result.refusal.message, code: result.refusal.code };
+    return { ok: true, value: result.value };
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-634 — PRs, CI Checks & Git Sync (`gitNetworkPr: 1`)
+  // -------------------------------------------------------------------------
+
+  prInfo(params: PrInfoParams): Promise<PrInfoResult> {
+    return this.phase2Read<PrInfoResult>("pr.info", {
+      sessionId: params.sessionId,
+      number: params.number,
+      url: params.url,
+    });
+  }
+
+  prChecks(params: PrChecksParams): Promise<PrChecksResult> {
+    return this.phase2Read<PrChecksResult>("pr.checks", {
+      sessionId: params.sessionId,
+      number: params.number,
+      url: params.url,
+    });
+  }
+
+  prCheckLog(params: PrCheckLogParams): Promise<PrCheckLogResult> {
+    return this.phase2Read<PrCheckLogResult>("pr.checkLog", {
+      sessionId: params.sessionId,
+      prUrl: params.prUrl,
+      checkUrl: params.checkUrl,
+      failedOnly: params.failedOnly,
+      offsetLines: params.offsetLines,
+      maxLines: params.maxLines,
+      tailLines: params.tailLines,
+      stripAnsi: params.stripAnsi,
+    });
+  }
+
+  prConversation(params: PrConversationParams): Promise<PrConversationResult> {
+    return this.phase2Read<PrConversationResult>("pr.conversation", {
+      sessionId: params.sessionId,
+      prUrl: params.prUrl,
+    });
+  }
+
+  prReviewThreads(params: PrReviewThreadsParams): Promise<PrReviewThreadsResult> {
+    return this.phase2Read<PrReviewThreadsResult>("pr.reviewThreads", {
+      sessionId: params.sessionId,
+      prUrl: params.prUrl,
+      unresolvedOnly: params.unresolvedOnly,
+    });
+  }
+
+  prStack(params: PrStackParams): Promise<PrStackResult> {
+    return this.phase2Read<PrStackResult>("pr.stack", {
+      sessionId: params.sessionId,
+      number: params.number,
+    });
+  }
+
+  gitConflicts(params: GitConflictsParams = {}): Promise<GitConflictsResult> {
+    return this.phase2Read<GitConflictsResult>("git.conflicts", {
+      sessionId: params.sessionId,
+      repo: params.repo,
+      path: params.path,
+    });
+  }
+
+  prCreate(params: PrCreateParams): Promise<RpcMutationResult<PrCreateResult>> {
+    return this.phase2Mutate<PrCreateResult>("pr.create", {
+      sessionId: params.sessionId,
+      title: params.title,
+      body: params.body,
+      base: params.base,
+      draft: params.draft,
+    });
+  }
+
+  prMarkReady(params: PrMarkReadyParams): Promise<RpcMutationResult<PrMarkReadyResult>> {
+    return this.phase2Mutate<PrMarkReadyResult>("pr.markReady", {
+      sessionId: params.sessionId,
+      number: params.number,
+      url: params.url,
+    });
+  }
+
+  prMerge(params: PrMergeParams): Promise<RpcMutationResult<PrMergeResult>> {
+    return this.phase2Mutate<PrMergeResult>("pr.merge", {
+      sessionId: params.sessionId,
+      number: params.number,
+      strategy: params.strategy,
+      url: params.url,
+      headSha: params.headSha,
+    });
+  }
+
+  prComment(params: PrCommentParams): Promise<RpcMutationResult<PrCommentResult>> {
+    return this.phase2Mutate<PrCommentResult>("pr.comment", {
+      sessionId: params.sessionId,
+      number: params.number,
+      body: params.body,
+    });
+  }
+
+  prReplyThread(params: PrReplyThreadParams): Promise<RpcMutationResult<PrReplyThreadResult>> {
+    return this.phase2Mutate<PrReplyThreadResult>("pr.replyThread", {
+      sessionId: params.sessionId,
+      prUrl: params.prUrl,
+      threadId: params.threadId,
+      body: params.body,
+      resolve: params.resolve,
+    });
+  }
+
+  prSetAutopilot(params: PrSetAutopilotParams): Promise<RpcMutationResult<PrSetAutopilotResult>> {
+    return this.phase2Mutate<PrSetAutopilotResult>("pr.setAutopilot", {
+      sessionId: params.sessionId,
+      number: params.number,
+      enable: params.enable,
+      method: params.method,
+      url: params.url,
+    });
+  }
+
+  gitPush(params: GitPushParams = {}): Promise<RpcMutationResult<GitPushResult>> {
+    return this.phase2Mutate<GitPushResult>("git.push", {
+      sessionId: params.sessionId,
+      repo: params.repo,
+      branch: params.branch,
+      head: params.head,
+      setUpstream: params.setUpstream,
+      force: params.force,
+      forceWithLease: params.forceWithLease,
+    });
+  }
+
+  gitPull(params: GitPullParams = {}): Promise<RpcMutationResult<GitPullResult>> {
+    return this.phase2Mutate<GitPullResult>("git.pull", {
+      sessionId: params.sessionId,
+      repo: params.repo,
+      rebase: params.rebase,
+    });
+  }
+
+  gitFetch(params: GitFetchParams = {}): Promise<RpcMutationResult<GitFetchResult>> {
+    return this.phase2Mutate<GitFetchResult>("git.fetch", {
+      sessionId: params.sessionId,
+      repo: params.repo,
+      prune: params.prune,
+    });
+  }
+
+  gitCheckout(params: GitCheckoutParams): Promise<RpcMutationResult<GitCheckoutResult>> {
+    return this.phase2Mutate<GitCheckoutResult>("git.checkout", {
+      sessionId: params.sessionId,
+      repo: params.repo,
+      branch: params.branch,
+      create: params.create,
+      from: params.from,
+    });
+  }
+
+  gitRenameBranch(params: GitRenameBranchParams): Promise<RpcMutationResult<GitRenameBranchResult>> {
+    return this.phase2Mutate<GitRenameBranchResult>("git.renameBranch", {
+      sessionId: params.sessionId,
+      repo: params.repo,
+      oldName: params.oldName,
+      newName: params.newName,
+    });
+  }
+
+  gitDiscard(params: GitDiscardParams = {}): Promise<RpcMutationResult<GitDiscardResult>> {
+    return this.phase2Mutate<GitDiscardResult>("git.discard", {
+      sessionId: params.sessionId,
+      repo: params.repo,
+      paths: params.paths,
+      includeUntracked: params.includeUntracked,
+    });
+  }
+
+  gitAbortMerge(params: GitAbortMergeParams = {}): Promise<RpcMutationResult<GitAbortMergeResult>> {
+    return this.phase2Mutate<GitAbortMergeResult>("git.abortMerge", {
+      sessionId: params.sessionId,
+      repo: params.repo,
+      head: params.head,
+      mergeHead: params.mergeHead,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-635 — Inline Diff Comments, Reviewed Files (`diffReview: 1`) & Scoped FS Writes (`fsWrite: 1`)
+  // -------------------------------------------------------------------------
+
+  reviewListComments(params: ReviewListCommentsParams): Promise<ReviewListCommentsResult> {
+    return this.phase2Read<ReviewListCommentsResult>("review.listComments", {
+      sessionId: params.sessionId,
+      path: params.path,
+      includeSent: params.includeSent,
+    });
+  }
+
+  reviewReviewedFiles(params: ReviewReviewedFilesParams): Promise<ReviewReviewedFilesResult> {
+    return this.phase2Read<ReviewReviewedFilesResult>("review.reviewedFiles", {
+      sessionId: params.sessionId,
+    });
+  }
+
+  reviewAddComment(params: ReviewAddCommentParams): Promise<RpcMutationResult<ReviewMutateCommentResult>> {
+    return this.phase2Mutate<ReviewMutateCommentResult>("review.addComment", {
+      sessionId: params.sessionId,
+      path: params.path,
+      side: params.side,
+      startLine: params.startLine,
+      endLine: params.endLine,
+      lineText: params.lineText,
+      note: params.note,
+      base: params.base,
+      originalPath: params.originalPath,
+      contextBefore: params.contextBefore,
+      contextAfter: params.contextAfter,
+    });
+  }
+
+  reviewUpdateComment(params: ReviewUpdateCommentParams): Promise<RpcMutationResult<ReviewMutateCommentResult>> {
+    return this.phase2Mutate<ReviewMutateCommentResult>("review.updateComment", {
+      sessionId: params.sessionId,
+      id: params.id,
+      revision: params.revision,
+      note: params.note,
+    });
+  }
+
+  reviewDeleteComment(params: ReviewDeleteCommentParams): Promise<RpcMutationResult<ReviewDeleteCommentResult>> {
+    return this.phase2Mutate<ReviewDeleteCommentResult>("review.deleteComment", {
+      sessionId: params.sessionId,
+      id: params.id,
+      revision: params.revision,
+    });
+  }
+
+  reviewSetFileReviewed(params: ReviewSetFileReviewedParams): Promise<RpcMutationResult<ReviewSetFileReviewedResult>> {
+    return this.phase2Mutate<ReviewSetFileReviewedResult>("review.setFileReviewed", {
+      sessionId: params.sessionId,
+      path: params.path,
+      reviewed: params.reviewed,
+      fingerprint: params.fingerprint,
+    });
+  }
+
+  reviewSubmitToAgent(params: ReviewSubmitToAgentParams): Promise<RpcMutationResult<ReviewSubmitToAgentResult>> {
+    return this.phase2Mutate<ReviewSubmitToAgentResult>("review.submitToAgent", {
+      sessionId: params.sessionId,
+      tabId: params.tabId,
+      commentIds: params.commentIds,
+      preamble: params.preamble,
+    });
+  }
+
+  fsWrite(params: FsWriteParams): Promise<RpcMutationResult<FsWriteResult>> {
+    return this.phase2Mutate<FsWriteResult>("fs.write", {
+      sessionId: params.sessionId,
+      path: params.path,
+      text: params.text,
+      dataB64: params.dataB64,
+      expectedMtimeMs: params.expectedMtimeMs,
+      expectedEtag: params.expectedEtag,
+      createParents: params.createParents,
+    });
+  }
+
+  fsMkdir(params: FsMkdirParams): Promise<RpcMutationResult<FsMkdirResult>> {
+    return this.phase2Mutate<FsMkdirResult>("fs.mkdir", {
+      sessionId: params.sessionId,
+      path: params.path,
+      recursive: params.recursive,
+    });
+  }
+
+  fsRename(params: FsRenameParams): Promise<RpcMutationResult<FsRenameResult>> {
+    return this.phase2Mutate<FsRenameResult>("fs.rename", {
+      sessionId: params.sessionId,
+      from: params.from,
+      to: params.to,
+    });
+  }
+
+  fsDelete(params: FsDeleteParams): Promise<RpcMutationResult<FsDeleteResult>> {
+    return this.phase2Mutate<FsDeleteResult>("fs.delete", {
+      sessionId: params.sessionId,
+      path: params.path,
+      recursive: params.recursive,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-636 — Multi-Tracker Issues & Issue Pipeline (`issuesPipeline: 1`)
+  // -------------------------------------------------------------------------
+
+  issuesList(params: IssuesListParams): Promise<IssuesListResult> {
+    return this.phase2Read<IssuesListResult>("issues.list", {
+      provider: params.provider,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+      state: params.state,
+      search: params.search,
+      assignedToMe: params.assignedToMe,
+      assignee: params.assignee,
+      labels: params.labels,
+      teamId: params.teamId,
+      jiraProjectKey: params.jiraProjectKey,
+      sort: params.sort,
+    });
+  }
+
+  issuesGet(params: IssuesGetParams): Promise<IssuesGetResult> {
+    return this.phase2Read<IssuesGetResult>("issues.get", {
+      provider: params.provider,
+      id: params.id,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  issuesComments(params: IssuesCommentsParams): Promise<IssuesCommentsResult> {
+    return this.phase2Read<IssuesCommentsResult>("issues.comments", {
+      provider: params.provider,
+      id: params.id,
+      cursor: params.cursor,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  issuesClaims(params: IssuesClaimsParams): Promise<IssuesClaimsResult> {
+    return this.phase2Read<IssuesClaimsResult>("issues.claims", {
+      provider: params.provider,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+      issueUrls: params.issueUrls,
+    });
+  }
+
+  pipelineStatus(params: PipelineStatusParams = {}): Promise<PipelineStatusResult> {
+    return this.phase2Read<PipelineStatusResult>("pipeline.status", {
+      sessionId: params.sessionId,
+      pipelineId: params.pipelineId,
+      projectId: params.projectId,
+    });
+  }
+
+  issuesCreate(params: IssuesCreateParams): Promise<RpcMutationResult<IssuesGetResult>> {
+    return this.phase2Mutate<IssuesGetResult>("issues.create", {
+      provider: params.provider,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+      title: params.title,
+      description: params.description,
+      teamId: params.teamId,
+      assignees: params.assignees,
+      labels: params.labels,
+      stateId: params.stateId,
+      priority: params.priority,
+    });
+  }
+
+  issuesUpdate(params: IssuesUpdateParams): Promise<RpcMutationResult<IssuesGetResult>> {
+    return this.phase2Mutate<IssuesGetResult>("issues.update", {
+      provider: params.provider,
+      id: params.id,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+      title: params.title,
+      description: params.description,
+      expectedUpdatedAt: params.expectedUpdatedAt,
+      expectedDescription: params.expectedDescription,
+      state: params.state,
+      assignees: params.assignees,
+      labels: params.labels,
+      priority: params.priority,
+    });
+  }
+
+  issuesComment(params: IssuesCommentParams): Promise<RpcMutationResult<IssuesCommentResult>> {
+    return this.phase2Mutate<IssuesCommentResult>("issues.comment", {
+      provider: params.provider,
+      id: params.id,
+      body: params.body,
+      projectId: params.projectId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  pipelineStart(params: PipelineStartParams): Promise<RpcMutationResult<PipelineStartResult>> {
+    return this.phase2Mutate<PipelineStartResult>("pipeline.start", {
+      sessionId: params.sessionId,
+      tabId: params.tabId,
+      autoMerge: params.autoMerge,
+      resolveConflicts: params.resolveConflicts,
+      adoptPr: params.adoptPr,
+    });
+  }
+
+  pipelinePause(pipelineId: string): Promise<RpcMutationResult<PipelineControlResult>> {
+    return this.phase2Mutate<PipelineControlResult>("pipeline.pause", { pipelineId });
+  }
+
+  pipelineResume(pipelineId: string): Promise<RpcMutationResult<PipelineControlResult>> {
+    return this.phase2Mutate<PipelineControlResult>("pipeline.resume", { pipelineId });
+  }
+
+  pipelineCancel(pipelineId: string): Promise<RpcMutationResult<PipelineCancelResult>> {
+    return this.phase2Mutate<PipelineCancelResult>("pipeline.cancel", { pipelineId });
+  }
+
+  pipelineConfigure(params: PipelineConfigureParams): Promise<RpcMutationResult<PipelineConfigureResult>> {
+    return this.phase2Mutate<PipelineConfigureResult>("pipeline.configure", {
+      pipelineId: params.pipelineId,
+      projectId: params.projectId,
+      autoMerge: params.autoMerge,
+      resolveConflicts: params.resolveConflicts,
+      enabled: params.enabled,
+      requirePerson: params.requirePerson,
+      maxRounds: params.maxRounds,
+      maxResolutions: params.maxResolutions,
+      mergeMethod: params.mergeMethod,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-637 — SSH Fleet & Workspace Transfer (`multiMachineTransfer: 1`)
+  // -------------------------------------------------------------------------
+
+  sshFleetList(params: SshFleetListParams = {}): Promise<SshFleetListResult> {
+    return this.phase2Read<SshFleetListResult>("sshFleet.list", {
+      includeDiscovered: params.includeDiscovered,
+    });
+  }
+
+  transferTargets(params: TransferTargetsParams = {}): Promise<TransferTargetsResult> {
+    return this.phase2Read<TransferTargetsResult>("transfer.targets", {
+      sessionId: params.sessionId,
+    });
+  }
+
+  transferStatus(params: TransferStatusParams = {}): Promise<TransferStatusResult> {
+    return this.phase2Read<TransferStatusResult>("transfer.status", {
+      transferId: params.transferId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  transferStart(params: TransferStartParams): Promise<RpcMutationResult<TransferStartResult>> {
+    return this.phase2Mutate<TransferStartResult>("transfer.start", {
+      sessionId: params.sessionId,
+      targetId: params.targetId,
+      includeUncommitted: params.includeUncommitted,
+      includeConversation: params.includeConversation,
+      createWorktree: params.createWorktree,
+      branch: params.branch,
+    });
+  }
+
+  transferCancel(params: TransferCancelParams): Promise<RpcMutationResult<TransferCancelResult>> {
+    return this.phase2Mutate<TransferCancelResult>("transfer.cancel", {
+      transferId: params.transferId,
+    });
+  }
+}
+
+/** Strips keys whose value is `undefined` while preserving explicit `null` values (e.g. `fs.write.expectedMtimeMs: null`). */
+function compactParams(params: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
 }
 
 /** Said when the computer stopped naming `bots`: its Bots setting is off, its system has no Bots yet (Windows), or it is older. */
