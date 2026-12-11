@@ -2,9 +2,9 @@ import { type RecommendedServer } from "@/lib/mcpServers";
 import { buildDefaultOverviewDoc, PLUGIN_ENRICHMENT } from "@/lib/pluginEnrichment";
 
 /**
- * Marketplace catalog for the Plugins page. Currently enabled for Google Workspace
- * and Build with Google; other shelves remain commented out below until their
- * integrations are ready to enable.
+ * Marketplace catalog for the Plugins page. Currently enabled for Google Workspace,
+ * Build with Google, and Design, Creative & Media; other shelves remain commented
+ * out below until their integrations are ready to enable.
  */
 
 /*
@@ -893,7 +893,6 @@ export const CATALOG: readonly CatalogCategory[] = [
       },
     ],
   },
-  /* Other Marketplace shelves remain commented out until their integrations are ready to enable.
   {
     id: "design-creative-media",
     title: "Design, Creative & Media",
@@ -902,19 +901,19 @@ export const CATALOG: readonly CatalogCategory[] = [
     items: [
       {
         name: "canva",
-        slug: "canva",
+        slug: "Canva",
         title: "Canva",
-        description: "Create, edit, review, resize, and brand-check Canva designs.",
+        description: "Create, edit, review, resize, and brand-check Canva designs with the Canva MCP server.",
         icon: "Palette",
         tint: "text-[#7d2ae8]",
         provider: "Canva",
-        capabilities: ["MCP server", "Design", "Brand"],
+        capabilities: ["Skills", "MCP server", "Design", "Brand"],
       },
       {
         name: "figma",
-        slug: "figma",
+        slug: "Figma",
         title: "Figma",
-        description: "Turn Figma designs into production code, map variables and more.",
+        description: "Turn Figma designs into production code, map components with Code Connect, and create or edit Figma files.",
         overview:
           "Inspect Figma frames, design tokens, and Code Connect mappings so your agent builds components that match your design system.",
         prompts: [
@@ -925,41 +924,42 @@ export const CATALOG: readonly CatalogCategory[] = [
         icon: "PenTool",
         tint: "text-[#f24e1e]",
         provider: "Figma",
-        capabilities: ["MCP server", "OAuth", "Design tokens"],
-        mcp: MCP_BY_NAME.figma,
+        capabilities: ["Skills", "MCP server", "Design tokens"],
       },
       {
         name: "invideo",
         slug: "invideo",
         title: "invideo",
-        description: "Connect your agent to invideo's AI-native video generation.",
+        description: "Connect your agent to invideo's AI-native video editor. It trims, grades and mixes on a real timeline while you watch every change land.",
         icon: "Video",
         tint: "text-[#ffd84d]",
         provider: "invideo",
-        capabilities: ["MCP server", "Video"],
+        capabilities: ["Skills", "MCP server", "Video"],
       },
       {
         name: "kling-ai",
-        slug: "kling-ai",
+        slug: "Kling AI",
         title: "Kling AI",
-        description: "Create and edit images with Kling Image 4.0, generate video and more.",
+        description: "Create and edit images with Kling Image 4.0, generate Kling 4.0 and Flash videos with supported HDR settings, reuse Elements, and track tasks.",
         icon: "Image",
         tint: "text-foreground",
         provider: "Kling AI",
-        capabilities: ["Skills", "Images", "Video"],
+        capabilities: ["Skills", "MCP server", "Images", "Video"],
       },
       {
         name: "mobbin",
-        slug: "mobbin",
+        slug: "Mobbin",
         title: "Mobbin",
-        description: "Give your AI agent 600,000+ real app screens, flows and patterns.",
+        description:
+          "Give your AI agent 600,000+ real app screens, and the skills to use them. Includes the Mobbin MCP and a skill that redesigns your screen from patterns real apps ship, in your own design system, with the references behind every change.",
         icon: "LayoutGrid",
         tint: "text-foreground",
         provider: "Mobbin",
-        capabilities: ["MCP server", "UI patterns"],
+        capabilities: ["Skills", "MCP server", "UI patterns"],
       },
     ],
   },
+  /* Other Marketplace shelves remain commented out until their integrations are ready to enable.
   {
     id: "science",
     title: "Science",
@@ -1524,3 +1524,54 @@ export const ALL_CATALOG_ITEMS: readonly CatalogItem[] = [
 export const BUILD_WITH_GOOGLE_PLUGIN_NAMES: ReadonlySet<string> = new Set(
   CATALOG.find((category) => category.id === "build-with-google")?.items.map((item) => item.name) ?? [],
 );
+
+/** Plugin names belonging to the Design, Creative & Media shelf (synced locally via Rust). */
+export const DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES: ReadonlySet<string> = new Set(
+  CATALOG.find((category) => category.id === "design-creative-media")?.items.map((item) => item.name) ?? [],
+);
+
+/**
+ * Primary slash-command token (without leading `/`) used when launching a starter
+ * prompt from a plugin's detail page into chat (e.g. `gdocs`, `gemini-api`, `figma`).
+ */
+export function getPrimaryPluginCommand(item: CatalogItem): string {
+  const detail = resolvePluginDetail(item);
+  if (detail.commands.length === 1) {
+    return detail.commands[0].command.replace(/^\//, "");
+  }
+  const exactMatch = detail.commands.find(
+    (entry) => entry.command.replace(/^\//, "").toLowerCase() === item.name.toLowerCase(),
+  );
+  if (exactMatch) {
+    return exactMatch.command.replace(/^\//, "");
+  }
+  return item.name;
+}
+
+const PLUGIN_BY_COMMAND_NAME: ReadonlyMap<string, CatalogItem> = (() => {
+  const map = new Map<string, CatalogItem>();
+  const register = (key: string, item: CatalogItem) => {
+    const clean = key.trim().replace(/^\//, "").toLowerCase();
+    if (!clean || /\s/.test(clean) || map.has(clean)) return;
+    map.set(clean, item);
+  };
+  for (const item of ALL_CATALOG_ITEMS) {
+    register(item.name, item);
+    if (item.slug && !/\s/.test(item.slug)) register(item.slug, item);
+    const detail = resolvePluginDetail(item);
+    for (const cmd of detail.commands) {
+      register(cmd.command, item);
+    }
+  }
+  return map;
+})();
+
+/** All known catalog plugin slash command names (lowercased, without leading `/`). */
+export const ALL_PLUGIN_COMMAND_NAMES: ReadonlySet<string> = new Set(PLUGIN_BY_COMMAND_NAME.keys());
+
+/** Look up the marketplace plugin associated with a slash command name (with or without leading `/`). */
+export function findCatalogPluginForCommand(commandName: string): CatalogItem | null {
+  const clean = commandName.trim().replace(/^\//, "").toLowerCase();
+  if (!clean) return null;
+  return PLUGIN_BY_COMMAND_NAME.get(clean) ?? null;
+}

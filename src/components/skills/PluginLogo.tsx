@@ -262,13 +262,55 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
   canva: ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="canva">
       <defs>
-        <linearGradient id="tx-canva-grad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+        <linearGradient id="tx-canva-grad" x1="2.5" y1="2.5" x2="21.5" y2="21.5" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#00C4CC" />
+          <stop offset="52%" stopColor="#3B82F6" />
           <stop offset="100%" stopColor="#7D2AE8" />
         </linearGradient>
       </defs>
-      <circle cx="12" cy="12" r="9.5" fill="url(#tx-canva-grad)" />
-      <path d="M15.4 9.4a4.2 4.2 0 1 0-.2 5.4" fill="none" stroke="#FFFFFF" strokeWidth="2.2" strokeLinecap="round" />
+      <circle cx="12" cy="12" r="9.6" fill="url(#tx-canva-grad)" />
+      <text
+        x="12"
+        y="14.1"
+        textAnchor="middle"
+        fontSize="6.1"
+        fontWeight="700"
+        fontStyle="italic"
+        fill="#FFFFFF"
+        fontFamily="Georgia, 'Times New Roman', serif"
+        letterSpacing="-0.2"
+      >
+        Canva
+      </text>
+    </svg>
+  ),
+  invideo: ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="invideo">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="#FDE047" />
+      <path
+        d="M8 10.6c0-2.5 1.9-4.3 4.3-4.3 2.5 0 4.4 1.8 4.4 4.3v3.1c0 1.7-1.1 2.9-2.7 2.9-.8 0-1.4-.3-1.8-.8-.5.5-1.1.8-1.9.8-1.3 0-2.3-.9-2.3-2.2v-1.3c-1.1 0-1.8-.6-1.8-1.4 0-.7.7-1.1 1.8-1.1Z"
+        fill="#0A0A0A"
+      />
+      <circle cx="10.9" cy="10.4" r="1.15" fill="#FFFFFF" />
+      <circle cx="14.1" cy="10.4" r="1.15" fill="#FFFFFF" />
+    </svg>
+  ),
+  "kling-ai": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="kling-ai">
+      <rect x="2" y="2" width="20" height="20" rx="5" fill="#0B0B0D" />
+      <g fill="none" stroke="#FFFFFF" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <ellipse cx="11.5" cy="11.2" rx="6.4" ry="3.8" transform="rotate(-28 11.5 11.2)" />
+        <ellipse cx="12.5" cy="12.8" rx="6.4" ry="3.8" transform="rotate(28 12.5 12.8)" />
+      </g>
+    </svg>
+  ),
+  mobbin: ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="mobbin">
+      <rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="#0A0A0A" />
+      <path
+        d="M5.5 15.8v-3.5l2.7-4.1h2.4l-1 4.1 2.9-4.1h2.7l-1.1 4.5 1.8-2.3h2.6v5.4h-3.1v-2l-1.6 2h-3.3l.6-2.5-1.9 2.5H5.5Z"
+        fill="#FFFFFF"
+      />
     </svg>
   ),
   slack: ({ className }) => (

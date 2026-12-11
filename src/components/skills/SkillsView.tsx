@@ -43,12 +43,15 @@ import {
   useMarketplacePlugins,
 } from "@/lib/marketplacePlugins";
 import { AUTH_LABELS, agentsLabel, checkedOnOpen, mcp, recommendedAdded, sharingOrganizations, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
+import { openNewSessionWithPrompt } from "@/lib/sessions";
 import {
   ALL_CATALOG_ITEMS,
   BUILD_WITH_GOOGLE_PLUGIN_NAMES,
   CATALOG,
   CONTEXT_TOKEN_BUDGET,
+  DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES,
   FEATURED,
+  getPrimaryPluginCommand,
   resolvePluginDetail,
   type CatalogCategory,
   type CatalogItem,
@@ -287,6 +290,31 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
       .then(() => invalidateLocalCommands())
       .catch(() => {});
   }, [enabledBuildWithGoogleKey]);
+
+  // Sync managed Design, Creative & Media SKILL.md files and HTTP MCP entries
+  // locally into ~/.claude and ~/.codex whenever enabled plugins change.
+  const enabledDesignCreativeMediaKey = useMemo(() => {
+    const disabledSet = new Set(marketplaceState.disabled);
+    const active = marketplaceState.added
+      .filter((name) => DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES.has(name) && !disabledSet.has(name))
+      .sort();
+    return active.join(",");
+  }, [marketplaceState.added, marketplaceState.disabled]);
+
+  const syncedDesignCreativeMediaKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof googlePluginAuth?.syncDesignCreativeMediaRuntime !== "function") return;
+    if (syncedDesignCreativeMediaKeyRef.current === null && enabledDesignCreativeMediaKey === "") {
+      syncedDesignCreativeMediaKeyRef.current = "";
+      return;
+    }
+    if (syncedDesignCreativeMediaKeyRef.current === enabledDesignCreativeMediaKey) return;
+    syncedDesignCreativeMediaKeyRef.current = enabledDesignCreativeMediaKey;
+    const enabledList = enabledDesignCreativeMediaKey ? enabledDesignCreativeMediaKey.split(",") : [];
+    void Promise.resolve(googlePluginAuth.syncDesignCreativeMediaRuntime(enabledList))
+      .then(() => invalidateLocalCommands())
+      .catch(() => {});
+  }, [enabledDesignCreativeMediaKey]);
 
   useEffect(() => {
     let live = true;
@@ -756,6 +784,13 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
           onMcpCheck={() => matchedMcpRow && checkMcpServer(matchedMcpRow.key)}
           onConfigureMcp={() => openCatalogMcp(current)}
           onInstallFromGit={() => setInstalling(true)}
+          onSelectPrompt={(prompt) => {
+            const command = getPrimaryPluginCommand(current);
+            openNewSessionWithPrompt(
+              `/${command} ${prompt}`,
+              projectPath ? { projectPath } : undefined,
+            );
+          }}
         />
         {installing && <InstallSkillDialog onClose={() => setInstalling(false)} onInstalled={() => setRefresh((value) => value + 1)} />}
         {mcpDialog && (
@@ -2142,6 +2177,7 @@ function PluginDetailPage({
   onMcpCheck,
   onConfigureMcp,
   onInstallFromGit,
+  onSelectPrompt,
 }: {
   item: CatalogItem;
   initialTab: PluginDetailTab;
@@ -2170,6 +2206,7 @@ function PluginDetailPage({
   onMcpCheck: () => void;
   onConfigureMcp: () => void;
   onInstallFromGit: () => void;
+  onSelectPrompt: (prompt: string) => void;
 }) {
   const [subTab, setSubTab] = useState<PluginDetailTab>(initialTab);
   const [commandsOpen, setCommandsOpen] = useState(true);
@@ -2196,7 +2233,9 @@ function PluginDetailPage({
   const hasHooksTab = detail.hooks.length > 0;
   const hasUiPluginsTab = detail.uiPlugins.length > 0;
   const hasPermissionsTab = !!detail.auth || item.name === "gemini-api" || (added && hasMcpTab);
-  const showDeveloper = BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(item.name) && !!detail.developer;
+  const showDeveloper =
+    (BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(item.name) || DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES.has(item.name)) &&
+    !!detail.developer;
   const skillPctNum = (detail.skillTokens / CONTEXT_TOKEN_BUDGET) * 100;
   const rulePctNum = (detail.ruleTokens / CONTEXT_TOKEN_BUDGET) * 100;
   const mcpPctNum = (detail.mcpTokens / CONTEXT_TOKEN_BUDGET) * 100;
@@ -2278,17 +2317,19 @@ function PluginDetailPage({
         {detail.prompts.length > 0 && (
           <div className="mt-5 flex flex-col gap-1 rounded-xl border border-hairline bg-transparent px-3 py-3">
             {detail.prompts.map((prompt) => (
-              <div
+              <button
                 key={prompt}
-                className="group/prompt flex items-center gap-3 rounded-lg px-2 py-2 text-sm text-foreground/95 transition-colors hover:bg-surface-hover/60"
+                type="button"
+                onClick={() => onSelectPrompt(prompt)}
+                className="group/prompt flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-left text-sm text-foreground/95 outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-5" />
                 <span className="min-w-0 flex-1">{prompt}</span>
                 <ArrowRight
                   aria-hidden
-                  className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/prompt:opacity-100"
+                  className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/prompt:opacity-100 group-focus-visible/prompt:opacity-100"
                 />
-              </div>
+              </button>
             ))}
           </div>
         )}

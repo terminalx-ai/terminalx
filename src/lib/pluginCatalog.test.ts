@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { ALL_CATALOG_ITEMS, BUILD_WITH_GOOGLE_PLUGIN_NAMES, resolvePluginDetail } from "./pluginCatalog";
+import {
+  ALL_CATALOG_ITEMS,
+  ALL_PLUGIN_COMMAND_NAMES,
+  BUILD_WITH_GOOGLE_PLUGIN_NAMES,
+  DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES,
+  findCatalogPluginForCommand,
+  getPrimaryPluginCommand,
+  resolvePluginDetail,
+} from "./pluginCatalog";
 
 describe("pluginCatalog active marketplace detail coverage", () => {
   it("exposes Google Workspace and Build with Google plugins with full overview docs, prompts, skills, links, and MCP specs", () => {
@@ -25,6 +33,11 @@ describe("pluginCatalog active marketplace detail coverage", () => {
       "google-health-developer",
       "google-home-developer",
       "elephant-goldfish-model",
+      "canva",
+      "figma",
+      "invideo",
+      "kling-ai",
+      "mobbin",
     ]);
 
     expect([...BUILD_WITH_GOOGLE_PLUGIN_NAMES]).toEqual([
@@ -43,6 +56,14 @@ describe("pluginCatalog active marketplace detail coverage", () => {
       "google-health-developer",
       "google-home-developer",
       "elephant-goldfish-model",
+    ]);
+
+    expect([...DESIGN_CREATIVE_MEDIA_PLUGIN_NAMES]).toEqual([
+      "canva",
+      "figma",
+      "invideo",
+      "kling-ai",
+      "mobbin",
     ]);
 
     for (const item of ALL_CATALOG_ITEMS) {
@@ -81,6 +102,11 @@ describe("pluginCatalog active marketplace detail coverage", () => {
         }
         expect(detail.mcpTokens, `${item.name} mcpTokens`).toBeGreaterThan(0);
       }
+
+      const primary = getPrimaryPluginCommand(item);
+      expect(primary, `${item.name} primary command`).toBeTruthy();
+      expect(ALL_PLUGIN_COMMAND_NAMES.has(primary.toLowerCase()), `${item.name} in ALL_PLUGIN_COMMAND_NAMES`).toBe(true);
+      expect(findCatalogPluginForCommand(primary)?.name, `${item.name} reverse lookup`).toBe(item.name);
     }
   });
 });

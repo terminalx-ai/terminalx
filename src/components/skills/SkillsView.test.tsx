@@ -46,9 +46,15 @@ const googleSetLabel = vi.hoisted(() => vi.fn(async (): Promise<GooglePluginAcco
 const googleSignOut = vi.hoisted(() => vi.fn(async (): Promise<GooglePluginAccount[]> => []));
 const googleSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
 const buildWithGoogleSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
+const designCreativeMediaSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
+const openNewSessionWithPrompt = vi.hoisted(() => vi.fn());
 const revealItemInDir = vi.hoisted(() => vi.fn(async () => {}));
 const openUrl = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir, openUrl }));
+vi.mock("@/lib/sessions", async (original) => ({
+  ...(await original<typeof import("@/lib/sessions")>()),
+  openNewSessionWithPrompt,
+}));
 vi.mock("@/lib/googlePluginAuth", () => ({
   googlePluginAuth: {
     list: googleList,
@@ -60,6 +66,7 @@ vi.mock("@/lib/googlePluginAuth", () => ({
     signOut: googleSignOut,
     syncRuntime: googleSyncRuntime,
     syncBuildWithGoogleRuntime: buildWithGoogleSyncRuntime,
+    syncDesignCreativeMediaRuntime: designCreativeMediaSyncRuntime,
   },
 }));
 vi.mock("@/lib/api", async (original) => ({
@@ -121,6 +128,8 @@ beforeEach(() => {
   googleSignOut.mockReset().mockResolvedValue([]);
   googleSyncRuntime.mockReset().mockResolvedValue(undefined);
   buildWithGoogleSyncRuntime.mockReset().mockResolvedValue(undefined);
+  designCreativeMediaSyncRuntime.mockReset().mockResolvedValue(undefined);
+  openNewSessionWithPrompt.mockReset();
   revealItemInDir.mockReset().mockResolvedValue(undefined);
   openUrl.mockReset().mockResolvedValue(undefined);
 });
@@ -760,4 +769,112 @@ it("renders all 15 Build with Google plugins, dynamic Antigravity tabs, Develope
   expect(within(egmCommands).getByText("/egm-review-loop")).toBeTruthy();
   fireEvent.click(within(egmDetail).getByRole("tab", { name: "Agents" }));
   expect(within(within(egmDetail).getByTestId("plugin-agents-tab")).getByText("goldfish-reviewer")).toBeTruthy();
+}, 15_000);
+
+it("renders Design, Creative & Media plugins with brand logos, MCP/Skills detail tabs, and local runtime sync", async () => {
+  const { container } = render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+  fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
+
+  const heading = screen.getByRole("heading", { name: "Design, Creative & Media", level: 2 });
+  expect(heading).toBeTruthy();
+
+  for (const slug of ["canva", "figma", "invideo", "kling-ai", "mobbin"]) {
+    expect(container.querySelector(`[data-plugin-logo="${slug}"]`), slug).toBeTruthy();
+  }
+
+  // Open Figma detail page: Overview, Skills (18), MCP; un-added MCP shows URL; adding syncs local runtime without calling cloud mcp.save.
+  fireEvent.click(screen.getByRole("button", { name: /^Figma/ }));
+  const figmaDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(figmaDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+  ]);
+  expect(within(figmaDetail).getByRole("heading", { name: "Figma", level: 1 })).toBeTruthy();
+  expect(within(figmaDetail).getByText("2.2.239-agy.82ddeba0")).toBeTruthy();
+  expect(within(figmaDetail).getByText("/figma-design-to-code")).toBeTruthy();
+  expect(within(figmaDetail).getByText("/figma-use")).toBeTruthy();
+
+  fireEvent.click(within(figmaDetail).getByRole("tab", { name: "MCP" }));
+  const mcpTab = within(figmaDetail).getByTestId("plugin-mcp-tab");
+  expect(within(mcpTab).getByText("https://mcp.figma.com/mcp")).toBeTruthy();
+
+  fireEvent.click(within(figmaDetail).getByRole("button", { name: /^Add$/ }));
+  await waitFor(() => expect(designCreativeMediaSyncRuntime).toHaveBeenCalledWith(["figma"]));
+  expect(mcpSave).not.toHaveBeenCalled();
+
+  fireEvent.click(within(mcpTab).getByRole("button", { name: /4 tools enabled/ }));
+  expect(within(mcpTab).getByText("get_design_context")).toBeTruthy();
+  expect(within(mcpTab).getByText("get_variable_defs")).toBeTruthy();
+
+  // Canva: Overview, Skills (15), MCP (https://mcp.canva.com/mcp), v1.2.0-agy.6746c964.
+  fireEvent.click(within(figmaDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Canva/ }));
+  const canvaDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(canvaDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+  ]);
+  expect(within(canvaDetail).getByText("1.2.0-agy.6746c964")).toBeTruthy();
+  expect(within(canvaDetail).getByText("/canva-brand-check")).toBeTruthy();
+  expect(within(canvaDetail).getByText("/canva-thumbnail-maker")).toBeTruthy();
+
+  // invideo: Overview (doc + 11 skills), Skills, MCP (https://mcp.invideo.io/mcp/antigravity), v0.1.5-agy.e79acd56.
+  fireEvent.click(within(canvaDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^invideo/ }));
+  const invideoDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(invideoDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+  ]);
+  expect(within(invideoDetail).getByText("0.1.5-agy.e79acd56")).toBeTruthy();
+  expect(within(invideoDetail).getByText("/higgsfield-to-invideo")).toBeTruthy();
+  expect(within(invideoDetail).getByText("https://mcp.invideo.io/mcp/antigravity")).toBeTruthy();
+
+  // Mobbin: Overview, Skills (4), MCP (https://api.mobbin.com/mcp), v1.5.0.
+  fireEvent.click(within(invideoDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Mobbin/ }));
+  const mobbinDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(mobbinDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+  ]);
+  expect(within(mobbinDetail).getByText("1.5.0")).toBeTruthy();
+  expect(within(mobbinDetail).getByText("/redesign-screen")).toBeTruthy();
+  expect(within(mobbinDetail).getByText("https://api.mobbin.com/mcp")).toBeTruthy();
+
+  // Kling AI: Overview, Skills (3), MCP (https://kling.ai/mcp/plugin), v1.4.0.
+  fireEvent.click(within(mobbinDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Kling AI/ }));
+  const klingDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(klingDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+  ]);
+  expect(within(klingDetail).getAllByText("1.4.0").length).toBeGreaterThanOrEqual(1);
+  expect(within(klingDetail).getByText("/kling-ai-generate-image")).toBeTruthy();
+  expect(within(klingDetail).getByText("/kling-ai-generate-video")).toBeTruthy();
+  fireEvent.click(within(klingDetail).getByRole("tab", { name: "MCP" }));
+  expect(within(within(klingDetail).getByTestId("plugin-mcp-tab")).getByText("https://kling.ai/mcp/plugin")).toBeTruthy();
+
+  // Clicking a starter prompt redirects to chat with `/<primary-command> <prompt>` prefilled.
+  fireEvent.click(within(klingDetail).getByRole("button", { name: /Show my Kling AI models and credit balance\./ }));
+  expect(openNewSessionWithPrompt).toHaveBeenCalledWith(
+    "/kling-ai Show my Kling AI models and credit balance.",
+    { projectPath: "/repo" },
+  );
+
+  // Google Docs starter prompt also redirects to chat with `/gdocs <prompt>`.
+  fireEvent.click(within(klingDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Google Docs/ }));
+  const gdocsDetail = screen.getByTestId("plugin-detail-page");
+  fireEvent.click(within(gdocsDetail).getByRole("button", { name: /Summarize this design doc and list the open questions/ }));
+  expect(openNewSessionWithPrompt).toHaveBeenCalledWith(
+    "/gdocs Summarize this design doc and list the open questions",
+    { projectPath: "/repo" },
+  );
 }, 15_000);
