@@ -18,6 +18,12 @@ import {
   syncCloudPushRegistration,
   unregisterCloudPushRegistration,
 } from "../notifications/cloud-push";
+import {
+  clearAllLiveActivities,
+  clearHostLiveActivities,
+  syncLiveActivitiesForSettings,
+  syncLiveActivitiesFromSessions,
+} from "../notifications/live-activities";
 import { loadNotificationSettings, onNotificationSettingsChanged } from "../notifications/store";
 import { accountHostIdentityMatches } from "../pairing/account-identity";
 import type { AccountHost } from "../pairing/account-client";
@@ -26,7 +32,7 @@ import { pairFromOffer, recoverPendingPairing, type PairingProgress } from "../p
 import { extractPairingNameFromUrl, parsePairingCodeOrThrow } from "../pairing/parse";
 import { readHostCredential, readHosts, removeHost, setHostKind, setHostNames, type StoredHost } from "../store/hosts";
 import { readAccountMachinePrefs, setAccountMachineHidden, setAccountMachineName, takeAccountMachinePrefs, type AccountMachinePrefs } from "../store/account-machines";
-import { cleanHostName, FALLBACK_HOST_LABEL } from "../store/host-name";
+import { cleanHostName, FALLBACK_HOST_LABEL, hostDisplayName } from "../store/host-name";
 import { CONNECTION_LOG_CAPACITY, HostConnection, type ConnectionLogEntry, type ConnectionStage } from "../transport/connection";
 import { isTransportError } from "../transport/connection-errors";
 import { phoneNetwork } from "../transport/network";
@@ -288,6 +294,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (outcome.status === "rejected") {
       selectionGeneration.current++;
       connection.stop();
+      void clearAllLiveActivities();
       activeHostRef.current = null;
       setActiveHost(null);
       setSessions([]);
@@ -430,6 +437,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       if (storedSession) {
         const outcome = await refreshStoredSession();
         if (outcome.status === "rejected") {
+          void clearAllLiveActivities();
           forgetConversationState("");
           connectionLogStore.reset();
           await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
@@ -586,6 +594,24 @@ export function AppProvider({ children }: PropsWithChildren) {
     };
   }, [session]);
 
+  useEffect(() => {
+    void loadNotificationSettings()
+      .then((settings) => syncLiveActivitiesForSettings(settings))
+      .catch(() => undefined);
+    return onNotificationSettingsChanged((settings) => {
+      void syncLiveActivitiesForSettings(settings);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!activeHost || loadingSessions) return;
+    void syncLiveActivitiesFromSessions({
+      hostId: activeHost.id,
+      hostName: hostDisplayName(activeHost),
+      sessions,
+    });
+  }, [activeHost, loadingSessions, sessions]);
+
   // "Send recent sessions ahead of time" (#1283): asked of each connection
   // while the app is on screen, and stopped when it goes to the background.
   const [prefetchOn] = usePrefetchSetting();
@@ -678,6 +704,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     try {
       selectionGeneration.current++;
       connection.stop();
+      void clearAllLiveActivities();
       activeHostRef.current = null;
       setActiveHost(null);
       forgetConversationState("");
@@ -772,11 +799,13 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, [device, loadHosts]);
 
   const disconnectHost = useCallback(() => {
+    const previousHostId = activeHostRef.current?.id;
     selectionGeneration.current++;
     connection.stop();
     activeHostRef.current = null;
     setActiveHost(null);
     setSessions([]);
+    if (previousHostId) void clearHostLiveActivities(previousHostId);
   }, [connection]);
 
   const forgetHost = useCallback(async (hostId: string) => {
@@ -791,6 +820,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       disconnectHost();
     }
     forgetConversationState(JSON.stringify([hostId]).slice(0, -1) + ",");
+    void clearHostLiveActivities(hostId);
     await removeHost(hostId);
     if (onAccount) setAccountMachinePrefs(await setAccountMachineHidden(onAccount.hostId, true));
     await loadHosts();

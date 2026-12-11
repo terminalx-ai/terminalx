@@ -1,0 +1,774 @@
+/**
+ * Runtime controller and Lock-Screen privacy redaction engine for iOS Live
+ * Activities (Dynamic Island + Lock Screen) and Android 16 Promoted Ongoing
+ * Live Updates (PRO-628, Superdesign 28.01-28.04).
+ *
+ * Gracefully degrades to a safe no-op when `TxLiveActivities` is not linked
+ * (Expo Go, Vitest, web) or OS Live Activities are disabled.
+ */
+import { sessionStatus } from "@terminalx/portable/sessionStatus";
+import {
+  accentColorForStatus,
+  endAgentLiveActivity,
+  endAllAgentLiveActivities,
+  getTxLiveActivitiesModule,
+  isLiveActivitiesEnabled,
+  shortChipForStatus,
+  startAgentLiveActivity,
+  syncActiveSessionOnScreen,
+  updateAgentLiveActivity,
+  type AgentLiveActivityPayload,
+  type AgentTurnStatus,
+  type LiveActivityDismissalPolicy,
+  type TxLiveActivitiesNativeModule,
+} from "../../modules/tx-live-activities";
+import type { SessionSummary } from "../data/host-api";
+import { BOT_QUESTION, type HostNotification } from "./filter";
+import {
+  followedSessions,
+  machineOn,
+  sessionOverride,
+  type LockScreenShow,
+  type NotificationSettings,
+} from "./model";
+import { loadNotificationSettings } from "./store";
+
+/** Canonical 4-state turn lifecycle matching Superdesign 28.01-28.04. */
+export type LiveActivityTurnState = "working" | "needs_approval" | "needs_answer" | "done";
+
+/** Active screen target used to suppress and auto-clear Live Activities for the viewed session. */
+export interface ActiveLiveActivityTarget {
+  hostId?: string | null;
+  sessionId: string | null;
+  tabId?: string | null;
+  threadId?: string | null;
+}
+
+/** Input describing one session turn before Lock-Screen privacy redaction is applied. */
+export interface LiveActivitySessionInput {
+  sessionId: string;
+  hostId?: string;
+  hostName?: string | null;
+  projectName?: string | null;
+  sessionTitle?: string | null;
+  state: LiveActivityTurnState;
+  /** Specific status/command/question detail; strictly stripped outside LockScreenShow="everything". */
+  detail?: string | null;
+  /** Optional 0..1 progress value; only emitted for working/done when not strictly redacted. */
+  progress?: number | null;
+  updatedAtMs?: number;
+}
+
+export interface LiveActivitiesControllerOptions {
+  /** Optional native module override for tests; defaults to dynamic `getTxLiveActivitiesModule()`. */
+  nativeModule?: TxLiveActivitiesNativeModule | null;
+  /** Optional settings loader override for tests; defaults to `loadNotificationSettings`. */
+  loadSettings?: () => Promise<NotificationSettings>;
+  /** Optional clock override for deterministic tests. */
+  now?: () => number;
+}
+
+export interface LiveActivitiesController {
+  isEnabled(): boolean;
+  getActiveActivityId(sessionId: string): string | null;
+  getActiveCount(): number;
+  syncSession(input: LiveActivitySessionInput, settingsOverride?: NotificationSettings): Promise<void>;
+  syncSessions(params: {
+    hostId: string;
+    hostName: string;
+    sessions: readonly SessionSummary[];
+    settings?: NotificationSettings;
+  }): Promise<void>;
+  syncFromNotification(
+    hostId: string,
+    hostName: string,
+    event: HostNotification,
+    settingsOverride?: NotificationSettings,
+  ): Promise<void>;
+  setActiveTarget(target: ActiveLiveActivityTarget | null): Promise<void>;
+  syncSettings(settings: NotificationSettings): Promise<void>;
+  clearHost(hostId: string): Promise<void>;
+  clearAll(): Promise<void>;
+  resetForTests(): void;
+}
+
+interface ActiveActivityRecord {
+  activityId: string;
+  sessionId: string;
+  hostId?: string;
+  input: LiveActivitySessionInput;
+  payload: AgentLiveActivityPayload;
+}
+
+interface CachedNotificationDetail {
+  state: LiveActivityTurnState;
+  detail: string;
+  sessionTitle?: string;
+}
+
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+const MAX_TITLE_LENGTH = 80;
+const MAX_DETAIL_LENGTH = 140;
+const MAX_HOST_LENGTH = 64;
+const REDACTED_HOST_LABEL = "TerminalX";
+
+function cleanText(value: string | null | undefined, maxLength: number): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(/\s+/g, " ").replace(UNPRINTABLE, "").trim();
+  if (!cleaned) return null;
+  const chars = [...cleaned];
+  if (chars.length <= maxLength) return cleaned;
+  return `${chars.slice(0, Math.max(1, maxLength - 1)).join("").trimEnd()}…`;
+}
+
+function normalizeProgress(value: number | null | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(1, value));
+}
+
+/** Maps a canonical 4-state live activity state to the native `AgentTurnStatus` contract. */
+export function toAgentTurnStatus(state: LiveActivityTurnState): AgentTurnStatus {
+  switch (state) {
+    case "working":
+      return "running";
+    case "needs_approval":
+      return "waiting_for_approval";
+    case "needs_answer":
+      return "waiting_for_input";
+    case "done":
+      return "completed";
+  }
+}
+
+/** Maps a `SessionSummary` snapshot into the 4-state live activity model, or `null` when idle. */
+export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActivityTurnState | null {
+  if (summary.rowStatus) {
+    const resolved = sessionStatus(summary.rowStatus);
+    switch (resolved.id) {
+      case "needs_permission":
+      case "review_plan":
+        return "needs_approval";
+      case "needs_answer":
+      case "needs_attention":
+        return "needs_answer";
+      case "working":
+      case "setting_up":
+      case "stopping":
+      case "background":
+        return "working";
+      case "setup_failed":
+        return "done";
+      default:
+        break;
+    }
+  }
+  const tabs = summary.tabs ?? [];
+  if (tabs.some((tab) => tab.status === "waiting")) return "needs_answer";
+  if (tabs.some((tab) => tab.status === "in_progress")) return "working";
+  if (tabs.some((tab) => tab.status === "completed")) return "done";
+  return null;
+}
+
+/** Maps an incoming `HostNotification` event to a live activity turn state, or `null` if unrelated. */
+export function mapNotificationEventToLiveState(event: HostNotification): LiveActivityTurnState | null {
+  if (event.kind === "approval" || event.approval) return "needs_approval";
+  if (event.kind === "question" || event.kind === BOT_QUESTION || event.question || event.botQuestion) {
+    return "needs_answer";
+  }
+  if (event.kind === "finished" || event.kind === "failed") return "done";
+  return null;
+}
+
+function defaultDetailForEverything(state: LiveActivityTurnState): string {
+  switch (state) {
+    case "working":
+      return "Agent is working…";
+    case "needs_approval":
+      return "Approval required to continue.";
+    case "needs_answer":
+      return "Agent is waiting for your answer.";
+    case "done":
+      return "Turn complete.";
+  }
+}
+
+function genericDetailForSessionName(state: LiveActivityTurnState): string {
+  switch (state) {
+    case "working":
+      return "Agent is working.";
+    case "needs_approval":
+      return "Open TerminalX to inspect and respond.";
+    case "needs_answer":
+      return "Open TerminalX to view the question.";
+    case "done":
+      return "Open TerminalX to see the result.";
+  }
+}
+
+/**
+ * Builds the native `AgentLiveActivityPayload` with strict Lock-Screen privacy
+ * redaction matching `Settings -> Notifications -> Lock screen -> Show` (28.04).
+ *
+ * - `"everything"`: full session title, host/project label, specific detail, inline actions allowed.
+ * - `"sessionName"`: session title + generic status only (zero prompt, tool, file, host, or project detail).
+ * - `"nothing"`: fully redacted generic label (zero session title, host, project, detail, or actions).
+ */
+export function buildLiveActivityPayload(
+  input: LiveActivitySessionInput,
+  lockScreenShow: LockScreenShow,
+  nowMs: number = Date.now(),
+): AgentLiveActivityPayload {
+  const status = toAgentTurnStatus(input.state);
+  const updatedAtMs = input.updatedAtMs ?? nowMs;
+  const shortChip = shortChipForStatus(status, lockScreenShow);
+  const accentColorHex = accentColorForStatus(status, lockScreenShow);
+
+  if (lockScreenShow === "nothing") {
+    const title =
+      input.state === "working"
+        ? "TerminalX agent active"
+        : input.state === "done"
+          ? "Agent activity updated"
+          : "An agent needs attention";
+    return {
+      sessionId: input.sessionId,
+      hostName: REDACTED_HOST_LABEL,
+      status,
+      title,
+      detail: "Unlock your phone to view session activity.",
+      shortChip,
+      progress: null,
+      updatedAtMs,
+      privacyMode: "nothing",
+      redacted: true,
+      allowInlineActions: false,
+      accentColorHex,
+    };
+  }
+
+  const sessionTitle = cleanText(input.sessionTitle, MAX_TITLE_LENGTH);
+
+  if (lockScreenShow === "sessionName") {
+    let title: string;
+    switch (input.state) {
+      case "working":
+        title = sessionTitle ?? "Agent session";
+        break;
+      case "needs_approval":
+        title = sessionTitle ? `${sessionTitle} needs approval` : "An agent needs approval";
+        break;
+      case "needs_answer":
+        title = sessionTitle ? `${sessionTitle} needs your answer` : "An agent needs your answer";
+        break;
+      case "done":
+        title = sessionTitle ? `${sessionTitle} finished` : "An agent finished";
+        break;
+    }
+    return {
+      sessionId: input.sessionId,
+      hostName: REDACTED_HOST_LABEL,
+      status,
+      title,
+      detail: genericDetailForSessionName(input.state),
+      shortChip,
+      progress: null,
+      updatedAtMs,
+      privacyMode: "sessionName",
+      redacted: true,
+      allowInlineActions: false,
+      accentColorHex,
+    };
+  }
+
+  // lockScreenShow === "everything"
+  const cleanHost = cleanText(input.hostName, MAX_HOST_LENGTH);
+  const cleanProject = cleanText(input.projectName, MAX_HOST_LENGTH);
+  const combinedHostLabel =
+    cleanHost && cleanProject && cleanHost.toLowerCase() !== cleanProject.toLowerCase()
+      ? cleanText(`${cleanHost} · ${cleanProject}`, MAX_HOST_LENGTH) ?? cleanHost
+      : cleanHost ?? cleanProject ?? REDACTED_HOST_LABEL;
+  const specificDetail = cleanText(input.detail, MAX_DETAIL_LENGTH) ?? defaultDetailForEverything(input.state);
+
+  let title: string;
+  switch (input.state) {
+    case "working":
+      title = sessionTitle ?? "Agent working";
+      break;
+    case "needs_approval":
+      title = sessionTitle ? `${sessionTitle} · Needs approval` : "Needs approval";
+      break;
+    case "needs_answer":
+      title = sessionTitle ? `${sessionTitle} · Needs your answer` : "Needs your answer";
+      break;
+    case "done":
+      title = sessionTitle ? `${sessionTitle} · Turn finished` : "Turn finished";
+      break;
+  }
+
+  const progress =
+    input.state === "working"
+      ? normalizeProgress(input.progress)
+      : input.state === "done"
+        ? 1
+        : null;
+
+  return {
+    sessionId: input.sessionId,
+    hostName: combinedHostLabel,
+    ...(cleanProject ? { projectName: cleanProject } : {}),
+    status,
+    title,
+    detail: specificDetail,
+    shortChip,
+    progress,
+    updatedAtMs,
+    privacyMode: "everything",
+    redacted: false,
+    allowInlineActions: input.state === "needs_approval" || input.state === "needs_answer",
+    accentColorHex,
+  };
+}
+
+function isViewingSession(
+  target: ActiveLiveActivityTarget | null,
+  hostId: string | undefined,
+  sessionId: string,
+): boolean {
+  if (!target?.sessionId || target.sessionId !== sessionId) return false;
+  if (target.hostId && hostId && target.hostId !== hostId) return false;
+  return true;
+}
+
+function payloadDisplayEquals(left: AgentLiveActivityPayload, right: AgentLiveActivityPayload): boolean {
+  return (
+    left.hostName === right.hostName &&
+    left.status === right.status &&
+    left.title === right.title &&
+    left.detail === right.detail &&
+    left.shortChip === right.shortChip &&
+    left.progress === right.progress &&
+    left.privacyMode === right.privacyMode &&
+    left.redacted === right.redacted &&
+    left.allowInlineActions === right.allowInlineActions &&
+    left.accentColorHex === right.accentColorHex &&
+    left.projectName === right.projectName
+  );
+}
+
+function extractSummaryDetail(summary: SessionSummary, state: LiveActivityTurnState): string | null {
+  if (summary.rowStatus) {
+    const resolved = sessionStatus(summary.rowStatus);
+    if (resolved.detail && resolved.detail !== resolved.label) {
+      return resolved.detail;
+    }
+  }
+  if (state === "done" && summary.lastReply) return summary.lastReply;
+  if (summary.lastPrompt) return summary.lastPrompt;
+  if (summary.lastReply) return summary.lastReply;
+  return null;
+}
+
+function isSessionAllowed(
+  settings: NotificationSettings,
+  hostId: string | undefined,
+  sessionId: string,
+): boolean {
+  if (!settings.allow) return false;
+  if (!hostId) return true;
+  if (!machineOn(settings, hostId)) return false;
+  const override = sessionOverride(settings, hostId, sessionId);
+  if (override === "mute") return false;
+  if (override === "default" && settings.sessions === "mine") {
+    return followedSessions(settings, hostId).includes(sessionId);
+  }
+  return true;
+}
+
+export function createLiveActivitiesController(
+  options: LiveActivitiesControllerOptions = {},
+): LiveActivitiesController {
+  const resolveNative = (): TxLiveActivitiesNativeModule | null =>
+    options.nativeModule !== undefined ? options.nativeModule : getTxLiveActivitiesModule();
+  const readSettings = options.loadSettings ?? loadNotificationSettings;
+  const now = options.now ?? Date.now;
+
+  const active = new Map<string, ActiveActivityRecord>();
+  const notificationDetails = new Map<string, CachedNotificationDetail>();
+  let activeTarget: ActiveLiveActivityTarget | null = null;
+  let queue: Promise<void> = Promise.resolve();
+
+  const enqueue = (action: () => Promise<void>): Promise<void> => {
+    const next = queue.catch(() => undefined).then(action);
+    queue = next.catch(() => undefined);
+    return next;
+  };
+
+  const resolveSettings = async (override?: NotificationSettings): Promise<NotificationSettings> => {
+    if (override) return override;
+    return readSettings();
+  };
+
+  const endRecord = async (
+    record: ActiveActivityRecord,
+    policy: LiveActivityDismissalPolicy,
+    mod: TxLiveActivitiesNativeModule | null,
+  ): Promise<void> => {
+    active.delete(record.sessionId);
+    if (!mod) return;
+    try {
+      await endAgentLiveActivity(record.activityId, policy, mod);
+    } catch {
+      // Never propagate native dismissal errors into app state.
+    }
+  };
+
+  const endAllInternal = async (): Promise<void> => {
+    active.clear();
+    notificationDetails.clear();
+    const mod = resolveNative();
+    if (!mod) return;
+    try {
+      await endAllAgentLiveActivities(mod);
+    } catch {
+      // Never propagate native cleanup errors.
+    }
+  };
+
+  const clearHostInternal = async (hostId: string): Promise<void> => {
+    const mod = resolveNative();
+    const matching = [...active.values()].filter((record) => record.hostId === hostId);
+    for (const record of matching) {
+      notificationDetails.delete(record.sessionId);
+      await endRecord(record, "immediate", mod);
+    }
+  };
+
+  const syncSessionInternal = async (
+    input: LiveActivitySessionInput,
+    settings: NotificationSettings,
+  ): Promise<void> => {
+    const mod = resolveNative();
+    if (!isLiveActivitiesEnabled(mod)) {
+      if (!settings.allow) {
+        active.clear();
+        notificationDetails.clear();
+      }
+      return;
+    }
+
+    if (!settings.allow) {
+      await endAllInternal();
+      return;
+    }
+
+    const existing = active.get(input.sessionId);
+
+    if (!isSessionAllowed(settings, input.hostId, input.sessionId)) {
+      notificationDetails.delete(input.sessionId);
+      if (existing) await endRecord(existing, "immediate", mod);
+      return;
+    }
+
+    if (isViewingSession(activeTarget, input.hostId, input.sessionId)) {
+      notificationDetails.delete(input.sessionId);
+      if (existing) await endRecord(existing, "immediate", mod);
+      return;
+    }
+
+    const payload = buildLiveActivityPayload(input, settings.lockScreen.show, now());
+
+    if (input.state === "done") {
+      notificationDetails.delete(input.sessionId);
+      if (!existing) return;
+      const hostChanged = existing.payload.hostName !== payload.hostName;
+      if (!hostChanged) {
+        try {
+          await updateAgentLiveActivity(existing.activityId, payload, mod);
+        } catch {
+          // Proceed directly to ending the activity.
+        }
+      }
+      await endRecord(existing, hostChanged ? "immediate" : "default", mod);
+      return;
+    }
+
+    // Active turn states: working, needs_approval, needs_answer
+    if (!existing) {
+      try {
+        const activityId = await startAgentLiveActivity(payload, mod);
+        if (activityId) {
+          active.set(input.sessionId, {
+            activityId,
+            sessionId: input.sessionId,
+            hostId: input.hostId,
+            input,
+            payload,
+          });
+        }
+      } catch {
+        // Safe no-op on native ActivityKit/NotificationManager rejection.
+      }
+      return;
+    }
+
+    // Immutable iOS ActivityAttributes hold `hostName`. If privacy tightened (or host changed),
+    // end the old activity immediately and start a fresh one so no stale host label lingers.
+    if (existing.payload.hostName !== payload.hostName) {
+      await endRecord(existing, "immediate", mod);
+      try {
+        const activityId = await startAgentLiveActivity(payload, mod);
+        if (activityId) {
+          active.set(input.sessionId, {
+            activityId,
+            sessionId: input.sessionId,
+            hostId: input.hostId,
+            input,
+            payload,
+          });
+        }
+      } catch {
+        // Safe no-op.
+      }
+      return;
+    }
+
+    if (payloadDisplayEquals(existing.payload, payload)) {
+      existing.input = input;
+      return;
+    }
+
+    try {
+      const updated = await updateAgentLiveActivity(existing.activityId, payload, mod);
+      if (updated) {
+        existing.input = input;
+        existing.payload = payload;
+        return;
+      }
+      // Activity was dismissed by the OS: remove stale entry and start a fresh one.
+      active.delete(input.sessionId);
+      const activityId = await startAgentLiveActivity(payload, mod);
+      if (activityId) {
+        active.set(input.sessionId, {
+          activityId,
+          sessionId: input.sessionId,
+          hostId: input.hostId,
+          input,
+          payload,
+        });
+      }
+    } catch {
+      // Safe no-op.
+    }
+  };
+
+  return {
+    isEnabled(): boolean {
+      return isLiveActivitiesEnabled(resolveNative());
+    },
+
+    getActiveActivityId(sessionId: string): string | null {
+      return active.get(sessionId)?.activityId ?? null;
+    },
+
+    getActiveCount(): number {
+      return active.size;
+    },
+
+    syncSession(input: LiveActivitySessionInput, settingsOverride?: NotificationSettings): Promise<void> {
+      return enqueue(async () => {
+        const settings = await resolveSettings(settingsOverride);
+        await syncSessionInternal(input, settings);
+      });
+    },
+
+    syncSessions(params): Promise<void> {
+      return enqueue(async () => {
+        const settings = await resolveSettings(params.settings);
+        const mod = resolveNative();
+        if (!isLiveActivitiesEnabled(mod)) {
+          if (!settings.allow) {
+            active.clear();
+            notificationDetails.clear();
+          }
+          return;
+        }
+        if (!settings.allow) {
+          await endAllInternal();
+          return;
+        }
+        if (!machineOn(settings, params.hostId)) {
+          await clearHostInternal(params.hostId);
+          return;
+        }
+
+        const seenIds = new Set<string>();
+        for (const summary of params.sessions) {
+          seenIds.add(summary.id);
+          const state = mapSessionSummaryToLiveState(summary);
+          if (state === null) {
+            notificationDetails.delete(summary.id);
+            const existing = active.get(summary.id);
+            if (existing && (!existing.hostId || existing.hostId === params.hostId)) {
+              await endRecord(existing, "immediate", mod);
+            }
+            continue;
+          }
+
+          const cached = notificationDetails.get(summary.id);
+          const detail =
+            cached && cached.state === state
+              ? cached.detail
+              : extractSummaryDetail(summary, state);
+          if (cached && cached.state !== state) {
+            notificationDetails.delete(summary.id);
+          }
+
+          const sessionTitle =
+            summary.branch || summary.title || cached?.sessionTitle || null;
+          await syncSessionInternal(
+            {
+              sessionId: summary.id,
+              hostId: params.hostId,
+              hostName: params.hostName,
+              projectName: summary.kind === "quick" ? null : summary.project,
+              sessionTitle,
+              state,
+              detail,
+            },
+            settings,
+          );
+        }
+
+        // End activities for sessions on this host that disappeared from the list.
+        for (const record of [...active.values()]) {
+          if (record.hostId === params.hostId && !seenIds.has(record.sessionId)) {
+            notificationDetails.delete(record.sessionId);
+            await endRecord(record, "immediate", mod);
+          }
+        }
+      });
+    },
+
+    syncFromNotification(
+      hostId: string,
+      hostName: string,
+      event: HostNotification,
+      settingsOverride?: NotificationSettings,
+    ): Promise<void> {
+      return enqueue(async () => {
+        const state = mapNotificationEventToLiveState(event);
+        if (!state || !event.sessionId) return;
+        const settings = await resolveSettings(settingsOverride);
+        const sessionTitle = event.sessionTitle || event.title || null;
+        if (state === "done") {
+          notificationDetails.delete(event.sessionId);
+        } else {
+          notificationDetails.set(event.sessionId, {
+            state,
+            detail: event.body,
+            ...(sessionTitle ? { sessionTitle } : {}),
+          });
+        }
+        await syncSessionInternal(
+          {
+            sessionId: event.sessionId,
+            hostId,
+            hostName,
+            sessionTitle,
+            state,
+            detail: event.body,
+          },
+          settings,
+        );
+      });
+    },
+
+    setActiveTarget(target: ActiveLiveActivityTarget | null): Promise<void> {
+      activeTarget = target;
+      const mod = resolveNative();
+      try {
+        syncActiveSessionOnScreen(target?.sessionId ?? null, mod);
+      } catch {
+        // Safe no-op.
+      }
+      return enqueue(async () => {
+        if (!target?.sessionId) return;
+        const existing = active.get(target.sessionId);
+        if (existing && isViewingSession(target, existing.hostId, existing.sessionId)) {
+          notificationDetails.delete(existing.sessionId);
+          await endRecord(existing, "immediate", resolveNative());
+        }
+      });
+    },
+
+    syncSettings(settings: NotificationSettings): Promise<void> {
+      return enqueue(async () => {
+        const mod = resolveNative();
+        if (!isLiveActivitiesEnabled(mod)) {
+          if (!settings.allow) {
+            active.clear();
+            notificationDetails.clear();
+          }
+          return;
+        }
+        if (!settings.allow) {
+          await endAllInternal();
+          return;
+        }
+        for (const record of [...active.values()]) {
+          await syncSessionInternal(record.input, settings);
+        }
+      });
+    },
+
+    clearHost(hostId: string): Promise<void> {
+      return enqueue(async () => {
+        await clearHostInternal(hostId);
+      });
+    },
+
+    clearAll(): Promise<void> {
+      const mod = resolveNative();
+      try {
+        syncActiveSessionOnScreen(null, mod);
+      } catch {
+        // Safe no-op.
+      }
+      return enqueue(async () => {
+        await endAllInternal();
+      });
+    },
+
+    resetForTests(): void {
+      active.clear();
+      notificationDetails.clear();
+      activeTarget = null;
+      queue = Promise.resolve();
+    },
+  };
+}
+
+/** Shared app-wide Live Activities runtime controller. */
+export const liveActivitiesController = createLiveActivitiesController();
+
+export const syncLiveActivitiesFromSessions: LiveActivitiesController["syncSessions"] = (params) =>
+  liveActivitiesController.syncSessions(params);
+
+export const syncLiveActivityFromNotification: LiveActivitiesController["syncFromNotification"] = (
+  hostId,
+  hostName,
+  event,
+  settingsOverride,
+) => liveActivitiesController.syncFromNotification(hostId, hostName, event, settingsOverride);
+
+export const syncLiveActivityActiveTarget: LiveActivitiesController["setActiveTarget"] = (target) =>
+  liveActivitiesController.setActiveTarget(target);
+
+export const syncLiveActivitiesForSettings: LiveActivitiesController["syncSettings"] = (settings) =>
+  liveActivitiesController.syncSettings(settings);
+
+export const clearHostLiveActivities: LiveActivitiesController["clearHost"] = (hostId) =>
+  liveActivitiesController.clearHost(hostId);
+
+export const clearAllLiveActivities: LiveActivitiesController["clearAll"] = () =>
+  liveActivitiesController.clearAll();
