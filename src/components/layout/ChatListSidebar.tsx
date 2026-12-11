@@ -10,6 +10,7 @@ import { usePrefs } from "@/lib/prefs";
 import { conversationTitle, setShowArchived, startChat, useSessionStore } from "@/lib/sessions";
 import { legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 import type { SessionEntry } from "@/types/session";
+import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
 import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useSidebarQuickJump, useSidebarScrollRestore } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
@@ -43,8 +44,8 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const [error, setError] = useState<string | null>(null);
   const chatsPath = store.chatsPath ? canon(store.chatsPath) : null;
   const filter = useSidebarFilter();
-  // Archived conversations never pass a filter; cloud-only project filters render their archived sessions inside CloudOrganizations.
-  const showArchived = showLocal && !prefs.sidebarProject?.startsWith("cloud:") && store.showArchived && filter.filter === "all";
+  // Archived conversations never pass a filter; remote project filters render their archived sessions inside their own sections.
+  const showArchived = showLocal && (!prefs.sidebarProject || isLocalKey(prefs.sidebarProject)) && store.showArchived && filter.filter === "all";
   // One row per session: a pipeline's reviewer that was opened as a session of its own folds under its author's (PRO-331).
   const pipelines = useIssuePipelines();
   const folded = useMemo(() => legacyReviewerSessions(pipelines, store.sessions), [pipelines, store.sessions]);

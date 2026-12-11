@@ -261,8 +261,8 @@ try {
         "status headers lead with their chevron": facts.statusChevronFirst && facts.statusCount >= 3,
         "a status header's + shows on hover": statusAdd,
       }),
-      "top destination list keeps New session, Automations, and Customizations without boxed keycaps":
-        JSON.stringify(names) === JSON.stringify(["New session", "Automations", "Customizations"]) && chips.length === 3 && chips.every((chip) => chip === null),
+      "top destination list keeps New session, Automations, and Plugins without boxed keycaps":
+        JSON.stringify(names) === JSON.stringify(["New session", "Automations", "Plugins"]) && chips.length === 3 && chips.every((chip) => chip === null),
       "titlebar exposes compact Home and Search icon buttons with active rounded state":
         titlebarButtons.includes("Home") && titlebarButtons.includes("Search") && selected.label === "Home" && px(selected.radius) > 0,
       "top chrome height is compacted (<= 160px before conversation list)": topChromeHeight <= 160,

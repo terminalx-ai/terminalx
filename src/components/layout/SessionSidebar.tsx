@@ -63,6 +63,7 @@ import { branchSessionsAsTabs } from "@/lib/tabLayouts";
 import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout";
 import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
+import { isLocalKey } from "@/types/target";
 import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, forkTab, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import { ROW_ATTRIBUTE, clearPicked, getPickedSessions, isPicked, pickOnClick, usePickedSessions } from "@/lib/rowSelection";
@@ -657,9 +658,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden && !groups.some((group) => canon(group.path) === canon(project.path))), [projects, groups]);
   const showLocal = envFilter !== "remote";
   const showRemote = envFilter !== "local";
-  const isCloudProjectFilter = Boolean(prefs.sidebarProject?.startsWith("cloud:"));
-  // Dedicated Archived Sub-View: when Show archived is active on local/all views (and no live filter or cloud-only project filter overrides it), swap the list cleanly.
-  const showArchived = showLocal && !isCloudProjectFilter && store.showArchived && filter.filter === "all";
+  const isRemoteProjectFilter = Boolean(prefs.sidebarProject && !isLocalKey(prefs.sidebarProject));
+  // Dedicated Archived Sub-View: when Show archived is active on local/all views (and no live filter or remote project filter overrides it), swap the list cleanly.
+  const showArchived = showLocal && !isRemoteProjectFilter && store.showArchived && filter.filter === "all";
   const quickJumpSlots = useMemo(() => {
     const slots = new Map<string, number>();
     if (!showLocal) return slots;
