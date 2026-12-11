@@ -31,6 +31,10 @@ vi.mock("lucide-react-native", () => new Proxy({}, {
 }));
 vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]), useRouter: () => ({ push: mocks.push, replace: mocks.replace, navigate: mocks.navigate, dismissTo: vi.fn() }) }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `draft-${++mocks.uuids}` }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(), hasImageAsync: async () => false, getImageAsync: async () => null }));
+vi.mock("expo-document-picker", () => ({ getDocumentAsync: vi.fn() }));
+vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: vi.fn(), launchCameraAsync: vi.fn(), requestCameraPermissionsAsync: vi.fn(async () => ({ granted: true })) }));
+vi.mock("expo-file-system", () => ({ File: class { async base64() { return ""; } } }));
 vi.mock("@mobile/notifications/local", () => ({ localNotificationsEnabled: async () => false, enableLocalNotifications: vi.fn(), disableLocalNotifications: vi.fn() }));
 vi.mock("@mobile/pairing/account", () => ({ accountHostIdentityMatches: () => true }));
 vi.mock("@terminalx/portable/dashboard", () => ({}));
