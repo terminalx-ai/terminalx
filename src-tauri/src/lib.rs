@@ -1324,6 +1324,7 @@ pub fn run() {
             commands::set_tab_unread,
             commands::tab_status,
             commands::list_models,
+            commands::save_model_loadouts,
             commands::frontend_log,
             commands::search_files,
             commands::count_files,

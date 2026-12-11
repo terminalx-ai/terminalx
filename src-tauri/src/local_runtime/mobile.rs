@@ -897,12 +897,29 @@ impl ApprovalPhone {
 /// - `composerExtras`: held-queue edit/cancel/send-now, Fast mode toggle, composer file/command/snippet/loadout reads (PRO-630).
 /// - `transcriptTools`: turn checkpoints, undo/keep/restore, reset preview/execute, fork, media preview, side questions (PRO-631).
 /// - `shellTerminals`: session-scoped standalone shell `pty.list`/`spawn`/`resize`/`rename`/`kill` (PRO-633).
+/// - `gitNetworkPr`: PR inspection/actions, CI check logs, conflicts, and network/sync git operations (PRO-634).
+/// - `diffReview`: inline diff review comments, reviewed files tracking, and batch submit to agent (PRO-635).
+/// - `fsWrite`: worktree-confined file write, mkdir, rename, and delete with optimistic mtime concurrency (PRO-635).
+/// - `issuesPipeline`: multi-tracker issues, work claims, issue pipeline controls, and `sessions.create.issue` (PRO-636).
+/// - `multiMachineTransfer`: SSH fleet discovery/listing and host-to-host workspace transfer orchestration (PRO-637).
+/// - `botsManage`: full Bots authoring, Role/Memory/Brief editors, duties CRUD, backlog items, handoffs, chat apps, spend & quiet hours (PRO-638).
+/// - `swarmOrchestration`: live Swarm board, roster, worker steering, and Orchestrator Runs plan gate & piece steering (PRO-639).
+/// - `automations`: standalone Automations CRUD/run-now/history and Resident Personas management (PRO-640).
+/// - `artifacts`: local session & team artifacts browsing and bounded inline preview (PRO-641).
+/// - `customizations`: skills, plugins & MCP servers listing, toggling, and health probes (PRO-641).
+/// - `hostAdmin`: extended Mac settings, project run actions, setup script rerun, agent accounts, paired devices & updater (PRO-641).
+/// - `voiceDuplex`: full-duplex voice mode VAD/STT session controls and Read Aloud TTS synthesis (PRO-642).
+/// - `statsResources`: usage statistics, rate-limit quotas, host resource monitor & tracked-process termination (PRO-643).
+/// - `previewsSnapshots`: forwarded ports / preview URLs listing and read-only remote visual snapshots (PRO-643).
 pub fn features() -> Value {
     serde_json::json!({
         "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1,
         "terminal": 1, "closeTab": 1, "layeredConfiguration": 2, "questions": 1,
         "sessionAccounts": 1, "bots": 1, "pin": 1, "messageQueue": 1,
-        "sessionLifecycle": 1, "composerExtras": 1, "transcriptTools": 1, "shellTerminals": 1
+        "sessionLifecycle": 1, "composerExtras": 1, "transcriptTools": 1, "shellTerminals": 1,
+        "gitNetworkPr": 1, "diffReview": 1, "fsWrite": 1, "issuesPipeline": 1, "multiMachineTransfer": 1,
+        "botsManage": 1, "swarmOrchestration": 1, "automations": 1,
+        "artifacts": 1, "customizations": 1, "hostAdmin": 1, "voiceDuplex": 1, "statsResources": 1, "previewsSnapshots": 1
     })
 }
 
@@ -1038,6 +1055,18 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
     if let Some(result) = lifecycle_and_tools(manager, &actor, &grant, string("connection")?, method, &params) {
         return result;
     }
+    if matches!(method, "botsManage" | "swarm" | "runs" | "automations" | "hostAdmin" | "statsResources") {
+        drop(grant.enter()?);
+        return match method {
+            "botsManage" => crate::phone::phase3_bots::runtime_execute(manager, &grant, &params),
+            "swarm" => crate::phone::phase3_swarm_runs::runtime_execute_swarm(manager, &grant, &params),
+            "runs" => crate::phone::phase3_swarm_runs::runtime_execute_runs(manager, &grant, &params),
+            "automations" => crate::phone::phase3_automations::runtime_execute(manager, &grant, &params),
+            "hostAdmin" => crate::phone::phase4_host_admin::runtime_execute(manager, &grant, &params),
+            "statsResources" => crate::phone::phase4_stats_previews_voice::runtime_execute(manager, &grant, &params),
+            _ => unreachable!(),
+        };
+    }
     if matches!(method, "permission" | "questions") {
         let (session, tab) = (string("sessionId")?, string("tabId")?);
         let permit = manager.mobile.permit(&actor, string("connection")?, session, tab)?;
@@ -1094,12 +1123,7 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
         }
         "setSettings" => {
             grant.driver()?;
-            let native_codex = params["nativeCodex"].as_bool().context("nativeCodex must be true or false")?;
-            let mut settings = crate::store::settings::load();
-            settings.experimental.native_codex = native_codex;
-            crate::store::settings::save(&settings)?;
-            manager.sink().emit("experimental_settings_changed", &settings.experimental.clone().supported_only());
-            Ok(phone_settings(&settings))
+            crate::phone::phase4_host_admin::apply_phone_settings_patch(manager, &params)
         }
         "observe" => {
             if string("attachMode")? != "observe" || params["client"]["type"] != "mobile" || !params["capabilities"].is_object() {
@@ -1332,6 +1356,7 @@ fn lifecycle_and_tools(
         "renameTab", "reopenTab", "addTab",
         "undoTurn", "keepTurn", "restoreUndo", "previewReset", "resetChat", "fork",
         "ptySpawn", "ptyResize", "ptyRename", "ptyKill",
+        "pipelineStart", "pipelineAct", "pipelineConfigure",
     ];
     if !READS.contains(&method) && !CHANGES.contains(&method) {
         return None;
@@ -1674,6 +1699,37 @@ fn lifecycle_and_tools(
                 manager.terminals().kill(&pane_id);
                 Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "killed": true }))
             }
+            // ---------------- PRO-636: Issue Pipeline Controls ----------------
+            "pipelineStart" => {
+                let session = string("sessionId")?;
+                let tab = string("tabId")?;
+                let adopt_pr = params.get("adoptPr").and_then(Value::as_bool).unwrap_or(true);
+                let op = if adopt_pr { "attach" } else { "start" };
+                let mut payload = serde_json::json!({ "sessionId": session, "tabId": tab });
+                if let Some(v) = params.get("autoMerge").and_then(Value::as_bool) {
+                    payload["autoMerge"] = serde_json::json!(v);
+                }
+                if let Some(v) = params.get("resolveConflicts").and_then(Value::as_bool) {
+                    payload["resolveConflicts"] = serde_json::json!(v);
+                }
+                manager.pipeline(op, payload)
+            }
+            "pipelineAct" => {
+                let id = string("id")?;
+                let action = params.get("action").cloned().context("action is required")?;
+                manager.pipeline("act", serde_json::json!({ "id": id, "action": action }))
+            }
+            "pipelineConfigure" => {
+                let id = string("id")?;
+                let mut last: Option<Value> = None;
+                if let Some(v) = params.get("autoMerge").and_then(Value::as_bool) {
+                    last = Some(manager.pipeline("autoMerge", serde_json::json!({ "id": id, "value": v }))?);
+                }
+                if let Some(v) = params.get("resolveConflicts").and_then(Value::as_bool) {
+                    last = Some(manager.pipeline("resolveConflicts", serde_json::json!({ "id": id, "value": v }))?);
+                }
+                last.context("At least one pipeline switch (autoMerge or resolveConflicts) must be provided.")
+            }
             _ => unreachable!(),
         }
     })())
@@ -1982,7 +2038,7 @@ impl ShellObservations {
 /// The settings of this Mac a phone shows and may change. Paths, credentials
 /// and what only this Mac's screen and hardware use stay on the desktop.
 fn phone_settings(settings: &crate::store::settings::Settings) -> Value {
-    serde_json::json!({"nativeCodex": settings.experimental.native_codex})
+    crate::phone::phase4_host_admin::phone_settings_snapshot(settings)
 }
 
 /// A session a paired phone starts: a project's (in a new worktree or on its
@@ -2023,12 +2079,30 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
         /// Optional GitHub pull request number to check out in a new worktree (PRO-629).
         #[serde(default)]
         checkout_pr: Option<u64>,
+        /// Optional linked tracker issue for the new session (PRO-636).
+        #[serde(default)]
+        issue: Option<crate::store::index::IssueRef>,
     }
     use crate::session_ops::{NewQuickChat, NewSession, NewTab};
     let p: Create = serde_json::from_value(params.clone()).context("Invalid new session request.")?;
     let base_ref = p.base_ref.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let checkout_branch = p.checkout_branch.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let checkout_pr = p.checkout_pr;
+    let issue = match p.issue {
+        Some(issue) => {
+            if !matches!(issue.provider.as_str(), "github" | "linear" | "jira") {
+                bail!("Unsupported issue provider '{}'.", issue.provider);
+            }
+            if issue.id.trim().is_empty() || issue.identifier.trim().is_empty() || issue.title.trim().is_empty() {
+                bail!("Issue reference must include id, identifier, and title.");
+            }
+            if !(issue.url.starts_with("https://") || issue.url.starts_with("http://")) {
+                bail!("Issue URL must start with https:// or http://.");
+            }
+            Some(issue)
+        }
+        None => None,
+    };
     if base_ref.as_deref().is_some_and(|r| r.starts_with('-')) {
         bail!("Invalid baseRef.");
     }
@@ -2070,7 +2144,7 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
                 section_id: None,
                 project_path: project.path, title, use_worktree: p.use_worktree, on_main: !p.use_worktree,
                 base_ref, worktree_name,
-                checkout_branch, issue: None, automation: None, cwd: None, tab: Some(tab),
+                checkout_branch, issue, automation: None, cwd: None, tab: Some(tab),
                 checkout_pr,
                 orchestrate: false,
             };

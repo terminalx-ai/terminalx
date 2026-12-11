@@ -973,24 +973,21 @@ it("offers checkout cleanup separately from conversation deletion in the active 
 });
 
 
-it("keeps removed-workspace provenance separate from a live checkout on the same branch", async () => {
+it("hides removed-workspace conversations from the project sidebar while keeping live checkouts on the same branch", async () => {
   prefs.setPrefs({ branchSessions: "tabs" });
   await boot([
     session("old", "/repos/web", new Date().toISOString(), { branch: "main", worktreeRemoved: true, removedWorkspace: { name: "old", path: "/repos/web/.raccoon/worktrees/old", branch: "topic" } }),
     session("live", "/repos/web", new Date().toISOString(), { branch: "topic", worktreeName: "live", cwd: "/repos/web/.raccoon/worktrees/live" }),
   ]);
   mount();
-  // Set apart under its fold, and not among the live work (#696).
+  expect(screen.queryByRole("button", { name: /Removed workspaces/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "topic (workspace removed), Talk old" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
-  const kept = screen.getByRole("button", { name: "topic (workspace removed), Talk old" });
-  expect(kept.closest("div[title]")?.getAttribute("title")).toContain("/repos/web/.raccoon/worktrees/old · workspace removed · resumes in /repos/web");
   expect(screen.getByRole("button", { name: "topic, Talk live" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /main.*Talk old/ })).toBeNull();
 });
 
-it.each(["simple", "list"] as const)("offers Restore workspace for a removed conversation in the %s sidebar", async (sidebarLayout) => {
-  prefs.setPrefs({ sidebarLayout });
+it("offers Restore workspace for a removed conversation in the list sidebar", async () => {
+  prefs.setPrefs({ sidebarLayout: "list" });
   await boot([session("restore", "/repos/web", new Date().toISOString(), {
     worktreeRemoved: true, removedWorkspace: { name: "old", path: "/repos/web/.raccoon/worktrees/old", branch: "topic" },
   })]);
@@ -1006,9 +1003,7 @@ it.each(["simple", "list"] as const)("offers Restore workspace for a removed con
   act(dialogs.closeWorkspaceRestore);
 });
 
-
-/** #696: "Review #590", its workspace gone on Oct 24, sat among the live work for good. */
-it("sets removed workspaces apart under a fold, which opens while it holds the open conversation", async () => {
+it("hides the Removed workspaces fold from projects even when multiple workspaces were removed", async () => {
   const at = (n: number) => new Date(Date.UTC(2026, 9, n)).toISOString();
   const gone = (name: string) => ({ branch: "main", worktreeRemoved: true, removedWorkspace: { name, path: `/repos/web/.raccoon/worktrees/${name}`, branch: name } });
   await boot([
@@ -1017,36 +1012,23 @@ it("sets removed workspaces apart under a fold, which opens while it holds the o
     session("other", "/repos/web", at(1), gone("other")),
   ]);
   mount();
-  const fold = screen.getByRole("button", { name: "Removed workspaces (2)" });
-  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByTestId("removed-workspaces")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Removed workspaces/ })).toBeNull();
   expect(screen.getByRole("button", { name: "feature, Talk live" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Talk review/ })).toBeNull();
   // Not counted among the few a project shows before "View all".
   expect(screen.queryByRole("button", { name: "View all" })).toBeNull();
-
-  fireEvent.click(fold);
-  expect(prefs.getPrefs().sidebarSections["removed-workspaces:/repos/web"]).toBe("expanded");
-  fireEvent.click(screen.getByRole("button", { name: "review-590 (workspace removed), Talk review" }));
-  // Folded again, it stays open while it holds the open conversation.
-  fireEvent.click(fold);
-  expect(fold.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByRole("button", { name: "review-590 (workspace removed), Talk review" })).toBeTruthy();
 });
 
-it("marks a collapsed group of kept conversations as a removed workspace", async () => {
+it("shows empty project placeholder when a project has only removed-workspace conversations", async () => {
   const removed = { branch: "main", worktreeRemoved: true, removedWorkspace: { name: "old", path: "/repos/web/.raccoon/worktrees/old", branch: "topic" } };
   await boot([
     session("old1", "/repos/web", new Date().toISOString(), removed),
     session("old2", "/repos/web", new Date().toISOString(), removed),
   ]);
   mount();
-  fireEvent.click(screen.getByRole("button", { name: "Removed workspaces (1)" }));
-  const group = screen.getByTitle("topic (workspace removed)");
-  expect(group.getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(group);
-  expect(screen.getByRole("button", { name: /^Talk old1/ })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /^Talk old2/ })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /New (session|workspace).*topic/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Removed workspaces/ })).toBeNull();
+  expect(screen.getByText("No chats yet")).toBeTruthy();
 });
 
 describe("the archive (#718)", () => {

@@ -152,8 +152,16 @@ fn phone_create_child() {
             // Saved on where Bots cannot run, as a settings file copied from a Mac would be.
             desktop.experimental.bots = true;
             store::settings::save(&desktop).unwrap();
-            assert_eq!(call("tablet", "settings", json!({})).unwrap(), json!({"nativeCodex":false}));
-            assert_eq!(call("phone", "setSettings", json!({"nativeCodex":true})).unwrap(), json!({"nativeCodex":true}));
+            let expected = |native_codex: bool| json!({
+                "nativeCodex": native_codex,
+                "defaultAgent": null,
+                "defaultModel": null,
+                "defaultEffort": null,
+                "dataPrivacyMode": false,
+                "dataPrivacyManaged": false,
+            });
+            assert_eq!(call("tablet", "settings", json!({})).unwrap(), expected(false));
+            assert_eq!(call("phone", "setSettings", json!({"nativeCodex":true})).unwrap(), expected(true));
             assert!(store::settings::load().experimental.native_codex);
             assert!(store::settings::load().experimental.session_cost, "the phone's change leaves the desktop's other switches as they were");
             // The desktop's Settings → Experimental follows it while open: its
@@ -162,7 +170,7 @@ fn phone_create_child() {
             let published: Value = serde_json::from_str(&published.payload).unwrap();
             assert_eq!((&published["nativeCodex"], &published["sessionCost"]), (&json!(true), &json!(true)));
             assert_eq!(published["bots"], json!(crate::bots::SUPPORTED), "a switch this computer cannot run is published as off");
-            assert_eq!(call("tablet", "settings", json!({})).unwrap(), json!({"nativeCodex":true}));
+            assert_eq!(call("tablet", "settings", json!({})).unwrap(), expected(true));
             assert!(call("phone", "setSettings", json!({"nativeCodex":"yes"})).is_err());
         }
         "refused" => {

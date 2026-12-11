@@ -36,6 +36,7 @@ export function ExperimentalTab() {
   const [legacyPtyAgent, setLegacyPtyAgent] = useState<boolean | null>(null);
   const [computerUseOwnApp, setComputerUseOwnApp] = useState<boolean | null>(null);
   const [worktreeFromRemoteMain, setWorktreeFromRemoteMain] = useState<boolean | null>(null);
+  const [antigravityClaudeGptLimits, setAntigravityClaudeGptLimits] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState<{ localVmTasks?: string; bots?: string }>({});
 
@@ -76,6 +77,7 @@ export function ExperimentalTab() {
         setLegacyPtyAgent(settings?.experimentalLegacyPtyAgent ?? false);
         setComputerUseOwnApp(settings?.computerUseOwnApp ?? true);
         setWorktreeFromRemoteMain(settings?.worktreeFromRemoteMain ?? true);
+        setAntigravityClaudeGptLimits(settings?.antigravityClaudeGptLimits ?? false);
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -95,6 +97,7 @@ export function ExperimentalTab() {
         setLegacyPtyAgent(false);
         setComputerUseOwnApp(true);
         setWorktreeFromRemoteMain(true);
+        setAntigravityClaudeGptLimits(false);
         setError(errorMessage(e));
       });
     return () => {
@@ -105,7 +108,7 @@ export function ExperimentalTab() {
   // A paired phone can change it too (Settings → This Mac on the phone).
   useEffect(() => {
     let live = true;
-    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean }>("experimental_settings_changed", (event) => {
+    const unlisten = listen<{ nativeCodex?: boolean; sessionCost?: boolean; localVmTasks?: boolean; opencode?: boolean; cursor?: boolean; customAgents?: boolean; jira?: boolean; gitlab?: boolean; bots?: boolean; matrixWorkingIndicator?: boolean; agentToolsMcp?: boolean; agentSessionToolsMcp?: boolean; graphiteStacks?: boolean; experimentalChatTerminalHandoff?: boolean; experimentalLegacyPtyAgent?: boolean; computerUseOwnApp?: boolean; worktreeFromRemoteMain?: boolean; antigravityClaudeGptLimits?: boolean }>("experimental_settings_changed", (event) => {
       if (live && typeof event.payload?.bots === "boolean") setBots(event.payload.bots);
       if (live && typeof event.payload?.opencode === "boolean") setOpenCode(event.payload.opencode);
       if (live && typeof event.payload?.cursor === "boolean") setCursor(event.payload.cursor);
@@ -123,6 +126,7 @@ export function ExperimentalTab() {
       if (live && typeof event.payload?.experimentalLegacyPtyAgent === "boolean") setLegacyPtyAgent(event.payload.experimentalLegacyPtyAgent);
       if (live && typeof event.payload?.computerUseOwnApp === "boolean") setComputerUseOwnApp(event.payload.computerUseOwnApp);
       if (live && typeof event.payload?.worktreeFromRemoteMain === "boolean") setWorktreeFromRemoteMain(event.payload.worktreeFromRemoteMain);
+      if (live && typeof event.payload?.antigravityClaudeGptLimits === "boolean") setAntigravityClaudeGptLimits(event.payload.antigravityClaudeGptLimits);
     }).catch(() => null);
     return () => {
       live = false;
@@ -377,6 +381,20 @@ export function ExperimentalTab() {
     }
   };
 
+  const changeAntigravityClaudeGptLimits = async (on: boolean) => {
+    const before = antigravityClaudeGptLimits;
+    setAntigravityClaudeGptLimits(on);
+    setError(null);
+    try {
+      const saved = await experimental.setAntigravityClaudeGptLimits(on);
+      setAntigravityClaudeGptLimits(saved.antigravityClaudeGptLimits ?? false);
+      noteExperimentalSettings(saved);
+    } catch (e) {
+      setAntigravityClaudeGptLimits(before);
+      setError(errorMessage(e));
+    }
+  };
+
   const vmOff = unsupported.localVmTasks;
   const botsOff = unsupported.bots;
 
@@ -443,6 +461,9 @@ export function ExperimentalTab() {
       />
       <RegisteredSetting setting="experimental.worktreeFromRemoteMain"
         control={<Switch aria-label="New worktrees from remote main" checked={worktreeFromRemoteMain ?? true} disabled={worktreeFromRemoteMain === null} onCheckedChange={(on) => void changeWorktreeFromRemoteMain(on)} />}
+      />
+      <RegisteredSetting setting="experimental.antigravityClaudeGptLimits"
+        control={<Switch aria-label="Antigravity Claude & GPT limits" checked={antigravityClaudeGptLimits ?? false} disabled={antigravityClaudeGptLimits === null} onCheckedChange={(on) => void changeAntigravityClaudeGptLimits(on)} />}
       />
 
       <div className="mt-5 flex items-center gap-2 pb-1">

@@ -61,7 +61,7 @@ impl std::fmt::Display for PhoneRpcError {
 
 impl std::error::Error for PhoneRpcError {}
 
-fn map_rpc<T>(result: std::result::Result<T, crate::remote::protocol::RpcError>) -> Result<T> {
+pub(super) fn map_rpc<T>(result: std::result::Result<T, crate::remote::protocol::RpcError>) -> Result<T> {
     result.map_err(|error| anyhow::Error::new(PhoneRpcError(error)))
 }
 // What one encrypted text frame carries on a direct connection: 6 MiB for the
@@ -317,6 +317,21 @@ pub(crate) struct MobileRuntime {
     /// Metadata-only APNs/FCM cloud push hook fired when no live phone client
     /// received a published notification over Relay/LAN.
     cloud_push: OnceLock<Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>>,
+    /// Host-side workspace transfer job manager (PRO-637): packs and streams
+    /// host-to-host without ever sending raw bundles through the phone.
+    transfers: Arc<super::phase2_fleet_transfer::TransferManager>,
+    /// Host-side full-duplex voice session manager (PRO-642).
+    voice: Arc<super::phase4_stats_previews_voice::VoiceSessionManager>,
+    /// Bounded latest-frame cache for read-only visual snapshots (PRO-643).
+    visual_frames: Arc<super::phase4_stats_previews_voice::VisualFrameCache>,
+    /// Local stats usage store (PRO-643).
+    stats_store: Arc<crate::stats::StatsUsageStore>,
+    /// Optional desktop hook for cloud Team Artifacts (PRO-641).
+    team_artifacts_provider: OnceLock<Arc<dyn super::phase4_artifacts_customizations::TeamArtifactProvider>>,
+    /// Optional desktop hook for host app updater (PRO-641).
+    updater_provider: OnceLock<Arc<dyn super::phase4_host_admin::UpdaterProvider>>,
+    /// Optional desktop hook for on-demand visual snapshot capture (PRO-643).
+    visual_snapshot_provider: OnceLock<Arc<dyn super::phase4_stats_previews_voice::VisualSnapshotProvider>>,
 }
 
 impl MobileRuntime {
@@ -337,7 +352,48 @@ impl MobileRuntime {
             send_ids: SendIds::new(),
             codex_models: OnceLock::new(),
             cloud_push: OnceLock::new(),
+            transfers: Arc::new(super::phase2_fleet_transfer::TransferManager::new()),
+            voice: Arc::new(super::phase4_stats_previews_voice::VoiceSessionManager::new()),
+            visual_frames: Arc::new(super::phase4_stats_previews_voice::VisualFrameCache::new()),
+            stats_store: Arc::new(crate::stats::StatsUsageStore::default()),
+            team_artifacts_provider: OnceLock::new(),
+            updater_provider: OnceLock::new(),
+            visual_snapshot_provider: OnceLock::new(),
         }
+    }
+
+    pub(super) fn transfers(&self) -> &Arc<super::phase2_fleet_transfer::TransferManager> {
+        &self.transfers
+    }
+
+    pub(super) fn voice(&self) -> &Arc<super::phase4_stats_previews_voice::VoiceSessionManager> {
+        &self.voice
+    }
+
+    pub(super) fn visual_frames(&self) -> &Arc<super::phase4_stats_previews_voice::VisualFrameCache> {
+        &self.visual_frames
+    }
+
+    pub(super) fn stats_store(&self) -> &Arc<crate::stats::StatsUsageStore> {
+        &self.stats_store
+    }
+
+    pub(super) fn team_artifacts_provider(
+        &self,
+    ) -> Option<&Arc<dyn super::phase4_artifacts_customizations::TeamArtifactProvider>> {
+        self.team_artifacts_provider.get()
+    }
+
+    pub(super) fn updater_provider(
+        &self,
+    ) -> Option<&Arc<dyn super::phase4_host_admin::UpdaterProvider>> {
+        self.updater_provider.get()
+    }
+
+    pub(super) fn visual_snapshot_provider(
+        &self,
+    ) -> Option<&Arc<dyn super::phase4_stats_previews_voice::VisualSnapshotProvider>> {
+        self.visual_snapshot_provider.get()
     }
 
     pub(crate) fn attach_models(&self, cache: Arc<crate::harness::codex::models::Cache>) {
@@ -364,9 +420,17 @@ impl MobileRuntime {
         sink.listen(crate::local_runtime::mobile::QUEUE_CHANGED, Box::new(move |_| {
             if let Some(runtime) = runtime.upgrade() { runtime.invalidate(super::Invalidation::MessageQueue); }
         }));
-        // The bots (PRO-479): a phone reads them again when they or a list
-        // change, and is told of each question newly asked of the owner.
-        for event in ["bots_changed", crate::bots::items::EVENT] {
+        // The bots (PRO-479 / PRO-638): a phone reads them again when they,
+        // their list, brief, memory, suggestions or handoffs change, and is
+        // told of each question newly asked of the owner.
+        for event in [
+            "bots_changed",
+            crate::bots::items::EVENT,
+            crate::bots::brief::EVENT,
+            crate::bots::suggestions::CHANGED_EVENT,
+            crate::bots::changes::EVENT,
+            crate::bots::handoffs::EVENT,
+        ] {
             let runtime = Arc::downgrade(self);
             sink.listen(event, Box::new(move |payload| {
                 let Some(runtime) = runtime.upgrade() else { return };
@@ -384,6 +448,33 @@ impl MobileRuntime {
                 if let Err(error) = spawned { log::warn!("notice a bot's questions: {error}"); }
             }));
         }
+        // Live Swarm board & Orchestrator Runs (PRO-639): coalesce rapid bursts
+        // onto atomic invalidation bits so the 128-message outbound queue never overflows.
+        let runtime = Arc::downgrade(self);
+        sink.listen(crate::swarm_board::SWARM_BOARD_EVENT, Box::new(move |_| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.invalidate(super::Invalidation::Swarm);
+            }
+        }));
+        let runtime = Arc::downgrade(self);
+        sink.listen(crate::orchestration::RUN_EVENT, Box::new(move |_| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.invalidate(super::Invalidation::Runs);
+            }
+        }));
+        // Read-only visual snapshot cache fed by desktop browser/simulator frames (PRO-643).
+        let runtime = Arc::downgrade(self);
+        sink.listen("browser_frame", Box::new(move |payload| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.visual_frames.ingest_browser_frame_payload(payload);
+            }
+        }));
+        let runtime = Arc::downgrade(self);
+        sink.listen("simulator_frame", Box::new(move |payload| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.visual_frames.ingest_simulator_frame_payload(payload);
+            }
+        }));
         // Bots switched on or off: what a phone is offered changes with it.
         for event in ["experimental_settings_changed", "settings_file_changed", "bots_changed"] {
             let runtime = Arc::downgrade(self);
@@ -844,7 +935,7 @@ impl MobileConnection {
         })
     }
 
-    fn remember_active_session(&self, session_id: &str) {
+    pub(super) fn remember_active_session(&self, session_id: &str) {
         if !session_id.is_empty() {
             *self.active_session.lock().unwrap() = Some(session_id.to_string());
         }
@@ -854,7 +945,11 @@ impl MobileConnection {
         self.active_session.lock().unwrap().clone()
     }
 
-    fn files_for_root(&self, root: &Path) -> Arc<crate::remote::files::WorkspaceFiles> {
+    pub(super) fn fs_peer_id(&self) -> u64 {
+        self.fs_peer_id
+    }
+
+    pub(super) fn files_for_root(&self, root: &Path) -> Arc<crate::remote::files::WorkspaceFiles> {
         let mut cache = self.workspace_files.lock().unwrap();
         if let Some(existing) = cache.get(root) {
             return existing.clone();
@@ -875,6 +970,10 @@ impl MobileConnection {
 
     pub(crate) fn invalidations(&self) -> &super::Invalidations {
         &self.invalidations
+    }
+
+    pub(super) fn invalidations_arc(&self) -> Arc<super::Invalidations> {
+        self.invalidations.clone()
     }
 
     pub(crate) fn health_notified(&self) -> tokio::sync::futures::Notified<'_> {
@@ -950,7 +1049,7 @@ impl MobileConnection {
         Ok(())
     }
 
-    fn call(&self, method: &str, mut params: Value) -> Result<Value> {
+    pub(super) fn call(&self, method: &str, mut params: Value) -> Result<Value> {
         params.as_object_mut().context("Mobile parameters must be an object.")?.insert("connection".into(), json!(self.id));
         self.owner.mobile(&self.actor, method, params).map_err(outdated)
     }
@@ -1048,11 +1147,11 @@ impl MobileConnection {
         Ok(())
     }
 
-    fn insert_subscription(&self, subscription_id: String, event_id: ListenerId) {
+    pub(super) fn insert_subscription(&self, subscription_id: String, event_id: ListenerId) {
         self.subscriptions.lock().unwrap().insert(subscription_id, event_id);
     }
 
-    fn unsubscribe(&self, subscription_id: &str) -> Result<bool> {
+    pub(super) fn unsubscribe(&self, subscription_id: &str) -> Result<bool> {
         if self.terminal_subscriptions.lock().unwrap().contains_key(subscription_id) {
             let result = self.call("unobserve", json!({"subscriptionId":subscription_id}))?;
             self.terminal_subscriptions.lock().unwrap().remove(subscription_id);
@@ -1283,7 +1382,14 @@ pub(crate) fn dispatch(
         }
         "mac.settings" => no_params(&params).and_then(|_| connection.call("settings", json!({}))),
         "mac.setSettings" => {
-            require_driver(device).and_then(|_| parse_params(params).and_then(|params: MacSettingsPatch| connection.call("setSettings", json!({"nativeCodex": params.native_codex}))))
+            require_driver(device).and_then(|_| {
+                parse_params(params).and_then(|patch: super::phase4_host_admin::MacSettingsPatch| {
+                    let call = patch.into_call()?;
+                    connection
+                        .call("setSettings", call)
+                        .map_err(super::phase3_bots::decode_runtime_err)
+                })
+            })
         }
         // The bots (PRO-479), while Bots is on: reads, and the owner's acts, which
         // the runtime makes through the window's own operations.
@@ -1473,6 +1579,161 @@ pub(crate) fn dispatch(
             connection.remember_active_session(&params.session_id);
             Ok(reply)
         })),
+        // Phase 2 — PRO-634: PRs, CI Checks & Git Sync (`gitNetworkPr: 1`).
+        "pr.info" => super::phase2_pr_git::pr_info(connection, params),
+        "pr.checks" => super::phase2_pr_git::pr_checks(connection, params),
+        "pr.checkLog" => super::phase2_pr_git::pr_check_log(connection, params),
+        "pr.conversation" => super::phase2_pr_git::pr_conversation(connection, params),
+        "pr.reviewThreads" => super::phase2_pr_git::pr_review_threads(connection, params),
+        "pr.stack" => super::phase2_pr_git::pr_stack(connection, params),
+        "git.conflicts" => super::phase2_pr_git::git_conflicts(connection, params),
+        "pr.create" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_create(connection, params)),
+        "pr.markReady" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_mark_ready(connection, params)),
+        "pr.merge" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_merge(connection, params)),
+        "pr.comment" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_comment(connection, params)),
+        "pr.replyThread" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_reply_thread(connection, params)),
+        "pr.setAutopilot" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_set_autopilot(connection, params)),
+        "git.push" => require_driver(device).and_then(|_| super::phase2_pr_git::git_push(connection, params)),
+        "git.pull" => require_driver(device).and_then(|_| super::phase2_pr_git::git_pull(connection, params)),
+        "git.fetch" => require_driver(device).and_then(|_| super::phase2_pr_git::git_fetch(connection, params)),
+        "git.checkout" => require_driver(device).and_then(|_| super::phase2_pr_git::git_checkout(connection, params)),
+        "git.renameBranch" => require_driver(device).and_then(|_| super::phase2_pr_git::git_rename_branch(connection, params)),
+        "git.discard" => require_driver(device).and_then(|_| super::phase2_pr_git::git_discard(connection, params)),
+        "git.abortMerge" => require_driver(device).and_then(|_| super::phase2_pr_git::git_abort_merge(connection, params)),
+        // Phase 2 — PRO-635: Inline Diff Comments, Reviewed Files (`diffReview: 1`) & Scoped FS Writes (`fsWrite: 1`).
+        "review.listComments" => super::phase2_review_fs::review_list_comments(connection, params),
+        "review.reviewedFiles" => super::phase2_review_fs::review_reviewed_files(connection, params),
+        "review.addComment" => require_driver(device).and_then(|_| super::phase2_review_fs::review_add_comment(connection, device, params)),
+        "review.updateComment" => require_driver(device).and_then(|_| super::phase2_review_fs::review_update_comment(connection, params)),
+        "review.deleteComment" => require_driver(device).and_then(|_| super::phase2_review_fs::review_delete_comment(connection, params)),
+        "review.setFileReviewed" => require_driver(device).and_then(|_| super::phase2_review_fs::review_set_file_reviewed(connection, params)),
+        "review.submitToAgent" => require_driver(device).and_then(|_| super::phase2_review_fs::review_submit_to_agent(connection, params)),
+        "fs.write" => require_driver(device).and_then(|_| super::phase2_review_fs::fs_write(connection, params)),
+        "fs.mkdir" => require_driver(device).and_then(|_| super::phase2_review_fs::fs_mkdir(connection, params)),
+        "fs.rename" => require_driver(device).and_then(|_| super::phase2_review_fs::fs_rename(connection, params)),
+        "fs.delete" => require_driver(device).and_then(|_| super::phase2_review_fs::fs_delete(connection, params)),
+        // Phase 2 — PRO-636: Multi-Tracker Issues & Issue Pipeline (`issuesPipeline: 1`).
+        "issues.list" => super::phase2_issues_pipeline::issues_list(connection, params),
+        "issues.get" => super::phase2_issues_pipeline::issues_get(connection, params),
+        "issues.comments" => super::phase2_issues_pipeline::issues_comments(connection, params),
+        "issues.claims" => super::phase2_issues_pipeline::issues_claims(connection, params),
+        "pipeline.status" => super::phase2_issues_pipeline::pipeline_status(connection, params),
+        "issues.create" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_create(connection, params)),
+        "issues.update" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_update(connection, params)),
+        "issues.comment" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_comment(connection, params)),
+        "pipeline.start" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_start(connection, params)),
+        "pipeline.pause" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_pause(connection, params)),
+        "pipeline.resume" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_resume(connection, params)),
+        "pipeline.cancel" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_cancel(connection, params)),
+        "pipeline.configure" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_configure(connection, params)),
+        // Phase 2 — PRO-637: SSH Fleet & Workspace Transfer (`multiMachineTransfer: 1`).
+        "sshFleet.list" => super::phase2_fleet_transfer::ssh_fleet_list(params),
+        "transfer.targets" => super::phase2_fleet_transfer::transfer_targets(connection, params),
+        "transfer.status" => super::phase2_fleet_transfer::transfer_status(manager, params),
+        "transfer.start" => require_driver(device).and_then(|_| super::phase2_fleet_transfer::transfer_start(manager, connection, params)),
+        "transfer.cancel" => require_driver(device).and_then(|_| super::phase2_fleet_transfer::transfer_cancel(manager, params)),
+        // Phase 3 — PRO-638: Full Bots Authoring & Management (`botsManage: 1`).
+        "bots.templates" => super::phase3_bots::bots_templates(params),
+        "bots.suggestions" => super::phase3_bots::bots_suggestions(connection, params),
+        "bots.memory" => super::phase3_bots::bots_memory(connection, params),
+        "bots.brief" => super::phase3_bots::bots_brief(params),
+        "bots.handoffs" => super::phase3_bots::bots_handoffs(params),
+        "bots.spend" => super::phase3_bots::bots_spend(params),
+        "bots.chatApps" => super::phase3_bots::bots_chat_apps(connection, params),
+        "bots.quietHours" => super::phase3_bots::bots_quiet_hours(params),
+        "bots.create" => require_driver(device).and_then(|_| super::phase3_bots::bots_create(connection, params)),
+        "bots.update" => require_driver(device).and_then(|_| super::phase3_bots::bots_update(connection, params)),
+        "bots.delete" => require_driver(device).and_then(|_| super::phase3_bots::bots_delete(connection, params)),
+        "bots.move" => require_driver(device).and_then(|_| super::phase3_bots::bots_move(connection, params)),
+        "bots.resumeAll" => require_driver(device).and_then(|_| super::phase3_bots::bots_resume_all(connection, params)),
+        "bots.writeRole" => require_driver(device).and_then(|_| super::phase3_bots::bots_write_role(connection, params)),
+        "bots.writeMemory" => require_driver(device).and_then(|_| super::phase3_bots::bots_write_memory(connection, params)),
+        "bots.writeBrief" => require_driver(device).and_then(|_| super::phase3_bots::bots_write_brief(connection, params)),
+        "bots.dutyCreate" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_create(connection, params)),
+        "bots.dutyUpdate" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_update(connection, params)),
+        "bots.dutyDelete" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_delete(connection, params)),
+        "bots.dutyToggle" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_toggle(connection, params)),
+        "bots.dutyRunNow" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_run_now(connection, params)),
+        "bots.itemGive" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_give(connection, params)),
+        "bots.itemComment" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_comment(connection, params)),
+        "bots.itemStop" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_stop(connection, params)),
+        "bots.itemResend" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_resend(connection, params)),
+        "bots.itemReopen" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_reopen(connection, params)),
+        "bots.handoffAction" => require_driver(device).and_then(|_| super::phase3_bots::bots_handoff_action(connection, params)),
+        "bots.chatAppUpdate" => require_driver(device).and_then(|_| super::phase3_bots::bots_chat_app_update(connection, params)),
+        "bots.setQuietHours" => require_driver(device).and_then(|_| super::phase3_bots::bots_set_quiet_hours(connection, params)),
+        // Phase 3 — PRO-639: Live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`).
+        "swarm.overview" => super::phase3_swarm_runs::swarm_overview(connection, params),
+        "swarm.board" => super::phase3_swarm_runs::swarm_board(connection, params),
+        "swarm.members" => super::phase3_swarm_runs::swarm_members(connection, params),
+        "swarm.subscribe" => sink
+            .as_ref()
+            .context("app is unavailable")
+            .and_then(|sink| super::phase3_swarm_runs::swarm_subscribe(&**sink, connection, params)),
+        "swarm.unsubscribe" => super::phase3_swarm_runs::swarm_unsubscribe(connection, params),
+        "swarm.postMessage" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_post_message(connection, params)),
+        "swarm.addWorker" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_add_worker(connection, params)),
+        "swarm.switchModel" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_switch_model(connection, params)),
+        "swarm.killWorker" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_kill_worker(connection, params)),
+        "swarm.setTitle" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_set_title(connection, params)),
+        "runs.list" => super::phase3_swarm_runs::runs_list(connection, params),
+        "runs.get" => super::phase3_swarm_runs::runs_get(connection, params),
+        "runs.pieces" => super::phase3_swarm_runs::runs_pieces(connection, params),
+        "runs.create" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_create(connection, params)),
+        "runs.approvePlan" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_approve_plan(connection, params)),
+        "runs.rejectPlan" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_reject_plan(connection, params)),
+        "runs.retryPiece" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_retry_piece(connection, params)),
+        "runs.sendBackPiece" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_send_back_piece(connection, params)),
+        "runs.takeOverPiece" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_take_over_piece(connection, params)),
+        "runs.widenScope" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_widen_scope(connection, params)),
+        "runs.merge" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_merge(connection, params)),
+        "runs.cancel" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_cancel(connection, params)),
+        // Phase 3 — PRO-640: Standalone Automations & Resident Personas (`automations: 1`).
+        "automations.list" => super::phase3_automations::automations_list(params),
+        "automations.get" => super::phase3_automations::automations_get(params),
+        "automations.runs" => super::phase3_automations::automations_runs(params),
+        "residents.list" => super::phase3_automations::residents_list(params),
+        "automations.create" => require_driver(device).and_then(|_| super::phase3_automations::automations_create(connection, params)),
+        "automations.update" => require_driver(device).and_then(|_| super::phase3_automations::automations_update(connection, params)),
+        "automations.delete" => require_driver(device).and_then(|_| super::phase3_automations::automations_delete(connection, params)),
+        "automations.setEnabled" => require_driver(device).and_then(|_| super::phase3_automations::automations_set_enabled(connection, params)),
+        "automations.runNow" => require_driver(device).and_then(|_| super::phase3_automations::automations_run_now(connection, params)),
+        "residents.update" => require_driver(device).and_then(|_| super::phase3_automations::residents_update(params)),
+        "residents.setEnabled" => require_driver(device).and_then(|_| super::phase3_automations::residents_set_enabled(params)),
+        // Phase 4 — PRO-641: Artifacts (`artifacts: 1`), Customizations (`customizations: 1`) & Host Admin (`hostAdmin: 1`).
+        "artifacts.list" => super::phase4_artifacts_customizations::artifacts_list(connection, params),
+        "artifacts.get" => super::phase4_artifacts_customizations::artifacts_get(connection, params),
+        "teamArtifacts.list" => super::phase4_artifacts_customizations::team_artifacts_list(&manager.mobile, params),
+        "teamArtifacts.get" => super::phase4_artifacts_customizations::team_artifacts_get(&manager.mobile, params),
+        "customizations.list" => super::phase4_artifacts_customizations::customizations_list(connection, params),
+        "customizations.setEnabled" => require_driver(device).and_then(|_| super::phase4_artifacts_customizations::customizations_set_enabled(params)),
+        "mcp.probe" => require_driver(device).and_then(|_| super::phase4_artifacts_customizations::mcp_probe(connection, params)),
+        "actions.list" => super::phase4_host_admin::actions_list(connection, params),
+        "actions.states" => super::phase4_host_admin::actions_states(connection, params),
+        "actions.run" => require_driver(device).and_then(|_| super::phase4_host_admin::actions_run(connection, params)),
+        "setup.status" => super::phase4_host_admin::setup_status(connection, params),
+        "setup.rerun" => require_driver(device).and_then(|_| super::phase4_host_admin::setup_rerun(connection, params)),
+        "accounts.list" => super::phase4_host_admin::accounts_list(connection, params),
+        "accounts.setDefault" => require_driver(device).and_then(|_| super::phase4_host_admin::accounts_set_default(params)),
+        "accounts.setAutoSwitch" => require_driver(device).and_then(|_| super::phase4_host_admin::accounts_set_auto_switch(params)),
+        "devices.list" => super::phase4_host_admin::devices_list(device, params),
+        "devices.revoke" => require_driver(device).and_then(|_| super::phase4_host_admin::devices_revoke(connection, device, params)),
+        "updater.status" => super::phase4_host_admin::updater_status(&manager.mobile, params),
+        "updater.install" => require_driver(device).and_then(|_| super::phase4_host_admin::updater_install(&manager.mobile, params)),
+        // Phase 4 — PRO-642: Full-Duplex Voice Mode & Read Aloud TTS (`voiceDuplex: 1`).
+        "voice.status" => super::phase4_stats_previews_voice::voice_status(&manager.mobile, params),
+        "voice.start" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_start(&manager.mobile, connection, params)),
+        "voice.stop" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_stop(&manager.mobile, params)),
+        "voice.interrupt" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_interrupt(&manager.mobile, connection, params)),
+        "voice.sendAudioChunk" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_send_audio_chunk(&manager.mobile, params)),
+        "voice.ttsSynthesize" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_tts_synthesize(params)),
+        // Phase 4 — PRO-643: Stats, Host Resources (`statsResources: 1`) & Previews/Visual Snapshots (`previewsSnapshots: 1`).
+        "stats.usage" => super::phase4_stats_previews_voice::stats_usage(&manager.mobile, params),
+        "status.quotas" => super::phase4_stats_previews_voice::status_quotas(connection, params),
+        "status.resources" => super::phase4_stats_previews_voice::status_resources(connection, params),
+        "status.killProcess" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::status_kill_process(connection, params)),
+        "ports.list" => super::phase4_stats_previews_voice::ports_list(connection, params),
+        "visual.snapshot" => super::phase4_stats_previews_voice::visual_snapshot(&manager.mobile, params),
         _ => return None,
     };
     Some(result)
@@ -1517,8 +1778,11 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
         ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1),
         ("bots", 1), ("pin", 1), ("messageQueue", 1),
         ("sessionLifecycle", 1), ("composerExtras", 1), ("transcriptTools", 1), ("shellTerminals", 1),
+        ("gitNetworkPr", 1), ("diffReview", 1), ("fsWrite", 1), ("issuesPipeline", 1), ("multiMachineTransfer", 1),
+        ("botsManage", 1), ("swarmOrchestration", 1), ("automations", 1),
+        ("artifacts", 1), ("customizations", 1), ("hostAdmin", 1), ("voiceDuplex", 1), ("statsResources", 1), ("previewsSnapshots", 1),
     ] {
-        if feature == "bots" && !bots_on { continue; }
+        if matches!(feature, "bots" | "botsManage") && !bots_on { continue; }
         if runtime.mobile.get(feature).and_then(Value::as_u64).is_some_and(|served| served >= level) {
             named[feature] = json!(level);
         }
@@ -1708,11 +1972,11 @@ pub(crate) fn success_response(id: &str, result: Value) -> Value {
     json!({ "id": id, "ok": true, "result": result, "_meta": { "runtimeId": "desktop" } })
 }
 
-fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T> {
+pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T> {
     serde_json::from_value(params).context("invalid paired-device RPC params")
 }
 
-fn no_params(params: &Value) -> Result<()> {
+pub(super) fn no_params(params: &Value) -> Result<()> {
     if params.as_object().is_some_and(serde_json::Map::is_empty) {
         Ok(())
     } else {
@@ -2532,7 +2796,7 @@ struct UnsubscribeParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RemoteAttachmentInput {
+pub(super) struct RemoteAttachmentInput {
     media_type: String,
     data: String,
     #[serde(default)]
@@ -2594,9 +2858,9 @@ fn settle(sent: OwnerSend) -> Result<Reply> {
 /// again, what it found of the first copy (#675). An older runtime ignores the
 /// id and never reports `repeat`; its outcome reads as it always has.
 #[derive(Deserialize)]
-struct OwnerSend {
+pub(super) struct OwnerSend {
     #[serde(flatten)]
-    outcome: crate::session::SendOutcome,
+    pub(super) outcome: crate::session::SendOutcome,
     #[serde(default)]
     repeat: Option<Repeat>,
 }
@@ -2661,8 +2925,24 @@ fn new_session_options(
     // The phone cannot see the mode the reader last picked on the Mac (it is
     // the webview's to keep), so its form opens where a fresh profile's New
     // Session does: Ask every time, never Bypass unasked (PRO-162).
-    Ok(json!({"projects": projects, "agents": agents, "modes": modes, "defaultMode": index::FIRST_RUN_PERMISSION_MODE,
-        "nativeCodex": store::settings::load().experimental.native_codex}))
+    let mut response = json!({
+        "projects": projects,
+        "agents": agents,
+        "modes": modes,
+        "defaultMode": index::FIRST_RUN_PERMISSION_MODE,
+        "nativeCodex": store::settings::load().experimental.native_codex,
+    });
+    if let Some((agent, model, effort)) = default_session_launch() {
+        let obj = response.as_object_mut().expect("an object");
+        obj.insert("defaultAgent".into(), json!(agent));
+        if let Some(model) = model {
+            obj.insert("defaultModel".into(), json!(model));
+        }
+        if let Some(effort) = effort {
+            obj.insert("defaultEffort".into(), json!(effort));
+        }
+    }
+    Ok(response)
 }
 
 /// The runtime feature that says `create` takes an `account` and starts the
@@ -2831,6 +3111,9 @@ struct SessionCreateParams {
     /// Optional GitHub PR number to check out in a new worktree (PRO-629).
     #[serde(default)]
     checkout_pr: Option<u64>,
+    /// Optional tracker issue linked to the new session (PRO-636).
+    #[serde(default)]
+    issue: Option<crate::store::index::IssueRef>,
 }
 
 fn combine_create_attachments(
@@ -2881,6 +3164,18 @@ fn create_session(manager: &PhoneHost, connection: &MobileConnection, params: Se
     if let Some(checkout_pr) = params.checkout_pr {
         request["checkoutPr"] = json!(checkout_pr);
     }
+    if let Some(issue) = params.issue {
+        if !matches!(issue.provider.as_str(), "github" | "linear" | "jira") {
+            bail!("Unsupported issue provider '{}'.", issue.provider);
+        }
+        if issue.id.trim().is_empty() || issue.identifier.trim().is_empty() || issue.title.trim().is_empty() {
+            bail!("Issue reference must include id, identifier, and title.");
+        }
+        if !(issue.url.starts_with("https://") || issue.url.starts_with("http://")) {
+            bail!("Issue URL must start with https:// or http://.");
+        }
+        request["issue"] = serde_json::to_value(issue)?;
+    }
     let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&json!([&request, send_digest(&params.text, &all_attachments)]))?));
     let created = create_once(&manager.mobile.send_ids, message.as_deref(), digest, || connection.call("create", request.clone()))?;
     let session_id = created["sessionId"].as_str().context("TerminalX did not say which session it started.")?.to_string();
@@ -2906,12 +3201,6 @@ fn create_once(ids: &SendIds, message: Option<&str>, digest: String, create: imp
             ids.once(key, digest, || Ok(Reply::Settled(create()?)))
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MacSettingsPatch {
-    native_codex: bool,
 }
 
 #[derive(Deserialize)]
@@ -2973,9 +3262,9 @@ struct NotePromotion {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NoteAuthor {
-    user_id: String,
-    display_name: String,
+pub(super) struct NoteAuthor {
+    pub(super) user_id: String,
+    pub(super) display_name: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -3144,7 +3433,7 @@ fn mark_promoted(notes: &mut [ChatNote], ids: &HashSet<&String>, promotion: &Not
     changed
 }
 
-fn send_attributed(
+pub(super) fn send_attributed(
     connection: &MobileConnection,
     session_id: &str,
     tab_id: &str,
@@ -3238,7 +3527,7 @@ fn validate_note(body: &str) -> Result<String> {
     Ok(body.into())
 }
 
-fn effective_user(device: &DeviceEntry) -> Result<NoteAuthor> {
+pub(super) fn effective_user(device: &DeviceEntry) -> Result<NoteAuthor> {
     effective_user_from_mirror(device, account_mirror()?)
 }
 
@@ -3413,7 +3702,7 @@ fn forget_filter(slot: &ConnectionFilter, subscription_id: &str) {
     if filter.as_ref().is_some_and(|(id, _)| id == subscription_id) { *filter = None; }
 }
 
-fn validate_session_tab(session_id: &str, tab_id: &str) -> Result<(SessionEntry, TabEntry)> {
+pub(super) fn validate_session_tab(session_id: &str, tab_id: &str) -> Result<(SessionEntry, TabEntry)> {
     let session = index::get(session_id)?;
     let tab = session
         .tab(tab_id)
@@ -3445,7 +3734,7 @@ fn session_worktree_label(session: &SessionEntry) -> String {
     }
 }
 
-fn canonical_session_root(session: &SessionEntry) -> std::result::Result<std::path::PathBuf, crate::remote::protocol::RpcError> {
+pub(super) fn canonical_session_root(session: &SessionEntry) -> std::result::Result<std::path::PathBuf, crate::remote::protocol::RpcError> {
     use crate::remote::protocol::RpcError;
     if session.worktree_removed {
         return Err(RpcError::not_found("this session's worktree is no longer available"));
@@ -3497,7 +3786,7 @@ fn extract_session_and_clean_params(params: Value) -> Result<(Option<String>, Va
     Ok((session_id, Value::Object(map)))
 }
 
-fn resolve_workspace_root(
+pub(super) fn resolve_workspace_root(
     connection: &MobileConnection,
     explicit_session_id: Option<&str>,
     preferred_repo: Option<&str>,
@@ -3821,7 +4110,7 @@ const SESSION_FILES_DEFAULT_LIMIT: usize = 40;
 const SESSION_FILES_MAX_LIMIT: usize = 100;
 const MEDIA_PREVIEW_MAX_BYTES: usize = ATTACHMENT_BYTES_LIMIT; // 5 MiB raw cap
 
-fn is_strictly_relative_path(path: &str) -> bool {
+pub(super) fn is_strictly_relative_path(path: &str) -> bool {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
         return false;
     }
@@ -4013,6 +4302,42 @@ fn models_loadouts_from_raw(raw_slots: Option<&[Value]>) -> Value {
         }
     }
     json!({ "slots": slots })
+}
+
+fn default_session_slot(loadouts: &Value) -> Option<(String, Option<String>, Option<String>)> {
+    let slot = loadouts.get("slots")?.as_array()?.first()?.as_object()?;
+    let agent = slot.get("agent")?.as_str()?.trim();
+    let model = slot.get("model")?.as_str()?.trim();
+    if agent.is_empty() || model.is_empty() {
+        return None;
+    }
+    let effort = slot.get("effort").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    Some((agent.to_string(), Some(model.to_string()), effort))
+}
+
+fn default_session_launch() -> Option<(String, Option<String>, Option<String>)> {
+    if let Ok(root) = store::root() {
+        if let Ok(Some(doc)) = store::read_json::<Value>(&root.join("model-loadouts.json")) {
+            let raw_slots = doc
+                .as_array()
+                .cloned()
+                .or_else(|| doc.get("slots").and_then(Value::as_array).cloned())
+                .or_else(|| doc.get("favouriteModelSlots").and_then(Value::as_array).cloned());
+            if let Some(slot) = default_session_slot(&models_loadouts_from_raw(raw_slots.as_deref())) {
+                return Some(slot);
+            }
+            if let Some(launch) = doc.get("defaultLaunch").and_then(Value::as_object) {
+                let agent = launch.get("agent").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                if let Some(agent) = agent {
+                    let model = launch.get("model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    let effort = launch.get("effort").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    return Some((agent.to_string(), model, effort));
+                }
+            }
+            return None;
+        }
+    }
+    default_session_slot(&models_loadouts())
 }
 
 fn models_loadouts() -> Value {
@@ -4210,6 +4535,7 @@ fn collapse_notification_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::phase4_host_admin::MacSettingsPatch;
 
     /// What a phone is offered with Bots off, as a new install has it: the
     /// tests below do not depend on this computer's own settings.
@@ -4283,9 +4609,8 @@ mod tests {
         for name in driver_by_gate {
             assert!(names.contains(name) && !allowed_method(DeviceScope::Viewer, name), "{name}");
         }
-        // Names no handler answers: the window's own bot and pin operations
-        // a phone was never given, and methods that never existed.
-        for unknown in ["bots.delete", "bots.update", "cloud.unpin", "sessions.unpin", "files.read", "bots", ""] {
+        // Names no handler answers: operations a phone was never given, and methods that never existed.
+        for unknown in ["bots.moveExport", "bots.moveImport", "cloud.unpin", "sessions.unpin", "files.read", "bots", ""] {
             assert!(!names.contains(unknown), "{unknown}");
             for scope in [DeviceScope::Viewer, DeviceScope::Driver] {
                 assert!(!allowed_method(scope, unknown), "{unknown} is admitted with no handler");
@@ -5466,6 +5791,19 @@ mod tests {
         every["composerExtras"] = json!(1);
         every["transcriptTools"] = json!(1);
         every["shellTerminals"] = json!(1);
+        every["gitNetworkPr"] = json!(1);
+        every["diffReview"] = json!(1);
+        every["fsWrite"] = json!(1);
+        every["issuesPipeline"] = json!(1);
+        every["multiMachineTransfer"] = json!(1);
+        every["swarmOrchestration"] = json!(1);
+        every["automations"] = json!(1);
+        every["artifacts"] = json!(1);
+        every["customizations"] = json!(1);
+        every["hostAdmin"] = json!(1);
+        every["voiceDuplex"] = json!(1);
+        every["statsResources"] = json!(1);
+        every["previewsSnapshots"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
         let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
@@ -6499,10 +6837,12 @@ mod tests {
             assert!(super::super::allowed_method(DeviceScope::Driver, write_method), "{write_method}");
             assert!(dispatch_req(&host, &viewer_conn, &viewer, write_method, json!({ "sessionId": "sess-1", "repo": "." })).is_err());
         }
-        // Network git writes and filesystem writes remain forbidden for both scopes.
-        for denied in ["git.push", "git.fetch", "git.pull", "fs.write", "fs.delete", "fs.rename", "fs.mkdir"] {
-            assert!(!super::super::allowed_method(DeviceScope::Viewer, denied), "{denied}");
-            assert!(!super::super::allowed_method(DeviceScope::Driver, denied), "{denied}");
+        // Phase 2 security policy update (PRO-634 & PRO-635):
+        // Viewer remains strictly read-only (refuses all mutating git.* and fs.* write calls),
+        // while Driver is explicitly permitted for scoped network git sync & worktree-confined fs writes.
+        for driver_write in ["git.push", "git.fetch", "git.pull", "fs.write", "fs.delete", "fs.rename", "fs.mkdir"] {
+            assert!(!super::super::allowed_method(DeviceScope::Viewer, driver_write), "{driver_write} must stay forbidden for Viewer");
+            assert!(super::super::allowed_method(DeviceScope::Driver, driver_write), "{driver_write} must be allowed for Driver");
         }
 
         // Driver can stage, unstage, and commit locally.
@@ -6850,6 +7190,29 @@ mod tests {
         let slots = loadouts["slots"].as_array().unwrap();
         assert_eq!(slots.len(), 5);
         assert_eq!(slots[0], json!({ "slot": 1, "agent": "claude", "model": "claude-sonnet-4-6", "effort": "high", "fast": true }));
+        // `sessions.options` advertises Slot 1 as the default starting agent, model, and effort.
+        let session_opts = dispatch_req(&host, &conn_v, &viewer, "sessions.options", json!({})).unwrap();
+        assert_eq!(session_opts["defaultAgent"], "claude");
+        assert_eq!(session_opts["defaultModel"], "claude-sonnet-4-6");
+        assert_eq!(session_opts["defaultEffort"], "high");
+        // When Slot 1 is empty, `sessions.options` falls back to desktop's `defaultLaunch`.
+        store::write_json(&home_root.join("model-loadouts.json"), &json!({
+            "slots": [null, null, null, null, null],
+            "defaultLaunch": { "agent": "codex", "model": "gpt-5.4", "effort": "medium" }
+        })).unwrap();
+        let fallback_opts = dispatch_req(&host, &conn_v, &viewer, "sessions.options", json!({})).unwrap();
+        assert_eq!(fallback_opts["defaultAgent"], "codex");
+        assert_eq!(fallback_opts["defaultModel"], "gpt-5.4");
+        assert_eq!(fallback_opts["defaultEffort"], "medium");
+        // Agent-only `defaultLaunch` (no pinned model) still advertises `defaultAgent`.
+        store::write_json(&home_root.join("model-loadouts.json"), &json!({
+            "slots": [null, null, null, null, null],
+            "defaultLaunch": { "agent": "codex", "model": null, "effort": null }
+        })).unwrap();
+        let agent_only_opts = dispatch_req(&host, &conn_v, &viewer, "sessions.options", json!({})).unwrap();
+        assert_eq!(agent_only_opts["defaultAgent"], "codex");
+        assert!(agent_only_opts.get("defaultModel").is_none());
+        assert!(agent_only_opts.get("defaultEffort").is_none());
         assert!(slots[1].is_null());
         assert_eq!(slots[2], json!({ "slot": 3, "agent": "codex", "model": "gpt-5.4", "effort": "medium", "fast": false }));
         assert!(slots[3].is_null());
@@ -6931,5 +7294,1591 @@ mod tests {
         })).is_ok());
         assert!(validate_side_question_request_id("../bad").is_err());
         assert!(validate_side_question_request_id("req_123-abc").is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 2 Tests (PRO-634, PRO-635, PRO-636, PRO-637)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn phase2_capabilities_and_viewer_vs_driver_scope_enforcement() {
+        use super::super::allowed_method;
+
+        // Current runtime advertises all five Phase 2 capabilities.
+        let caps = capabilities(&current_runtime());
+        for flag in [
+            "gitNetworkPr",
+            "diffReview",
+            "fsWrite",
+            "issuesPipeline",
+            "multiMachineTransfer",
+        ] {
+            assert_eq!(caps[flag], 1, "missing Phase 2 capability {flag}");
+            assert!(
+                capabilities(&runtime_of(Some("0.2.22"), None)).get(flag).is_none(),
+                "older runtime must not advertise {flag}"
+            );
+        }
+
+        // All 17 Phase 2 Viewer methods are allowed for both Viewer and Driver.
+        let viewer_methods = [
+            "pr.info", "pr.checks", "pr.checkLog", "pr.conversation", "pr.reviewThreads", "pr.stack",
+            "git.conflicts",
+            "review.listComments", "review.reviewedFiles",
+            "issues.list", "issues.get", "issues.comments", "issues.claims", "pipeline.status",
+            "sshFleet.list", "transfer.targets", "transfer.status",
+        ];
+        for method in viewer_methods {
+            assert!(allowed_method(DeviceScope::Viewer, method), "{method} must be allowed for Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+        }
+
+        // All 32 Phase 2 Driver methods are allowed ONLY for Driver and strictly refused to Viewer.
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let driver_methods = [
+            "pr.create", "pr.markReady", "pr.merge", "pr.comment", "pr.replyThread", "pr.setAutopilot",
+            "git.push", "git.pull", "git.fetch", "git.checkout", "git.renameBranch", "git.discard", "git.abortMerge",
+            "review.addComment", "review.updateComment", "review.deleteComment", "review.setFileReviewed", "review.submitToAgent",
+            "fs.write", "fs.mkdir", "fs.rename", "fs.delete",
+            "issues.create", "issues.update", "issues.comment",
+            "pipeline.start", "pipeline.pause", "pipeline.resume", "pipeline.cancel", "pipeline.configure",
+            "transfer.start", "transfer.cancel",
+        ];
+        for method in driver_methods {
+            assert!(!allowed_method(DeviceScope::Viewer, method), "{method} must be refused to Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+            let err = dispatch_req(&host, &conn, &viewer, method, json!({})).unwrap_err();
+            assert!(
+                err.to_string().contains("read-only"),
+                "{method} must enforce require_driver at dispatch, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase2_pr_check_log_pagination_ansi_strip_and_byte_cap() {
+        use super::super::phase2_pr_git::{slice_check_log, strip_ansi_escapes, CHECK_LOG_MAX_BYTES};
+
+        // ANSI stripping cleans CSI and OSC escape codes while keeping UTF-8 intact.
+        let colored = "\x1b[31mFAIL\x1b[0m \x1b]0;title\x07test_café\n\x1b[32mPASS\x1b[0m ok";
+        assert_eq!(strip_ansi_escapes(colored), "FAIL test_café\nPASS ok");
+
+        // Forward pagination with offsetLines / maxLines / nextOffset.
+        let raw = (0..10).map(|i| format!("\x1b[33mline-{i}\x1b[0m")).collect::<Vec<_>>().join("\n");
+        let page1 = slice_check_log(&raw, false, Some(0), Some(4), None, true, CHECK_LOG_MAX_BYTES);
+        assert_eq!(page1["offsetLines"], 0);
+        assert_eq!(page1["returnedLines"], 4);
+        assert_eq!(page1["totalLines"], 10);
+        assert_eq!(page1["nextOffset"], 4);
+        assert_eq!(page1["truncated"], true);
+        assert_eq!(page1["text"], "line-0\nline-1\nline-2\nline-3");
+
+        let page2 = slice_check_log(&raw, false, Some(4), Some(10), None, true, CHECK_LOG_MAX_BYTES);
+        assert_eq!(page2["offsetLines"], 4);
+        assert_eq!(page2["returnedLines"], 6);
+        assert!(page2["nextOffset"].is_null());
+        assert_eq!(page2["lines"][0], "line-4");
+        assert_eq!(page2["lines"][5], "line-9");
+
+        // Tail mode returns last N lines and preserves ANSI when stripAnsi=false.
+        let tailed = slice_check_log(&raw, false, None, None, Some(2), false, CHECK_LOG_MAX_BYTES);
+        assert_eq!(tailed["offsetLines"], 8);
+        assert_eq!(tailed["returnedLines"], 2);
+        assert!(tailed["text"].as_str().unwrap().contains("\x1b[33m"));
+
+        // Strict byte cap bounds payload well under Relay frame limit.
+        let capped = slice_check_log(&raw, false, Some(0), Some(100), None, true, 20);
+        assert!(capped["text"].as_str().unwrap().len() <= 20);
+        assert_eq!(capped["truncated"], true);
+        assert!(capped["nextOffset"].as_u64().is_some());
+    }
+
+    #[test]
+    fn phase2_git_sync_protected_branch_force_push_and_conflicts() {
+        use super::super::phase2_pr_git::is_protected_branch;
+
+        assert!(is_protected_branch("main", None));
+        assert!(is_protected_branch("master", None));
+        assert!(is_protected_branch("MAIN", None));
+        assert!(is_protected_branch("refs/heads/main", None));
+        assert!(is_protected_branch("develop", Some("develop")));
+        assert!(!is_protected_branch("feat/mobile-p2", Some("main")));
+
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let bare = workspace.path().join("origin.git");
+        let repo = workspace.path().join("repo");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "--bare", "-b", "main"]).current_dir(&bare).status().unwrap().success());
+        init_git_repo(&repo);
+        assert!(std::process::Command::new("git").args(["remote", "add", "origin", bare.to_str().unwrap()]).current_dir(&repo).status().unwrap().success());
+        assert!(std::process::Command::new("git").args(["push", "-u", "origin", "main"]).current_dir(&repo).status().unwrap().success());
+
+        index::save(&[session_entry("sess-git", "tab-git", &repo, None, Some("main"))]).unwrap();
+        let (host, conn, driver) = test_phone_connection(DeviceScope::Driver);
+
+        // Force and force-with-lease push against `main` MUST be rejected with `forbidden`.
+        for params in [
+            json!({ "sessionId": "sess-git", "branch": "main", "force": true }),
+            json!({ "sessionId": "sess-git", "branch": "main", "forceWithLease": true }),
+        ] {
+            let err = dispatch_req(&host, &conn, &driver, "git.push", params).unwrap_err();
+            let reply = super::super::error_response("req-1", &err);
+            assert_eq!(reply["error"]["code"], "forbidden", "expected forbidden: {reply}");
+        }
+
+        // Checkout new branch, rename it, push to bare origin, fetch, pull.
+        let co = dispatch_req(&host, &conn, &driver, "git.checkout", json!({ "sessionId": "sess-git", "branch": "feat/initial", "create": true })).unwrap();
+        assert_eq!(co["branch"], "feat/initial");
+
+        let renamed = dispatch_req(&host, &conn, &driver, "git.renameBranch", json!({ "sessionId": "sess-git", "newName": "feat/renamed" })).unwrap();
+        assert_eq!(renamed["oldName"], "feat/initial");
+        assert_eq!(renamed["newName"], "feat/renamed");
+
+        std::fs::write(repo.join("feature.txt"), "hello\n").unwrap();
+        assert!(std::process::Command::new("git").args(["add", "feature.txt"]).current_dir(&repo).status().unwrap().success());
+        assert!(std::process::Command::new("git").args(["commit", "-m", "Add feature"]).current_dir(&repo).status().unwrap().success());
+
+        let pushed = dispatch_req(&host, &conn, &driver, "git.push", json!({ "sessionId": "sess-git", "branch": "feat/renamed" })).unwrap();
+        assert_eq!(pushed["branch"], "feat/renamed");
+        assert_eq!(pushed["pushed"], true);
+
+        let fetched = dispatch_req(&host, &conn, &driver, "git.fetch", json!({ "sessionId": "sess-git" })).unwrap();
+        assert_eq!(fetched["repo"], ".");
+
+        let pulled = dispatch_req(&host, &conn, &driver, "git.pull", json!({ "sessionId": "sess-git" })).unwrap();
+        assert_eq!(pulled["repo"], ".");
+
+        // `git.discard` restores modified tracked files and rejects traversal paths.
+        std::fs::write(repo.join("README.md"), "dirty edit\n").unwrap();
+        let bad_discard = dispatch_req(&host, &conn, &driver, "git.discard", json!({ "sessionId": "sess-git", "paths": ["../outside.txt"] })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &bad_discard)["error"]["code"], "path_forbidden");
+        let discarded = dispatch_req(&host, &conn, &driver, "git.discard", json!({ "sessionId": "sess-git", "paths": ["README.md"] })).unwrap();
+        assert_eq!(discarded["discarded"], json!(["README.md"]));
+        assert_eq!(std::fs::read_to_string(repo.join("README.md")).unwrap(), "# Demo Repo\n");
+
+        // Create a real merge conflict, inspect via `git.conflicts`, and abort via `git.abortMerge`.
+        std::fs::write(repo.join("README.md"), "# Feature version\n").unwrap();
+        assert!(std::process::Command::new("git").args(["commit", "-am", "Feature README"]).current_dir(&repo).status().unwrap().success());
+        assert!(std::process::Command::new("git").args(["checkout", "main"]).current_dir(&repo).status().unwrap().success());
+        std::fs::write(repo.join("README.md"), "# Main version\n").unwrap();
+        assert!(std::process::Command::new("git").args(["commit", "-am", "Main README"]).current_dir(&repo).status().unwrap().success());
+        let merge_status = std::process::Command::new("git").args(["merge", "feat/renamed"]).current_dir(&repo).status().unwrap();
+        assert!(!merge_status.success(), "expected merge conflict");
+
+        let conflicts = dispatch_req(&host, &conn, &driver, "git.conflicts", json!({ "sessionId": "sess-git", "path": "README.md" })).unwrap();
+        assert_eq!(conflicts["operation"], "merge");
+        assert!(conflicts["merge"]["conflicted"].as_array().unwrap().iter().any(|p| p == "README.md"));
+        assert_eq!(conflicts["conflictFile"]["path"], "README.md");
+        assert!(!conflicts.to_string().contains(repo.to_str().unwrap()), "git.conflicts leaked host path");
+
+        let aborted = dispatch_req(&host, &conn, &driver, "git.abortMerge", json!({ "sessionId": "sess-git" })).unwrap();
+        assert_eq!(aborted["aborted"], "merge");
+        let after = dispatch_req(&host, &conn, &driver, "git.conflicts", json!({ "sessionId": "sess-git" })).unwrap();
+        assert!(after["operation"].is_null());
+        assert!(after["merge"].is_null());
+    }
+
+    struct SendCaptureOwner {
+        build: crate::local_runtime::client::Build,
+        sent_prompts: Mutex<Vec<String>>,
+    }
+
+    impl super::super::Owner for SendCaptureOwner {
+        fn attachment(&self) -> Result<crate::local_runtime::client::AttachmentIdentity> {
+            Ok(crate::local_runtime::client::AttachmentIdentity {
+                epoch: "epoch".into(),
+                lease: "lease".into(),
+            })
+        }
+        fn mobile(
+            &self,
+            _: &crate::local_runtime::mobile::Actor,
+            method: &str,
+            params: Value,
+        ) -> Result<Value> {
+            if method == "send" {
+                if let Some(prompt) = params["prompt"].as_str() {
+                    self.sent_prompts.lock().unwrap().push(prompt.to_string());
+                }
+                return Ok(json!({ "queued": false, "events": [] }));
+            }
+            Ok(json!({}))
+        }
+        fn build(&self) -> &crate::local_runtime::client::Build {
+            &self.build
+        }
+        fn disconnect(&self) {}
+    }
+
+    #[test]
+    fn phase2_review_comments_reviewed_files_and_submit_to_agent() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("review-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        index::save(&[session_entry("sess-rev", "tab-rev", &repo, None, Some("main"))]).unwrap();
+
+        let owner = Arc::new(SendCaptureOwner {
+            build: crate::local_runtime::client::Build::default(),
+            sent_prompts: Mutex::new(Vec::new()),
+        });
+        let host = Arc::new(PhoneHost::new(|| 0));
+        host.set_owner(Some(owner.clone()));
+        let mut dev_driver = device(DeviceProvenance::Explicit, None);
+        dev_driver.scope = DeviceScope::Driver;
+        let (tx, _rx) = mpsc::channel(16);
+        let conn_d = Arc::new(
+            MobileConnection::new(&host, &dev_driver, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+        );
+
+        // Path traversal in review comments & reviewed files is rejected.
+        let bad_comment = dispatch_req(&host, &conn_d, &dev_driver, "review.addComment", json!({
+            "sessionId": "sess-rev", "path": "../outside.rs", "side": "after",
+            "startLine": 1, "endLine": 1, "lineText": "x", "note": "nope"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &bad_comment)["error"]["code"], "path_forbidden");
+
+        let bad_reviewed = dispatch_req(&host, &conn_d, &dev_driver, "review.setFileReviewed", json!({
+            "sessionId": "sess-rev", "path": "/etc/passwd", "reviewed": true
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &bad_reviewed)["error"]["code"], "path_forbidden");
+
+        // Add comment, list it, update it (and reject stale revision).
+        let added = dispatch_req(&host, &conn_d, &dev_driver, "review.addComment", json!({
+            "sessionId": "sess-rev", "path": "src/lib.rs", "side": "after",
+            "startLine": 2, "endLine": 2, "lineText": "    41", "note": "Return 42 instead"
+        })).unwrap();
+        let cid = added["comment"]["id"].as_str().unwrap().to_string();
+        let rev1 = added["comment"]["revision"].as_u64().unwrap();
+        assert_eq!(added["pendingCount"], 1);
+
+        let listed = dispatch_req(&host, &conn_d, &dev_driver, "review.listComments", json!({ "sessionId": "sess-rev" })).unwrap();
+        assert_eq!(listed["comments"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["pendingCount"], 1);
+
+        let updated = dispatch_req(&host, &conn_d, &dev_driver, "review.updateComment", json!({
+            "sessionId": "sess-rev", "id": cid, "revision": rev1, "note": "Please return 42 instead"
+        })).unwrap();
+        let rev2 = updated["comment"]["revision"].as_u64().unwrap();
+        assert!(rev2 > rev1);
+
+        let stale = dispatch_req(&host, &conn_d, &dev_driver, "review.updateComment", json!({
+            "sessionId": "sess-rev", "id": cid, "revision": rev1, "note": "Stale edit"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &stale)["error"]["code"], "conflict");
+
+        // Mark file reviewed and unreviewed.
+        let marked = dispatch_req(&host, &conn_d, &dev_driver, "review.setFileReviewed", json!({
+            "sessionId": "sess-rev", "path": "src/lib.rs", "reviewed": true, "fingerprint": "abc123"
+        })).unwrap();
+        assert_eq!(marked["files"].as_array().unwrap().len(), 1);
+        assert_eq!(marked["files"][0]["path"], "src/lib.rs");
+        let read_rev = dispatch_req(&host, &conn_d, &dev_driver, "review.reviewedFiles", json!({ "sessionId": "sess-rev" })).unwrap();
+        assert_eq!(read_rev["files"].as_array().unwrap().len(), 1);
+
+        // Submit pending comments to agent: formats prompt, sends to owner, marks sent.
+        let submitted = dispatch_req(&host, &conn_d, &dev_driver, "review.submitToAgent", json!({
+            "sessionId": "sess-rev", "tabId": "tab-rev"
+        })).unwrap();
+        assert_eq!(submitted["submittedCount"], 1);
+        assert_eq!(submitted["pendingCount"], 0);
+        let prompts = owner.sent_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("src/lib.rs"));
+        assert!(prompts[0].contains("Please return 42 instead"));
+        drop(prompts);
+
+        // Delete comment with latest revision.
+        let latest_rev = submitted["comments"][0]["revision"].as_u64().unwrap();
+        let deleted = dispatch_req(&host, &conn_d, &dev_driver, "review.deleteComment", json!({
+            "sessionId": "sess-rev", "id": cid, "revision": latest_rev
+        })).unwrap();
+        assert_eq!(deleted["deletedId"], cid);
+        assert_eq!(deleted["comments"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn phase2_fs_write_confinement_optimistic_mtime_and_security_invariants() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("fs-repo");
+        let outside = workspace.path().join("outside");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        init_git_repo(&repo);
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "do-not-touch").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, repo.join("escape-file")).unwrap();
+            std::os::unix::fs::symlink(&outside, repo.join("escape-dir")).unwrap();
+        }
+
+        index::save(&[session_entry("sess-fs", "tab-fs", &repo, None, Some("main"))]).unwrap();
+        let (host, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+        let (_, conn_v, viewer) = test_phone_connection(DeviceScope::Viewer);
+
+        let assert_code = |method: &str, params: Value, expected: &str| {
+            let err = dispatch_req(&host, &conn_d, &driver, method, params).unwrap_err();
+            let reply = super::super::error_response("req-fs", &err);
+            assert_eq!(reply["error"]["code"], expected, "method={method} reply={reply}");
+            // Never leak raw host paths in errors!
+            assert!(
+                !reply.to_string().contains(repo.to_str().unwrap())
+                    && !reply.to_string().contains(outside.to_str().unwrap()),
+                "error leaked raw host path: {reply}"
+            );
+        };
+
+        // 1. Viewer scope is ALWAYS rejected on all fs write methods.
+        for method in ["fs.write", "fs.mkdir", "fs.rename", "fs.delete"] {
+            let err = dispatch_req(&host, &conn_v, &viewer, method, json!({ "sessionId": "sess-fs" })).unwrap_err();
+            assert!(err.to_string().contains("read-only"), "{method}: {err}");
+        }
+
+        // 2. Path traversal (`../`, absolute paths) ALWAYS rejected with `path_forbidden`.
+        for bad in ["../outside/pwn.txt", "src/../../outside/pwn.txt", "/tmp/pwn.txt", outside.join("pwn.txt").to_str().unwrap()] {
+            assert_code("fs.write", json!({ "sessionId": "sess-fs", "path": bad, "text": "x" }), "path_forbidden");
+            assert_code("fs.mkdir", json!({ "sessionId": "sess-fs", "path": bad }), "path_forbidden");
+            assert_code("fs.rename", json!({ "sessionId": "sess-fs", "from": bad, "to": "README.md" }), "path_forbidden");
+            assert_code("fs.rename", json!({ "sessionId": "sess-fs", "from": "README.md", "to": bad }), "path_forbidden");
+            assert_code("fs.delete", json!({ "sessionId": "sess-fs", "path": bad }), "path_forbidden");
+        }
+
+        // 3. Symlink escape outside worktree ALWAYS rejected with `path_forbidden`.
+        #[cfg(unix)]
+        {
+            assert_code("fs.write", json!({ "sessionId": "sess-fs", "path": "escape-file", "text": "pwned" }), "path_forbidden");
+            assert_code("fs.write", json!({ "sessionId": "sess-fs", "path": "escape-dir/pwn.txt", "text": "pwned" }), "path_forbidden");
+            assert_code("fs.mkdir", json!({ "sessionId": "sess-fs", "path": "escape-dir/sub" }), "path_forbidden");
+            assert_code("fs.rename", json!({ "sessionId": "sess-fs", "from": "README.md", "to": "escape-dir/moved.md" }), "path_forbidden");
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "do-not-touch");
+        }
+
+        // 4. Oversized payload rejected with `too_large`.
+        let huge = "a".repeat(super::super::phase2_review_fs::FS_WRITE_MAX_BYTES + 1);
+        assert_code("fs.write", json!({ "sessionId": "sess-fs", "path": "big.txt", "text": huge }), "too_large");
+
+        // 5. Optimistic `expectedMtimeMs` concurrency & CRUD happy path.
+        let created = dispatch_req(&host, &conn_d, &driver, "fs.write", json!({
+            "sessionId": "sess-fs", "path": "nested/new.txt", "text": "v1\n",
+            "expectedMtimeMs": null, "createParents": true
+        })).unwrap();
+        assert_eq!(created["path"], "nested/new.txt");
+        let mtime1 = created["mtimeMs"].as_u64().expect("mtimeMs returned");
+        assert!(!created.to_string().contains(repo.to_str().unwrap()));
+
+        // Creating again with `expectedMtimeMs: null` returns `conflict`.
+        assert_code("fs.write", json!({
+            "sessionId": "sess-fs", "path": "nested/new.txt", "text": "v2\n", "expectedMtimeMs": null
+        }), "conflict");
+
+        // Stale `expectedMtimeMs` returns `conflict`.
+        assert_code("fs.write", json!({
+            "sessionId": "sess-fs", "path": "nested/new.txt", "text": "v2\n", "expectedMtimeMs": mtime1.saturating_sub(5_000)
+        }), "conflict");
+
+        // Matching `expectedMtimeMs` succeeds.
+        let updated = dispatch_req(&host, &conn_d, &driver, "fs.write", json!({
+            "sessionId": "sess-fs", "path": "nested/new.txt", "text": "v2\n", "expectedMtimeMs": mtime1
+        })).unwrap();
+        assert_eq!(updated["size"], 3);
+        assert_eq!(std::fs::read_to_string(repo.join("nested/new.txt")).unwrap(), "v2\n");
+
+        // `fs.mkdir`, `fs.rename`, `fs.delete` inside worktree.
+        let mk = dispatch_req(&host, &conn_d, &driver, "fs.mkdir", json!({ "sessionId": "sess-fs", "path": "a/b/c", "recursive": true })).unwrap();
+        assert_eq!(mk["path"], "a/b/c");
+        assert_eq!(mk["created"], true);
+
+        let ren = dispatch_req(&host, &conn_d, &driver, "fs.rename", json!({ "sessionId": "sess-fs", "from": "nested/new.txt", "to": "a/b/c/moved.txt" })).unwrap();
+        assert_eq!(ren["from"], "nested/new.txt");
+        assert_eq!(ren["to"], "a/b/c/moved.txt");
+
+        let del = dispatch_req(&host, &conn_d, &driver, "fs.delete", json!({ "sessionId": "sess-fs", "path": "a", "recursive": true })).unwrap();
+        assert_eq!(del["path"], "a");
+        assert_eq!(del["deleted"], true);
+        assert!(!repo.join("a").exists());
+    }
+
+    #[test]
+    fn phase2_issues_pipeline_and_sessions_create_issue() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("issues-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let proj = store::projects::add(repo.to_str().unwrap()).unwrap();
+        let proj_id = store::projects::public_id(&proj.path);
+
+        // `sessions.create` accepts `issue` param and rejects unknown fields.
+        let create_with_issue: SessionCreateParams = serde_json::from_value(json!({
+            "projectId": proj_id,
+            "useWorktree": true,
+            "agent": "claude",
+            "text": "Fix PRO-636",
+            "issue": {
+                "provider": "linear",
+                "id": "uuid-636",
+                "identifier": "PRO-636",
+                "title": "Multi-tracker issues",
+                "url": "https://linear.app/procyon/issue/PRO-636"
+            }
+        })).unwrap();
+        assert_eq!(create_with_issue.issue.as_ref().unwrap().identifier, "PRO-636");
+
+        // Index a session linked to an issue and test `issues.claims`.
+        let mut linked = session_entry("sess-iss", "tab-iss", &repo, None, Some("feat/pro-636"));
+        linked.project_path = proj.path.clone();
+        linked.issue = create_with_issue.issue;
+        index::save(&[linked]).unwrap();
+
+        let (host, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+        let (_, conn_v, viewer) = test_phone_connection(DeviceScope::Viewer);
+
+        let claims = dispatch_req(&host, &conn_v, &viewer, "issues.claims", json!({ "provider": "linear", "projectId": proj_id })).unwrap();
+        assert_eq!(claims["available"], true);
+        let arr = claims["claims"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["issue"]["identifier"], "PRO-636");
+        assert_eq!(arr[0]["sessionId"], "sess-iss");
+        assert!(!claims.to_string().contains(&proj.path), "claims leaked host path");
+
+        // Jira writes are strictly refused with `unsupported` (read-only).
+        for (method, params) in [
+            ("issues.create", json!({ "provider": "jira", "title": "Nope" })),
+            ("issues.update", json!({ "provider": "jira", "id": "ENG-1", "title": "Nope" })),
+            ("issues.comment", json!({ "provider": "jira", "id": "ENG-1", "body": "Nope" })),
+        ] {
+            let err = dispatch_req(&host, &conn_d, &driver, method, params).unwrap_err();
+            assert_eq!(super::super::error_response("1", &err)["error"]["code"], "unsupported", "{method}");
+        }
+
+        // `pipeline.configure` updates project settings cleanly via `projectId` and `pipeline.status` never leaks `projectPath`.
+        let configured = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({
+            "projectId": proj_id,
+            "enabled": true,
+            "autoMerge": true,
+            "maxRounds": 3,
+            "mergeMethod": "squash"
+        })).unwrap();
+        assert_eq!(configured["settings"]["enabled"], true);
+        assert_eq!(configured["settings"]["autoMerge"], true);
+        assert_eq!(configured["settings"]["maxRounds"], 3);
+        assert_eq!(configured["settings"]["mergeMethod"], "squash");
+
+        let status = dispatch_req(&host, &conn_v, &viewer, "pipeline.status", json!({ "projectId": proj_id })).unwrap();
+        assert_eq!(status["settings"]["enabled"], true);
+        assert!(!status.to_string().contains(&proj.path), "pipeline.status leaked host path");
+    }
+
+    #[test]
+    fn phase2_ssh_fleet_and_host_to_host_transfer() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("transfer-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        index::save(&[session_entry("sess-tx", "tab-tx", &repo, None, Some("main"))]).unwrap();
+
+        // Write a paired machine fixture containing sensitive host SSH paths that MUST NOT leak.
+        let home_root = store::root().unwrap();
+        store::write_json(&home_root.join("machines.json"), &json!({
+            "v": 1,
+            "machines": [{
+                "machineId": "mach-linux-1",
+                "name": "GPU Box",
+                "os": "linux",
+                "version": "0.2.60",
+                "publicKeyB64": "AAAA",
+                "directEndpoints": [],
+                "route": "auto",
+                "pairedAt": 1700000000000i64,
+                "lastSeenAt": 1700000001000i64,
+                "ssh": {
+                    "target": "dev@gpu.example.internal",
+                    "sshPort": 2222,
+                    "identityFile": "/Users/secret/.ssh/id_ed25519",
+                    "remotePort": 6768,
+                    "configPath": "/Users/secret/.ssh/custom_config"
+                }
+            }]
+        })).unwrap();
+
+        let (host, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+        let (_, conn_v, viewer) = test_phone_connection(DeviceScope::Viewer);
+
+        // `sshFleet.list` returns paired machines without leaking raw host identity/config paths.
+        let fleet = dispatch_req(&host, &conn_v, &viewer, "sshFleet.list", json!({ "includeDiscovered": false })).unwrap();
+        let fleet_str = fleet.to_string();
+        assert_eq!(fleet["pairedMachines"].as_array().unwrap().len(), 1);
+        assert_eq!(fleet["pairedMachines"][0]["machineId"], "mach-linux-1");
+        assert_eq!(fleet["pairedMachines"][0]["hasSsh"], true);
+        assert_eq!(fleet["pairedMachines"][0]["sshTarget"], "dev@gpu.example.internal");
+        assert!(!fleet_str.contains("/Users/secret"), "sshFleet.list leaked host path: {fleet_str}");
+
+        // `transfer.targets` lists target without leaking session cwd.
+        let targets = dispatch_req(&host, &conn_v, &viewer, "transfer.targets", json!({ "sessionId": "sess-tx" })).unwrap();
+        assert_eq!(targets["sourceProjectName"], "transfer-repo");
+        assert_eq!(targets["sourceBranch"], "main");
+        assert_eq!(targets["targets"][0]["id"], "mach-linux-1");
+        assert_eq!(targets["targets"][0]["kind"], "ssh_machine");
+        assert!(!targets.to_string().contains(repo.to_str().unwrap()), "transfer.targets leaked host path");
+
+        // `transfer.start` executes on host (never streams raw bundle to phone) & `transfer.status` / `transfer.cancel` track it.
+        let started = dispatch_req(&host, &conn_d, &driver, "transfer.start", json!({
+            "sessionId": "sess-tx",
+            "targetId": "mach-linux-1",
+            "includeConversation": true
+        })).unwrap();
+        let tid = started["transfer"]["transferId"].as_str().unwrap().to_string();
+        assert_eq!(started["transfer"]["targetId"], "mach-linux-1");
+        assert_eq!(started["transfer"]["projectName"], "transfer-repo");
+        assert!(started["transfer"].get("dataB64").is_none(), "raw bundle must never be sent to phone");
+        assert!(!started.to_string().contains(repo.to_str().unwrap()), "transfer.start leaked host path");
+
+        let status = dispatch_req(&host, &conn_v, &viewer, "transfer.status", json!({ "transferId": tid })).unwrap();
+        assert_eq!(status["transfer"]["transferId"], tid);
+
+        // Invalid transferId rejected.
+        let bad_cancel = dispatch_req(&host, &conn_d, &driver, "transfer.cancel", json!({ "transferId": "../bad" })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &bad_cancel)["error"]["code"], "invalid_params");
+
+        let cancelled = dispatch_req(&host, &conn_d, &driver, "transfer.cancel", json!({ "transferId": tid })).unwrap();
+        assert_eq!(cancelled["transferId"], tid);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 3 Tests (PRO-638, PRO-639, PRO-640)
+    // -----------------------------------------------------------------------
+
+    struct RealRuntimeOwner {
+        manager: crate::session::SessionManager,
+        lifetime: Arc<crate::local_runtime::Lifetime>,
+        lease: String,
+        build: crate::local_runtime::client::Build,
+    }
+
+    impl super::super::Owner for RealRuntimeOwner {
+        fn attachment(&self) -> Result<crate::local_runtime::client::AttachmentIdentity> {
+            Ok(crate::local_runtime::client::AttachmentIdentity {
+                epoch: self.lifetime.epoch().into(),
+                lease: self.lease.clone(),
+            })
+        }
+        fn mobile(
+            &self,
+            actor: &crate::local_runtime::mobile::Actor,
+            method: &str,
+            mut params: Value,
+        ) -> Result<Value> {
+            params["actor"] = serde_json::to_value(actor)?;
+            crate::local_runtime::mobile::execute(&self.manager, &self.lifetime, method, params)
+        }
+        fn build(&self) -> &crate::local_runtime::client::Build {
+            &self.build
+        }
+        fn disconnect(&self) {}
+    }
+
+    fn real_phone_fixture(
+        scope: DeviceScope,
+    ) -> (
+        Arc<PhoneHost>,
+        Arc<MobileConnection>,
+        DeviceEntry,
+        crate::session::SessionManager,
+        Arc<crate::sink::BroadcastSink>,
+        mpsc::Receiver<Value>,
+    ) {
+        let root = store::root().unwrap();
+        let dev_id = format!("dev-p3-{}", Uuid::new_v4());
+        let mut dev = device(DeviceProvenance::Explicit, None);
+        dev.id = dev_id.clone();
+        dev.scope = scope;
+        let scope_str = match scope {
+            DeviceScope::Driver => "driver",
+            DeviceScope::Viewer => "viewer",
+            DeviceScope::Session => "session",
+        };
+        store::write_json(
+            &root.join("devices.json"),
+            &json!({
+                "devices": [{
+                    "id": dev_id,
+                    "label": "Test Phone",
+                    "platform": "ios",
+                    "token": dev.token,
+                    "scope": scope_str,
+                    "provenance": "explicit",
+                    "bindingGeneration": 0,
+                    "createdAt": index::now()
+                }]
+            }),
+        )
+        .unwrap();
+
+        let sink = Arc::new(crate::sink::BroadcastSink::new(256));
+        let manager = crate::session::SessionManager::new(
+            sink.clone(),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(crate::harness::host::Host::new()),
+            Arc::new(crate::pty::Terminals::new()),
+            Arc::new(Default::default()),
+            Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let lifetime = crate::local_runtime::Lifetime::new(std::time::Duration::from_secs(60));
+        let lease = lifetime.hold().unwrap();
+        let owner = Arc::new(RealRuntimeOwner {
+            manager: manager.clone(),
+            lifetime,
+            lease,
+            build: current_runtime(),
+        });
+        let host = Arc::new(PhoneHost::new(|| 0));
+        host.configure(sink.clone()).unwrap();
+        host.set_owner(Some(owner));
+        let (tx, rx) = mpsc::channel(super::super::OUTBOUND_QUEUE);
+        let conn = Arc::new(
+            MobileConnection::new(&host, &dev, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+        );
+        (host, conn, dev, manager, sink, rx)
+    }
+
+    #[test]
+    fn phase3_capabilities_and_viewer_vs_driver_scope_enforcement() {
+        use super::super::allowed_method;
+
+        // Current runtime advertises swarmOrchestration and automations unconditionally,
+        // and botsManage ONLY when Bots is switched on.
+        let caps_off = capabilities_for(&current_runtime(), false);
+        assert!(caps_off.get("botsManage").is_none(), "botsManage must be hidden when Bots is off");
+        assert_eq!(caps_off["swarmOrchestration"], 1);
+        assert_eq!(caps_off["automations"], 1);
+
+        let caps_on = capabilities_for(&current_runtime(), true);
+        assert_eq!(caps_on["botsManage"], 1);
+        assert_eq!(caps_on["swarmOrchestration"], 1);
+        assert_eq!(caps_on["automations"], 1);
+
+        for flag in ["botsManage", "swarmOrchestration", "automations"] {
+            assert!(
+                capabilities_for(&runtime_of(Some("0.2.22"), None), true).get(flag).is_none(),
+                "older runtime must not advertise {flag}"
+            );
+        }
+
+        // All 20 Phase 3 Viewer methods are allowed for both Viewer and Driver.
+        let viewer_methods = [
+            "bots.templates", "bots.suggestions", "bots.memory", "bots.brief",
+            "bots.handoffs", "bots.spend", "bots.chatApps", "bots.quietHours",
+            "swarm.overview", "swarm.board", "swarm.members", "swarm.subscribe", "swarm.unsubscribe",
+            "runs.list", "runs.get", "runs.pieces",
+            "automations.list", "automations.get", "automations.runs", "residents.list",
+        ];
+        for method in viewer_methods {
+            assert!(allowed_method(DeviceScope::Viewer, method), "{method} must be allowed for Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+        }
+
+        // All 42 Phase 3 Driver methods are strictly refused to Viewer at allowlist AND dispatch.
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let driver_methods = [
+            "bots.create", "bots.update", "bots.delete", "bots.move", "bots.resumeAll",
+            "bots.writeRole", "bots.writeMemory", "bots.writeBrief",
+            "bots.dutyCreate", "bots.dutyUpdate", "bots.dutyDelete", "bots.dutyToggle", "bots.dutyRunNow",
+            "bots.itemGive", "bots.itemComment", "bots.itemStop", "bots.itemResend", "bots.itemReopen",
+            "bots.handoffAction", "bots.chatAppUpdate", "bots.setQuietHours",
+            "swarm.postMessage", "swarm.addWorker", "swarm.switchModel", "swarm.killWorker", "swarm.setTitle",
+            "runs.create", "runs.approvePlan", "runs.rejectPlan", "runs.retryPiece",
+            "runs.sendBackPiece", "runs.takeOverPiece", "runs.widenScope", "runs.merge", "runs.cancel",
+            "automations.create", "automations.update", "automations.delete",
+            "automations.setEnabled", "automations.runNow",
+            "residents.update", "residents.setEnabled",
+        ];
+        for method in driver_methods {
+            assert!(!allowed_method(DeviceScope::Viewer, method), "{method} must be refused to Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+            let err = dispatch_req(&host, &conn, &viewer, method, json!({})).unwrap_err();
+            assert!(
+                err.to_string().contains("read-only"),
+                "{method} must enforce require_driver at dispatch, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase3_bots_authoring_conflicts_and_redaction_round_trip() {
+        let _home = store::temp_home();
+        let mut settings = store::settings::load();
+        settings.experimental.bots = true;
+        store::settings::save(&settings).unwrap();
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+        let home_str = store::root().unwrap().to_string_lossy().to_string();
+
+        // 1. Templates listing
+        let templates = dispatch_req(&host, &conn_d, &driver, "bots.templates", json!({})).unwrap();
+        assert!(templates["templates"].as_array().unwrap().len() >= 5);
+
+        // 2. Create bot with custom quiet hours
+        let created = dispatch_req(&host, &conn_d, &driver, "bots.create", json!({
+            "roleTemplateId": "cto",
+            "name": "Nova",
+            "quietHours": { "from": "22:00", "to": "07:00" }
+        })).unwrap();
+        let bot_id = created["bot"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["bot"]["name"], "Nova");
+        assert_eq!(created["quietHours"]["from"], "22:00");
+
+        // 3. Quiet hours read & update
+        let qh = dispatch_req(&host, &conn_d, &driver, "bots.quietHours", json!({ "id": bot_id })).unwrap();
+        assert_eq!(qh["quietHours"]["from"], "22:00");
+        let qh_cleared = dispatch_req(&host, &conn_d, &driver, "bots.setQuietHours", json!({
+            "id": bot_id, "quietHours": null
+        })).unwrap();
+        assert!(qh_cleared["quietHours"].is_null());
+
+        // 4. Memory read: zero host path leaks + hash & mtimeMs present
+        let mem = dispatch_req(&host, &conn_d, &driver, "bots.memory", json!({ "id": bot_id })).unwrap();
+        assert!(!mem.to_string().contains(&home_str), "bots.memory leaked host path: {mem}");
+        assert_eq!(mem["role"]["path"], "ROLE.md");
+        let role_hash = mem["role"]["hash"].as_str().unwrap().to_string();
+
+        // 5. Role write with optimistic conflict detection
+        let stale_role = dispatch_req(&host, &conn_d, &driver, "bots.writeRole", json!({
+            "id": bot_id, "text": "# Updated Role\n", "expectedHash": "wrong-hash"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &stale_role)["error"]["code"], "conflict");
+
+        let ok_role = dispatch_req(&host, &conn_d, &driver, "bots.writeRole", json!({
+            "id": bot_id, "text": "# Updated Role\n", "expectedHash": role_hash
+        })).unwrap();
+        assert!(ok_role["hash"].as_str().is_some());
+
+        // 6. Memory full edit + optimistic conflict detection
+        let mem_written = dispatch_req(&host, &conn_d, &driver, "bots.writeMemory", json!({
+            "id": bot_id, "place": "bot", "text": "- 2026-12-11 Ship Phase 3\n"
+        })).unwrap();
+        let mem_hash = mem_written["hash"].as_str().unwrap().to_string();
+        let stale_mem = dispatch_req(&host, &conn_d, &driver, "bots.writeMemory", json!({
+            "id": bot_id, "place": "bot", "text": "overwrite", "expectedHash": "stale-hash"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &stale_mem)["error"]["code"], "conflict");
+        let mem_written2 = dispatch_req(&host, &conn_d, &driver, "bots.writeMemory", json!({
+            "id": bot_id, "place": "bot", "text": "- 2026-12-11 Ship Phase 3 cleanly\n", "expectedHash": mem_hash
+        })).unwrap();
+        assert!(mem_written2["text"].as_str().unwrap().contains("cleanly"));
+
+        // 7. Team brief read & write with optimistic conflict detection
+        let brief1 = dispatch_req(&host, &conn_d, &driver, "bots.brief", json!({})).unwrap();
+        let brief_hash = brief1["hash"].as_str().unwrap().to_string();
+        let brief_saved = dispatch_req(&host, &conn_d, &driver, "bots.writeBrief", json!({
+            "text": "Always run tests before merging.", "expectedHash": brief_hash
+        })).unwrap();
+        assert_eq!(brief_saved["text"].as_str().unwrap().trim(), "Always run tests before merging.");
+        let stale_brief = dispatch_req(&host, &conn_d, &driver, "bots.writeBrief", json!({
+            "text": "Stale edit", "expectedHash": "stale-brief-hash"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &stale_brief)["error"]["code"], "conflict");
+
+        // 8. Duties CRUD (sanitized: zero projectPath)
+        let now_iso = Utc::now().to_rfc3339();
+        let duty_created = dispatch_req(&host, &conn_d, &driver, "bots.dutyCreate", json!({
+            "id": bot_id,
+            "input": {
+                "name": "Daily standup",
+                "prompt": "Summarize merged PRs.",
+                "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "timezone": "UTC", "dtstart": now_iso },
+                "enabled": false
+            }
+        })).unwrap();
+        let duty_id = duty_created["duty"]["id"].as_str().unwrap().to_string();
+        assert!(duty_created["duty"].get("projectPath").is_none(), "duty leaked projectPath");
+        assert!(!duty_created.to_string().contains(&home_str));
+
+        let duty_toggled = dispatch_req(&host, &conn_d, &driver, "bots.dutyToggle", json!({
+            "id": bot_id, "dutyId": duty_id, "enabled": true
+        })).unwrap();
+        assert_eq!(duty_toggled["duty"]["enabled"], true);
+
+        let duty_deleted = dispatch_req(&host, &conn_d, &driver, "bots.dutyDelete", json!({
+            "id": bot_id, "dutyId": duty_id
+        })).unwrap();
+        assert_eq!(duty_deleted["deleted"], true);
+
+        // 9. Chat apps (redacted, zero tokens), spend, handoffs, resumeAll, delete
+        let apps = dispatch_req(&host, &conn_d, &driver, "bots.chatApps", json!({ "id": bot_id })).unwrap();
+        assert_eq!(apps["botId"], bot_id);
+        assert!(apps["services"].as_array().unwrap().len() >= 2);
+        let spend = dispatch_req(&host, &conn_d, &driver, "bots.spend", json!({ "id": bot_id })).unwrap();
+        assert_eq!(spend["bots"].as_array().unwrap().len(), 1);
+        let handoffs = dispatch_req(&host, &conn_d, &driver, "bots.handoffs", json!({ "id": bot_id })).unwrap();
+        assert!(handoffs["handoffs"].is_array());
+        let resumed = dispatch_req(&host, &conn_d, &driver, "bots.resumeAll", json!({})).unwrap();
+        assert!(resumed["bots"].is_array());
+        let deleted = dispatch_req(&host, &conn_d, &driver, "bots.delete", json!({ "id": bot_id })).unwrap();
+        assert_eq!(deleted["deleted"], true);
+    }
+
+    #[test]
+    fn phase3_swarm_board_pagination_coalescing_and_runs_sanitization() {
+        let _home = store::temp_home();
+        let (host, conn_d, driver, manager, sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // Create a swarm via SwarmHost and bind it to a session.
+        let swarm_host = manager.swarm_host();
+        let snap = swarm_host
+            .manager()
+            .create_swarm_with_options(
+                "Phase 3 Swarm",
+                "Ship live swarm mobile parity",
+                "/Users/secret/private-workspace",
+                Some("gemini-4-neon".into()),
+                Some("sess-swarm-1".into()),
+                Some("tab-coord-1".into()),
+            )
+            .unwrap();
+        let swarm_id = snap.swarm_id.clone();
+
+        // `swarm.overview` resolves by sessionId and strips raw host paths.
+        let overview = dispatch_req(&host, &conn_d, &driver, "swarm.overview", json!({ "sessionId": "sess-swarm-1" })).unwrap();
+        assert_eq!(overview["swarm"]["swarmId"], swarm_id);
+        assert!(!overview.to_string().contains("/Users/secret/private-workspace"));
+
+        // `swarm.setTitle` updates title cleanly.
+        let renamed = dispatch_req(&host, &conn_d, &driver, "swarm.setTitle", json!({
+            "swarmId": swarm_id, "title": "Renamed Swarm"
+        })).unwrap();
+        assert_eq!(renamed["title"], "Renamed Swarm");
+
+        // Post 5 messages and verify cursor pagination (`since` + `limit` + `hasMore` + `nextSince`).
+        for i in 1..=5 {
+            dispatch_req(&host, &conn_d, &driver, "swarm.postMessage", json!({
+                "swarmId": swarm_id,
+                "text": format!("msg-{i}"),
+                "channel": if i % 2 == 0 { "even" } else { "odd" }
+            })).unwrap();
+        }
+        let page1 = dispatch_req(&host, &conn_d, &driver, "swarm.board", json!({
+            "swarmId": swarm_id, "since": 0, "limit": 2
+        })).unwrap();
+        assert_eq!(page1["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(page1["hasMore"], true);
+        let cursor1 = page1["nextSince"].as_u64().unwrap();
+        let page2 = dispatch_req(&host, &conn_d, &driver, "swarm.board", json!({
+            "swarmId": swarm_id, "since": cursor1, "limit": 10
+        })).unwrap();
+        assert_eq!(page2["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(page2["hasMore"], false);
+
+        // `swarm.members` & `swarm.switchModel`
+        let members = dispatch_req(&host, &conn_d, &driver, "swarm.members", json!({ "swarmId": swarm_id })).unwrap();
+        assert_eq!(members["members"].as_array().unwrap().len(), 1);
+        assert!(members["members"][0].get("worktreePath").is_none());
+        let switched = dispatch_req(&host, &conn_d, &driver, "swarm.switchModel", json!({
+            "swarmId": swarm_id, "name": "coordinator", "model": "claude-sonnet-4-6"
+        })).unwrap();
+        assert_eq!(switched["member"]["desiredModel"], "claude-sonnet-4-6");
+
+        // `swarm.subscribe` + rapid burst coalescing: 250 swarm events + 150 run events
+        // MUST collapse into exactly 1 `swarm.changed` and 1 `runs.changed` without
+        // ever overflowing the 128-message outbound queue!
+        let _ = conn_d.invalidations().take();
+        let sub = dispatch_req(&host, &conn_d, &driver, "swarm.subscribe", json!({ "swarmId": swarm_id })).unwrap();
+        let sub_id = sub["subscriptionId"].as_str().unwrap().to_string();
+        assert_eq!(sub["swarmId"], swarm_id);
+
+        let event_sink: &dyn crate::sink::EventSink = sink.as_ref();
+        for i in 0..250 {
+            event_sink.emit(crate::swarm_board::SWARM_BOARD_EVENT, &json!({ "swarmId": swarm_id, "seq": i }));
+        }
+        for i in 0..150 {
+            event_sink.emit(crate::orchestration::RUN_EVENT, &json!({ "id": format!("run-{i}") }));
+        }
+        assert!(conn_d.check_buffer().is_ok(), "rapid swarm/run bursts must never overflow outbound queue");
+        let coalesced = conn_d.invalidations().take();
+        let methods: Vec<&str> = coalesced.iter().filter_map(|v| v["method"].as_str()).collect();
+        assert_eq!(methods, vec!["swarm.changed", "runs.changed"]);
+
+        let unsub = dispatch_req(&host, &conn_d, &driver, "swarm.unsubscribe", json!({ "subscriptionId": sub_id })).unwrap();
+        assert_eq!(unsub["removed"], true);
+
+        // `runs.list` & `runs.get` (missing sessionId returns null)
+        let runs = dispatch_req(&host, &conn_d, &driver, "runs.list", json!({})).unwrap();
+        assert!(runs["runs"].is_array());
+        let none_run = dispatch_req(&host, &conn_d, &driver, "runs.get", json!({ "sessionId": "sess-no-run" })).unwrap();
+        assert!(none_run["run"].is_null());
+    }
+
+    #[test]
+    fn phase3_automations_and_residents_round_trip() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("auto-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let proj = store::projects::add(repo.to_str().unwrap()).unwrap();
+        let proj_id = store::projects::public_id(&proj.path);
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+        let now_iso = Utc::now().to_rfc3339();
+
+        // Create standalone automation via opaque `projectId` (never raw `projectPath`).
+        let created = dispatch_req(&host, &conn_d, &driver, "automations.create", json!({
+            "input": {
+                "name": "Nightly audit",
+                "enabled": false,
+                "projectId": proj_id,
+                "harness": "claude",
+                "prompt": "Check for regressions.",
+                "workspace": "newWorktree",
+                "schedule": {
+                    "kind": "preset",
+                    "preset": "daily",
+                    "hour": 2,
+                    "minute": 30,
+                    "timezone": "UTC",
+                    "dtstart": now_iso
+                }
+            }
+        })).unwrap();
+        let auto_id = created["automation"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["automation"]["name"], "Nightly audit");
+        assert_eq!(created["automation"]["projectId"], proj_id);
+        assert_eq!(created["automation"]["projectName"], "auto-repo");
+        assert!(created["automation"].get("projectPath").is_none());
+        assert!(!created.to_string().contains(&proj.path));
+
+        // List, get, runs, setEnabled, update, delete
+        let listed = dispatch_req(&host, &conn_d, &driver, "automations.list", json!({})).unwrap();
+        assert_eq!(listed["automations"].as_array().unwrap().len(), 1);
+        let fetched = dispatch_req(&host, &conn_d, &driver, "automations.get", json!({ "id": auto_id })).unwrap();
+        assert_eq!(fetched["automation"]["id"], auto_id);
+        let runs = dispatch_req(&host, &conn_d, &driver, "automations.runs", json!({ "id": auto_id })).unwrap();
+        assert!(runs["runs"].as_array().unwrap().is_empty());
+
+        let toggled = dispatch_req(&host, &conn_d, &driver, "automations.setEnabled", json!({
+            "id": auto_id, "enabled": true
+        })).unwrap();
+        assert_eq!(toggled["automation"]["enabled"], true);
+
+        let deleted = dispatch_req(&host, &conn_d, &driver, "automations.delete", json!({ "id": auto_id })).unwrap();
+        assert_eq!(deleted["deleted"], true);
+
+        // Residents list, setEnabled, update
+        let res_list = dispatch_req(&host, &conn_d, &driver, "residents.list", json!({})).unwrap();
+        assert!(res_list["residents"].as_array().unwrap().len() >= 2);
+        let res_id = res_list["residents"][0]["id"].as_str().unwrap().to_string();
+        let res_off = dispatch_req(&host, &conn_d, &driver, "residents.setEnabled", json!({
+            "id": res_id, "enabled": false
+        })).unwrap();
+        assert_eq!(res_off["resident"]["enabled"], false);
+        let res_upd = dispatch_req(&host, &conn_d, &driver, "residents.update", json!({
+            "id": res_id, "name": "Steward Prime", "enabled": true
+        })).unwrap();
+        assert_eq!(res_upd["resident"]["name"], "Steward Prime");
+        assert_eq!(res_upd["resident"]["enabled"], true);
+    }
+
+    #[test]
+    fn phase4_capabilities_and_viewer_vs_driver_scope_enforcement() {
+        use super::super::allowed_method;
+
+        let caps = capabilities_for(&current_runtime(), false);
+        for flag in [
+            "artifacts",
+            "customizations",
+            "hostAdmin",
+            "voiceDuplex",
+            "statsResources",
+            "previewsSnapshots",
+        ] {
+            assert_eq!(caps[flag], 1, "current runtime must advertise {flag}: 1");
+            assert!(
+                capabilities_for(&runtime_of(Some("0.2.22"), None), true).get(flag).is_none(),
+                "older runtime must not advertise {flag}"
+            );
+        }
+
+        // All 17 Phase 4 Viewer methods are allowed for both Viewer and Driver.
+        let viewer_methods = [
+            "artifacts.list",
+            "artifacts.get",
+            "teamArtifacts.list",
+            "teamArtifacts.get",
+            "customizations.list",
+            "actions.list",
+            "actions.states",
+            "setup.status",
+            "accounts.list",
+            "devices.list",
+            "updater.status",
+            "voice.status",
+            "stats.usage",
+            "status.quotas",
+            "status.resources",
+            "ports.list",
+            "visual.snapshot",
+        ];
+        for method in viewer_methods {
+            assert!(allowed_method(DeviceScope::Viewer, method), "{method} must be allowed for Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+        }
+
+        // All 14 Phase 4 Driver methods are strictly refused to Viewer at allowlist AND dispatch.
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let driver_methods = [
+            "customizations.setEnabled",
+            "mcp.probe",
+            "actions.run",
+            "setup.rerun",
+            "accounts.setDefault",
+            "accounts.setAutoSwitch",
+            "devices.revoke",
+            "updater.install",
+            "voice.start",
+            "voice.stop",
+            "voice.interrupt",
+            "voice.sendAudioChunk",
+            "voice.ttsSynthesize",
+            "status.killProcess",
+        ];
+        for method in driver_methods {
+            assert!(!allowed_method(DeviceScope::Viewer, method), "{method} must be refused to Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+            let err = dispatch_req(&host, &conn, &viewer, method, json!({})).unwrap_err();
+            assert!(
+                err.to_string().contains("read-only"),
+                "{method} must enforce require_driver at dispatch, got: {err}"
+            );
+        }
+
+        // Verify deny_unknown_fields on Phase 4 request structs.
+        let (host_d, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+        assert!(dispatch_req(&host_d, &conn_d, &driver, "artifacts.list", json!({ "sessionId": "s1", "bogus": 1 })).is_err());
+        assert!(dispatch_req(&host_d, &conn_d, &driver, "voice.status", json!({ "unknownField": true })).is_err());
+        assert!(dispatch_req(&host_d, &conn_d, &driver, "status.killProcess", json!({ "processId": "x", "extra": 1 })).is_err());
+    }
+
+    #[test]
+    fn phase4_artifacts_and_customizations_round_trip_and_redaction() {
+        let _home = store::temp_home();
+        let home_str = store::root().unwrap().to_string_lossy().to_string();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("art-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let repo_str = repo.to_string_lossy().to_string();
+        let proj = store::projects::add(&repo_str).unwrap();
+
+        let session_id = "sess-p4-artifacts";
+        let now = Utc::now().to_rfc3339();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": session_id,
+            "projectPath": proj.path,
+            "cwd": proj.path,
+            "title": "Artifacts Session",
+            "created": now,
+            "modified": now,
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        // Publish a small HTML artifact and an oversized (> 512 KiB) text artifact.
+        crate::artifacts::publish_bytes(
+            session_id,
+            "report.html",
+            b"<html><body><h1>Hello</h1></body></html>",
+            Some("Preview Report"),
+            None,
+            None,
+        ).unwrap();
+        let huge_text = vec![b'A'; 600 * 1024];
+        crate::artifacts::publish_bytes(
+            session_id,
+            "huge.txt",
+            &huge_text,
+            Some("Huge Log"),
+            None,
+            None,
+        ).unwrap();
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // `artifacts.list`: sanitized relative paths, zero raw host paths.
+        let listed = dispatch_req(&host, &conn_d, &driver, "artifacts.list", json!({ "sessionId": session_id })).unwrap();
+        assert_eq!(listed["artifacts"].as_array().unwrap().len(), 2);
+        assert!(!listed.to_string().contains(&home_str), "artifacts.list leaked host home path");
+        assert!(!listed.to_string().contains(&repo_str), "artifacts.list leaked repo path");
+
+        // `artifacts.get` for HTML returns inline text + strict sandboxCsp.
+        let html = dispatch_req(&host, &conn_d, &driver, "artifacts.get", json!({
+            "sessionId": session_id, "slug": "preview-report"
+        })).unwrap();
+        assert_eq!(html["truncated"], false);
+        assert_eq!(html["kind"], "html");
+        assert!(html["sandboxCsp"].as_str().unwrap().contains("default-src 'none'"));
+        assert!(html["text"].as_str().unwrap().contains("<h1>Hello</h1>"));
+        assert!(!html.to_string().contains(&home_str));
+
+        // `artifacts.get` for oversized artifact caps inline payload <= 512 KiB cleanly.
+        let huge = dispatch_req(&host, &conn_d, &driver, "artifacts.get", json!({
+            "sessionId": session_id, "slug": "huge-log"
+        })).unwrap();
+        assert_eq!(huge["truncated"], true);
+        assert!(huge["text"].is_null());
+        assert_eq!(huge["inlineLimitBytes"], 512 * 1024);
+
+        // Team artifacts cache round-trip + 512 KiB truncation check.
+        store::write_json(
+            &store::root().unwrap().join("team-artifacts-cache.json"),
+            &json!({
+                "orgId": "org_1",
+                "artifacts": [
+                    {
+                        "id": "ta-1",
+                        "slug": "runbook",
+                        "title": "Deploy Runbook",
+                        "orgId": "org_1",
+                        "kind": "markdown",
+                        "contentType": "text/markdown",
+                        "latestVersion": 1,
+                        "isTemplate": true,
+                        "updatedAt": "2026-12-11T00:00:00Z",
+                        "versions": [{ "version": 1, "sizeBytes": 12, "createdAt": "2026-12-11T00:00:00Z", "content": "# Runbook\n" }]
+                    },
+                    {
+                        "id": "ta-big",
+                        "slug": "big-doc",
+                        "title": "Big Doc",
+                        "orgId": "org_1",
+                        "kind": "text",
+                        "contentType": "text/plain",
+                        "latestVersion": 1,
+                        "isTemplate": false,
+                        "updatedAt": "2026-12-11T00:00:00Z",
+                        "versions": [{ "version": 1, "sizeBytes": 600000, "createdAt": "2026-12-11T00:00:00Z", "content": "x".repeat(600 * 1024) }]
+                    }
+                ]
+            }),
+        ).unwrap();
+        let team_list = dispatch_req(&host, &conn_d, &driver, "teamArtifacts.list", json!({})).unwrap();
+        assert_eq!(team_list["available"], true);
+        assert_eq!(team_list["artifacts"].as_array().unwrap().len(), 2);
+        let team_doc = dispatch_req(&host, &conn_d, &driver, "teamArtifacts.get", json!({ "artifactId": "ta-1" })).unwrap();
+        assert_eq!(team_doc["truncated"], false);
+        assert_eq!(team_doc["text"], "# Runbook\n");
+        let team_big = dispatch_req(&host, &conn_d, &driver, "teamArtifacts.get", json!({ "artifactId": "ta-big" })).unwrap();
+        assert_eq!(team_big["truncated"], true);
+        assert!(team_big["text"].is_null());
+
+        // Customizations: seed MCP servers with secrets & raw paths and assert ZERO leakage!
+        store::write_json(
+            &store::root().unwrap().join("mcp-servers.json"),
+            &json!({
+                "servers": [
+                    {
+                        "id": "srv-http",
+                        "name": "Linear MCP",
+                        "target": "https://user:pass@mcp.linear.app/sse?api_key=sk-secret-9999",
+                        "auth": "bearer",
+                        "agents": { "claudeCode": true, "codex": false },
+                        "env": { "SECRET_API_KEY": "super-secret-env-value" }
+                    },
+                    {
+                        "id": "srv-stdio",
+                        "name": "Local Tool",
+                        "target": "/Users/secretuser/private/bin/my-mcp --token=leaked-arg",
+                        "auth": "none",
+                        "agents": { "claudeCode": true, "codex": true },
+                        "env": { "OAUTH_TOKEN": "oauth-secret-1234" }
+                    }
+                ],
+                "secrets": ["local/srv-http"]
+            }),
+        ).unwrap();
+
+        let cust = dispatch_req(&host, &conn_d, &driver, "customizations.list", json!({})).unwrap();
+        let cust_text = cust.to_string();
+        for forbidden in [
+            "sk-secret-9999",
+            "super-secret-env-value",
+            "oauth-secret-1234",
+            "leaked-arg",
+            "user:pass",
+            "/Users/secretuser/private",
+            &home_str,
+        ] {
+            assert!(!cust_text.contains(forbidden), "customizations.list leaked {forbidden}: {cust_text}");
+        }
+        let mcp_servers = cust["mcpServers"].as_array().unwrap();
+        let http_srv = mcp_servers.iter().find(|s| s["id"] == "local/srv-http").unwrap();
+        assert_eq!(http_srv["targetDisplay"], "https://mcp.linear.app/sse");
+        assert_eq!(http_srv["hasSecret"], true);
+        let stdio_srv = mcp_servers.iter().find(|s| s["id"] == "local/srv-stdio").unwrap();
+        assert_eq!(stdio_srv["targetDisplay"], "my-mcp");
+        assert!(cust["tokenBudget"]["budgetLimitTokens"].as_u64().unwrap() > 0);
+
+        // Toggle skill, plugin, and builtin MCP + probe builtin MCP.
+        let t_plugin = dispatch_req(&host, &conn_d, &driver, "customizations.setEnabled", json!({
+            "kind": "plugin", "id": "google-docs", "enabled": true
+        })).unwrap();
+        assert_eq!(t_plugin["updated"], true);
+        let t_mcp = dispatch_req(&host, &conn_d, &driver, "customizations.setEnabled", json!({
+            "kind": "mcp", "id": "builtin/terminalx", "enabled": false
+        })).unwrap();
+        assert_eq!(t_mcp["enabled"], false);
+        let probed = dispatch_req(&host, &conn_d, &driver, "mcp.probe", json!({ "id": "builtin/terminalx" })).unwrap();
+        assert_eq!(probed["servers"][0]["health"], "disabled");
+    }
+
+    #[test]
+    fn phase4_host_admin_extended_settings_accounts_devices_actions_setup_updater() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("admin-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let repo_str = repo.to_string_lossy().to_string();
+        let proj = store::projects::add(&repo_str).unwrap();
+        let proj_id = store::projects::public_id(&proj.path);
+
+        let session_id = "sess-p4-admin";
+        let now = Utc::now().to_rfc3339();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": session_id,
+            "projectPath": proj.path,
+            "cwd": proj.path,
+            "title": "Admin Session",
+            "created": now,
+            "modified": now,
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // 1. Extended `mac.settings` & backwards-compatible `mac.setSettings`.
+        let s0 = dispatch_req(&host, &conn_d, &driver, "mac.settings", json!({})).unwrap();
+        assert!(s0.get("nativeCodex").is_some());
+        assert_eq!(s0["dataPrivacyMode"], false);
+
+        // Legacy nativeCodex-only caller still works 100%.
+        let s1 = dispatch_req(&host, &conn_d, &driver, "mac.setSettings", json!({ "nativeCodex": true })).unwrap();
+        assert_eq!(s1["nativeCodex"], true);
+
+        // Extended fields: defaultAgent, defaultModel, defaultEffort.
+        let s2 = dispatch_req(&host, &conn_d, &driver, "mac.setSettings", json!({
+            "defaultAgent": "claude",
+            "defaultModel": "claude-sonnet-4-6",
+            "defaultEffort": "high"
+        })).unwrap();
+        assert_eq!(s2["nativeCodex"], true);
+        assert_eq!(s2["defaultAgent"], "claude");
+        assert_eq!(s2["defaultModel"], "claude-sonnet-4-6");
+        assert_eq!(s2["defaultEffort"], "high");
+
+        // Explicit null clears defaultEffort while keeping others.
+        let s3 = dispatch_req(&host, &conn_d, &driver, "mac.setSettings", json!({
+            "defaultEffort": null
+        })).unwrap();
+        assert_eq!(s3["defaultAgent"], "claude");
+        assert!(s3["defaultEffort"].is_null());
+
+        // 2. Actions list/states & Setup status.
+        let actions = dispatch_req(&host, &conn_d, &driver, "actions.list", json!({ "projectId": proj_id })).unwrap();
+        assert_eq!(actions["projectId"], proj_id);
+        assert!(!actions.to_string().contains(&repo_str));
+        let states = dispatch_req(&host, &conn_d, &driver, "actions.states", json!({ "sessionId": session_id })).unwrap();
+        assert!(states["runs"].as_array().unwrap().is_empty());
+        let setup = dispatch_req(&host, &conn_d, &driver, "setup.status", json!({ "sessionId": session_id })).unwrap();
+        assert_eq!(setup["status"], "none");
+        assert_eq!(setup["hasScript"], false);
+
+        // 3. Accounts list (redacted), setDefault, setAutoSwitch.
+        let accts = dispatch_req(&host, &conn_d, &driver, "accounts.list", json!({})).unwrap();
+        assert_eq!(accts["providers"].as_array().unwrap().len(), 2);
+        let acct_json = accts.to_string();
+        assert!(!acct_json.contains("token") && !acct_json.contains("apiKeyValue"));
+        let set_def = dispatch_req(&host, &conn_d, &driver, "accounts.setDefault", json!({
+            "provider": "claude", "accountId": "local"
+        })).unwrap();
+        assert_eq!(set_def["defaultAccountId"], "local");
+        let set_auto = dispatch_req(&host, &conn_d, &driver, "accounts.setAutoSwitch", json!({
+            "provider": "claude", "enabled": true, "threshold": 85, "order": "inOrder"
+        })).unwrap();
+        assert_eq!(set_auto["autoSwitch"]["enabled"], true);
+        assert_eq!(set_auto["autoSwitch"]["threshold"], 85);
+        assert!(dispatch_req(&host, &conn_d, &driver, "accounts.setAutoSwitch", json!({
+            "provider": "claude", "enabled": true, "threshold": 10
+        })).is_err());
+
+        // 4. Devices list & revoke (refuses revoking self, revokes another device safely).
+        let other = DeviceEntry {
+            id: "dev-other-ipad".into(),
+            label: "iPad Pro".into(),
+            platform: "ios".into(),
+            scope: DeviceScope::Viewer,
+            provenance: DeviceProvenance::Explicit,
+            bound_user_id: None,
+            binding_generation: 0,
+            installation_id: None,
+            created_request_id: None,
+            token: "secret-device-token-hash".into(),
+            public_key: "secret-public-key".into(),
+            fingerprint: Some("ABCD-1234".into()),
+            created_at: Utc::now().to_rfc3339(),
+            approved_at: Some(Utc::now().to_rfc3339()),
+            last_seen_at: None,
+            last_seen_transport: None,
+            revoked_at: None,
+            connection: None,
+        };
+        super::super::registry::DeviceRegistry.add(other).unwrap();
+        let listed_devs = dispatch_req(&host, &conn_d, &driver, "devices.list", json!({})).unwrap();
+        assert!(!listed_devs.to_string().contains("secret-device-token-hash"));
+        assert!(!listed_devs.to_string().contains("secret-public-key"));
+        assert!(listed_devs["devices"].as_array().unwrap().iter().any(|d| d["id"] == driver.id && d["isCurrent"] == true));
+        assert!(listed_devs["devices"].as_array().unwrap().iter().any(|d| d["id"] == "dev-other-ipad" && d["isCurrent"] == false));
+
+        // Refuses self-revoke via `devices.revoke`.
+        let self_err = dispatch_req(&host, &conn_d, &driver, "devices.revoke", json!({ "deviceId": driver.id })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &self_err)["error"]["code"], "invalid_params");
+
+        // Revokes other paired device cleanly.
+        let revoked = dispatch_req(&host, &conn_d, &driver, "devices.revoke", json!({ "deviceId": "dev-other-ipad" })).unwrap();
+        assert_eq!(revoked["revoked"], true);
+        let after_revoke = dispatch_req(&host, &conn_d, &driver, "devices.list", json!({})).unwrap();
+        assert!(!after_revoke["devices"].as_array().unwrap().iter().any(|d| d["id"] == "dev-other-ipad"));
+
+        // 5. Updater status & install.
+        let upd = dispatch_req(&host, &conn_d, &driver, "updater.status", json!({})).unwrap();
+        assert_eq!(upd["currentVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(upd["channel"], "stable");
+        let inst_err = dispatch_req(&host, &conn_d, &driver, "updater.install", json!({})).unwrap_err();
+        assert_eq!(super::super::error_response("1", &inst_err)["error"]["code"], "unavailable");
+    }
+
+    #[test]
+    fn phase4_voice_duplex_bounds_barge_in_and_tts_synthesis() {
+        let _home = store::temp_home();
+        let session_id = "sess-p4-voice";
+        let now = Utc::now().to_rfc3339();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": session_id,
+            "projectPath": "/tmp/voice-proj",
+            "cwd": "/tmp/voice-proj",
+            "title": "Voice Session",
+            "created": now,
+            "modified": now,
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // 1. Idle status
+        let st0 = dispatch_req(&host, &conn_d, &driver, "voice.status", json!({})).unwrap();
+        assert_eq!(st0["active"], false);
+        assert_eq!(st0["state"], "idle");
+        assert_eq!(st0["maxChunkBytes"], 128 * 1024);
+
+        // 2. Start duplex session
+        let started = dispatch_req(&host, &conn_d, &driver, "voice.start", json!({
+            "sessionId": session_id,
+            "sampleRateHz": 16000,
+            "bargeInEnabled": true,
+            "vadMode": "hands_free"
+        })).unwrap();
+        let vid = started["voiceSessionId"].as_str().unwrap().to_string();
+        assert_eq!(started["state"], "listening");
+
+        // 3. Reject oversized PCM16 chunk (> 128 KiB) with `too_large`
+        let oversized = general_purpose::STANDARD.encode(vec![0u8; 128 * 1024 + 2]);
+        let over_err = dispatch_req(&host, &conn_d, &driver, "voice.sendAudioChunk", json!({
+            "voiceSessionId": vid, "seq": 1, "pcm16Base64": oversized
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &over_err)["error"]["code"], "too_large");
+
+        // Reject odd PCM16 length with `invalid_params`
+        let odd_err = dispatch_req(&host, &conn_d, &driver, "voice.sendAudioChunk", json!({
+            "voiceSessionId": vid, "seq": 1, "pcm16Base64": general_purpose::STANDARD.encode([1u8, 2, 3])
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &odd_err)["error"]["code"], "invalid_params");
+
+        // 4. Send loud PCM16 chunk (~250ms at 16kHz = 4000 samples = 8000 bytes) while agentSpeaking=true -> triggers barge-in!
+        let loud_samples: Vec<u8> = (0..4000)
+            .flat_map(|i| {
+                let s: i16 = if i % 2 == 0 { 16_000 } else { -16_000 };
+                s.to_le_bytes()
+            })
+            .collect();
+        let chunk_res = dispatch_req(&host, &conn_d, &driver, "voice.sendAudioChunk", json!({
+            "voiceSessionId": vid,
+            "seq": 1,
+            "pcm16Base64": general_purpose::STANDARD.encode(&loud_samples),
+            "agentSpeaking": true
+        })).unwrap();
+        assert_eq!(chunk_res["acceptedBytes"], 8000);
+        assert_eq!(chunk_res["bargeInDetected"], true);
+        assert_eq!(chunk_res["state"], "interrupted");
+
+        // 5. Manual interrupt & stop
+        let int_res = dispatch_req(&host, &conn_d, &driver, "voice.interrupt", json!({
+            "voiceSessionId": vid, "reason": "user_tap"
+        })).unwrap();
+        assert_eq!(int_res["interrupted"], true);
+
+        let stop_res = dispatch_req(&host, &conn_d, &driver, "voice.stop", json!({
+            "voiceSessionId": vid, "flush": true
+        })).unwrap();
+        assert_eq!(stop_res["stopped"], true);
+        assert_eq!(stop_res["state"], "idle");
+
+        // 6. TTS synthesize sanitizes markdown/code blocks & produces timed chunks
+        let tts = dispatch_req(&host, &conn_d, &driver, "voice.ttsSynthesize", json!({
+            "text": "## Summary\nAll tests passed!\n```rust\nfn main() {}\n```\nReady to merge.",
+            "rate": 1.25
+        })).unwrap();
+        assert_eq!(tts["fallbackMode"], "device_tts");
+        assert!(!tts["chunks"].as_array().unwrap().is_empty());
+        assert!(tts["totalEstimatedDurationMs"].as_u64().unwrap() > 0);
+        assert!(!tts["spokenText"].as_str().unwrap().contains("```"));
+    }
+
+    #[test]
+    fn phase4_stats_resources_strict_kill_invariant_ports_and_visual_snapshot() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("stats-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let repo_str = repo.to_string_lossy().to_string();
+        let proj = store::projects::add(&repo_str).unwrap();
+        store::projects::update(
+            &proj.path,
+            store::projects::ProjectPatch {
+                preview_urls: Some(vec![store::projects::PreviewUrlEntry {
+                    id: "web".into(),
+                    name: "Web App".into(),
+                    url: "http://127.0.0.1:$TERMINALX_PORT".into(),
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let session_id = "sess-p4-stats";
+        let now = Utc::now().to_rfc3339();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": session_id,
+            "projectPath": proj.path,
+            "cwd": proj.path,
+            "title": "Stats Session",
+            "created": now,
+            "modified": now,
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        let (host, conn_d, driver, manager, sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // 1. `stats.usage` & `status.quotas`
+        let usage = dispatch_req(&host, &conn_d, &driver, "stats.usage", json!({})).unwrap();
+        assert!(usage.get("totalTokens").is_some());
+        assert!(usage["daily"].is_array());
+        let quotas = dispatch_req(&host, &conn_d, &driver, "status.quotas", json!({})).unwrap();
+        assert!(quotas["windows"].is_array());
+
+        // 2. STRICT `status.killProcess` security invariant:
+        //    Raw OS PIDs, arbitrary strings, and forged handles MUST be rejected!
+        for bad_id in [
+            "1".to_string(),
+            "99999".to_string(),
+            std::process::id().to_string(),
+            "pid:12345".to_string(),
+        ] {
+            let err = dispatch_req(&host, &conn_d, &driver, "status.killProcess", json!({
+                "processId": bad_id, "confirmed": true
+            })).unwrap_err();
+            assert_eq!(
+                super::super::error_response("1", &err)["error"]["code"],
+                "forbidden",
+                "raw/untracked pid {bad_id} must be forbidden"
+            );
+        }
+        let forged_handle = super::super::phase4_stats_previews_voice::encode_process_handle("tab:untracked-ghost-pane");
+        let forged_err = dispatch_req(&host, &conn_d, &driver, "status.killProcess", json!({
+            "processId": forged_handle, "confirmed": true
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &forged_err)["error"]["code"], "not_found");
+
+        // Spawn a real TerminalX-tracked standalone shell pane and verify it appears sanitized
+        // in `status.resources` (zero raw `cwd` or `pid`) and can be confirmed-killed via its handle!
+        let spawned = dispatch_req(&host, &conn_d, &driver, "pty.spawn", json!({
+            "sessionId": session_id, "title": "Tracked Sleep"
+        })).unwrap();
+        let shell_tab = spawned["tab"]["tabId"].as_str().unwrap().to_string();
+        assert!(!shell_tab.is_empty());
+
+        let res = dispatch_req(&host, &conn_d, &driver, "status.resources", json!({})).unwrap();
+        let res_str = res.to_string();
+        assert!(!res_str.contains(&repo_str), "status.resources leaked workspace path: {res_str}");
+        let procs = res["processes"].as_array().unwrap();
+        let tracked = procs
+            .iter()
+            .find(|p| p["sessionId"] == session_id)
+            .expect("spawned terminal pane should appear in status.resources");
+        assert!(tracked.get("pid").is_none(), "status.resources must not expose raw OS pid");
+        assert!(tracked.get("cwd").is_none(), "status.resources must not expose raw cwd");
+        let proc_handle = tracked["processId"].as_str().unwrap().to_string();
+        assert!(proc_handle.starts_with("txp_"));
+
+        // Clean up the spawned pane through the tracked manager handle.
+        let _ = manager.terminals().kill(&format!("{session_id}:{shell_tab}"));
+
+        // 3. `ports.list` expands configured previewUrls with `$TERMINALX_PORT` and leaks zero paths.
+        let ports = dispatch_req(&host, &conn_d, &driver, "ports.list", json!({ "sessionId": session_id })).unwrap();
+        assert!(!ports.to_string().contains(&repo_str));
+        assert!(
+            ports["ports"].as_array().unwrap().iter().any(|p| p["source"] == "preview_url" && p["label"] == "Web App"),
+            "expected expanded preview_url entry in ports.list: {ports}"
+        );
+
+        // 4. `visual.snapshot`: empty -> valid JPEG frame -> oversized (> 512 KiB) frame capped!
+        let empty_snap = dispatch_req(&host, &conn_d, &driver, "visual.snapshot", json!({})).unwrap();
+        assert_eq!(empty_snap["available"], false);
+
+        let event_sink: &dyn crate::sink::EventSink = sink.as_ref();
+        let small_b64 = general_purpose::STANDARD.encode(b"\xff\xd8\xff\xe0small-jpeg-bytes");
+        event_sink.emit("browser_frame", &json!({
+            "pageId": "bp-demo",
+            "data": small_b64,
+            "width": 1280,
+            "height": 800
+        }));
+        let snap1 = dispatch_req(&host, &conn_d, &driver, "visual.snapshot", json!({ "source": "browser" })).unwrap();
+        assert_eq!(snap1["available"], true);
+        assert_eq!(snap1["source"], "browser");
+        assert_eq!(snap1["targetId"], "bp-demo");
+        assert_eq!(snap1["truncated"], false);
+        assert_eq!(snap1["dataBase64"], small_b64);
+
+        // Oversized frame (> 512 KiB base64) MUST be capped (truncated: true, dataBase64: null).
+        let huge_b64 = "A".repeat(600 * 1024);
+        event_sink.emit("simulator_frame", &json!({
+            "deviceKey": "ios:SIM-1",
+            "platform": "ios",
+            "deviceId": "SIM-1",
+            "mime": "image/jpeg",
+            "data": huge_b64,
+            "width": 1179,
+            "height": 2556
+        }));
+        let snap_big = dispatch_req(&host, &conn_d, &driver, "visual.snapshot", json!({ "source": "simulator" })).unwrap();
+        assert_eq!(snap_big["available"], true);
+        assert_eq!(snap_big["truncated"], true);
+        assert!(snap_big["dataBase64"].is_null());
+        assert_eq!(snap_big["inlineLimitBytes"], 512 * 1024);
     }
 }

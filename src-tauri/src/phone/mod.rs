@@ -12,6 +12,16 @@
 
 pub(crate) mod cloud_push;
 mod latest_worker;
+mod phase2_fleet_transfer;
+mod phase2_issues_pipeline;
+mod phase2_pr_git;
+mod phase2_review_fs;
+pub(crate) mod phase3_automations;
+pub(crate) mod phase3_bots;
+pub(crate) mod phase3_swarm_runs;
+pub(crate) mod phase4_artifacts_customizations;
+pub(crate) mod phase4_host_admin;
+pub(crate) mod phase4_stats_previews_voice;
 pub(crate) mod registry;
 pub(crate) mod rpc;
 pub(crate) mod send_ids;
@@ -142,7 +152,8 @@ impl Ended {
 }
 
 /// A change a phone reads again by itself: `sessions.changed`,
-/// `settings.changed`, `sync.capabilitiesChanged`, `bots.changed`. One pending of each says
+/// `settings.changed`, `sync.capabilitiesChanged`, `bots.changed`,
+/// `swarm.changed`, `runs.changed`. One pending of each says
 /// all a hundred would, so they collapse here instead of filling the
 /// outbound queue, which an agent's every event used to do (#1282).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +164,10 @@ pub(crate) enum Invalidation {
     /// `bots.changed`: a bot or a bot's work list changed (PRO-479).
     Bots = 8,
     MessageQueue = 16,
+    /// `swarm.changed`: a swarm board, roster, plan, or overview changed (PRO-639).
+    Swarm = 32,
+    /// `runs.changed`: an orchestration run or piece state changed (PRO-639).
+    Runs = 64,
 }
 
 #[derive(Default)]
@@ -178,6 +193,8 @@ impl Invalidations {
             (Invalidation::Sessions, "sessions.changed"),
             (Invalidation::Bots, "bots.changed"),
             (Invalidation::MessageQueue, "session.queueChanged"),
+            (Invalidation::Swarm, "swarm.changed"),
+            (Invalidation::Runs, "runs.changed"),
         ]
         .into_iter()
         .filter(|(which, _)| bits & *which as u8 != 0)
@@ -881,6 +898,70 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "session.mediaPreview",
         // Standalone shell terminal listing (PRO-633).
         "pty.list",
+        // PR inspection, CI check logs & conflict reads (PRO-634).
+        "pr.info",
+        "pr.checks",
+        "pr.checkLog",
+        "pr.conversation",
+        "pr.reviewThreads",
+        "pr.stack",
+        "git.conflicts",
+        // Inline diff review comments & reviewed files reads (PRO-635).
+        "review.listComments",
+        "review.reviewedFiles",
+        // Multi-tracker issues & pipeline status reads (PRO-636).
+        "issues.list",
+        "issues.get",
+        "issues.comments",
+        "issues.claims",
+        "pipeline.status",
+        // SSH fleet & workspace transfer status reads (PRO-637).
+        "sshFleet.list",
+        "transfer.targets",
+        "transfer.status",
+        // Phase 3 — Full Bots authoring & management reads (PRO-638).
+        "bots.templates",
+        "bots.suggestions",
+        "bots.memory",
+        "bots.brief",
+        "bots.handoffs",
+        "bots.spend",
+        "bots.chatApps",
+        "bots.quietHours",
+        // Phase 3 — Live Swarm board & Orchestrator Runs reads (PRO-639).
+        "swarm.overview",
+        "swarm.board",
+        "swarm.members",
+        "swarm.subscribe",
+        "swarm.unsubscribe",
+        "runs.list",
+        "runs.get",
+        "runs.pieces",
+        // Phase 3 — Standalone Automations & Resident Personas reads (PRO-640).
+        "automations.list",
+        "automations.get",
+        "automations.runs",
+        "residents.list",
+        // Phase 4 — Artifacts, Customizations & Host Admin reads (PRO-641).
+        "artifacts.list",
+        "artifacts.get",
+        "teamArtifacts.list",
+        "teamArtifacts.get",
+        "customizations.list",
+        "actions.list",
+        "actions.states",
+        "setup.status",
+        "accounts.list",
+        "devices.list",
+        "updater.status",
+        // Phase 4 — Full-Duplex Voice Mode status read (PRO-642).
+        "voice.status",
+        // Phase 4 — Stats, Resources, Forwarded Ports & Visual Snapshots reads (PRO-643).
+        "stats.usage",
+        "status.quotas",
+        "status.resources",
+        "ports.list",
+        "visual.snapshot",
     ];
     const DRIVER: &[&str] = &[
         // What the phone calls itself (PRO-314).
@@ -950,6 +1031,104 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "pty.resize",
         "pty.rename",
         "pty.kill",
+        // PR mutations & network/sync Git operations (PRO-634).
+        "pr.create",
+        "pr.markReady",
+        "pr.merge",
+        "pr.comment",
+        "pr.replyThread",
+        "pr.setAutopilot",
+        "git.push",
+        "git.pull",
+        "git.fetch",
+        "git.checkout",
+        "git.renameBranch",
+        "git.discard",
+        "git.abortMerge",
+        // Inline diff review mutations & worktree-confined FS writes (PRO-635).
+        "review.addComment",
+        "review.updateComment",
+        "review.deleteComment",
+        "review.setFileReviewed",
+        "review.submitToAgent",
+        "fs.write",
+        "fs.mkdir",
+        "fs.rename",
+        "fs.delete",
+        // Multi-tracker issue writes & pipeline lifecycle mutations (PRO-636).
+        "issues.create",
+        "issues.update",
+        "issues.comment",
+        "pipeline.start",
+        "pipeline.pause",
+        "pipeline.resume",
+        "pipeline.cancel",
+        "pipeline.configure",
+        // Host-to-host workspace transfer mutations (PRO-637).
+        "transfer.start",
+        "transfer.cancel",
+        // Phase 3 — Full Bots authoring & management mutations (PRO-638).
+        "bots.create",
+        "bots.update",
+        "bots.delete",
+        "bots.move",
+        "bots.resumeAll",
+        "bots.writeRole",
+        "bots.writeMemory",
+        "bots.writeBrief",
+        "bots.dutyCreate",
+        "bots.dutyUpdate",
+        "bots.dutyDelete",
+        "bots.dutyToggle",
+        "bots.dutyRunNow",
+        "bots.itemGive",
+        "bots.itemComment",
+        "bots.itemStop",
+        "bots.itemResend",
+        "bots.itemReopen",
+        "bots.handoffAction",
+        "bots.chatAppUpdate",
+        "bots.setQuietHours",
+        // Phase 3 — Live Swarm board & Orchestrator Runs mutations (PRO-639).
+        "swarm.postMessage",
+        "swarm.addWorker",
+        "swarm.switchModel",
+        "swarm.killWorker",
+        "swarm.setTitle",
+        "runs.create",
+        "runs.approvePlan",
+        "runs.rejectPlan",
+        "runs.retryPiece",
+        "runs.sendBackPiece",
+        "runs.takeOverPiece",
+        "runs.widenScope",
+        "runs.merge",
+        "runs.cancel",
+        // Phase 3 — Standalone Automations & Resident Personas mutations (PRO-640).
+        "automations.create",
+        "automations.update",
+        "automations.delete",
+        "automations.setEnabled",
+        "automations.runNow",
+        "residents.update",
+        "residents.setEnabled",
+        // Phase 4 — Customizations & Host Admin mutations (PRO-641).
+        "customizations.setEnabled",
+        "mcp.probe",
+        "actions.run",
+        "setup.rerun",
+        "accounts.setDefault",
+        "accounts.setAutoSwitch",
+        "devices.revoke",
+        "updater.install",
+        // Phase 4 — Full-Duplex Voice Mode & Read Aloud TTS mutations (PRO-642).
+        "voice.start",
+        "voice.stop",
+        "voice.interrupt",
+        "voice.sendAudioChunk",
+        "voice.ttsSynthesize",
+        // Phase 4 — Host Resources tracked-process termination (PRO-643).
+        "status.killProcess",
     ];
     VIEWER.contains(&method) || (scope == DeviceScope::Driver && DRIVER.contains(&method))
 }

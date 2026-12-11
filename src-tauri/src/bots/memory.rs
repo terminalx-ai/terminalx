@@ -619,6 +619,39 @@ pub fn write_role(sink: &dyn EventSink, bot: &Bot, text: &str, by: &str, source:
     Ok(recorded)
 }
 
+/// Replace the memory file for `place` (`MEMORY.md`, `personal/MEMORY.md`, or
+/// `orgs/<org>/MEMORY.md`), recorded in the change log. `expected` is the hash
+/// of the text the editor started from: a file changed since is not written over.
+pub fn write_memory(
+    sink: &dyn EventSink,
+    bot: &Bot,
+    place: &Place,
+    text: &str,
+    by: &str,
+    source: Source,
+    expected: Option<&str>,
+) -> Result<Vec<Change>> {
+    if text.contains('\0') {
+        return Err(refused("Memory is text: it cannot hold a NUL character."));
+    }
+    if text.len() as u64 > READ_LIMIT {
+        return Err(refused(format!("A memory file is at most {} KB.", READ_LIMIT / 1024)));
+    }
+    let rel = place.memory_file();
+    let ((), recorded) = changes::commit(sink, &bot.id, |files| {
+        let before = files.get(&rel)?;
+        if expected.is_some_and(|expected| changes::hash_of(before.as_deref().unwrap_or_default()) != expected) {
+            return Err(refused(format!("{rel} changed since you opened it. Load the new text, or save yours over it.")));
+        }
+        if before.as_deref().map(str::trim_end) == Some(text.trim_end()) {
+            return Ok(());
+        }
+        let edit = files.replacing(&rel, Some(text))?;
+        files.record(NewChange::new("memory", format!("Updated {rel}"), vec![edit], source, by))
+    })?;
+    Ok(recorded)
+}
+
 /// The hash of the role's text a change left (`None`: no file), if it replaced the role.
 fn role_after(change: &Change) -> Option<Option<String>> {
     change.known_edits()?.into_iter().rev().find_map(|edit| match edit {

@@ -57,8 +57,21 @@ export interface NewSessionChoices {
 export function initialChoices(options: NewSessionOptions): NewSessionChoices {
   const project = options.projects.find((candidate) => candidate.lastUsed) ?? options.projects[0];
   const where: Where = project ? { projectId: project.id, useWorktree: project.git } : { quick: true };
-  const agent = options.agents.find((candidate) => candidate.available) ?? null;
-  return { where, ...agentDefaults(agent), mode: options.defaultMode, title: "", text: "" };
+  const preferredAgent = options.defaultAgent
+    ? options.agents.find((candidate) => candidate.available && candidate.id === options.defaultAgent) ?? null
+    : null;
+  const agent = preferredAgent ?? options.agents.find((candidate) => candidate.available) ?? null;
+  const defaults = agentDefaults(agent);
+  if (agent && options.defaultAgent === agent.id && options.defaultModel) {
+    const model = agent.models.find((candidate) => candidate.id === options.defaultModel);
+    if (model) {
+      const effort = options.defaultEffort && model.efforts.includes(options.defaultEffort)
+        ? options.defaultEffort
+        : defaultEffort(model);
+      return { where, ...defaults, model: model.id, effort, mode: options.defaultMode, title: "", text: "" };
+    }
+  }
+  return { where, ...defaults, mode: options.defaultMode, title: "", text: "" };
 }
 
 /** An agent's own defaults: its default model, and that model's default effort. */

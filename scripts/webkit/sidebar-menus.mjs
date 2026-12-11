@@ -194,7 +194,11 @@ try {
     await shot("project-menu");
     await close();
 
-    // The restore dialog (nested under More >).
+    // Removed workspaces is hidden under Projects; switch to the flat list view to exercise Restore workspace….
+    checks["Removed workspaces is hidden from the project sidebar"] = (await list.getByText(/Removed workspaces/).count()) === 0;
+    await page.getByRole("button", { name: /^View/ }).click();
+    await page.getByRole("menuitem", { name: /Group By/i }).hover();
+    await page.getByRole("menuitemradio", { name: "None" }).click();
     await list.getByText(/Removed workspaces/).click();
     const removedRow = list.locator('[data-row-sessions="removed-s2"]').first();
     await removedRow.hover();

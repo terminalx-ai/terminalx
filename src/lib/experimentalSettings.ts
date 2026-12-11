@@ -20,6 +20,7 @@ function set(next: Partial<ExperimentalSettings>) {
     experimentalChatTerminalHandoff: false,
     experimentalLegacyPtyAgent: false,
     worktreeFromRemoteMain: true,
+    antigravityClaudeGptLimits: false,
     ...current,
     ...next,
   };
