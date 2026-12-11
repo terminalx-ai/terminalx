@@ -332,6 +332,13 @@ describe("follow-up delivery preferences", () => {
     localStorage.setItem("raccoon.prefs", JSON.stringify({ followUps: "invalid" }));
     expect((await import("./prefs")).getPrefs().followUps).toBe("hold");
   });
+  it("migrates lastAgentChosen from legacy saved lastAgent values", async () => {
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ lastAgent: "codex" }));
+    expect((await import("./prefs")).getPrefs().lastAgentChosen).toBe(true);
+    vi.resetModules();
+    localStorage.setItem("raccoon.prefs", JSON.stringify({ lastAgent: "claude" }));
+    expect((await import("./prefs")).getPrefs().lastAgentChosen).toBe(false);
+  });
 });
 
 describe("sidebar choices per window (PRO-164)", () => {

@@ -3,7 +3,7 @@ import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ChevronDown, ChevronRight, CircleAlert, Clock3, Loader2, Monitor, Sparkles, X } from "@/icons";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
-import { useSessionAgent } from "@/lib/useSessionAgent";
+import { defaultLaunchForAgent, launchDefaults, useSessionAgent } from "@/lib/useSessionAgent";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Switch } from "@/components/ui/controls";
@@ -351,10 +351,12 @@ export function AutomationEditor({
   const formId = useId();
   const promptId = useId();
   const firstProject = store.projects.find((project) => project.path === prefs.lastProject) ?? store.projects[0] ?? null;
-  const firstHarness = store.harnesses.find((harness) => harness.id === prefs.lastAgent && harness.available) ?? store.harnesses.find((harness) => harness.available) ?? null;
+  const launch = launchDefaults(prefs);
+  const firstHarness = store.harnesses.find((harness) => harness.id === launch.harness && harness.available) ?? store.harnesses.find((harness) => harness.available) ?? null;
   const allModels = useModels();
+  const preferredModel = firstHarness ? defaultLaunchForAgent(firstHarness.id, prefs).model : "";
   const defaultModel = firstHarness
-    ? (allModels.find((model) => model.harness === firstHarness.id && model.id === prefs.lastModel[firstHarness.id])?.id ?? allModels.find((model) => model.harness === firstHarness.id && model.isDefault)?.id ?? "")
+    ? (allModels.find((model) => model.harness === firstHarness.id && model.id === preferredModel)?.id ?? allModels.find((model) => model.harness === firstHarness.id && model.isDefault)?.id ?? "")
     : "";
   const [input, setInput] = useState(() => initialInput(automation, firstProject?.path ?? "", firstHarness?.id ?? "", defaultModel, prefill, duplicateFrom, draft));
   const [cadenceMode, setCadenceMode] = useState<CadenceChoice>(() => initialCadenceFor(input.schedule));

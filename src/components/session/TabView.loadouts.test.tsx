@@ -38,7 +38,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { refreshHarnesses, upsertSession, useSessionStore } from "@/lib/sessions";
 import { refreshModels } from "@/lib/models";
 import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
-import { setPrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs } from "@/lib/prefs";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
 class QuietResizeObserver {
@@ -345,7 +345,7 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
   });
 
   it("normalizes remote permissionMode ('default' / 'dontAsk') before calling openRemoteAgentTab", async () => {
-    setPrefs({ lastMode: "acceptEdits" });
+    setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "acceptEdits" });
     const addSessionTab = vi.fn(async () => ({ tabId: "remote-tab-2" }));
     const remoteClient = {
       connection: { state: "connected" },
@@ -439,5 +439,59 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
         }),
       );
     });
+    // Remote loadout switches must not overwrite local new-session defaults.
+    expect(getPrefs().lastModel.codex).toBeUndefined();
+  });
+
+  it("persists local loadout switches to prefs and skips persistence when blocked by handLock", async () => {
+    setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: { claude: "high" } });
+    setModelLoadoutSlot(1, {
+      provider: "claude",
+      model: "claude-sonnet-4-6",
+      effort: null,
+      label: "Sonnet 4.6",
+    });
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <TabView session={session} tab={session.tabs[0]} active />
+      </TooltipProvider>,
+    );
+
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+
+    fireEvent.keyDown(composer, { key: "1", code: "Digit1", altKey: true });
+    await waitFor(() => {
+      expect(getPrefs()).toMatchObject({
+        lastAgent: "claude",
+        lastAgentChosen: true,
+        lastModel: { claude: "claude-sonnet-4-6" },
+      });
+    });
+    // Applying a slot with effort: null clears stale lastEffort for that agent.
+    expect(getPrefs().lastEffort.claude).toBeUndefined();
+
+    // A hand-started Codex CLI tab (front: "by_hand" -> handLock.model) must not mutate prefs when blocked.
+    setModelLoadoutSlot(2, {
+      provider: "codex",
+      model: "gpt-5.4",
+      effort: "high",
+      label: "GPT-5.4",
+    });
+    const byHandTab = { ...session.tabs[0], harness: "codex", model: "gpt-5.6-sol", front: "by_hand" as const };
+    rerender(
+      <TooltipProvider>
+        <TabView session={{ ...session, tabs: [byHandTab] }} tab={byHandTab} active />
+      </TooltipProvider>,
+    );
+    fireEvent.keyDown(composer, { key: "2", code: "Digit2", altKey: true });
+    expect(getPrefs().lastAgent).toBe("claude");
+    expect(getPrefs().lastModel.claude).toBe("claude-sonnet-4-6");
+    expect(getPrefs().lastModel.codex).toBeUndefined();
+    expect(getPrefs().lastEffort.claude).toBeUndefined();
   });
 });

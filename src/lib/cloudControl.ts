@@ -34,6 +34,7 @@ import { cloudAgentRan } from "@/lib/cloudSessions";
 import { mayStartCloudSessions } from "@/lib/multiOrg";
 import { cloudControlNative } from "@/lib/cloudControlNative";
 import { getPrefs } from "@/lib/prefs";
+import { defaultLaunchForAgent, launchDefaults } from "@/lib/useSessionAgent";
 import { getCloudPins } from "@/lib/cloudPins";
 import { FIRST_RUN_PERMISSION_MODE, pickerMode } from "@/lib/models";
 import { recoveryFromEvents } from "@/lib/recovery";
@@ -929,14 +930,18 @@ async function sessionsCreate(params: Params) {
   if (mayStartCloudSessions(getAccount().status, project.orgId) !== true) throw forbidden(NEW_SESSION_ADMIN_REASON);
   if (!project.selected) throw forbidden("This repository is no longer selected for cloud workspaces in its organization.");
   const prefs = getPrefs();
-  const agent = text(params, "agent") ?? "claude";
+  const defaults = launchDefaults(prefs);
+  // Cloud workspaces run Claude Code or Codex; ignore local-only default agents.
+  const cloudDefaultAgent = defaults.harness === "codex" ? "codex" : "claude";
+  const agent = text(params, "agent") ?? cloudDefaultAgent;
+  const agentDefaults = defaultLaunchForAgent(agent, prefs);
   const explicitMode = typeof params.mode === "string";
   const mode = pickerMode(explicitMode ? (text(params, "mode") ?? "") : prefs.lastMode)?.id;
   if (explicitMode && !mode) throw invalid(`Unknown permission mode ${params.mode}.`);
   const request: CloudSessionRequest = {
     agent,
-    model: text(params, "model") ?? prefs.lastModel[agent] ?? "",
-    effort: text(params, "effort") ?? prefs.lastEffort[agent] ?? null,
+    model: text(params, "model") ?? agentDefaults.model,
+    effort: text(params, "effort") ?? agentDefaults.effort,
     mode: mode ?? FIRST_RUN_PERMISSION_MODE,
     prompt,
     useWorktree: params.useWorktree !== false,

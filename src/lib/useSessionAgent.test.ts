@@ -5,7 +5,10 @@ import type { AgentReadinessMap } from "./agentReadiness";
 import type { ModelInfo } from "@/lib/api";
 import { closeBypass, useDialogs } from "@/lib/dialogs";
 import { getPrefs, setPrefs } from "@/lib/prefs";
-import { emptyFavouriteSlots, setFavouriteSlot } from "@/lib/favouriteModels";
+import { clearFavouriteSlot, emptyFavouriteSlots, setFavouriteSlot } from "@/lib/favouriteModels";
+import { equipSlots } from "@/lib/favouriteSlots";
+import { buildModelLoadoutsPayload, startDesktopModelDefaultsSync } from "@/lib/modelDefaultsSync";
+import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoadouts";
 import type { HarnessInfo, TabEntry } from "@/types/session";
 import { forgetAgentAccounts, handoffStart, launchDefaults, launchSettingsOf, takeAgentAccounts, useSessionAgent, type LaunchSettings } from "./useSessionAgent";
 import type { AgentAccount, AgentAccounts } from "./agentAccounts";
@@ -48,7 +51,8 @@ beforeEach(() => {
     model("gpt-6-astra", "codex", { isDefault: true, efforts: ["low", "medium"], defaultEffort: "medium" }),
     model("gpt-5.6-sol", "codex", { efforts: ["medium", "high"], defaultEffort: "high" }),
   ];
-  setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", bypassConfirmed: false, favouriteModelSlots: emptyFavouriteSlots() });
+  setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", bypassConfirmed: false, favouriteModelSlots: emptyFavouriteSlots(), favouriteSlots: [] });
+  resetModelLoadoutsForTest(true);
   closeBypass();
   index.views = {};
   index.calls = [];
@@ -498,5 +502,90 @@ describe("default model slot and saved non-probed agents", () => {
     const next = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, states));
     expect(next.result.current.harness?.id).toBe("codex");
     expect(next.result.current.modelId).toBe("gpt-5.6-sol");
+  });
+
+  it("falls back to Quick Slot 1 or equipped favouriteSlots[0] when Settings Slot 1 is empty, with Settings Slot 1 winning", () => {
+    const states = readiness({ claude: "ready", codex: "ready" });
+    setModelLoadoutSlot(1, { provider: "codex", model: "gpt-5.6-sol", effort: "high", label: "GPT-5.6 Sol" });
+
+    const { result } = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, states));
+    expect(result.current.harness?.id).toBe("codex");
+    expect(result.current.modelId).toBe("gpt-5.6-sol");
+    expect(result.current.effort).toBe("high");
+
+    // Settings › Default models Slot 1 takes precedence over Quick Slot 1.
+    act(() => setFavouriteSlot(0, { agent: "claude", model: "sonnet", effort: "low", fast: false }));
+    expect(result.current.harness?.id).toBe("claude");
+    expect(result.current.modelId).toBe("sonnet");
+    expect(result.current.effort).toBe("low");
+
+    // Clearing Settings Slot 1 falls through to equipped favouriteSlots[0] when present.
+    act(() => setPrefs({
+      favouriteModelSlots: emptyFavouriteSlots(),
+      favouriteSlots: [{ agent: "codex", model: "gpt-6-astra", effort: "medium", mode: null, fast: false }],
+    }));
+    expect(result.current.harness?.id).toBe("codex");
+    expect(result.current.modelId).toBe("gpt-6-astra");
+    expect(result.current.effort).toBe("medium");
+  });
+
+  it("builds the disk sync payload for mobile from slots or explicit lastAgent/lastModel", () => {
+    // Untouched fresh defaults leave defaultLaunch null so mobile does not get a fake preference.
+    expect(buildModelLoadoutsPayload(getPrefs())).toEqual({
+      slots: [null, null, null, null, null],
+      defaultLaunch: null,
+    });
+
+    // Explicit lastAgent/lastModel populates defaultLaunch even without Slot 1.
+    setPrefs({ lastAgent: "codex", lastAgentChosen: true, lastModel: { codex: "gpt-5.6-sol" }, lastEffort: { codex: "high" } });
+    expect(buildModelLoadoutsPayload(getPrefs()).defaultLaunch).toEqual({
+      agent: "codex",
+      model: "gpt-5.6-sol",
+      effort: "high",
+    });
+
+    // Slot 1 takes precedence for both slots[0] and defaultLaunch.
+    setFavouriteSlot(0, { agent: "claude", model: "sonnet", effort: "low", fast: true });
+    expect(buildModelLoadoutsPayload(getPrefs())).toEqual({
+      slots: [{ agent: "claude", model: "sonnet", effort: "low", fast: true }, null, null, null, null],
+      defaultLaunch: { agent: "claude", model: "sonnet", effort: "low" },
+    });
+  });
+
+  it("does not resurrect an equipped favouriteSlots[0] when Settings Slot 1 is cleared", () => {
+    equipSlots([{ agent: "codex", model: "gpt-5.6-sol", effort: "high", mode: null, fast: false }]);
+    expect(launchDefaults().harness).toBe("codex");
+    clearFavouriteSlot(0);
+    // Clearing Slot 1 also clears the mirrored shared slot so Slot 1 does not resurrect.
+    expect(getPrefs().favouriteModelSlots[0]).toBeNull();
+    expect(getPrefs().favouriteSlots[0]).toBeNull();
+  });
+
+  it("serializes and deduplicates desktop model defaults sync writes", async () => {
+    let releaseFirst!: () => void;
+    const saved: unknown[] = [];
+    const save = vi.fn((payload: unknown) => {
+      saved.push(payload);
+      if (saved.length === 1) {
+        return new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return Promise.resolve();
+    });
+    const stop = startDesktopModelDefaultsSync(save, true);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    // Unrelated preference change does not trigger a disk write.
+    setPrefs({ sounds: false });
+    // Rapid model changes coalesce into a single follow-up write after the in-flight write resolves.
+    setFavouriteSlot(0, { agent: "claude", model: "sonnet", effort: "low", fast: false });
+    setFavouriteSlot(0, { agent: "codex", model: "gpt-5.6-sol", effort: "high", fast: false });
+    expect(save).toHaveBeenCalledTimes(1);
+
+    releaseFirst();
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(saved[1]).toMatchObject({
+      defaultLaunch: { agent: "codex", model: "gpt-5.6-sol", effort: "high" },
+    });
+    stop();
   });
 });

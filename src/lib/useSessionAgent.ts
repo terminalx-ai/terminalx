@@ -7,6 +7,8 @@ import { getPrefs, setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { tabAccount, type ModelInfo } from "@/lib/api";
 import { agentAccounts, resolveAccount, showsAccounts, switchesIn, takesAccounts, type AgentAccount, type AgentAccounts, type LaunchAccountChoice } from "@/lib/agentAccounts";
 import { useStatus } from "@/lib/status";
+import { effectiveDefaultSlot } from "@/lib/modelDefaultsSync";
+import { useModelLoadoutSlots } from "@/lib/modelLoadouts";
 import type { HarnessInfo, TabEntry } from "@/types/session";
 import { startingAgent, type AgentReadinessMap } from "@/lib/agentReadiness";
 
@@ -43,9 +45,9 @@ export interface ControlledLaunch {
 /** What a new tab for `harness` starts with: Slot 1 if it targets `harness`, else the remembered choice for `harness`. */
 export function defaultLaunchForAgent(
   harness: string,
-  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: Prefs["favouriteModelSlots"] } = getPrefs(),
+  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: Prefs["favouriteModelSlots"]; favouriteSlots?: Prefs["favouriteSlots"] } = getPrefs(),
 ): { model: string; effort: string | null } {
-  const slot = prefs.favouriteModelSlots?.[0] ?? null;
+  const slot = effectiveDefaultSlot(prefs);
   if (slot && slot.agent === harness) {
     return { model: slot.model, effort: slot.effort ?? null };
   }
@@ -57,7 +59,7 @@ export function defaultLaunchForAgent(
 
 /** What New Session would launch with now: where a controlled form starts. */
 export function launchDefaults(prefs: Prefs = getPrefs()): LaunchSettings {
-  const slot = prefs.favouriteModelSlots?.[0] ?? null;
+  const slot = effectiveDefaultSlot(prefs);
   if (slot) {
     return {
       harness: slot.agent,
@@ -212,6 +214,7 @@ export function useLaunchAccountChoice(harness: string | null, view: AgentAccoun
  */
 export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClient?: WorkspaceRpcClient | null, controlled?: ControlledLaunch, readiness?: AgentReadinessMap | null, projectId?: string | null) {
   const prefs = usePrefs();
+  const loadoutSlots = useModelLoadoutSlots();
   const [pickedAgent, setPickedAgent] = useState<string | null>(null);
   // An account picked here, per agent: a choice for this start, never saved (the defaults are Settings').
   const [pickedAccount, setPickedAccount] = useState<Record<string, string>>({});
@@ -224,9 +227,9 @@ export function useSessionAgent(harnesses: HarnessInfo[], here = true, modelClie
   const latest = useRef(controlled);
   latest.current = controlled;
   const chosen = controlled?.value;
-  // Slot 1 in Settings → Default models is the default for new chats until the
-  // user overrides it in this form.
-  const defaultSlot = !chosen ? (prefs.favouriteModelSlots?.[0] ?? null) : null;
+  // Slot 1 (Settings → Default models, equipped slots, or Quick Slot 1) is the
+  // default for new chats until the user overrides it in this form.
+  const defaultSlot = !chosen ? effectiveDefaultSlot(prefs, loadoutSlots[0] ?? null) : null;
   const savedAgent = chosen ? chosen.harness : (pickedAgent ?? defaultSlot?.agent ?? prefs.lastAgent);
   const preferred = harnesses.find((h) => h.id === savedAgent);
   // A cloud or controlled form owns its choice. For a local start, a missing

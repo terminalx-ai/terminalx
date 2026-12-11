@@ -620,8 +620,8 @@ function load(legacyOnly = false): Prefs {
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];
     prefs.favouriteModelSlots = normalizeFavouriteSlots(prefs.favouriteModelSlots);
-    prefs.lastAgentChosen = typeof prefs.lastAgentChosen === "boolean"
-      ? prefs.lastAgentChosen
+    prefs.lastAgentChosen = typeof parsed.lastAgentChosen === "boolean"
+      ? parsed.lastAgentChosen
       : prefs.lastAgent !== DEFAULTS.lastAgent;
     const rawReview = prefs.reviewModel as unknown;
     prefs.reviewModel =
