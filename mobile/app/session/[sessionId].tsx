@@ -369,7 +369,19 @@ export default function SessionScreen() {
         />
       </>
     ) : null}
-    <SessionChangesModal visible={changesOpen} title={named} client={workspaceClient} worktree={summary?.worktree} deviceScope={deviceScope} canDrive={canDrive} transport={readTransport} onClose={() => setChangesOpen(false)} />
+    <SessionChangesModal
+      visible={changesOpen}
+      title={named}
+      client={workspaceClient}
+      worktree={summary?.worktree}
+      deviceScope={deviceScope}
+      canDrive={canDrive}
+      transport={readTransport}
+      hostApi={app.api}
+      sessionId={sessionId}
+      activeTabId={tabId}
+      onClose={() => setChangesOpen(false)}
+    />
     {/* Named by the session's own title, as its notifications name it (22.07), not by the branch the header shows. */}
     <SessionNotificationsSheet visible={notifying} hostId={hostId} sessionId={sessionId} name={summary?.title?.trim() || named} onClose={() => setNotifying(false)} />
     {useEnhancedStrip ? (
