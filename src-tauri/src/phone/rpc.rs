@@ -372,9 +372,17 @@ impl MobileRuntime {
         sink.listen(crate::local_runtime::mobile::QUEUE_CHANGED, Box::new(move |_| {
             if let Some(runtime) = runtime.upgrade() { runtime.invalidate(super::Invalidation::MessageQueue); }
         }));
-        // The bots (PRO-479): a phone reads them again when they or a list
-        // change, and is told of each question newly asked of the owner.
-        for event in ["bots_changed", crate::bots::items::EVENT] {
+        // The bots (PRO-479 / PRO-638): a phone reads them again when they,
+        // their list, brief, memory, suggestions or handoffs change, and is
+        // told of each question newly asked of the owner.
+        for event in [
+            "bots_changed",
+            crate::bots::items::EVENT,
+            crate::bots::brief::EVENT,
+            crate::bots::suggestions::CHANGED_EVENT,
+            crate::bots::changes::EVENT,
+            crate::bots::handoffs::EVENT,
+        ] {
             let runtime = Arc::downgrade(self);
             sink.listen(event, Box::new(move |payload| {
                 let Some(runtime) = runtime.upgrade() else { return };
@@ -392,6 +400,20 @@ impl MobileRuntime {
                 if let Err(error) = spawned { log::warn!("notice a bot's questions: {error}"); }
             }));
         }
+        // Live Swarm board & Orchestrator Runs (PRO-639): coalesce rapid bursts
+        // onto atomic invalidation bits so the 128-message outbound queue never overflows.
+        let runtime = Arc::downgrade(self);
+        sink.listen(crate::swarm_board::SWARM_BOARD_EVENT, Box::new(move |_| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.invalidate(super::Invalidation::Swarm);
+            }
+        }));
+        let runtime = Arc::downgrade(self);
+        sink.listen(crate::orchestration::RUN_EVENT, Box::new(move |_| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.invalidate(super::Invalidation::Runs);
+            }
+        }));
         // Bots switched on or off: what a phone is offered changes with it.
         for event in ["experimental_settings_changed", "settings_file_changed", "bots_changed"] {
             let runtime = Arc::downgrade(self);
@@ -889,6 +911,10 @@ impl MobileConnection {
         &self.invalidations
     }
 
+    pub(super) fn invalidations_arc(&self) -> Arc<super::Invalidations> {
+        self.invalidations.clone()
+    }
+
     pub(crate) fn health_notified(&self) -> tokio::sync::futures::Notified<'_> {
         self.health_wake.notified()
     }
@@ -1060,11 +1086,11 @@ impl MobileConnection {
         Ok(())
     }
 
-    fn insert_subscription(&self, subscription_id: String, event_id: ListenerId) {
+    pub(super) fn insert_subscription(&self, subscription_id: String, event_id: ListenerId) {
         self.subscriptions.lock().unwrap().insert(subscription_id, event_id);
     }
 
-    fn unsubscribe(&self, subscription_id: &str) -> Result<bool> {
+    pub(super) fn unsubscribe(&self, subscription_id: &str) -> Result<bool> {
         if self.terminal_subscriptions.lock().unwrap().contains_key(subscription_id) {
             let result = self.call("unobserve", json!({"subscriptionId":subscription_id}))?;
             self.terminal_subscriptions.lock().unwrap().remove(subscription_id);
@@ -1538,6 +1564,74 @@ pub(crate) fn dispatch(
         "transfer.status" => super::phase2_fleet_transfer::transfer_status(manager, params),
         "transfer.start" => require_driver(device).and_then(|_| super::phase2_fleet_transfer::transfer_start(manager, connection, params)),
         "transfer.cancel" => require_driver(device).and_then(|_| super::phase2_fleet_transfer::transfer_cancel(manager, params)),
+        // Phase 3 — PRO-638: Full Bots Authoring & Management (`botsManage: 1`).
+        "bots.templates" => super::phase3_bots::bots_templates(params),
+        "bots.suggestions" => super::phase3_bots::bots_suggestions(connection, params),
+        "bots.memory" => super::phase3_bots::bots_memory(connection, params),
+        "bots.brief" => super::phase3_bots::bots_brief(params),
+        "bots.handoffs" => super::phase3_bots::bots_handoffs(params),
+        "bots.spend" => super::phase3_bots::bots_spend(params),
+        "bots.chatApps" => super::phase3_bots::bots_chat_apps(connection, params),
+        "bots.quietHours" => super::phase3_bots::bots_quiet_hours(params),
+        "bots.create" => require_driver(device).and_then(|_| super::phase3_bots::bots_create(connection, params)),
+        "bots.update" => require_driver(device).and_then(|_| super::phase3_bots::bots_update(connection, params)),
+        "bots.delete" => require_driver(device).and_then(|_| super::phase3_bots::bots_delete(connection, params)),
+        "bots.move" => require_driver(device).and_then(|_| super::phase3_bots::bots_move(connection, params)),
+        "bots.resumeAll" => require_driver(device).and_then(|_| super::phase3_bots::bots_resume_all(connection, params)),
+        "bots.writeRole" => require_driver(device).and_then(|_| super::phase3_bots::bots_write_role(connection, params)),
+        "bots.writeMemory" => require_driver(device).and_then(|_| super::phase3_bots::bots_write_memory(connection, params)),
+        "bots.writeBrief" => require_driver(device).and_then(|_| super::phase3_bots::bots_write_brief(connection, params)),
+        "bots.dutyCreate" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_create(connection, params)),
+        "bots.dutyUpdate" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_update(connection, params)),
+        "bots.dutyDelete" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_delete(connection, params)),
+        "bots.dutyToggle" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_toggle(connection, params)),
+        "bots.dutyRunNow" => require_driver(device).and_then(|_| super::phase3_bots::bots_duty_run_now(connection, params)),
+        "bots.itemGive" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_give(connection, params)),
+        "bots.itemComment" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_comment(connection, params)),
+        "bots.itemStop" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_stop(connection, params)),
+        "bots.itemResend" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_resend(connection, params)),
+        "bots.itemReopen" => require_driver(device).and_then(|_| super::phase3_bots::bots_item_reopen(connection, params)),
+        "bots.handoffAction" => require_driver(device).and_then(|_| super::phase3_bots::bots_handoff_action(connection, params)),
+        "bots.chatAppUpdate" => require_driver(device).and_then(|_| super::phase3_bots::bots_chat_app_update(connection, params)),
+        "bots.setQuietHours" => require_driver(device).and_then(|_| super::phase3_bots::bots_set_quiet_hours(connection, params)),
+        // Phase 3 — PRO-639: Live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`).
+        "swarm.overview" => super::phase3_swarm_runs::swarm_overview(connection, params),
+        "swarm.board" => super::phase3_swarm_runs::swarm_board(connection, params),
+        "swarm.members" => super::phase3_swarm_runs::swarm_members(connection, params),
+        "swarm.subscribe" => sink
+            .as_ref()
+            .context("app is unavailable")
+            .and_then(|sink| super::phase3_swarm_runs::swarm_subscribe(&**sink, connection, params)),
+        "swarm.unsubscribe" => super::phase3_swarm_runs::swarm_unsubscribe(connection, params),
+        "swarm.postMessage" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_post_message(connection, params)),
+        "swarm.addWorker" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_add_worker(connection, params)),
+        "swarm.switchModel" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_switch_model(connection, params)),
+        "swarm.killWorker" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_kill_worker(connection, params)),
+        "swarm.setTitle" => require_driver(device).and_then(|_| super::phase3_swarm_runs::swarm_set_title(connection, params)),
+        "runs.list" => super::phase3_swarm_runs::runs_list(connection, params),
+        "runs.get" => super::phase3_swarm_runs::runs_get(connection, params),
+        "runs.pieces" => super::phase3_swarm_runs::runs_pieces(connection, params),
+        "runs.create" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_create(connection, params)),
+        "runs.approvePlan" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_approve_plan(connection, params)),
+        "runs.rejectPlan" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_reject_plan(connection, params)),
+        "runs.retryPiece" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_retry_piece(connection, params)),
+        "runs.sendBackPiece" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_send_back_piece(connection, params)),
+        "runs.takeOverPiece" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_take_over_piece(connection, params)),
+        "runs.widenScope" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_widen_scope(connection, params)),
+        "runs.merge" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_merge(connection, params)),
+        "runs.cancel" => require_driver(device).and_then(|_| super::phase3_swarm_runs::runs_cancel(connection, params)),
+        // Phase 3 — PRO-640: Standalone Automations & Resident Personas (`automations: 1`).
+        "automations.list" => super::phase3_automations::automations_list(params),
+        "automations.get" => super::phase3_automations::automations_get(params),
+        "automations.runs" => super::phase3_automations::automations_runs(params),
+        "residents.list" => super::phase3_automations::residents_list(params),
+        "automations.create" => require_driver(device).and_then(|_| super::phase3_automations::automations_create(connection, params)),
+        "automations.update" => require_driver(device).and_then(|_| super::phase3_automations::automations_update(connection, params)),
+        "automations.delete" => require_driver(device).and_then(|_| super::phase3_automations::automations_delete(connection, params)),
+        "automations.setEnabled" => require_driver(device).and_then(|_| super::phase3_automations::automations_set_enabled(connection, params)),
+        "automations.runNow" => require_driver(device).and_then(|_| super::phase3_automations::automations_run_now(connection, params)),
+        "residents.update" => require_driver(device).and_then(|_| super::phase3_automations::residents_update(params)),
+        "residents.setEnabled" => require_driver(device).and_then(|_| super::phase3_automations::residents_set_enabled(params)),
         _ => return None,
     };
     Some(result)
@@ -1583,8 +1677,9 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
         ("bots", 1), ("pin", 1), ("messageQueue", 1),
         ("sessionLifecycle", 1), ("composerExtras", 1), ("transcriptTools", 1), ("shellTerminals", 1),
         ("gitNetworkPr", 1), ("diffReview", 1), ("fsWrite", 1), ("issuesPipeline", 1), ("multiMachineTransfer", 1),
+        ("botsManage", 1), ("swarmOrchestration", 1), ("automations", 1),
     ] {
-        if feature == "bots" && !bots_on { continue; }
+        if matches!(feature, "bots" | "botsManage") && !bots_on { continue; }
         if runtime.mobile.get(feature).and_then(Value::as_u64).is_some_and(|served| served >= level) {
             named[feature] = json!(level);
         }
@@ -1778,7 +1873,7 @@ pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Resul
     serde_json::from_value(params).context("invalid paired-device RPC params")
 }
 
-fn no_params(params: &Value) -> Result<()> {
+pub(super) fn no_params(params: &Value) -> Result<()> {
     if params.as_object().is_some_and(serde_json::Map::is_empty) {
         Ok(())
     } else {
@@ -4416,9 +4511,8 @@ mod tests {
         for name in driver_by_gate {
             assert!(names.contains(name) && !allowed_method(DeviceScope::Viewer, name), "{name}");
         }
-        // Names no handler answers: the window's own bot and pin operations
-        // a phone was never given, and methods that never existed.
-        for unknown in ["bots.delete", "bots.update", "cloud.unpin", "sessions.unpin", "files.read", "bots", ""] {
+        // Names no handler answers: operations a phone was never given, and methods that never existed.
+        for unknown in ["bots.moveExport", "bots.moveImport", "cloud.unpin", "sessions.unpin", "files.read", "bots", ""] {
             assert!(!names.contains(unknown), "{unknown}");
             for scope in [DeviceScope::Viewer, DeviceScope::Driver] {
                 assert!(!allowed_method(scope, unknown), "{unknown} is admitted with no handler");
@@ -5604,6 +5698,8 @@ mod tests {
         every["fsWrite"] = json!(1);
         every["issuesPipeline"] = json!(1);
         every["multiMachineTransfer"] = json!(1);
+        every["swarmOrchestration"] = json!(1);
+        every["automations"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
         let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
@@ -7648,5 +7744,439 @@ mod tests {
 
         let cancelled = dispatch_req(&host, &conn_d, &driver, "transfer.cancel", json!({ "transferId": tid })).unwrap();
         assert_eq!(cancelled["transferId"], tid);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 3 Tests (PRO-638, PRO-639, PRO-640)
+    // -----------------------------------------------------------------------
+
+    struct RealRuntimeOwner {
+        manager: crate::session::SessionManager,
+        lifetime: Arc<crate::local_runtime::Lifetime>,
+        lease: String,
+        build: crate::local_runtime::client::Build,
+    }
+
+    impl super::super::Owner for RealRuntimeOwner {
+        fn attachment(&self) -> Result<crate::local_runtime::client::AttachmentIdentity> {
+            Ok(crate::local_runtime::client::AttachmentIdentity {
+                epoch: self.lifetime.epoch().into(),
+                lease: self.lease.clone(),
+            })
+        }
+        fn mobile(
+            &self,
+            actor: &crate::local_runtime::mobile::Actor,
+            method: &str,
+            mut params: Value,
+        ) -> Result<Value> {
+            params["actor"] = serde_json::to_value(actor)?;
+            crate::local_runtime::mobile::execute(&self.manager, &self.lifetime, method, params)
+        }
+        fn build(&self) -> &crate::local_runtime::client::Build {
+            &self.build
+        }
+        fn disconnect(&self) {}
+    }
+
+    fn real_phone_fixture(
+        scope: DeviceScope,
+    ) -> (
+        Arc<PhoneHost>,
+        Arc<MobileConnection>,
+        DeviceEntry,
+        crate::session::SessionManager,
+        Arc<crate::sink::BroadcastSink>,
+        mpsc::Receiver<Value>,
+    ) {
+        let root = store::root().unwrap();
+        let dev_id = format!("dev-p3-{}", Uuid::new_v4());
+        let mut dev = device(DeviceProvenance::Explicit, None);
+        dev.id = dev_id.clone();
+        dev.scope = scope;
+        let scope_str = match scope {
+            DeviceScope::Driver => "driver",
+            DeviceScope::Viewer => "viewer",
+            DeviceScope::Session => "session",
+        };
+        store::write_json(
+            &root.join("devices.json"),
+            &json!({
+                "devices": [{
+                    "id": dev_id,
+                    "label": "Test Phone",
+                    "platform": "ios",
+                    "token": dev.token,
+                    "scope": scope_str,
+                    "provenance": "explicit",
+                    "bindingGeneration": 0,
+                    "createdAt": index::now()
+                }]
+            }),
+        )
+        .unwrap();
+
+        let sink = Arc::new(crate::sink::BroadcastSink::new(256));
+        let manager = crate::session::SessionManager::new(
+            sink.clone(),
+            Arc::new(crate::sink::NoObserver),
+            Arc::new(crate::harness::host::Host::new()),
+            Arc::new(crate::pty::Terminals::new()),
+            Arc::new(Default::default()),
+            Arc::new(Default::default()),
+            crate::hooks::prepare_control().unwrap(),
+        );
+        let lifetime = crate::local_runtime::Lifetime::new(std::time::Duration::from_secs(60));
+        let lease = lifetime.hold().unwrap();
+        let owner = Arc::new(RealRuntimeOwner {
+            manager: manager.clone(),
+            lifetime,
+            lease,
+            build: current_runtime(),
+        });
+        let host = Arc::new(PhoneHost::new(|| 0));
+        host.configure(sink.clone()).unwrap();
+        host.set_owner(Some(owner));
+        let (tx, rx) = mpsc::channel(super::super::OUTBOUND_QUEUE);
+        let conn = Arc::new(
+            MobileConnection::new(&host, &dev, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+        );
+        (host, conn, dev, manager, sink, rx)
+    }
+
+    #[test]
+    fn phase3_capabilities_and_viewer_vs_driver_scope_enforcement() {
+        use super::super::allowed_method;
+
+        // Current runtime advertises swarmOrchestration and automations unconditionally,
+        // and botsManage ONLY when Bots is switched on.
+        let caps_off = capabilities_for(&current_runtime(), false);
+        assert!(caps_off.get("botsManage").is_none(), "botsManage must be hidden when Bots is off");
+        assert_eq!(caps_off["swarmOrchestration"], 1);
+        assert_eq!(caps_off["automations"], 1);
+
+        let caps_on = capabilities_for(&current_runtime(), true);
+        assert_eq!(caps_on["botsManage"], 1);
+        assert_eq!(caps_on["swarmOrchestration"], 1);
+        assert_eq!(caps_on["automations"], 1);
+
+        for flag in ["botsManage", "swarmOrchestration", "automations"] {
+            assert!(
+                capabilities_for(&runtime_of(Some("0.2.22"), None), true).get(flag).is_none(),
+                "older runtime must not advertise {flag}"
+            );
+        }
+
+        // All 20 Phase 3 Viewer methods are allowed for both Viewer and Driver.
+        let viewer_methods = [
+            "bots.templates", "bots.suggestions", "bots.memory", "bots.brief",
+            "bots.handoffs", "bots.spend", "bots.chatApps", "bots.quietHours",
+            "swarm.overview", "swarm.board", "swarm.members", "swarm.subscribe", "swarm.unsubscribe",
+            "runs.list", "runs.get", "runs.pieces",
+            "automations.list", "automations.get", "automations.runs", "residents.list",
+        ];
+        for method in viewer_methods {
+            assert!(allowed_method(DeviceScope::Viewer, method), "{method} must be allowed for Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+        }
+
+        // All 42 Phase 3 Driver methods are strictly refused to Viewer at allowlist AND dispatch.
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let driver_methods = [
+            "bots.create", "bots.update", "bots.delete", "bots.move", "bots.resumeAll",
+            "bots.writeRole", "bots.writeMemory", "bots.writeBrief",
+            "bots.dutyCreate", "bots.dutyUpdate", "bots.dutyDelete", "bots.dutyToggle", "bots.dutyRunNow",
+            "bots.itemGive", "bots.itemComment", "bots.itemStop", "bots.itemResend", "bots.itemReopen",
+            "bots.handoffAction", "bots.chatAppUpdate", "bots.setQuietHours",
+            "swarm.postMessage", "swarm.addWorker", "swarm.switchModel", "swarm.killWorker", "swarm.setTitle",
+            "runs.create", "runs.approvePlan", "runs.rejectPlan", "runs.retryPiece",
+            "runs.sendBackPiece", "runs.takeOverPiece", "runs.widenScope", "runs.merge", "runs.cancel",
+            "automations.create", "automations.update", "automations.delete",
+            "automations.setEnabled", "automations.runNow",
+            "residents.update", "residents.setEnabled",
+        ];
+        for method in driver_methods {
+            assert!(!allowed_method(DeviceScope::Viewer, method), "{method} must be refused to Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+            let err = dispatch_req(&host, &conn, &viewer, method, json!({})).unwrap_err();
+            assert!(
+                err.to_string().contains("read-only"),
+                "{method} must enforce require_driver at dispatch, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase3_bots_authoring_conflicts_and_redaction_round_trip() {
+        let _home = store::temp_home();
+        let mut settings = store::settings::load();
+        settings.experimental.bots = true;
+        store::settings::save(&settings).unwrap();
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+        let home_str = store::root().unwrap().to_string_lossy().to_string();
+
+        // 1. Templates listing
+        let templates = dispatch_req(&host, &conn_d, &driver, "bots.templates", json!({})).unwrap();
+        assert!(templates["templates"].as_array().unwrap().len() >= 5);
+
+        // 2. Create bot with custom quiet hours
+        let created = dispatch_req(&host, &conn_d, &driver, "bots.create", json!({
+            "roleTemplateId": "cto",
+            "name": "Nova",
+            "quietHours": { "from": "22:00", "to": "07:00" }
+        })).unwrap();
+        let bot_id = created["bot"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["bot"]["name"], "Nova");
+        assert_eq!(created["quietHours"]["from"], "22:00");
+
+        // 3. Quiet hours read & update
+        let qh = dispatch_req(&host, &conn_d, &driver, "bots.quietHours", json!({ "id": bot_id })).unwrap();
+        assert_eq!(qh["quietHours"]["from"], "22:00");
+        let qh_cleared = dispatch_req(&host, &conn_d, &driver, "bots.setQuietHours", json!({
+            "id": bot_id, "quietHours": null
+        })).unwrap();
+        assert!(qh_cleared["quietHours"].is_null());
+
+        // 4. Memory read: zero host path leaks + hash & mtimeMs present
+        let mem = dispatch_req(&host, &conn_d, &driver, "bots.memory", json!({ "id": bot_id })).unwrap();
+        assert!(!mem.to_string().contains(&home_str), "bots.memory leaked host path: {mem}");
+        assert_eq!(mem["role"]["path"], "ROLE.md");
+        let role_hash = mem["role"]["hash"].as_str().unwrap().to_string();
+
+        // 5. Role write with optimistic conflict detection
+        let stale_role = dispatch_req(&host, &conn_d, &driver, "bots.writeRole", json!({
+            "id": bot_id, "text": "# Updated Role\n", "expectedHash": "wrong-hash"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &stale_role)["error"]["code"], "conflict");
+
+        let ok_role = dispatch_req(&host, &conn_d, &driver, "bots.writeRole", json!({
+            "id": bot_id, "text": "# Updated Role\n", "expectedHash": role_hash
+        })).unwrap();
+        assert!(ok_role["hash"].as_str().is_some());
+
+        // 6. Memory full edit + optimistic conflict detection
+        let mem_written = dispatch_req(&host, &conn_d, &driver, "bots.writeMemory", json!({
+            "id": bot_id, "place": "bot", "text": "- 2026-12-11 Ship Phase 3\n"
+        })).unwrap();
+        let mem_hash = mem_written["hash"].as_str().unwrap().to_string();
+        let stale_mem = dispatch_req(&host, &conn_d, &driver, "bots.writeMemory", json!({
+            "id": bot_id, "place": "bot", "text": "overwrite", "expectedHash": "stale-hash"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &stale_mem)["error"]["code"], "conflict");
+        let mem_written2 = dispatch_req(&host, &conn_d, &driver, "bots.writeMemory", json!({
+            "id": bot_id, "place": "bot", "text": "- 2026-12-11 Ship Phase 3 cleanly\n", "expectedHash": mem_hash
+        })).unwrap();
+        assert!(mem_written2["text"].as_str().unwrap().contains("cleanly"));
+
+        // 7. Team brief read & write with optimistic conflict detection
+        let brief1 = dispatch_req(&host, &conn_d, &driver, "bots.brief", json!({})).unwrap();
+        let brief_hash = brief1["hash"].as_str().unwrap().to_string();
+        let brief_saved = dispatch_req(&host, &conn_d, &driver, "bots.writeBrief", json!({
+            "text": "Always run tests before merging.", "expectedHash": brief_hash
+        })).unwrap();
+        assert_eq!(brief_saved["text"].as_str().unwrap().trim(), "Always run tests before merging.");
+        let stale_brief = dispatch_req(&host, &conn_d, &driver, "bots.writeBrief", json!({
+            "text": "Stale edit", "expectedHash": "stale-brief-hash"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &stale_brief)["error"]["code"], "conflict");
+
+        // 8. Duties CRUD (sanitized: zero projectPath)
+        let now_iso = Utc::now().to_rfc3339();
+        let duty_created = dispatch_req(&host, &conn_d, &driver, "bots.dutyCreate", json!({
+            "id": bot_id,
+            "input": {
+                "name": "Daily standup",
+                "prompt": "Summarize merged PRs.",
+                "schedule": { "kind": "preset", "preset": "daily", "hour": 9, "minute": 0, "timezone": "UTC", "dtstart": now_iso },
+                "enabled": false
+            }
+        })).unwrap();
+        let duty_id = duty_created["duty"]["id"].as_str().unwrap().to_string();
+        assert!(duty_created["duty"].get("projectPath").is_none(), "duty leaked projectPath");
+        assert!(!duty_created.to_string().contains(&home_str));
+
+        let duty_toggled = dispatch_req(&host, &conn_d, &driver, "bots.dutyToggle", json!({
+            "id": bot_id, "dutyId": duty_id, "enabled": true
+        })).unwrap();
+        assert_eq!(duty_toggled["duty"]["enabled"], true);
+
+        let duty_deleted = dispatch_req(&host, &conn_d, &driver, "bots.dutyDelete", json!({
+            "id": bot_id, "dutyId": duty_id
+        })).unwrap();
+        assert_eq!(duty_deleted["deleted"], true);
+
+        // 9. Chat apps (redacted, zero tokens), spend, handoffs, resumeAll, delete
+        let apps = dispatch_req(&host, &conn_d, &driver, "bots.chatApps", json!({ "id": bot_id })).unwrap();
+        assert_eq!(apps["botId"], bot_id);
+        assert!(apps["services"].as_array().unwrap().len() >= 2);
+        let spend = dispatch_req(&host, &conn_d, &driver, "bots.spend", json!({ "id": bot_id })).unwrap();
+        assert_eq!(spend["bots"].as_array().unwrap().len(), 1);
+        let handoffs = dispatch_req(&host, &conn_d, &driver, "bots.handoffs", json!({ "id": bot_id })).unwrap();
+        assert!(handoffs["handoffs"].is_array());
+        let resumed = dispatch_req(&host, &conn_d, &driver, "bots.resumeAll", json!({})).unwrap();
+        assert!(resumed["bots"].is_array());
+        let deleted = dispatch_req(&host, &conn_d, &driver, "bots.delete", json!({ "id": bot_id })).unwrap();
+        assert_eq!(deleted["deleted"], true);
+    }
+
+    #[test]
+    fn phase3_swarm_board_pagination_coalescing_and_runs_sanitization() {
+        let _home = store::temp_home();
+        let (host, conn_d, driver, manager, sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // Create a swarm via SwarmHost and bind it to a session.
+        let swarm_host = manager.swarm_host();
+        let snap = swarm_host
+            .manager()
+            .create_swarm_with_options(
+                "Phase 3 Swarm",
+                "Ship live swarm mobile parity",
+                "/Users/secret/private-workspace",
+                Some("gemini-4-neon".into()),
+                Some("sess-swarm-1".into()),
+                Some("tab-coord-1".into()),
+            )
+            .unwrap();
+        let swarm_id = snap.swarm_id.clone();
+
+        // `swarm.overview` resolves by sessionId and strips raw host paths.
+        let overview = dispatch_req(&host, &conn_d, &driver, "swarm.overview", json!({ "sessionId": "sess-swarm-1" })).unwrap();
+        assert_eq!(overview["swarm"]["swarmId"], swarm_id);
+        assert!(!overview.to_string().contains("/Users/secret/private-workspace"));
+
+        // `swarm.setTitle` updates title cleanly.
+        let renamed = dispatch_req(&host, &conn_d, &driver, "swarm.setTitle", json!({
+            "swarmId": swarm_id, "title": "Renamed Swarm"
+        })).unwrap();
+        assert_eq!(renamed["title"], "Renamed Swarm");
+
+        // Post 5 messages and verify cursor pagination (`since` + `limit` + `hasMore` + `nextSince`).
+        for i in 1..=5 {
+            dispatch_req(&host, &conn_d, &driver, "swarm.postMessage", json!({
+                "swarmId": swarm_id,
+                "text": format!("msg-{i}"),
+                "channel": if i % 2 == 0 { "even" } else { "odd" }
+            })).unwrap();
+        }
+        let page1 = dispatch_req(&host, &conn_d, &driver, "swarm.board", json!({
+            "swarmId": swarm_id, "since": 0, "limit": 2
+        })).unwrap();
+        assert_eq!(page1["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(page1["hasMore"], true);
+        let cursor1 = page1["nextSince"].as_u64().unwrap();
+        let page2 = dispatch_req(&host, &conn_d, &driver, "swarm.board", json!({
+            "swarmId": swarm_id, "since": cursor1, "limit": 10
+        })).unwrap();
+        assert_eq!(page2["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(page2["hasMore"], false);
+
+        // `swarm.members` & `swarm.switchModel`
+        let members = dispatch_req(&host, &conn_d, &driver, "swarm.members", json!({ "swarmId": swarm_id })).unwrap();
+        assert_eq!(members["members"].as_array().unwrap().len(), 1);
+        assert!(members["members"][0].get("worktreePath").is_none());
+        let switched = dispatch_req(&host, &conn_d, &driver, "swarm.switchModel", json!({
+            "swarmId": swarm_id, "name": "coordinator", "model": "claude-sonnet-4-6"
+        })).unwrap();
+        assert_eq!(switched["member"]["desiredModel"], "claude-sonnet-4-6");
+
+        // `swarm.subscribe` + rapid burst coalescing: 250 swarm events + 150 run events
+        // MUST collapse into exactly 1 `swarm.changed` and 1 `runs.changed` without
+        // ever overflowing the 128-message outbound queue!
+        let _ = conn_d.invalidations().take();
+        let sub = dispatch_req(&host, &conn_d, &driver, "swarm.subscribe", json!({ "swarmId": swarm_id })).unwrap();
+        let sub_id = sub["subscriptionId"].as_str().unwrap().to_string();
+        assert_eq!(sub["swarmId"], swarm_id);
+
+        let event_sink: &dyn crate::sink::EventSink = sink.as_ref();
+        for i in 0..250 {
+            event_sink.emit(crate::swarm_board::SWARM_BOARD_EVENT, &json!({ "swarmId": swarm_id, "seq": i }));
+        }
+        for i in 0..150 {
+            event_sink.emit(crate::orchestration::RUN_EVENT, &json!({ "id": format!("run-{i}") }));
+        }
+        assert!(conn_d.check_buffer().is_ok(), "rapid swarm/run bursts must never overflow outbound queue");
+        let coalesced = conn_d.invalidations().take();
+        let methods: Vec<&str> = coalesced.iter().filter_map(|v| v["method"].as_str()).collect();
+        assert_eq!(methods, vec!["swarm.changed", "runs.changed"]);
+
+        let unsub = dispatch_req(&host, &conn_d, &driver, "swarm.unsubscribe", json!({ "subscriptionId": sub_id })).unwrap();
+        assert_eq!(unsub["removed"], true);
+
+        // `runs.list` & `runs.get` (missing sessionId returns null)
+        let runs = dispatch_req(&host, &conn_d, &driver, "runs.list", json!({})).unwrap();
+        assert!(runs["runs"].is_array());
+        let none_run = dispatch_req(&host, &conn_d, &driver, "runs.get", json!({ "sessionId": "sess-no-run" })).unwrap();
+        assert!(none_run["run"].is_null());
+    }
+
+    #[test]
+    fn phase3_automations_and_residents_round_trip() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("auto-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let proj = store::projects::add(repo.to_str().unwrap()).unwrap();
+        let proj_id = store::projects::public_id(&proj.path);
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+        let now_iso = Utc::now().to_rfc3339();
+
+        // Create standalone automation via opaque `projectId` (never raw `projectPath`).
+        let created = dispatch_req(&host, &conn_d, &driver, "automations.create", json!({
+            "input": {
+                "name": "Nightly audit",
+                "enabled": false,
+                "projectId": proj_id,
+                "harness": "claude",
+                "prompt": "Check for regressions.",
+                "workspace": "newWorktree",
+                "schedule": {
+                    "kind": "preset",
+                    "preset": "daily",
+                    "hour": 2,
+                    "minute": 30,
+                    "timezone": "UTC",
+                    "dtstart": now_iso
+                }
+            }
+        })).unwrap();
+        let auto_id = created["automation"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["automation"]["name"], "Nightly audit");
+        assert_eq!(created["automation"]["projectId"], proj_id);
+        assert_eq!(created["automation"]["projectName"], "auto-repo");
+        assert!(created["automation"].get("projectPath").is_none());
+        assert!(!created.to_string().contains(&proj.path));
+
+        // List, get, runs, setEnabled, update, delete
+        let listed = dispatch_req(&host, &conn_d, &driver, "automations.list", json!({})).unwrap();
+        assert_eq!(listed["automations"].as_array().unwrap().len(), 1);
+        let fetched = dispatch_req(&host, &conn_d, &driver, "automations.get", json!({ "id": auto_id })).unwrap();
+        assert_eq!(fetched["automation"]["id"], auto_id);
+        let runs = dispatch_req(&host, &conn_d, &driver, "automations.runs", json!({ "id": auto_id })).unwrap();
+        assert!(runs["runs"].as_array().unwrap().is_empty());
+
+        let toggled = dispatch_req(&host, &conn_d, &driver, "automations.setEnabled", json!({
+            "id": auto_id, "enabled": true
+        })).unwrap();
+        assert_eq!(toggled["automation"]["enabled"], true);
+
+        let deleted = dispatch_req(&host, &conn_d, &driver, "automations.delete", json!({ "id": auto_id })).unwrap();
+        assert_eq!(deleted["deleted"], true);
+
+        // Residents list, setEnabled, update
+        let res_list = dispatch_req(&host, &conn_d, &driver, "residents.list", json!({})).unwrap();
+        assert!(res_list["residents"].as_array().unwrap().len() >= 2);
+        let res_id = res_list["residents"][0]["id"].as_str().unwrap().to_string();
+        let res_off = dispatch_req(&host, &conn_d, &driver, "residents.setEnabled", json!({
+            "id": res_id, "enabled": false
+        })).unwrap();
+        assert_eq!(res_off["resident"]["enabled"], false);
+        let res_upd = dispatch_req(&host, &conn_d, &driver, "residents.update", json!({
+            "id": res_id, "name": "Steward Prime", "enabled": true
+        })).unwrap();
+        assert_eq!(res_upd["resident"]["name"], "Steward Prime");
+        assert_eq!(res_upd["resident"]["enabled"], true);
     }
 }

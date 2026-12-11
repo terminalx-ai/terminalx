@@ -103,8 +103,117 @@ import type {
   TransferTargetsParams,
   TransferTargetsResult,
 } from "./phase2-types";
+import type {
+  AutomationsCreateParams,
+  AutomationsDeleteParams,
+  AutomationsDeleteResult,
+  AutomationsGetParams,
+  AutomationsGetResult,
+  AutomationsListParams,
+  AutomationsListResult,
+  AutomationsRunNowParams,
+  AutomationsRunNowResult,
+  AutomationsRunsParams,
+  AutomationsRunsResult,
+  AutomationsSetEnabledParams,
+  AutomationsUpdateParams,
+  BotsBriefResult,
+  BotsChatAppUpdateParams,
+  BotsChatAppsParams,
+  BotsChatAppsResult,
+  BotsCreateParams,
+  BotsCreateResult,
+  BotsDeleteParams,
+  BotsDeleteResult,
+  BotsDutyCreateParams,
+  BotsDutyDeleteParams,
+  BotsDutyDeleteResult,
+  BotsDutyMutationResult,
+  BotsDutyRunNowParams,
+  BotsDutyRunNowResult,
+  BotsDutyToggleParams,
+  BotsDutyUpdateParams,
+  BotsHandoffActionParams,
+  BotsHandoffActionResult,
+  BotsHandoffsParams,
+  BotsHandoffsResult,
+  BotsItemCommentParams,
+  BotsItemDeliveryResult,
+  BotsItemGiveParams,
+  BotsItemReopenParams,
+  BotsItemResendParams,
+  BotsItemStopParams,
+  BotsItemStopResult,
+  BotsMemoryParams,
+  BotsMemoryResult,
+  BotsMoveParams,
+  BotsMoveResult,
+  BotsQuietHoursParams,
+  BotsQuietHoursResult,
+  BotsResumeAllResult,
+  BotsSetQuietHoursParams,
+  BotsSpendParams,
+  BotsSpendResult,
+  BotsSuggestionsParams,
+  BotsSuggestionsResult,
+  BotsTemplatesResult,
+  BotsUpdateParams,
+  BotsUpdateResult,
+  BotsWriteBriefParams,
+  BotsWriteMemoryParams,
+  BotsWriteMemoryResult,
+  BotsWriteRoleParams,
+  BotsWriteRoleResult,
+  ResidentsListResult,
+  ResidentsMutationResult,
+  ResidentsSetEnabledParams,
+  ResidentsUpdateParams,
+  RunsApprovePlanParams,
+  RunsApprovePlanResult,
+  RunsCancelParams,
+  RunsCancelResult,
+  RunsCreateParams,
+  RunsCreateResult,
+  RunsGetParams,
+  RunsGetResult,
+  RunsListParams,
+  RunsListResult,
+  RunsMergeParams,
+  RunsMergeResult,
+  RunsPiecesParams,
+  RunsPiecesResult,
+  RunsRejectPlanParams,
+  RunsRejectPlanResult,
+  RunsRetryPieceParams,
+  RunsRetryPieceResult,
+  RunsSendBackPieceParams,
+  RunsSendBackPieceResult,
+  RunsTakeOverPieceParams,
+  RunsTakeOverPieceResult,
+  RunsWidenScopeParams,
+  RunsWidenScopeResult,
+  SwarmAddWorkerParams,
+  SwarmBoardParams,
+  SwarmBoardResult,
+  SwarmKillWorkerParams,
+  SwarmMemberMutationResult,
+  SwarmMembersParams,
+  SwarmMembersResult,
+  SwarmOverviewParams,
+  SwarmOverviewResult,
+  SwarmPostMessageParams,
+  SwarmPostMessageResult,
+  SwarmSetTitleParams,
+  SwarmSetTitleResult,
+  SwarmSubscribeParams,
+  SwarmSubscribeResult,
+  SwarmSwitchModelParams,
+  SwarmUnsubscribeParams,
+  SwarmUnsubscribeResult,
+} from "./phase3-types";
 
 export * from "./phase2-types";
+export * from "./phase3-types";
 
 
 /** A computer's answer to `host.describe`. */
@@ -237,6 +346,12 @@ export interface HostFeatures {
   issuesPipeline?: number;
   /** PRO-637: SSH fleet listing and host-to-host workspace transfers. */
   multiMachineTransfer?: number;
+  /** PRO-638: Full bots authoring & management (only advertised while desktop Bots setting is enabled). */
+  botsManage?: number;
+  /** PRO-639: Live Swarm Board and multi-agent Orchestrator Runs (`swarm.*`, `runs.*`, coalesced invalidations). */
+  swarmOrchestration?: number;
+  /** PRO-640: Local standalone automations and Resident Personas (`automations.*`, `residents.*`). */
+  automations?: number;
 }
 /** A terminal observation: retained output first, then live output, and the pane's size when it changes; `error` when the Mac refused or ended it. */
 export interface TerminalPacket { type: string; chunk?: string; serialized?: string; cols?: number; rows?: number; message?: string }
@@ -625,6 +740,8 @@ export class HostApi {
   private cachedStatus?: Promise<HostStatus | null>;
   private featureListeners = new Set<() => void>();
   private botListeners = new Set<() => void>();
+  private swarmListeners = new Set<() => void>();
+  private runsListeners = new Set<() => void>();
   private settingsListeners = new Set<() => void>();
   private notesListeners = new Set<(sessionId: string) => void>();
   private lists = new Map<string, { version: string; value: unknown }>();
@@ -637,6 +754,8 @@ export class HostApi {
     connection.onEvent((event) => {
       if (event.method === "sync.capabilitiesChanged") this.featuresChanged();
       if (event.method === "bots.changed") for (const listener of [...this.botListeners]) listener();
+      if (event.method === "swarm.changed") for (const listener of [...this.swarmListeners]) listener();
+      if (event.method === "runs.changed") for (const listener of [...this.runsListeners]) listener();
       if (event.method === "settings.changed") for (const listener of this.settingsListeners) listener();
       if (event.method === "chat.changed") {
         const worktreeId = (event.params as { worktreeId?: unknown } | null)?.worktreeId;
@@ -655,6 +774,18 @@ export class HostApi {
   onSettingsChanged(listener: () => void): () => void {
     this.settingsListeners.add(listener);
     return () => { this.settingsListeners.delete(listener); };
+  }
+
+  /** Subscribes to coalesced `swarm.changed` invalidation notifications (PRO-639). */
+  onSwarmChanged(listener: () => void): () => void {
+    this.swarmListeners.add(listener);
+    return () => { this.swarmListeners.delete(listener); };
+  }
+
+  /** Subscribes to coalesced `runs.changed` invalidation notifications (PRO-639). */
+  onRunsChanged(listener: () => void): () => void {
+    this.runsListeners.add(listener);
+    return () => { this.runsListeners.delete(listener); };
   }
 
   resetConnection(hostChanged = false): void {
@@ -2271,6 +2402,528 @@ export class HostApi {
   transferCancel(params: TransferCancelParams): Promise<RpcMutationResult<TransferCancelResult>> {
     return this.phase2Mutate<TransferCancelResult>("transfer.cancel", {
       transferId: params.transferId,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 3 Capabilities & RPCs (PRO-638, PRO-639, PRO-640)
+  // -------------------------------------------------------------------------
+
+  /** Whether this computer supports PRO-638 full bots authoring & management (`botsManage: 1`). */
+  async hasBotsManage(): Promise<boolean> {
+    return (await this.features()).botsManage === 1;
+  }
+
+  /** Whether this computer supports PRO-639 live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`). */
+  async hasSwarmOrchestration(): Promise<boolean> {
+    return (await this.features()).swarmOrchestration === 1;
+  }
+
+  /** Whether this computer supports PRO-640 local automations & Resident Personas (`automations: 1`). */
+  async hasAutomations(): Promise<boolean> {
+    return (await this.features()).automations === 1;
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-638 — Bots Authoring & Management (`botsManage: 1`)
+  // -------------------------------------------------------------------------
+
+  botsTemplates(): Promise<BotsTemplatesResult> {
+    return this.phase2Read<BotsTemplatesResult>("bots.templates", {});
+  }
+
+  botsSuggestions(params: BotsSuggestionsParams): Promise<BotsSuggestionsResult> {
+    return this.phase2Read<BotsSuggestionsResult>("bots.suggestions", { id: params.id });
+  }
+
+  botsMemory(params: BotsMemoryParams): Promise<BotsMemoryResult> {
+    return this.phase2Read<BotsMemoryResult>("bots.memory", { id: params.id });
+  }
+
+  botsBrief(): Promise<BotsBriefResult> {
+    return this.phase2Read<BotsBriefResult>("bots.brief", {});
+  }
+
+  botsHandoffs(params: BotsHandoffsParams = {}): Promise<BotsHandoffsResult> {
+    return this.phase2Read<BotsHandoffsResult>("bots.handoffs", { id: params.id });
+  }
+
+  botsSpend(params: BotsSpendParams = {}): Promise<BotsSpendResult> {
+    return this.phase2Read<BotsSpendResult>("bots.spend", { id: params.id });
+  }
+
+  botsChatApps(params: BotsChatAppsParams): Promise<BotsChatAppsResult> {
+    return this.phase2Read<BotsChatAppsResult>("bots.chatApps", { id: params.id });
+  }
+
+  botsQuietHours(params: BotsQuietHoursParams): Promise<BotsQuietHoursResult> {
+    return this.phase2Read<BotsQuietHoursResult>("bots.quietHours", { id: params.id });
+  }
+
+  botsCreate(params: BotsCreateParams): Promise<RpcMutationResult<BotsCreateResult>> {
+    return this.phase2Mutate<BotsCreateResult>("bots.create", {
+      roleTemplateId: params.roleTemplateId,
+      name: params.name,
+      roleTitle: params.roleTitle,
+      harness: params.harness,
+      model: params.model,
+      effort: params.effort,
+      access: params.access,
+      reportsTo: params.reportsTo,
+      worksIn: params.worksIn,
+      roleText: params.roleText,
+      quietHours: params.quietHours,
+    });
+  }
+
+  botsUpdate(params: BotsUpdateParams): Promise<RpcMutationResult<BotsUpdateResult>> {
+    return this.phase2Mutate<BotsUpdateResult>("bots.update", {
+      id: params.id,
+      patch: compactParams(params.patch as Record<string, unknown>),
+    });
+  }
+
+  botsDelete(params: BotsDeleteParams): Promise<RpcMutationResult<BotsDeleteResult>> {
+    return this.phase2Mutate<BotsDeleteResult>("bots.delete", { id: params.id });
+  }
+
+  botsMove(params: BotsMoveParams): Promise<RpcMutationResult<BotsMoveResult>> {
+    return this.phase2Mutate<BotsMoveResult>("bots.move", {
+      id: params.id,
+      destination: params.destination,
+    });
+  }
+
+  botsResumeAll(): Promise<RpcMutationResult<BotsResumeAllResult>> {
+    return this.phase2Mutate<BotsResumeAllResult>("bots.resumeAll", {});
+  }
+
+  botsWriteRole(params: BotsWriteRoleParams): Promise<RpcMutationResult<BotsWriteRoleResult>> {
+    return this.phase2Mutate<BotsWriteRoleResult>("bots.writeRole", {
+      id: params.id,
+      text: params.text,
+      expectedHash: params.expectedHash,
+      expectedMtimeMs: params.expectedMtimeMs,
+    });
+  }
+
+  botsWriteMemory(params: BotsWriteMemoryParams): Promise<RpcMutationResult<BotsWriteMemoryResult>> {
+    return this.phase2Mutate<BotsWriteMemoryResult>("bots.writeMemory", {
+      id: params.id,
+      place: params.place,
+      text: params.text,
+      addNote: params.addNote,
+      forgetLine: params.forgetLine,
+      forgetIndex: params.forgetIndex,
+      undoChange: params.undoChange,
+      expectedHash: params.expectedHash,
+      expectedMtimeMs: params.expectedMtimeMs,
+    });
+  }
+
+  botsWriteBrief(params: BotsWriteBriefParams): Promise<RpcMutationResult<BotsBriefResult>> {
+    return this.phase2Mutate<BotsBriefResult>("bots.writeBrief", {
+      text: params.text,
+      expectedHash: params.expectedHash,
+      expectedMtimeMs: params.expectedMtimeMs,
+    });
+  }
+
+  botsDutyCreate(params: BotsDutyCreateParams): Promise<RpcMutationResult<BotsDutyMutationResult>> {
+    return this.phase2Mutate<BotsDutyMutationResult>("bots.dutyCreate", {
+      id: params.id,
+      input: compactParams(params.input as unknown as Record<string, unknown>),
+    });
+  }
+
+  botsDutyUpdate(params: BotsDutyUpdateParams): Promise<RpcMutationResult<BotsDutyMutationResult>> {
+    return this.phase2Mutate<BotsDutyMutationResult>("bots.dutyUpdate", {
+      id: params.id,
+      dutyId: params.dutyId,
+      input: compactParams(params.input as unknown as Record<string, unknown>),
+    });
+  }
+
+  botsDutyDelete(params: BotsDutyDeleteParams): Promise<RpcMutationResult<BotsDutyDeleteResult>> {
+    return this.phase2Mutate<BotsDutyDeleteResult>("bots.dutyDelete", {
+      id: params.id,
+      dutyId: params.dutyId,
+    });
+  }
+
+  botsDutyToggle(params: BotsDutyToggleParams): Promise<RpcMutationResult<BotsDutyMutationResult>> {
+    return this.phase2Mutate<BotsDutyMutationResult>("bots.dutyToggle", {
+      id: params.id,
+      dutyId: params.dutyId,
+      enabled: params.enabled,
+    });
+  }
+
+  botsDutyRunNow(params: BotsDutyRunNowParams): Promise<RpcMutationResult<BotsDutyRunNowResult>> {
+    return this.phase2Mutate<BotsDutyRunNowResult>("bots.dutyRunNow", {
+      id: params.id,
+      dutyId: params.dutyId,
+    });
+  }
+
+  botsItemGive(params: BotsItemGiveParams): Promise<RpcMutationResult<BotsItemDeliveryResult>> {
+    return this.phase2Mutate<BotsItemDeliveryResult>("bots.itemGive", {
+      id: params.id,
+      title: params.title,
+      summary: params.summary,
+      start: params.start,
+    });
+  }
+
+  botsItemComment(params: BotsItemCommentParams): Promise<RpcMutationResult<BotsItemDeliveryResult>> {
+    return this.phase2Mutate<BotsItemDeliveryResult>("bots.itemComment", {
+      id: params.id,
+      number: params.number,
+      text: params.text,
+    });
+  }
+
+  botsItemStop(params: BotsItemStopParams): Promise<RpcMutationResult<BotsItemStopResult>> {
+    return this.phase2Mutate<BotsItemStopResult>("bots.itemStop", {
+      id: params.id,
+      number: params.number,
+    });
+  }
+
+  botsItemResend(params: BotsItemResendParams): Promise<RpcMutationResult<BotsItemDeliveryResult>> {
+    return this.phase2Mutate<BotsItemDeliveryResult>("bots.itemResend", {
+      id: params.id,
+      number: params.number,
+    });
+  }
+
+  botsItemReopen(params: BotsItemReopenParams): Promise<RpcMutationResult<BotsItemDeliveryResult>> {
+    return this.phase2Mutate<BotsItemDeliveryResult>("bots.itemReopen", {
+      id: params.id,
+      number: params.number,
+    });
+  }
+
+  botsHandoffAction(params: BotsHandoffActionParams): Promise<RpcMutationResult<BotsHandoffActionResult>> {
+    if (params.action === "stop") {
+      return this.phase2Mutate<BotsHandoffActionResult>("bots.handoffAction", {
+        action: "stop",
+        number: params.number,
+      });
+    }
+    if (params.action === "resend") {
+      return this.phase2Mutate<BotsHandoffActionResult>("bots.handoffAction", {
+        action: "resend",
+        message: params.message,
+      });
+    }
+    return this.phase2Mutate<BotsHandoffActionResult>("bots.handoffAction", {
+      action: "handItem",
+      id: params.id,
+      to: params.to,
+      number: params.number,
+      note: params.note,
+      due: params.due,
+    });
+  }
+
+  botsChatAppUpdate(params: BotsChatAppUpdateParams): Promise<RpcMutationResult<BotsChatAppsResult>> {
+    switch (params.action) {
+      case "alsoSends":
+        return this.phase2Mutate<BotsChatAppsResult>("bots.chatAppUpdate", {
+          id: params.id,
+          action: "alsoSends",
+          services: params.services,
+        });
+      case "link":
+        return this.phase2Mutate<BotsChatAppsResult>("bots.chatAppUpdate", {
+          id: params.id,
+          action: "link",
+          service: params.service,
+        });
+      case "unlink":
+        return this.phase2Mutate<BotsChatAppsResult>("bots.chatAppUpdate", {
+          id: params.id,
+          action: "unlink",
+          service: params.service,
+          chat: params.chat,
+        });
+      case "connect":
+        return this.phase2Mutate<BotsChatAppsResult>("bots.chatAppUpdate", {
+          id: params.id,
+          action: "connect",
+          service: params.service,
+          token: params.token,
+          botToken: params.botToken,
+          appToken: params.appToken,
+        });
+      case "disconnect":
+        return this.phase2Mutate<BotsChatAppsResult>("bots.chatAppUpdate", {
+          id: params.id,
+          action: "disconnect",
+          service: params.service,
+        });
+    }
+  }
+
+  botsSetQuietHours(params: BotsSetQuietHoursParams): Promise<RpcMutationResult<BotsQuietHoursResult>> {
+    return this.phase2Mutate<BotsQuietHoursResult>("bots.setQuietHours", {
+      id: params.id,
+      quietHours: params.quietHours,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-639 — Live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
+  // -------------------------------------------------------------------------
+
+  swarmOverview(params: SwarmOverviewParams = {}): Promise<SwarmOverviewResult> {
+    return this.phase2Read<SwarmOverviewResult>("swarm.overview", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  swarmBoard(params: SwarmBoardParams = {}): Promise<SwarmBoardResult> {
+    return this.phase2Read<SwarmBoardResult>("swarm.board", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+      since: params.since,
+      limit: params.limit,
+      channel: params.channel,
+      threadId: params.threadId,
+    });
+  }
+
+  swarmMembers(params: SwarmMembersParams = {}): Promise<SwarmMembersResult> {
+    return this.phase2Read<SwarmMembersResult>("swarm.members", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+      includeKilled: params.includeKilled,
+    });
+  }
+
+  swarmSubscribe(params: SwarmSubscribeParams = {}): Promise<SwarmSubscribeResult> {
+    return this.phase2Read<SwarmSubscribeResult>("swarm.subscribe", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  swarmUnsubscribe(params: SwarmUnsubscribeParams): Promise<SwarmUnsubscribeResult> {
+    return this.phase2Read<SwarmUnsubscribeResult>("swarm.unsubscribe", {
+      subscriptionId: params.subscriptionId,
+    });
+  }
+
+  swarmPostMessage(params: SwarmPostMessageParams): Promise<RpcMutationResult<SwarmPostMessageResult>> {
+    return this.phase2Mutate<SwarmPostMessageResult>("swarm.postMessage", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+      text: params.text,
+      author: params.author,
+      threadId: params.threadId,
+      replyToSeq: params.replyToSeq,
+      tags: params.tags,
+      channel: params.channel,
+    });
+  }
+
+  swarmAddWorker(params: SwarmAddWorkerParams): Promise<RpcMutationResult<SwarmMemberMutationResult>> {
+    return this.phase2Mutate<SwarmMemberMutationResult>("swarm.addWorker", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+      name: params.name,
+      brief: params.brief,
+      role: params.role,
+      model: params.model,
+      workspaceMode: params.workspaceMode,
+      ownedSlice: params.ownedSlice,
+      threadId: params.threadId,
+    });
+  }
+
+  swarmSwitchModel(params: SwarmSwitchModelParams): Promise<RpcMutationResult<SwarmMemberMutationResult>> {
+    return this.phase2Mutate<SwarmMemberMutationResult>("swarm.switchModel", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+      name: params.name,
+      model: params.model,
+    });
+  }
+
+  swarmKillWorker(params: SwarmKillWorkerParams): Promise<RpcMutationResult<SwarmMemberMutationResult>> {
+    return this.phase2Mutate<SwarmMemberMutationResult>("swarm.killWorker", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+      name: params.name,
+    });
+  }
+
+  swarmSetTitle(params: SwarmSetTitleParams): Promise<RpcMutationResult<SwarmSetTitleResult>> {
+    return this.phase2Mutate<SwarmSetTitleResult>("swarm.setTitle", {
+      swarmId: params.swarmId,
+      sessionId: params.sessionId,
+      title: params.title,
+    });
+  }
+
+  runsList(params: RunsListParams = {}): Promise<RunsListResult> {
+    return this.phase2Read<RunsListResult>("runs.list", {
+      sessionId: params.sessionId,
+      state: params.state,
+    });
+  }
+
+  runsGet(params: RunsGetParams): Promise<RunsGetResult> {
+    return this.phase2Read<RunsGetResult>("runs.get", {
+      runId: params.runId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  runsPieces(params: RunsPiecesParams): Promise<RunsPiecesResult> {
+    return this.phase2Read<RunsPiecesResult>("runs.pieces", {
+      runId: params.runId,
+    });
+  }
+
+  runsCreate(params: RunsCreateParams): Promise<RpcMutationResult<RunsCreateResult>> {
+    return this.phase2Mutate<RunsCreateResult>("runs.create", {
+      sessionId: params.sessionId,
+      plan: params.plan,
+    });
+  }
+
+  runsApprovePlan(params: RunsApprovePlanParams): Promise<RpcMutationResult<RunsApprovePlanResult>> {
+    return this.phase2Mutate<RunsApprovePlanResult>("runs.approvePlan", {
+      runId: params.runId,
+    });
+  }
+
+  runsRejectPlan(params: RunsRejectPlanParams): Promise<RpcMutationResult<RunsRejectPlanResult>> {
+    return this.phase2Mutate<RunsRejectPlanResult>("runs.rejectPlan", {
+      runId: params.runId,
+      reason: params.reason,
+    });
+  }
+
+  runsRetryPiece(params: RunsRetryPieceParams): Promise<RpcMutationResult<RunsRetryPieceResult>> {
+    return this.phase2Mutate<RunsRetryPieceResult>("runs.retryPiece", {
+      runId: params.runId,
+      pieceId: params.pieceId,
+      note: params.note,
+    });
+  }
+
+  runsSendBackPiece(params: RunsSendBackPieceParams): Promise<RpcMutationResult<RunsSendBackPieceResult>> {
+    return this.phase2Mutate<RunsSendBackPieceResult>("runs.sendBackPiece", {
+      runId: params.runId,
+      pieceId: params.pieceId,
+      note: params.note,
+    });
+  }
+
+  runsTakeOverPiece(params: RunsTakeOverPieceParams): Promise<RpcMutationResult<RunsTakeOverPieceResult>> {
+    return this.phase2Mutate<RunsTakeOverPieceResult>("runs.takeOverPiece", {
+      runId: params.runId,
+      pieceId: params.pieceId,
+    });
+  }
+
+  runsWidenScope(params: RunsWidenScopeParams): Promise<RpcMutationResult<RunsWidenScopeResult>> {
+    return this.phase2Mutate<RunsWidenScopeResult>("runs.widenScope", {
+      runId: params.runId,
+      pieceId: params.pieceId,
+      own: params.own,
+    });
+  }
+
+  runsMerge(params: RunsMergeParams): Promise<RpcMutationResult<RunsMergeResult>> {
+    return this.phase2Mutate<RunsMergeResult>("runs.merge", {
+      runId: params.runId,
+      skip: params.skip,
+      recheck: params.recheck,
+    });
+  }
+
+  runsCancel(params: RunsCancelParams): Promise<RpcMutationResult<RunsCancelResult>> {
+    return this.phase2Mutate<RunsCancelResult>("runs.cancel", {
+      runId: params.runId,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-640 — Standalone Automations & Resident Personas (`automations: 1`)
+  // -------------------------------------------------------------------------
+
+  automationsList(params: AutomationsListParams = {}): Promise<AutomationsListResult> {
+    return this.phase2Read<AutomationsListResult>("automations.list", {
+      includeDuties: params.includeDuties,
+    });
+  }
+
+  automationsGet(params: AutomationsGetParams): Promise<AutomationsGetResult> {
+    return this.phase2Read<AutomationsGetResult>("automations.get", { id: params.id });
+  }
+
+  automationsRuns(params: AutomationsRunsParams): Promise<AutomationsRunsResult> {
+    return this.phase2Read<AutomationsRunsResult>("automations.runs", {
+      id: params.id,
+      limit: params.limit,
+    });
+  }
+
+  residentsList(): Promise<ResidentsListResult> {
+    return this.phase2Read<ResidentsListResult>("residents.list", {});
+  }
+
+  automationsCreate(params: AutomationsCreateParams): Promise<RpcMutationResult<AutomationsGetResult>> {
+    return this.phase2Mutate<AutomationsGetResult>("automations.create", {
+      input: compactParams(params.input as unknown as Record<string, unknown>),
+    });
+  }
+
+  automationsUpdate(params: AutomationsUpdateParams): Promise<RpcMutationResult<AutomationsGetResult>> {
+    return this.phase2Mutate<AutomationsGetResult>("automations.update", {
+      id: params.id,
+      input: compactParams(params.input as unknown as Record<string, unknown>),
+    });
+  }
+
+  automationsDelete(params: AutomationsDeleteParams): Promise<RpcMutationResult<AutomationsDeleteResult>> {
+    return this.phase2Mutate<AutomationsDeleteResult>("automations.delete", { id: params.id });
+  }
+
+  automationsSetEnabled(params: AutomationsSetEnabledParams): Promise<RpcMutationResult<AutomationsGetResult>> {
+    return this.phase2Mutate<AutomationsGetResult>("automations.setEnabled", {
+      id: params.id,
+      enabled: params.enabled,
+    });
+  }
+
+  automationsRunNow(params: AutomationsRunNowParams): Promise<RpcMutationResult<AutomationsRunNowResult>> {
+    return this.phase2Mutate<AutomationsRunNowResult>("automations.runNow", { id: params.id });
+  }
+
+  residentsUpdate(params: ResidentsUpdateParams): Promise<RpcMutationResult<ResidentsMutationResult>> {
+    return this.phase2Mutate<ResidentsMutationResult>("residents.update", {
+      id: params.id,
+      name: params.name,
+      role: params.role,
+      model: params.model,
+      enabled: params.enabled,
+      habits: params.habits,
+      heartbeat: params.heartbeat,
+      operatorScope: params.operatorScope,
+      rotationPolicy: params.rotationPolicy,
+    });
+  }
+
+  residentsSetEnabled(params: ResidentsSetEnabledParams): Promise<RpcMutationResult<ResidentsMutationResult>> {
+    return this.phase2Mutate<ResidentsMutationResult>("residents.setEnabled", {
+      id: params.id,
+      enabled: params.enabled,
     });
   }
 }

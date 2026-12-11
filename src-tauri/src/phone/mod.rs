@@ -16,6 +16,9 @@ mod phase2_fleet_transfer;
 mod phase2_issues_pipeline;
 mod phase2_pr_git;
 mod phase2_review_fs;
+pub(crate) mod phase3_automations;
+pub(crate) mod phase3_bots;
+pub(crate) mod phase3_swarm_runs;
 pub(crate) mod registry;
 pub(crate) mod rpc;
 pub(crate) mod send_ids;
@@ -146,7 +149,8 @@ impl Ended {
 }
 
 /// A change a phone reads again by itself: `sessions.changed`,
-/// `settings.changed`, `sync.capabilitiesChanged`, `bots.changed`. One pending of each says
+/// `settings.changed`, `sync.capabilitiesChanged`, `bots.changed`,
+/// `swarm.changed`, `runs.changed`. One pending of each says
 /// all a hundred would, so they collapse here instead of filling the
 /// outbound queue, which an agent's every event used to do (#1282).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +161,10 @@ pub(crate) enum Invalidation {
     /// `bots.changed`: a bot or a bot's work list changed (PRO-479).
     Bots = 8,
     MessageQueue = 16,
+    /// `swarm.changed`: a swarm board, roster, plan, or overview changed (PRO-639).
+    Swarm = 32,
+    /// `runs.changed`: an orchestration run or piece state changed (PRO-639).
+    Runs = 64,
 }
 
 #[derive(Default)]
@@ -182,6 +190,8 @@ impl Invalidations {
             (Invalidation::Sessions, "sessions.changed"),
             (Invalidation::Bots, "bots.changed"),
             (Invalidation::MessageQueue, "session.queueChanged"),
+            (Invalidation::Swarm, "swarm.changed"),
+            (Invalidation::Runs, "runs.changed"),
         ]
         .into_iter()
         .filter(|(which, _)| bits & *which as u8 != 0)
@@ -906,6 +916,29 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "sshFleet.list",
         "transfer.targets",
         "transfer.status",
+        // Phase 3 — Full Bots authoring & management reads (PRO-638).
+        "bots.templates",
+        "bots.suggestions",
+        "bots.memory",
+        "bots.brief",
+        "bots.handoffs",
+        "bots.spend",
+        "bots.chatApps",
+        "bots.quietHours",
+        // Phase 3 — Live Swarm board & Orchestrator Runs reads (PRO-639).
+        "swarm.overview",
+        "swarm.board",
+        "swarm.members",
+        "swarm.subscribe",
+        "swarm.unsubscribe",
+        "runs.list",
+        "runs.get",
+        "runs.pieces",
+        // Phase 3 — Standalone Automations & Resident Personas reads (PRO-640).
+        "automations.list",
+        "automations.get",
+        "automations.runs",
+        "residents.list",
     ];
     const DRIVER: &[&str] = &[
         // What the phone calls itself (PRO-314).
@@ -1011,6 +1044,51 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         // Host-to-host workspace transfer mutations (PRO-637).
         "transfer.start",
         "transfer.cancel",
+        // Phase 3 — Full Bots authoring & management mutations (PRO-638).
+        "bots.create",
+        "bots.update",
+        "bots.delete",
+        "bots.move",
+        "bots.resumeAll",
+        "bots.writeRole",
+        "bots.writeMemory",
+        "bots.writeBrief",
+        "bots.dutyCreate",
+        "bots.dutyUpdate",
+        "bots.dutyDelete",
+        "bots.dutyToggle",
+        "bots.dutyRunNow",
+        "bots.itemGive",
+        "bots.itemComment",
+        "bots.itemStop",
+        "bots.itemResend",
+        "bots.itemReopen",
+        "bots.handoffAction",
+        "bots.chatAppUpdate",
+        "bots.setQuietHours",
+        // Phase 3 — Live Swarm board & Orchestrator Runs mutations (PRO-639).
+        "swarm.postMessage",
+        "swarm.addWorker",
+        "swarm.switchModel",
+        "swarm.killWorker",
+        "swarm.setTitle",
+        "runs.create",
+        "runs.approvePlan",
+        "runs.rejectPlan",
+        "runs.retryPiece",
+        "runs.sendBackPiece",
+        "runs.takeOverPiece",
+        "runs.widenScope",
+        "runs.merge",
+        "runs.cancel",
+        // Phase 3 — Standalone Automations & Resident Personas mutations (PRO-640).
+        "automations.create",
+        "automations.update",
+        "automations.delete",
+        "automations.setEnabled",
+        "automations.runNow",
+        "residents.update",
+        "residents.setEnabled",
     ];
     VIEWER.contains(&method) || (scope == DeviceScope::Driver && DRIVER.contains(&method))
 }

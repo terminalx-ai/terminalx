@@ -902,13 +902,17 @@ impl ApprovalPhone {
 /// - `fsWrite`: worktree-confined file write, mkdir, rename, and delete with optimistic mtime concurrency (PRO-635).
 /// - `issuesPipeline`: multi-tracker issues, work claims, issue pipeline controls, and `sessions.create.issue` (PRO-636).
 /// - `multiMachineTransfer`: SSH fleet discovery/listing and host-to-host workspace transfer orchestration (PRO-637).
+/// - `botsManage`: full Bots authoring, Role/Memory/Brief editors, duties CRUD, backlog items, handoffs, chat apps, spend & quiet hours (PRO-638).
+/// - `swarmOrchestration`: live Swarm board, roster, worker steering, and Orchestrator Runs plan gate & piece steering (PRO-639).
+/// - `automations`: standalone Automations CRUD/run-now/history and Resident Personas management (PRO-640).
 pub fn features() -> Value {
     serde_json::json!({
         "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1,
         "terminal": 1, "closeTab": 1, "layeredConfiguration": 2, "questions": 1,
         "sessionAccounts": 1, "bots": 1, "pin": 1, "messageQueue": 1,
         "sessionLifecycle": 1, "composerExtras": 1, "transcriptTools": 1, "shellTerminals": 1,
-        "gitNetworkPr": 1, "diffReview": 1, "fsWrite": 1, "issuesPipeline": 1, "multiMachineTransfer": 1
+        "gitNetworkPr": 1, "diffReview": 1, "fsWrite": 1, "issuesPipeline": 1, "multiMachineTransfer": 1,
+        "botsManage": 1, "swarmOrchestration": 1, "automations": 1
     })
 }
 
@@ -1043,6 +1047,16 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
     }
     if let Some(result) = lifecycle_and_tools(manager, &actor, &grant, string("connection")?, method, &params) {
         return result;
+    }
+    if matches!(method, "botsManage" | "swarm" | "runs" | "automations") {
+        drop(grant.enter()?);
+        return match method {
+            "botsManage" => crate::phone::phase3_bots::runtime_execute(manager, &grant, &params),
+            "swarm" => crate::phone::phase3_swarm_runs::runtime_execute_swarm(manager, &grant, &params),
+            "runs" => crate::phone::phase3_swarm_runs::runtime_execute_runs(manager, &grant, &params),
+            "automations" => crate::phone::phase3_automations::runtime_execute(manager, &grant, &params),
+            _ => unreachable!(),
+        };
     }
     if matches!(method, "permission" | "questions") {
         let (session, tab) = (string("sessionId")?, string("tabId")?);
