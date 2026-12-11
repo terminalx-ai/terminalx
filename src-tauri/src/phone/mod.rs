@@ -813,10 +813,6 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
     }
     const VIEWER: &[&str] = &[
         "status.get",
-        "presence.join",
-        "presence.leave",
-        "presence.heartbeat",
-        "presence.list",
         "chat.post",
         "chat.list",
         "sessions.summaries",
@@ -828,9 +824,6 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "transport.negotiate",
         "session.subscribe",
         "session.unsubscribe",
-        "session.status",
-        "session.roster",
-        "session.tabs.list",
         "terminal.read",
         "terminal.subscribe",
         "terminal.unsubscribe",
@@ -878,20 +871,24 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "git.branches",
         "git.branchBase",
         "git.branchDiffSize",
+        // Rich composer reads (PRO-630).
+        "session.files",
+        "session.commands",
+        "snippets.list",
+        "models.loadouts",
+        // Transcript tools & checkpoints reads (PRO-631).
+        "session.checkpoints",
+        "session.mediaPreview",
+        // Standalone shell terminal listing (PRO-633).
+        "pty.list",
     ];
     const DRIVER: &[&str] = &[
         // What the phone calls itself (PRO-314).
         "device.describe",
         "pairing.getEndpoints",
         "pairing.provisionRelay",
-        "terminal.send",
         // Starts the tab's agent, and moves a native Codex tab to its terminal.
         "terminal.open",
-        "terminal.control.get",
-        "terminal.control.acquire",
-        "terminal.control.release",
-        "steerLease.get",
-        "steerLease.acquire",
         "steerLease.release",
         "steerLease.queueInput",
         "chat.promoteToAgent",
@@ -923,6 +920,36 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "git.stage",
         "git.unstage",
         "git.commit",
+        // Session & worktree lifecycle mutations (PRO-629).
+        "sessions.rename",
+        "sessions.setStatus",
+        "sessions.setArchived",
+        "sessions.deletePreflight",
+        "sessions.delete",
+        "session.renameTab",
+        "session.reopenTab",
+        "session.addTab",
+        // Rich composer mutations (PRO-630).
+        "snippets.save",
+        "snippets.delete",
+        "session.cancelQueued",
+        "session.editQueued",
+        "session.sendQueuedNow",
+        "session.setFastMode",
+        // Transcript tools & checkpoints mutations (PRO-631).
+        "sideQuestion.ask",
+        "sideQuestion.cancel",
+        "session.undoTurn",
+        "session.keepTurn",
+        "session.restoreUndo",
+        "session.previewReset",
+        "session.resetChat",
+        "session.fork",
+        // Standalone shell terminal mutations (PRO-633).
+        "pty.spawn",
+        "pty.resize",
+        "pty.rename",
+        "pty.kill",
     ];
     VIEWER.contains(&method) || (scope == DeviceScope::Driver && DRIVER.contains(&method))
 }

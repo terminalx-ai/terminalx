@@ -2609,8 +2609,17 @@ mod tests {
             assert!(allowed_method(DeviceScope::Driver, control), "{control}");
             assert!(!allowed_method(DeviceScope::Viewer, control), "{control} is a driver's");
         }
-        assert!(allowed_method(DeviceScope::Driver, "terminal.send"));
         assert!(allowed_method(DeviceScope::Driver, "session.send"));
+        // Dead stub methods removed in PRO-633 are denied for both scopes.
+        for removed in [
+            "presence.join", "presence.leave", "presence.heartbeat", "presence.list",
+            "session.status", "session.roster", "session.tabs.list",
+            "terminal.send", "terminal.control.get", "terminal.control.acquire", "terminal.control.release",
+            "steerLease.get", "steerLease.acquire",
+        ] {
+            assert!(!allowed_method(DeviceScope::Viewer, removed), "{removed} must be denied for viewer");
+            assert!(!allowed_method(DeviceScope::Driver, removed), "{removed} must be denied for driver");
+        }
         assert!(allowed_method(DeviceScope::Driver, "permission.respond"));
         assert!(!allowed_method(DeviceScope::Viewer, "permission.respond"));
         // #979: a question is answered by whoever may answer a permission request.

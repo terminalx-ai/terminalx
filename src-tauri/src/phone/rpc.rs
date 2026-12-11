@@ -1152,7 +1152,7 @@ pub(crate) fn dispatch(
     let result = match method {
         "sync.capabilities" => no_params(&params).map(|_| capabilities_for(connection.owner.build(), crate::bots::enabled())),
         "transport.negotiate" => parse_params(params).map(|params| negotiate(connection, params)),
-        "sessions.summaries" => parse_params(params).and_then(|params: ConditionalParams| conditional(session_summaries(connection)?, params.version)),
+        "sessions.summaries" => parse_params(params).and_then(|params: SessionSummariesParams| conditional(session_summaries(connection, params.include_archived)?, params.version)),
         "session.sync" => parse_params(params).and_then(|params| session_sync(connection, request_id(request), params)),
         "session.tail" => parse_params(params).and_then(|params| session_tail(connection, request_id(request), params)),
         "sync.prefetch" => parse_params(params).and_then(|params| prefetch(connection, params)),
@@ -1271,7 +1271,7 @@ pub(crate) fn dispatch(
             require_driver(device).and_then(|_| parse_params(params).and_then(|params| queue_input(connection, params)))
         }
         "steerLease.release" => parse_params(params).and_then(|params| release_input(connection, params)),
-        "sessions.options" => no_params(&params).and_then(|_| new_session_options(manager, connection.owner.build(), require_driver(device).is_ok())),
+        "sessions.options" => parse_params(params).and_then(|params: SessionOptionsParams| new_session_options(manager, connection.owner.build(), require_driver(device).is_ok(), params.project_id.as_deref())),
         "sessions.create" => {
             require_driver(device).and_then(|_| parse_params(params).and_then(|params| create_session(manager, connection, params)))
         }
@@ -1307,6 +1307,172 @@ pub(crate) fn dispatch(
         "git.repositories" | "git.status" | "git.workingChanges" | "git.diff" | "git.fileContents" | "git.mediaContent" => dispatch_git(connection, method, params),
         "git.reviewRange" | "git.changesBetween" | "git.log" | "git.branches" | "git.branchBase" | "git.branchDiffSize" => dispatch_git(connection, method, params),
         "git.stage" | "git.unstage" | "git.commit" => require_driver(device).and_then(|_| dispatch_git(connection, method, params)),
+        // Session & worktree lifecycle mutations (PRO-629).
+        "sessions.rename" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: SessionRenameParams| {
+            let reply = connection.call("renameSession", json!({"sessionId": params.session_id, "title": params.title}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "sessions.setStatus" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: SessionSetStatusParams| {
+            let reply = connection.call("setStatus", json!({"sessionId": params.session_id, "manualStatus": params.manual_status}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "sessions.setArchived" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: SessionSetArchivedParams| {
+            connection.call("setArchived", json!({"sessionId": params.session_id, "archived": params.archived}))
+        })),
+        "sessions.deletePreflight" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: SessionIdParams| {
+            connection.call("deletePreflight", json!({"sessionId": params.session_id}))
+        })),
+        "sessions.delete" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: SessionDeleteParams| {
+            connection.call("deleteSession", json!({"sessionId": params.session_id, "confirmDirty": params.confirm_dirty}))
+        })),
+        "session.renameTab" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: RenameTabParams| {
+            let reply = connection.call("renameTab", json!({"sessionId": params.session_id, "tabId": params.tab_id, "title": params.title}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.reopenTab" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: ReopenTabParams| {
+            let reply = connection.call("reopenTab", json!({"sessionId": params.session_id, "tabId": params.tab_id}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.addTab" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: AddTabParams| {
+            let reply = connection.call("addTab", json!({
+                "sessionId": params.session_id,
+                "harness": params.harness,
+                "model": params.model,
+                "effort": params.effort,
+                "permissionMode": params.permission_mode,
+                "account": params.account,
+            }))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        // Rich composer reads & mutations (PRO-630).
+        "session.files" => parse_params(params).and_then(|params: SessionFilesParams| {
+            let session_id = params.session_id.clone();
+            let reply = session_files(&params)?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        }),
+        "session.commands" => parse_params(params).and_then(|params: SessionCommandsParams| {
+            let session_id = params.session_id.clone();
+            let reply = session_commands(&params)?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        }),
+        "snippets.list" => no_params(&params).and_then(|_| snippets_list()),
+        "snippets.save" => require_driver(device).and_then(|_| parse_params(params).and_then(snippets_save)),
+        "snippets.delete" => require_driver(device).and_then(|_| parse_params(params).and_then(snippets_delete)),
+        "models.loadouts" => no_params(&params).map(|_| models_loadouts()),
+        "session.cancelQueued" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: QueueItemParams| {
+            let reply = connection.call("cancelQueued", json!({"sessionId": params.session_id, "tabId": params.tab_id, "itemId": params.item_id}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.editQueued" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: EditQueuedParams| {
+            let reply = connection.call("editQueued", json!({"sessionId": params.session_id, "tabId": params.tab_id, "itemId": params.item_id, "text": params.text}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.sendQueuedNow" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: QueueItemParams| {
+            let reply = connection.call("sendQueuedNow", json!({"sessionId": params.session_id, "tabId": params.tab_id, "itemId": params.item_id}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.setFastMode" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: SetFastModeParams| {
+            let reply = connection.call("setFastMode", json!({"sessionId": params.session_id, "tabId": params.tab_id, "enabled": params.enabled}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        // Transcript tools & checkpoints (PRO-631).
+        "session.checkpoints" => parse_params(params).and_then(|params: TabControlParams| {
+            let session_id = params.session_id.clone();
+            let reply = connection.call("checkpoints", params.into_call())?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        }),
+        "session.mediaPreview" => parse_params(params).and_then(|params: MediaPreviewParams| {
+            let session_id = params.session_id.clone();
+            let reply = session_media_preview(connection, &params)?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        }),
+        "sideQuestion.ask" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: SideQuestionAskParams| {
+            let session_id = params.session_id.clone();
+            let reply = side_question_ask(params)?;
+            connection.remember_active_session(&session_id);
+            Ok(reply)
+        })),
+        "sideQuestion.cancel" => require_driver(device).and_then(|_| parse_params(params).and_then(side_question_cancel)),
+        "session.undoTurn" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: UndoTurnParams| {
+            let reply = connection.call("undoTurn", json!({"sessionId": params.session_id, "tabId": params.tab_id, "seq": params.seq, "confirmed": params.confirmed}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.keepTurn" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: KeepTurnParams| {
+            let reply = connection.call("keepTurn", json!({"sessionId": params.session_id, "tabId": params.tab_id, "seq": params.seq}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.restoreUndo" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: UndoTurnParams| {
+            let reply = connection.call("restoreUndo", json!({"sessionId": params.session_id, "tabId": params.tab_id, "seq": params.seq, "confirmed": params.confirmed}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.previewReset" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: PreviewResetParams| {
+            let reply = connection.call("previewReset", json!({"sessionId": params.session_id, "tabId": params.tab_id, "endSeq": params.end_seq, "boundary": params.boundary}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.resetChat" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: ResetChatParams| {
+            let reply = connection.call("resetChat", json!({"sessionId": params.session_id, "tabId": params.tab_id, "endSeq": params.end_seq, "boundary": params.boundary, "resetFiles": params.reset_files, "confirm": params.confirm}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "session.fork" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: ForkParams| {
+            let into = match params.into {
+                crate::session_fork::ForkInto::Tab => "tab",
+                crate::session_fork::ForkInto::Session => "session",
+            };
+            let reply = connection.call("fork", json!({"sessionId": params.session_id, "tabId": params.tab_id, "into": into, "atSeq": params.at_seq}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        // Standalone shell terminals (PRO-633).
+        "pty.list" => parse_params(params).and_then(|params: SessionIdParams| {
+            let reply = connection.call("ptyList", json!({"sessionId": params.session_id}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        }),
+        "pty.spawn" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: PtySpawnParams| {
+            let reply = connection.call("ptySpawn", json!({"sessionId": params.session_id, "title": params.title, "cols": params.cols, "rows": params.rows}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "pty.resize" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: PtyResizeParams| {
+            validate_pty_resize_bounds(params.cols, params.rows)?;
+            let reply = connection.call("ptyResize", json!({
+                "sessionId": params.session_id,
+                "tabId": params.tab_id,
+                "cols": params.cols,
+                "rows": params.rows,
+                "allowSharedResize": params.allow_shared_resize,
+            }))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "pty.rename" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: PtyRenameParams| {
+            let reply = connection.call("ptyRename", json!({"sessionId": params.session_id, "tabId": params.tab_id, "title": params.title}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
+        "pty.kill" => require_driver(device).and_then(|_| parse_params(params).and_then(|params: PtyKillParams| {
+            let reply = connection.call("ptyKill", json!({"sessionId": params.session_id, "tabId": params.tab_id}))?;
+            connection.remember_active_session(&params.session_id);
+            Ok(reply)
+        })),
         _ => return None,
     };
     Some(result)
@@ -1346,7 +1512,12 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
     // `bots.resume` and `bots.pauseAll`, and `bot_question` notices (PRO-479).
     // `pin`: `sessions.pin`, `cloud.pins` and `cloud.pin` read and set what the
     // sidebar pins, sessions and cloud projects (#1403).
-    for (feature, level) in [("sendIds", 1), ("sessionControls", 1), ("sessionCreate", 1), ("macSettings", 1), ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1), ("bots", 1), ("pin", 1), ("messageQueue", 1)] {
+    for (feature, level) in [
+        ("sendIds", 1), ("sessionControls", 1), ("sessionCreate", 1), ("macSettings", 1),
+        ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1),
+        ("bots", 1), ("pin", 1), ("messageQueue", 1),
+        ("sessionLifecycle", 1), ("composerExtras", 1), ("transcriptTools", 1), ("shellTerminals", 1),
+    ] {
         if feature == "bots" && !bots_on { continue; }
         if runtime.mobile.get(feature).and_then(Value::as_u64).is_some_and(|served| served >= level) {
             named[feature] = json!(level);
@@ -1573,12 +1744,33 @@ fn row_branch(session: &SessionEntry, labels: Option<&std::collections::BTreeMap
 /// The group a paired phone files quick chats under.
 const QUICK_CHATS_PROJECT: &str = "Quick chats";
 
-fn session_summaries(connection: &MobileConnection) -> Result<Value> {
-    summaries_with_row_statuses(connection.call("rowStatuses", json!({})).unwrap_or(Value::Null))
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionSummariesParams {
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    include_archived: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionOptionsParams {
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+fn session_summaries(connection: &MobileConnection, include_archived: bool) -> Result<Value> {
+    summaries_with_row_statuses_filtered(connection.call("rowStatuses", json!({})).unwrap_or(Value::Null), include_archived)
 }
 
 /// `row_statuses` maps a session id to its row status; a runtime without them leaves them out.
+#[cfg_attr(not(test), allow(dead_code))]
 fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
+    summaries_with_row_statuses_filtered(row_statuses, false)
+}
+
+fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: bool) -> Result<Value> {
     let snippets: HashMap<_, _> = summaries::collect(None)?
         .into_iter()
         .map(|summary| (summary.session_id.clone(), summary))
@@ -1586,7 +1778,21 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
     // The names the reader gave branches, by project, as the Mac's project list shows them.
     let labels: HashMap<String, std::collections::BTreeMap<String, String>> =
         store::projects::list()?.0.into_iter().map(|project| (project.path, project.branch_labels)).collect();
-    let live: Vec<_> = store::conversation_titles::backfill()?.into_iter().filter(|session| !session.archived).collect();
+    let mut closed_by_session: HashMap<String, Vec<Value>> = HashMap::new();
+    if let Ok(tab_state) = index::tab_state() {
+        for closed in tab_state.closed {
+            closed_by_session.entry(closed.session_id).or_default().push(json!({
+                "id": closed.tab.id,
+                "title": closed.tab.title,
+                "harness": closed.tab.harness,
+                "closedAt": closed.closed_at,
+            }));
+        }
+    }
+    let live: Vec<_> = store::conversation_titles::backfill()?
+        .into_iter()
+        .filter(|session| include_archived || !session.archived)
+        .collect();
     let ranks = pinned_ranks(&live, &index::sidebar_order()?);
     let mut sessions = Vec::new();
     for session in live {
@@ -1600,12 +1806,14 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
         let project = if quick { QUICK_CHATS_PROJECT.to_string() } else { file_name(&session.project_path) };
         let worktree = session_worktree_label(&session);
         let branch = if quick { None } else { row_branch(&session, labels.get(&session.project_path)) };
+        let closed_tabs = closed_by_session.remove(&session.id).unwrap_or_default();
         sessions.push(json!({
             "id": session.id,
             "kind": if quick { "quick" } else { "project" },
             "branch": branch,
             "title": session.title,
             "manualStatus": session.manual_status,
+            "archived": session.archived,
             "project": project,
             "worktree": worktree,
             "modified": summary.map(|row| row.updated_at.clone()).unwrap_or(session.modified),
@@ -1617,6 +1825,7 @@ fn summaries_with_row_statuses(row_statuses: Value) -> Result<Value> {
             "pinned": session.pinned,
             "pinnedRank": ranks.get(&session.id),
             "rowStatus": row_statuses[&session.id],
+            "closedTabs": closed_tabs,
             "tabs": session.tabs.into_iter().map(|tab| json!({
                 "id": tab.id,
                 "title": tab.title,
@@ -1697,12 +1906,6 @@ struct SessionSyncParams {
     session_id: String,
     tab_id: String,
     cursor: Option<SyncCursor>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConditionalParams {
-    version: Option<String>,
 }
 
 fn conditional(mut value: Value, previous: Option<String>) -> Result<Value> {
@@ -2425,8 +2628,13 @@ fn send_digest(text: &str, attachments: &[RemoteAttachmentInput]) -> String {
 /// starting sessions on an agent account (#980), each agent with several
 /// accounts also lists them, to a device that may start sessions (`driver`):
 /// a read-only phone cannot choose one, so it is not told their labels.
-fn new_session_options(manager: &PhoneHost, runtime: &crate::local_runtime::client::Build, driver: bool) -> Result<Value> {
-    let projects = phone_projects()?;
+fn new_session_options(
+    manager: &PhoneHost,
+    runtime: &crate::local_runtime::client::Build,
+    driver: bool,
+    only_project_id: Option<&str>,
+) -> Result<Value> {
+    let projects = phone_projects_filtered(only_project_id)?;
     let codex = manager.mobile.codex_models.get().map(|cache| cache.get(false)).unwrap_or_default();
     let models = crate::models::offered(crate::harness::claude::models::get(false), codex);
     let offered: HashSet<String> = projects.iter().filter_map(|project| project["id"].as_str().map(str::to_string)).collect();
@@ -2496,13 +2704,30 @@ fn phone_accounts(view: &crate::agent_accounts::AgentAccounts, offered: &HashSet
 /// known by an id that is not their path. Chosen icons, colours, mascots and
 /// small logos are included (without local filesystem paths) so the phone shows
 /// the same project icon (PRO-185).
+#[cfg_attr(not(test), allow(dead_code))]
 fn phone_projects() -> Result<Vec<Value>> {
+    phone_projects_filtered(None)
+}
+
+const OPTIONS_BRANCH_LIMIT: usize = 100;
+const OPTIONS_OPEN_PR_LIMIT: usize = 50;
+
+fn phone_projects_filtered(only_project_id: Option<&str>) -> Result<Vec<Value>> {
     let (projects, last) = store::projects::list()?;
-    Ok(projects.iter().filter(|project| !project.archived).map(|project| {
+    let network_ok = crate::data_privacy::require_network().is_ok();
+    let gh_ok = network_ok && crate::github::available();
+    Ok(projects.iter().filter(|project| !project.archived).filter_map(|project| {
+        let public_id = store::projects::public_id(&project.path);
+        if let Some(wanted) = only_project_id {
+            if public_id != wanted {
+                return None;
+            }
+        }
+        let is_git = project.kind == store::projects::ProjectKind::Git;
         let mut obj = serde_json::Map::new();
-        obj.insert("id".into(), json!(store::projects::public_id(&project.path)));
+        obj.insert("id".into(), json!(public_id));
         obj.insert("name".into(), json!(project.name));
-        obj.insert("git".into(), json!(project.kind == store::projects::ProjectKind::Git));
+        obj.insert("git".into(), json!(is_git));
         obj.insert("repositorySettings".into(), json!(project.repository_settings));
         obj.insert("lastUsed".into(), json!(last.as_deref() == Some(project.path.as_str())));
         if let Some(icon) = &project.icon {
@@ -2519,7 +2744,47 @@ fn phone_projects() -> Result<Vec<Value>> {
                 obj.insert("logoDataUrl".into(), json!(data_url));
             }
         }
-        Value::Object(obj)
+        if is_git {
+            let repo_path = Path::new(&project.path);
+            let default_branch = crate::git::default_branch(repo_path);
+            let branches: Vec<Value> = crate::git::list_branches(repo_path)
+                .unwrap_or_default()
+                .into_iter()
+                .take(OPTIONS_BRANCH_LIMIT)
+                .map(|branch| {
+                    let mut row = json!({
+                        "name": branch.name,
+                        "current": branch.current,
+                        "remote": branch.remote,
+                    });
+                    if let Some(updated) = branch.updated { row["updated"] = json!(updated); }
+                    if let Some(author) = branch.author { row["author"] = json!(author); }
+                    row
+                })
+                .collect();
+            let open_prs: Vec<Value> = if gh_ok && crate::git::list_remotes(repo_path).is_ok_and(|remotes| !remotes.is_empty()) {
+                crate::github::open_prs(repo_path)
+                    .map(|open| {
+                        open.prs.into_iter().take(OPTIONS_OPEN_PR_LIMIT).map(|row| json!({
+                            "number": row.pr.number,
+                            "title": row.pr.title,
+                            "head": row.pr.head,
+                            "base": row.pr.base,
+                            "headLabel": row.head_label,
+                            "author": row.pr.author,
+                            "isDraft": row.pr.is_draft,
+                            "url": row.pr.url,
+                        })).collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            obj.insert("defaultBranch".into(), json!(default_branch));
+            obj.insert("branches".into(), json!(branches));
+            obj.insert("openPrs".into(), json!(open_prs));
+        }
+        Some(Value::Object(obj))
     }).collect())
 }
 
@@ -2548,11 +2813,40 @@ struct SessionCreateParams {
     text: String,
     #[serde(default)]
     attachments: Vec<RemoteAttachmentInput>,
+    /// Initial images attached on session creation (PRO-629); shares the exact
+    /// 8-item / 5 MiB validation with `session.send`.
+    #[serde(default)]
+    images: Vec<RemoteAttachmentInput>,
     #[serde(default)]
     client_message_id: Option<String>,
     /// The agent account the session starts on (#980), one `sessions.options` listed. Absent: the project's default, then the agent's.
     #[serde(default)]
     account: Option<String>,
+    /// Optional Git base ref for a new worktree (PRO-629).
+    #[serde(default)]
+    base_ref: Option<String>,
+    /// Optional existing Git branch to check out in a new worktree (PRO-629).
+    #[serde(default)]
+    checkout_branch: Option<String>,
+    /// Optional GitHub PR number to check out in a new worktree (PRO-629).
+    #[serde(default)]
+    checkout_pr: Option<u64>,
+}
+
+fn combine_create_attachments(
+    attachments: Vec<RemoteAttachmentInput>,
+    images: Vec<RemoteAttachmentInput>,
+) -> Result<Vec<RemoteAttachmentInput>> {
+    for image in &images {
+        if !matches!(image.media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+            bail!("unsupported image media type '{}'", image.media_type);
+        }
+    }
+    let mut combined = attachments;
+    combined.extend(images);
+    // Validate 8-item / 5 MiB limits before creating any session or worktree on disk.
+    let _ = validate_attachment_payloads(&combined)?;
+    Ok(combined)
 }
 
 /// Start a session from the phone, then send it the first message through
@@ -2561,7 +2855,8 @@ struct SessionCreateParams {
 /// message is answered once as any send is. A first message that could not be
 /// sent leaves the session, and says why, for the phone to open and retry.
 fn create_session(manager: &PhoneHost, connection: &MobileConnection, params: SessionCreateParams) -> Result<Value> {
-    if params.text.trim().is_empty() && params.attachments.is_empty() {
+    let all_attachments = combine_create_attachments(params.attachments, params.images)?;
+    if params.text.trim().is_empty() && all_attachments.is_empty() {
         bail!("A new session needs a first message.");
     }
     let message = checked_message_id(params.client_message_id.clone())?;
@@ -2573,15 +2868,24 @@ fn create_session(manager: &PhoneHost, connection: &MobileConnection, params: Se
     let mut request = json!({"quick": params.quick, "projectId": params.project_id, "useWorktree": params.use_worktree,
         "agent": params.agent, "model": params.model, "effort": params.effort, "mode": params.mode,
         "title": params.title, "prompt": params.text});
-    // Only a chosen account is named, so a start without one asks the runtime exactly what it always did.
+    // Only a chosen account or Git target is named, so a start without them asks the runtime exactly what it always did.
     if let Some(account) = account {
         request["account"] = Value::String(account);
     }
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&json!([&request, send_digest(&params.text, &params.attachments)]))?));
+    if let Some(base_ref) = params.base_ref.filter(|s| !s.trim().is_empty()) {
+        request["baseRef"] = Value::String(base_ref);
+    }
+    if let Some(checkout_branch) = params.checkout_branch.filter(|s| !s.trim().is_empty()) {
+        request["checkoutBranch"] = Value::String(checkout_branch);
+    }
+    if let Some(checkout_pr) = params.checkout_pr {
+        request["checkoutPr"] = json!(checkout_pr);
+    }
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&json!([&request, send_digest(&params.text, &all_attachments)]))?));
     let created = create_once(&manager.mobile.send_ids, message.as_deref(), digest, || connection.call("create", request.clone()))?;
     let session_id = created["sessionId"].as_str().context("TerminalX did not say which session it started.")?.to_string();
     let tab_id = created["tabId"].as_str().context("TerminalX did not say which session it started.")?.to_string();
-    let first = SessionSendParams { tab_id: tab_id.clone(), text: params.text, attachments: params.attachments, client_message_id: message };
+    let first = SessionSendParams { tab_id: tab_id.clone(), text: params.text, attachments: all_attachments, client_message_id: message };
     let sent = match send_session(manager, connection, first) {
         Ok(reply) => json!({"sent": reply}),
         Err(error) => json!({"sendError": format!("{error:#}")}),
@@ -3257,6 +3561,641 @@ fn dispatch_git(connection: &MobileConnection, method: &str, params: Value) -> R
         .handle_negotiated(method, &clean, false)
         .unwrap_or_else(|| Err(crate::remote::protocol::RpcError::new("method_not_found", format!("unknown method '{method}'"))));
     map_rpc(result)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1 Phone RPC params and handlers (PRO-629, PRO-630, PRO-631, PRO-633)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionIdParams {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionRenameParams {
+    session_id: String,
+    title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionSetStatusParams {
+    session_id: String,
+    #[serde(default)]
+    manual_status: Option<index::ManualStatus>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionSetArchivedParams {
+    session_id: String,
+    archived: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionDeleteParams {
+    session_id: String,
+    #[serde(default)]
+    confirm_dirty: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RenameTabParams {
+    session_id: String,
+    tab_id: String,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReopenTabParams {
+    session_id: String,
+    #[serde(default)]
+    tab_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddTabParams {
+    session_id: String,
+    harness: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    permission_mode: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionFilesParams {
+    session_id: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    include_ignored: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionCommandsParams {
+    session_id: String,
+    #[serde(default)]
+    tab_id: Option<String>,
+    #[serde(default)]
+    harness: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SnippetSaveParams {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    keyword: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SnippetDeleteParams {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QueueItemParams {
+    session_id: String,
+    tab_id: String,
+    item_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EditQueuedParams {
+    session_id: String,
+    tab_id: String,
+    item_id: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetFastModeParams {
+    session_id: String,
+    tab_id: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MediaPreviewParams {
+    session_id: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SideQuestionAskParams {
+    session_id: String,
+    tab_id: String,
+    question: String,
+    #[serde(default)]
+    context_summary: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    request_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SideQuestionCancelParams {
+    request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UndoTurnParams {
+    session_id: String,
+    tab_id: String,
+    seq: u64,
+    #[serde(default)]
+    confirmed: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KeepTurnParams {
+    session_id: String,
+    tab_id: String,
+    seq: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewResetParams {
+    session_id: String,
+    tab_id: String,
+    end_seq: u64,
+    #[serde(default)]
+    boundary: Option<crate::checkpoints::ResetBoundary>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResetChatParams {
+    session_id: String,
+    tab_id: String,
+    #[serde(default)]
+    end_seq: Option<u64>,
+    #[serde(default)]
+    boundary: Option<crate::checkpoints::ResetBoundary>,
+    #[serde(default)]
+    reset_files: bool,
+    #[serde(default)]
+    confirm: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ForkParams {
+    session_id: String,
+    tab_id: String,
+    into: crate::session_fork::ForkInto,
+    #[serde(default)]
+    at_seq: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PtySpawnParams {
+    session_id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    cols: Option<u16>,
+    #[serde(default)]
+    rows: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PtyResizeParams {
+    session_id: String,
+    tab_id: String,
+    cols: u16,
+    rows: u16,
+    #[serde(default)]
+    allow_shared_resize: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PtyRenameParams {
+    session_id: String,
+    tab_id: String,
+    title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PtyKillParams {
+    session_id: String,
+    tab_id: String,
+}
+
+const SESSION_FILES_DEFAULT_LIMIT: usize = 40;
+const SESSION_FILES_MAX_LIMIT: usize = 100;
+const MEDIA_PREVIEW_MAX_BYTES: usize = ATTACHMENT_BYTES_LIMIT; // 5 MiB raw cap
+
+fn is_strictly_relative_path(path: &str) -> bool {
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
+        return false;
+    }
+    Path::new(path)
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)))
+}
+
+fn session_files(params: &SessionFilesParams) -> Result<Value> {
+    let session = index::get(&params.session_id)
+        .map_err(|_| anyhow::Error::new(PhoneRpcError(crate::remote::protocol::RpcError::not_found("session not found"))))?;
+    let root = map_rpc(canonical_session_root(&session))?;
+    let limit = params.limit.unwrap_or(SESSION_FILES_DEFAULT_LIMIT).clamp(1, SESSION_FILES_MAX_LIMIT);
+    let hits = crate::files::search(&root, &params.query, limit, params.include_ignored)?;
+    let files: Vec<Value> = hits
+        .into_iter()
+        .filter(|hit| is_strictly_relative_path(&hit.path))
+        .map(|hit| json!({ "path": hit.path, "name": hit.name, "score": hit.score }))
+        .collect();
+    Ok(json!({ "files": files }))
+}
+
+fn session_commands(params: &SessionCommandsParams) -> Result<Value> {
+    let session = index::get(&params.session_id)
+        .map_err(|_| anyhow::Error::new(PhoneRpcError(crate::remote::protocol::RpcError::not_found("session not found"))))?;
+    let root = map_rpc(canonical_session_root(&session))?;
+    let harness = if let Some(tab_id) = params.tab_id.as_deref().filter(|id| !id.trim().is_empty()) {
+        session
+            .tab(tab_id)
+            .ok_or_else(|| anyhow!("tab does not belong to this session"))?
+            .harness
+            .clone()
+    } else if let Some(h) = params.harness.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        h.to_string()
+    } else {
+        session
+            .active_tab
+            .as_deref()
+            .and_then(|id| session.tab(id))
+            .or_else(|| session.tabs.first())
+            .map(|t| t.harness.clone())
+            .unwrap_or_default()
+    };
+    let commands: Vec<Value> = match harness.as_str() {
+        "claude" => crate::harness::claude::commands::list(&root)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| {
+                let mut obj = json!({ "name": c.name, "description": c.description, "source": c.source });
+                if let Some(hint) = c.argument_hint {
+                    obj["argumentHint"] = json!(hint);
+                }
+                obj
+            })
+            .collect(),
+        "codex" => crate::harness::codex::commands::list(&root)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| {
+                let mut obj = json!({ "name": c.name, "description": c.description, "source": c.source });
+                if let Some(hint) = c.argument_hint {
+                    obj["argumentHint"] = json!(hint);
+                }
+                obj
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    // Strip raw host `path` from Claude subagents before sending to the phone.
+    let subagents: Vec<Value> = if harness == "claude" {
+        crate::harness::claude::subagents::list(&root)
+            .into_iter()
+            .map(|agent| json!({ "name": agent.name, "description": agent.description, "source": agent.source }))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(json!({ "harness": harness, "commands": commands, "subagents": subagents }))
+}
+
+fn snippet_to_phone(record: &store::snippets::PromptSnippetRecord, scope: &str, read_only: bool) -> Value {
+    json!({
+        "id": record.id,
+        "name": record.name,
+        "keyword": record.keyword,
+        "body": record.body,
+        "scope": scope,
+        "readOnly": read_only,
+        "createdAt": record.created_at,
+        "updatedAt": record.updated_at,
+    })
+}
+
+fn cached_org_snippets() -> Vec<Value> {
+    let mut out = Vec::new();
+    let from_file = store::root()
+        .ok()
+        .and_then(|root| store::read_json::<Value>(&root.join("org-snippets.json")).ok().flatten())
+        .and_then(|v| v.as_array().cloned().or_else(|| v.get("snippets").and_then(Value::as_array).cloned()));
+    let raw = from_file.or_else(|| {
+        let root = store::root().ok()?;
+        let raw_settings = store::read_json::<Value>(&root.join("settings.json")).ok().flatten()?;
+        raw_settings.get("preferences")?.get("orgSnippets")?.as_array().cloned()
+    });
+    for item in raw.into_iter().flatten() {
+        let Some(obj) = item.as_object() else { continue };
+        let (Some(id), Some(name), Some(body)) = (
+            obj.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+            obj.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+            obj.get("body").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+        ) else {
+            continue;
+        };
+        let keyword = obj
+            .get("keyword")
+            .and_then(Value::as_str)
+            .map(store::snippets::normalize_keyword)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| store::snippets::normalize_keyword(name));
+        out.push(json!({
+            "id": id,
+            "name": name,
+            "keyword": keyword,
+            "body": body,
+            "scope": "organization",
+            "readOnly": true,
+            "createdAt": obj.get("createdAt").and_then(Value::as_str).unwrap_or(""),
+            "updatedAt": obj.get("updatedAt").and_then(Value::as_str).unwrap_or(""),
+        }));
+    }
+    out
+}
+
+fn snippets_list() -> Result<Value> {
+    let mut snippets: Vec<Value> = store::snippets::list()?
+        .iter()
+        .map(|record| snippet_to_phone(record, "personal", false))
+        .collect();
+    snippets.extend(cached_org_snippets());
+    Ok(json!({ "snippets": snippets }))
+}
+
+fn snippets_save(params: SnippetSaveParams) -> Result<Value> {
+    let saved = store::snippets::save(store::snippets::PromptSnippetInput {
+        id: params.id,
+        name: params.name,
+        keyword: params.keyword,
+        body: params.body,
+    })?;
+    Ok(json!({ "snippet": snippet_to_phone(&saved, "personal", false) }))
+}
+
+fn snippets_delete(params: SnippetDeleteParams) -> Result<Value> {
+    store::snippets::delete(&params.id)?;
+    Ok(json!({ "id": params.id, "deleted": true }))
+}
+
+fn models_loadouts_from_raw(raw_slots: Option<&[Value]>) -> Value {
+    let mut slots: Vec<Value> = vec![Value::Null; 5];
+    if let Some(items) = raw_slots {
+        for (idx, item) in items.iter().take(5).enumerate() {
+            let Some(obj) = item.as_object() else { continue };
+            let agent = obj
+                .get("agent")
+                .or_else(|| obj.get("provider"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let model = obj
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let (Some(agent), Some(model)) = (agent, model) else { continue };
+            let effort = obj
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let fast = agent == "claude" && obj.get("fast").and_then(Value::as_bool).unwrap_or(false);
+            slots[idx] = json!({
+                "slot": idx + 1,
+                "agent": agent,
+                "model": model,
+                "effort": effort,
+                "fast": fast,
+            });
+        }
+    }
+    json!({ "slots": slots })
+}
+
+fn models_loadouts() -> Value {
+    let from_file = store::root().ok().and_then(|root| {
+        store::read_json::<Value>(&root.join("model-loadouts.json"))
+            .ok()
+            .flatten()
+            .and_then(|v| {
+                v.as_array()
+                    .cloned()
+                    .or_else(|| v.get("slots").and_then(Value::as_array).cloned())
+                    .or_else(|| v.get("favouriteModelSlots").and_then(Value::as_array).cloned())
+            })
+    });
+    let raw = from_file.or_else(|| {
+        let root = store::root().ok()?;
+        let raw_settings = store::read_json::<Value>(&root.join("settings.json")).ok().flatten()?;
+        let prefs = raw_settings.get("preferences")?;
+        prefs
+            .get("favouriteModelSlots")
+            .and_then(Value::as_array)
+            .cloned()
+            .or_else(|| {
+                prefs
+                    .get("modelLoadouts")
+                    .and_then(|v| v.as_array().cloned().or_else(|| v.get("slots").and_then(Value::as_array).cloned()))
+            })
+    });
+    models_loadouts_from_raw(raw.as_deref())
+}
+
+fn session_media_preview(connection: &MobileConnection, params: &MediaPreviewParams) -> Result<Value> {
+    let limit = connection.wire.message_limit().min(super::PAIRING_MESSAGE_BYTES_LIMIT);
+    read_session_media_preview(&params.session_id, &params.path, limit)
+}
+
+fn read_session_media_preview(session_id: &str, rel_path_raw: &str, wire_limit: usize) -> Result<Value> {
+    use crate::remote::protocol::RpcError;
+    use std::io::Read;
+
+    let rel_path_trimmed = rel_path_raw.trim();
+    if !is_strictly_relative_path(rel_path_trimmed) {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "path_forbidden",
+            "Media path must be relative to the session worktree.",
+        ))));
+    }
+    let rel_path = Path::new(rel_path_trimmed);
+    let media_type = crate::media_types::media_type(rel_path)
+        .filter(|mt| mt.mime.starts_with("image/") && mt.mime != "image/svg+xml")
+        .ok_or_else(|| {
+            anyhow::Error::new(PhoneRpcError(RpcError::invalid(
+                "Unsupported media preview format; only raster images are supported.",
+            )))
+        })?;
+    let session = index::get(session_id)
+        .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
+    let root = map_rpc(canonical_session_root(&session))?;
+    let candidate = root.join(rel_path);
+    let canonical = crate::paths::canonicalize(&candidate).map_err(|_| {
+        anyhow::Error::new(PhoneRpcError(RpcError::not_found("Media file not found.")))
+    })?;
+    if !canonical.starts_with(&root) {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "path_forbidden",
+            "Media path escapes the session worktree.",
+        ))));
+    }
+    let file = crate::workspace_file::open(&root, &canonical).map_err(|_| {
+        anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "path_forbidden",
+            "Media file cannot be opened safely within the session worktree.",
+        )))
+    })?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::invalid("Target is not a regular file."))));
+    }
+    if meta.len() as usize > MEDIA_PREVIEW_MAX_BYTES {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "too_large",
+            format!("Media file exceeds the {} preview limit.", megabytes(MEDIA_PREVIEW_MAX_BYTES)),
+        ))));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MEDIA_PREVIEW_MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MEDIA_PREVIEW_MAX_BYTES {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "too_large",
+            format!("Media file exceeds the {} preview limit.", megabytes(MEDIA_PREVIEW_MAX_BYTES)),
+        ))));
+    }
+    let data = general_purpose::STANDARD.encode(&bytes);
+    let reply = json!({
+        "path": rel_path_trimmed,
+        "mediaType": media_type.mime,
+        "sizeBytes": bytes.len(),
+        "data": data,
+    });
+    let encoded_len = serde_json::to_vec(&reply)?.len();
+    if encoded_len + 256 > wire_limit || encoded_len + 256 > super::PAIRING_MESSAGE_BYTES_LIMIT {
+        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
+            "too_large",
+            format!("Encoded media preview ({}) exceeds the active transport wire limit.", megabytes(encoded_len)),
+        ))));
+    }
+    Ok(reply)
+}
+
+fn validate_side_question_request_id(id: &str) -> Result<String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        bail!("Invalid side question requestId.");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn side_question_ask(params: SideQuestionAskParams) -> Result<Value> {
+    let (_session, tab) = validate_session_tab(&params.session_id, &params.tab_id)?;
+    let question = params.question.trim();
+    if question.is_empty() {
+        bail!("Type a side question first.");
+    }
+    let request_id = match params.request_id.as_deref() {
+        Some(raw) => validate_side_question_request_id(raw)?,
+        None => Uuid::new_v4().to_string(),
+    };
+    #[cfg(feature = "desktop")]
+    {
+        let req = crate::side_question::SideQuestionRequest {
+            question: question.to_string(),
+            context_summary: params.context_summary,
+            // Never accept caller-supplied cwd; `side_question` resolves cwd from the indexed session.
+            cwd: None,
+            harness: Some(tab.harness),
+            model: params.model,
+            session_id: Some(params.session_id),
+            tab_id: Some(params.tab_id),
+            request_id: Some(request_id.clone()),
+        };
+        let response = tauri::async_runtime::block_on(crate::side_question::ask_side_question(req))
+            .map_err(anyhow::Error::msg)?;
+        Ok(json!({
+            "requestId": request_id,
+            "answer": response.answer,
+            "harness": response.harness,
+            "model": response.model,
+            "durationMs": response.duration_ms,
+        }))
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = (tab, request_id);
+        bail!("Side questions require the desktop host runtime.")
+    }
+}
+
+fn side_question_cancel(params: SideQuestionCancelParams) -> Result<Value> {
+    let request_id = validate_side_question_request_id(&params.request_id)?;
+    #[cfg(feature = "desktop")]
+    {
+        crate::side_question::cancel_side_question(request_id.clone());
+        Ok(json!({ "requestId": request_id, "cancelled": true }))
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = request_id;
+        bail!("Side questions require the desktop host runtime.")
+    }
+}
+
+fn validate_pty_resize_bounds(cols: u16, rows: u16) -> Result<()> {
+    use crate::local_runtime::mobile::{PTY_MAX_COLS, PTY_MAX_ROWS, PTY_MIN_COLS, PTY_MIN_ROWS};
+    if !(PTY_MIN_COLS..=PTY_MAX_COLS).contains(&cols) {
+        bail!("cols must be between {PTY_MIN_COLS} and {PTY_MAX_COLS}");
+    }
+    if !(PTY_MIN_ROWS..=PTY_MAX_ROWS).contains(&rows) {
+        bail!("rows must be between {PTY_MIN_ROWS} and {PTY_MAX_ROWS}");
+    }
+    Ok(())
 }
 
 fn collapse_notification_text(text: &str) -> String {
@@ -4523,6 +5462,10 @@ mod tests {
         every["questions"] = json!(1);
         every["pin"] = json!(1);
         every["messageQueue"] = json!(1);
+        every["sessionLifecycle"] = json!(1);
+        every["composerExtras"] = json!(1);
+        every["transcriptTools"] = json!(1);
+        every["shellTerminals"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
         let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
@@ -4652,11 +5595,18 @@ mod tests {
         assert_eq!((named["sessionCreate"].clone(), named["macSettings"].clone()), (json!(1), json!(1)));
         let create: SessionCreateParams = serde_json::from_value(json!({ "projectId": "abc", "useWorktree": true, "agent": "codex", "model": "gpt-5", "effort": "high", "mode": "auto", "title": "Fix it", "text": "Fix the login", "clientMessageId": "0b8f6a52-0c1f-4c35-9d0e-1d5d5a7d1c11" })).unwrap();
         assert_eq!((create.project_id.as_deref(), create.use_worktree, create.agent.as_str()), (Some("abc"), true, "codex"));
-        for path in [json!({ "projectPath": "/Users/me/repo" }), json!({ "cwd": "/tmp" }), json!({ "baseRef": "main" })] {
+        for path in [json!({ "projectPath": "/Users/me/repo" }), json!({ "cwd": "/tmp" }), json!({ "worktreePath": "/tmp/wt" })] {
             let mut params = json!({ "quick": true, "agent": "codex", "text": "hi" });
             params.as_object_mut().unwrap().extend(path.as_object().unwrap().clone());
             assert!(serde_json::from_value::<SessionCreateParams>(params).is_err(), "a phone cannot name a folder");
         }
+        // PRO-629: Git targets and initial images are accepted in `sessions.create`.
+        let with_git: SessionCreateParams = serde_json::from_value(json!({
+            "projectId": "abc", "useWorktree": true, "agent": "claude", "text": "Review PR",
+            "baseRef": "main", "images": [{ "mediaType": "image/png", "data": general_purpose::STANDARD.encode([1, 2, 3]), "name": "shot.png" }]
+        })).unwrap();
+        assert_eq!(with_git.base_ref.as_deref(), Some("main"));
+        assert_eq!(with_git.images.len(), 1);
         assert!(serde_json::from_value::<MacSettingsPatch>(json!({ "nativeCodex": true, "linearApiKey": "lin_secret" })).is_err());
 
         let _home = store::temp_home();
@@ -5692,5 +6642,294 @@ mod tests {
         assert_eq!(repos["repositories"][0]["repo"], ".");
         let list_fresh = dispatch_req(&host2, &fresh_conn, &viewer2, "fs.list", json!({ "path": "" })).unwrap();
         assert!(list_fresh["entries"].as_array().unwrap().iter().any(|e| e["name"] == "only-in-two.txt"));
+    }
+
+    #[test]
+    fn phase1_capabilities_and_viewer_vs_driver_scope_enforcement() {
+        use super::super::allowed_method;
+
+        // Current runtime advertises all four Phase 1 capabilities.
+        let caps = capabilities(&current_runtime());
+        for flag in ["sessionLifecycle", "composerExtras", "transcriptTools", "shellTerminals"] {
+            assert_eq!(caps[flag], 1, "missing capability {flag}");
+            assert!(
+                capabilities(&runtime_of(Some("0.2.22"), None)).get(flag).is_none(),
+                "older runtime must not advertise {flag}"
+            );
+        }
+
+        // All 13 dead stubs removed in PRO-633 are denied for both Viewer and Driver.
+        for dead in [
+            "presence.join", "presence.leave", "presence.heartbeat", "presence.list",
+            "session.status", "session.roster", "session.tabs.list",
+            "terminal.send", "terminal.control.get", "terminal.control.acquire", "terminal.control.release",
+            "steerLease.get", "steerLease.acquire",
+        ] {
+            assert!(!allowed_method(DeviceScope::Viewer, dead), "{dead} must be denied for viewer");
+            assert!(!allowed_method(DeviceScope::Driver, dead), "{dead} must be denied for driver");
+        }
+
+        // Phase 1 Viewer methods are admitted to both Viewer and Driver.
+        for viewer_method in [
+            "session.files", "session.commands", "snippets.list", "models.loadouts",
+            "session.checkpoints", "session.mediaPreview", "pty.list",
+        ] {
+            assert!(allowed_method(DeviceScope::Viewer, viewer_method), "{viewer_method} must be allowed for viewer");
+            assert!(allowed_method(DeviceScope::Driver, viewer_method), "{viewer_method} must be allowed for driver");
+        }
+
+        // Phase 1 Driver methods are admitted ONLY to Driver and strictly refused to Viewer.
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        for driver_method in [
+            "sessions.rename", "sessions.setStatus", "sessions.setArchived",
+            "sessions.deletePreflight", "sessions.delete",
+            "session.renameTab", "session.reopenTab", "session.addTab",
+            "snippets.save", "snippets.delete",
+            "session.cancelQueued", "session.editQueued", "session.sendQueuedNow", "session.setFastMode",
+            "sideQuestion.ask", "sideQuestion.cancel",
+            "session.undoTurn", "session.keepTurn", "session.restoreUndo",
+            "session.previewReset", "session.resetChat", "session.fork",
+            "pty.spawn", "pty.resize", "pty.rename", "pty.kill",
+        ] {
+            assert!(!allowed_method(DeviceScope::Viewer, driver_method), "{driver_method} must be refused to viewer");
+            assert!(allowed_method(DeviceScope::Driver, driver_method), "{driver_method} must be allowed for driver");
+            let err = dispatch_req(&host, &conn, &viewer, driver_method, json!({})).unwrap_err();
+            assert!(
+                err.to_string().contains("read-only"),
+                "{driver_method} must enforce require_driver at dispatch, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase1_summaries_archived_closed_tabs_and_options_git_branches() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("alpha");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        std::process::Command::new("git")
+            .args(["checkout", "-q", "-b", "feat/mobile-parity"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        let project = store::projects::add(repo.to_str().unwrap()).unwrap();
+
+        let mut active = session_entry("s-active", "t-1", &repo, None, Some("feat/mobile-parity"));
+        active.manual_status = Some(index::ManualStatus::InProgress);
+        let mut archived = session_entry("s-archived", "t-2", &repo, None, None);
+        archived.archived = true;
+        archived.manual_status = Some(index::ManualStatus::Done);
+        index::save(&[active, archived]).unwrap();
+        // Close a tab with a provider id so it stays reopenable in closedTabs.
+        index::update_tab("s-active", "t-1", |tab| {
+            tab.provider_session_id = Some("00000000-0000-0000-0000-000000000001".into());
+            tab.title = Some("Closed conversation".into());
+            Ok(())
+        })
+        .unwrap();
+        crate::session_ops::close_tab_entry("s-active", "t-1").unwrap();
+
+        // Default `includeArchived = false` hides archived sessions; `includeArchived = true` includes them.
+        let default_list = summaries_with_row_statuses_filtered(Value::Null, false).unwrap();
+        let default_ids: Vec<&str> = default_list["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+        assert_eq!(default_ids, vec!["s-active"]);
+        assert_eq!(default_list["sessions"][0]["archived"], false);
+        assert_eq!(default_list["sessions"][0]["manualStatus"], "in_progress");
+        assert_eq!(default_list["sessions"][0]["closedTabs"].as_array().unwrap().len(), 1);
+        assert_eq!(default_list["sessions"][0]["closedTabs"][0]["id"], "t-1");
+
+        let with_archived = summaries_with_row_statuses_filtered(Value::Null, true).unwrap();
+        let all_ids: HashSet<&str> = with_archived["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+        assert!(all_ids.contains("s-active") && all_ids.contains("s-archived"));
+        let arch_row = with_archived["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "s-archived").unwrap();
+        assert_eq!(arch_row["archived"], true);
+        assert_eq!(arch_row["manualStatus"], "done");
+
+        // `sessions.options` returns git branches & defaultBranch without leaking host paths.
+        let projects = phone_projects_filtered(Some(&store::projects::public_id(&project.path))).unwrap();
+        assert_eq!(projects.len(), 1);
+        let p = &projects[0];
+        assert_eq!(p["git"], true);
+        assert!(p["branches"].as_array().unwrap().iter().any(|b| b["name"] == "feat/mobile-parity"));
+        assert!(p["openPrs"].is_array());
+        let serialized = serde_json::to_string(&projects).unwrap();
+        assert!(!serialized.contains(repo.to_str().unwrap()), "options leaked host path: {serialized}");
+    }
+
+    #[test]
+    fn phase1_create_images_validation_matches_send_limits() {
+        let one_byte = general_purpose::STANDARD.encode([0x89u8, 0x50, 0x4e, 0x47]);
+        let img = |media: &str| RemoteAttachmentInput { media_type: media.into(), data: one_byte.clone(), name: Some("a.png".into()) };
+
+        // 8 images total succeeds; 9 fails.
+        assert!(combine_create_attachments(vec![], (0..8).map(|_| img("image/png")).collect()).is_ok());
+        assert!(combine_create_attachments(vec![img("image/png")], (0..8).map(|_| img("image/png")).collect()).is_err());
+
+        // Non-image media type in `images` is rejected.
+        assert!(combine_create_attachments(vec![], vec![img("application/pdf")]).is_err());
+
+        // > 5 MiB total payload is rejected.
+        let oversized = RemoteAttachmentInput {
+            media_type: "image/png".into(),
+            data: general_purpose::STANDARD.encode(vec![0u8; ATTACHMENT_BYTES_LIMIT + 1]),
+            name: Some("huge.png".into()),
+        };
+        assert!(combine_create_attachments(vec![], vec![oversized]).is_err());
+    }
+
+    #[test]
+    fn phase1_composer_files_commands_snippets_and_loadouts() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("composer-repo");
+        std::fs::create_dir_all(repo.join("src/nested")).unwrap();
+        std::fs::create_dir_all(repo.join(".claude/agents")).unwrap();
+        std::fs::write(repo.join("src/nested/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(repo.join(".claude/agents/reviewer.md"), "---\nname: reviewer\ndescription: Reviews code\n---\nBody\n").unwrap();
+        init_git_repo(&repo);
+
+        index::save(&[session_entry("s-comp", "t-comp", &repo, None, None)]).unwrap();
+        let (host, conn_v, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let (_, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+
+        // `session.files` returns strictly relative paths and never leaks checkout path.
+        let files = dispatch_req(&host, &conn_v, &viewer, "session.files", json!({ "sessionId": "s-comp", "query": "main", "limit": 10 })).unwrap();
+        let hits = files["files"].as_array().unwrap();
+        assert!(hits.iter().any(|f| f["path"] == "src/nested/main.rs"));
+        let files_json = files.to_string();
+        assert!(!files_json.contains(repo.to_str().unwrap()), "session.files leaked host path: {files_json}");
+
+        // `session.commands` returns subagents without exposing host filesystem `path`.
+        let cmds = dispatch_req(&host, &conn_v, &viewer, "session.commands", json!({ "sessionId": "s-comp", "tabId": "t-comp" })).unwrap();
+        assert_eq!(cmds["harness"], "claude");
+        let subagents = cmds["subagents"].as_array().unwrap();
+        let reviewer = subagents.iter().find(|a| a["name"] == "reviewer").expect("expected reviewer subagent");
+        assert_eq!(reviewer["description"], "Reviews code");
+        assert!(reviewer.get("path").is_none(), "subagent must never leak host path");
+        assert!(!cmds.to_string().contains(repo.to_str().unwrap()), "session.commands leaked host path");
+
+        // `snippets.list` / `snippets.save` / `snippets.delete` (Driver write, Viewer read + org cached snippets).
+        let home_root = store::root().unwrap();
+        store::write_json(&home_root.join("org-snippets.json"), &json!({
+            "snippets": [
+                { "id": "org-1", "name": "Org review", "keyword": "org-review", "body": "Check {{file}}" }
+            ]
+        })).unwrap();
+        store::write_json(&home_root.join("model-loadouts.json"), &json!({
+            "slots": [
+                { "agent": "claude", "model": "claude-sonnet-4-6", "effort": "high", "fast": true },
+                null,
+                { "agent": "codex", "model": "gpt-5.4", "effort": "medium", "fast": true }
+            ]
+        })).unwrap();
+
+        let saved = dispatch_req(&host, &conn_d, &driver, "snippets.save", json!({
+            "name": "Fix tests", "keyword": ";fix-tests", "body": "Fix failing tests in {{module}}"
+        })).unwrap();
+        let snippet_id = saved["snippet"]["id"].as_str().unwrap().to_string();
+        assert_eq!(saved["snippet"]["keyword"], "fix-tests");
+        assert_eq!(saved["snippet"]["scope"], "personal");
+        assert_eq!(saved["snippet"]["readOnly"], false);
+
+        // Viewer cannot save or delete snippets, but can list both personal and org snippets.
+        assert!(dispatch_req(&host, &conn_v, &viewer, "snippets.save", json!({ "name": "Nope", "body": "No" })).is_err());
+        assert!(dispatch_req(&host, &conn_v, &viewer, "snippets.delete", json!({ "id": snippet_id })).is_err());
+        let listed = dispatch_req(&host, &conn_v, &viewer, "snippets.list", json!({})).unwrap();
+        let arr = listed["snippets"].as_array().unwrap();
+        assert!(arr.iter().any(|s| s["id"] == snippet_id && s["scope"] == "personal" && s["readOnly"] == false));
+        assert!(arr.iter().any(|s| s["id"] == "org-1" && s["scope"] == "organization" && s["readOnly"] == true));
+
+        // Path-traversal snippet id rejected.
+        assert!(dispatch_req(&host, &conn_d, &driver, "snippets.delete", json!({ "id": "../escape" })).is_err());
+        let deleted = dispatch_req(&host, &conn_d, &driver, "snippets.delete", json!({ "id": snippet_id })).unwrap();
+        assert_eq!(deleted["deleted"], true);
+
+        // `models.loadouts` returns fixed 5-slot normalized array (`fast` only allowed on Claude).
+        let loadouts = dispatch_req(&host, &conn_v, &viewer, "models.loadouts", json!({})).unwrap();
+        let slots = loadouts["slots"].as_array().unwrap();
+        assert_eq!(slots.len(), 5);
+        assert_eq!(slots[0], json!({ "slot": 1, "agent": "claude", "model": "claude-sonnet-4-6", "effort": "high", "fast": true }));
+        assert!(slots[1].is_null());
+        assert_eq!(slots[2], json!({ "slot": 3, "agent": "codex", "model": "gpt-5.4", "effort": "medium", "fast": false }));
+        assert!(slots[3].is_null());
+        assert!(slots[4].is_null());
+    }
+
+    #[test]
+    fn phase1_media_preview_enforces_path_confinement_and_wire_limits() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("media-repo");
+        let outside = workspace.path().join("outside");
+        std::fs::create_dir_all(repo.join("out")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nfake-png-bytes";
+        std::fs::write(repo.join("out/chart.png"), png).unwrap();
+        std::fs::write(repo.join("out/notes.txt"), b"not an image").unwrap();
+        std::fs::write(repo.join("out/script.svg"), b"<svg/>").unwrap();
+        std::fs::write(outside.join("secret.png"), png).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.join("secret.png"), repo.join("out/leak.png")).unwrap();
+
+        index::save(&[session_entry("s-media", "t-media", &repo, None, None)]).unwrap();
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+
+        // Valid relative raster image succeeds.
+        let ok = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": "out/chart.png" })).unwrap();
+        assert_eq!(ok["mediaType"], "image/png");
+        assert_eq!(ok["sizeBytes"], png.len());
+        assert_eq!(general_purpose::STANDARD.decode(ok["data"].as_str().unwrap()).unwrap(), png);
+
+        // Traversal, absolute path, and symlink escape are rejected with `path_forbidden`.
+        for bad in ["../outside/secret.png", "/etc/passwd", outside.join("secret.png").to_str().unwrap()] {
+            let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": bad })).unwrap_err();
+            assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden", "bad={bad}");
+        }
+        #[cfg(unix)]
+        {
+            let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": "out/leak.png" })).unwrap_err();
+            assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden");
+        }
+
+        // Non-image and SVG rejected with `invalid_params`.
+        for non_img in ["out/notes.txt", "out/script.svg"] {
+            let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": non_img })).unwrap_err();
+            assert_eq!(super::super::error_response("1", &err)["error"]["code"], "invalid_params", "non_img={non_img}");
+        }
+
+        // > 5 MiB file rejected with `too_large`.
+        std::fs::write(repo.join("out/huge.png"), vec![0u8; MEDIA_PREVIEW_MAX_BYTES + 1]).unwrap();
+        let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": "out/huge.png" })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &err)["error"]["code"], "too_large");
+
+        // Tight wire budget (e.g. non-fragmented Relay limit) rejected with `too_large`.
+        let err = read_session_media_preview("s-media", "out/chart.png", 128).unwrap_err();
+        assert_eq!(super::super::error_response("1", &err)["error"]["code"], "too_large");
+    }
+
+    #[test]
+    fn phase1_pty_and_side_question_strict_param_guards() {
+        // `pty.spawn` never accepts a caller-supplied `cwd`.
+        assert!(serde_json::from_value::<PtySpawnParams>(json!({ "sessionId": "s1", "cwd": "/tmp" })).is_err());
+        assert!(serde_json::from_value::<PtySpawnParams>(json!({ "sessionId": "s1", "title": "Build", "cols": 80, "rows": 24 })).is_ok());
+
+        // `pty.resize` enforces cols 20..=300 and rows 5..=120.
+        assert!(validate_pty_resize_bounds(20, 5).is_ok());
+        assert!(validate_pty_resize_bounds(300, 120).is_ok());
+        assert!(validate_pty_resize_bounds(19, 24).is_err());
+        assert!(validate_pty_resize_bounds(301, 24).is_err());
+        assert!(validate_pty_resize_bounds(80, 4).is_err());
+        assert!(validate_pty_resize_bounds(80, 121).is_err());
+
+        // `sideQuestion.ask` never accepts a caller-supplied `cwd`.
+        assert!(serde_json::from_value::<SideQuestionAskParams>(json!({
+            "sessionId": "s1", "tabId": "t1", "question": "What does this do?", "cwd": "/etc"
+        })).is_err());
+        assert!(serde_json::from_value::<SideQuestionAskParams>(json!({
+            "sessionId": "s1", "tabId": "t1", "question": "What does this do?", "requestId": "req-1"
+        })).is_ok());
+        assert!(validate_side_question_request_id("../bad").is_err());
+        assert!(validate_side_question_request_id("req_123-abc").is_ok());
     }
 }

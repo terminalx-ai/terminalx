@@ -14,7 +14,7 @@ const CASE: &str = "TERMINALX_TEST_PHONE_CREATE_CASE";
 
 #[test]
 fn a_phone_starts_sessions_and_changes_settings_as_the_desktop_does() {
-    for case in ["create", "settings", "refused", "pins"] {
+    for case in ["create", "settings", "refused", "pins", "lifecycle", "shells_and_tools"] {
         let dir = tempfile::tempdir().unwrap();
         let log = std::fs::File::create(dir.path().join("child.log")).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -232,6 +232,209 @@ fn phone_create_child() {
             assert!(call("phone", "cloudPin", json!({"orgId":"org-1","identity":"github.com/acme/web","pinned":true})).is_err());
             assert!(!store::index::get("pin-me").unwrap().pinned);
             assert!(store::cloud_pins::load().unwrap().orgs.is_empty());
+        }
+        "lifecycle" => {
+            assert_eq!(features()["sessionLifecycle"], 1);
+            let repo_id = store::projects::public_id(&repo.path);
+            let read_only = |result: Result<Value>| result.unwrap_err().to_string();
+
+            // PRO-629: create with `baseRef` and `checkoutBranch` on Git worktrees.
+            git(std::path::Path::new(&repo.path), &["branch", "release/v1"]);
+            git(std::path::Path::new(&repo.path), &["branch", "feat/existing"]);
+            let from_base = call("phone", "create", json!({
+                "projectId": repo_id, "useWorktree": true, "baseRef": "release/v1", "agent": "claude", "prompt": "Base ref task"
+            })).unwrap();
+            let (base_session, _) = tab_of(&from_base);
+            assert_eq!(base_session.project_path, repo.path);
+            assert!(base_session.worktree_name.is_some());
+
+            let checked_out = call("phone", "create", json!({
+                "projectId": repo_id, "useWorktree": true, "checkoutBranch": "feat/existing", "agent": "claude", "prompt": "Existing branch task"
+            })).unwrap();
+            let (co_session, _) = tab_of(&checked_out);
+            assert_eq!(co_session.branch.as_deref(), Some("feat/existing"));
+
+            // Conflicting or unsafe git targets refused.
+            assert!(call("phone", "create", json!({
+                "projectId": repo_id, "useWorktree": true, "baseRef": "main", "checkoutBranch": "feat/existing", "agent": "claude", "prompt": "Bad"
+            })).is_err());
+            assert!(call("phone", "create", json!({
+                "projectId": repo_id, "useWorktree": true, "baseRef": "--upload-pack=evil", "agent": "claude", "prompt": "Bad"
+            })).is_err());
+            assert!(call("phone", "create", json!({
+                "quick": true, "baseRef": "main", "agent": "claude", "prompt": "Bad"
+            })).is_err());
+
+            // Rename, status, archive, tab add/rename/close/reopen.
+            let sid = base_session.id.clone();
+            let tid = from_base["tabId"].as_str().unwrap().to_string();
+
+            // Viewer is strictly refused on every lifecycle mutation.
+            for (method, payload) in [
+                ("renameSession", json!({"sessionId": sid, "title": "Nope"})),
+                ("setStatus", json!({"sessionId": sid, "manualStatus": "in_review"})),
+                ("setArchived", json!({"sessionId": sid, "archived": true})),
+                ("deletePreflight", json!({"sessionId": sid})),
+                ("deleteSession", json!({"sessionId": sid})),
+                ("renameTab", json!({"sessionId": sid, "tabId": tid, "title": "Nope"})),
+                ("reopenTab", json!({"sessionId": sid})),
+                ("addTab", json!({"sessionId": sid, "harness": "claude"})),
+            ] {
+                assert!(read_only(call("tablet", method, payload)).contains("read-only"), "{method} must refuse viewer");
+            }
+
+            assert_eq!(call("phone", "renameSession", json!({"sessionId": sid, "title": "Renamed Session"})).unwrap()["title"], "Renamed Session");
+            assert_eq!(store::index::get(&sid).unwrap().title, "Renamed Session");
+
+            assert_eq!(call("phone", "setStatus", json!({"sessionId": sid, "manualStatus": "in_review"})).unwrap()["manualStatus"], "in_review");
+            assert_eq!(store::index::get(&sid).unwrap().manual_status, Some(store::index::ManualStatus::InReview));
+            assert!(call("phone", "setStatus", json!({"sessionId": sid, "manualStatus": null})).unwrap()["manualStatus"].is_null());
+            assert_eq!(store::index::get(&sid).unwrap().manual_status, None);
+
+            assert_eq!(call("phone", "setArchived", json!({"sessionId": sid, "archived": true})).unwrap()["archived"], true);
+            assert!(store::index::get(&sid).unwrap().archived);
+            assert_eq!(call("phone", "setArchived", json!({"sessionId": sid, "archived": false})).unwrap()["archived"], false);
+
+            let added = call("phone", "addTab", json!({"sessionId": sid, "harness": "claude", "model": "sonnet", "permissionMode": "manual"})).unwrap();
+            let added_id = added["tab"]["id"].as_str().unwrap().to_string();
+            assert_eq!(added["tab"]["harness"], "claude");
+            assert_eq!(call("phone", "renameTab", json!({"sessionId": sid, "tabId": added_id, "title": "Spec Review"})).unwrap()["title"], "Spec Review");
+            // Give the tab a provider session id so closeTab keeps it reopenable.
+            store::index::update_tab(&sid, &added_id, |t| {
+                t.provider_session_id = Some("00000000-0000-0000-0000-000000000042".into());
+                Ok(())
+            }).unwrap();
+            call("phone", "closeTab", json!({"sessionId": sid, "tabId": added_id})).unwrap();
+            assert!(store::index::get(&sid).unwrap().tab(&added_id).is_none());
+            let reopened = call("phone", "reopenTab", json!({"sessionId": sid})).unwrap();
+            assert_eq!(reopened["tab"]["id"], added_id);
+            assert!(store::index::get(&sid).unwrap().tab(&added_id).is_some());
+
+            // deletePreflight on clean vs dirty+unpushed worktree, and guarded deleteSession.
+            let clean = call("phone", "deletePreflight", json!({"sessionId": sid})).unwrap();
+            assert_eq!(clean["isWorktree"], true);
+            assert_eq!(clean["dirtyFiles"], 0);
+            assert_eq!(clean["unpushedCommits"], 0);
+            assert!(clean["openPrUrl"].is_null());
+
+            let wt_dir = std::path::PathBuf::from(&base_session.cwd);
+            std::fs::write(wt_dir.join("committed.txt"), "one\n").unwrap();
+            git(&wt_dir, &["add", "committed.txt"]);
+            git(&wt_dir, &["commit", "-q", "-m", "unpushed change"]);
+            std::fs::write(wt_dir.join("dirty.txt"), "untracked\n").unwrap();
+
+            let dirty = call("phone", "deletePreflight", json!({"sessionId": sid})).unwrap();
+            assert_eq!(dirty["isWorktree"], true);
+            assert_eq!(dirty["dirtyFiles"], 1);
+            assert_eq!(dirty["unpushedCommits"], 1);
+
+            // Guarded delete refuses without confirmDirty, succeeds with confirmDirty: true.
+            assert!(call("phone", "deleteSession", json!({"sessionId": sid})).unwrap_err().to_string().contains("confirmDirty"));
+            assert!(store::index::get(&sid).is_ok());
+            assert_eq!(call("phone", "deleteSession", json!({"sessionId": sid, "confirmDirty": true})).unwrap()["deleted"], true);
+            assert!(store::index::get(&sid).is_err());
+        }
+        "shells_and_tools" => {
+            assert_eq!(features()["shellTerminals"], 1);
+            assert_eq!(features()["composerExtras"], 1);
+            assert_eq!(features()["transcriptTools"], 1);
+            let read_only = |result: Result<Value>| result.unwrap_err().to_string();
+
+            let s1 = call("phone", "create", json!({"projectId": store::projects::public_id(&repo.path), "agent": "claude", "prompt": "Shell one"})).unwrap();
+            let s2 = call("phone", "create", json!({"projectId": store::projects::public_id(&folder.path), "agent": "claude", "prompt": "Shell two"})).unwrap();
+            let sid1 = s1["sessionId"].as_str().unwrap().to_string();
+            let tid1 = s1["tabId"].as_str().unwrap().to_string();
+            let sid2 = s2["sessionId"].as_str().unwrap().to_string();
+
+            // Viewer can list shells and checkpoints, but cannot spawn/resize/rename/kill or mutate queue/checkpoints.
+            assert_eq!(call("tablet", "ptyList", json!({"sessionId": sid1})).unwrap()["tabs"], json!([]));
+            assert_eq!(call("tablet", "checkpoints", json!({"sessionId": sid1, "tabId": tid1})).unwrap()["checkpoints"], json!([]));
+            for (method, payload) in [
+                ("ptySpawn", json!({"sessionId": sid1})),
+                ("ptyResize", json!({"sessionId": sid1, "tabId": "shell-1", "cols": 80, "rows": 24})),
+                ("ptyRename", json!({"sessionId": sid1, "tabId": "shell-1", "title": "No"})),
+                ("ptyKill", json!({"sessionId": sid1, "tabId": "shell-1"})),
+                ("setFastMode", json!({"sessionId": sid1, "tabId": tid1, "enabled": true})),
+                ("cancelQueued", json!({"sessionId": sid1, "tabId": tid1, "itemId": "x"})),
+                ("editQueued", json!({"sessionId": sid1, "tabId": tid1, "itemId": "x", "text": "y"})),
+                ("sendQueuedNow", json!({"sessionId": sid1, "tabId": tid1, "itemId": "x"})),
+                ("keepTurn", json!({"sessionId": sid1, "tabId": tid1, "seq": 1})),
+                ("undoTurn", json!({"sessionId": sid1, "tabId": tid1, "seq": 1})),
+                ("restoreUndo", json!({"sessionId": sid1, "tabId": tid1, "seq": 1})),
+                ("previewReset", json!({"sessionId": sid1, "tabId": tid1, "endSeq": 1})),
+                ("resetChat", json!({"sessionId": sid1, "tabId": tid1})),
+                ("fork", json!({"sessionId": sid1, "tabId": tid1, "into": "tab"})),
+            ] {
+                assert!(read_only(call("tablet", method, payload)).contains("read-only"), "{method} must refuse viewer");
+            }
+
+            // Spawn standalone shell in s1: never returns `cwd`, obeys bounds.
+            assert!(call("phone", "ptySpawn", json!({"sessionId": sid1, "cols": 10, "rows": 24})).is_err());
+            assert!(call("phone", "ptySpawn", json!({"sessionId": sid1, "cols": 80, "rows": 200})).is_err());
+            let spawned = call("phone", "ptySpawn", json!({"sessionId": sid1, "title": "Build", "cols": 90, "rows": 30})).unwrap();
+            let shell_tab_id = spawned["tab"]["tabId"].as_str().unwrap().to_string();
+            assert_eq!(spawned["tab"]["title"], "Build");
+            assert_eq!(spawned["tab"]["cols"], 90);
+            assert_eq!(spawned["tab"]["rows"], 30);
+            assert_eq!(spawned["tab"]["running"], true);
+            assert!(spawned["tab"].get("cwd").is_none());
+            assert!(!spawned.to_string().contains(&repo.path), "ptySpawn leaked host path");
+
+            // Viewer sees the shell in s1, never in s2, and never sees `cwd`.
+            let list1 = call("tablet", "ptyList", json!({"sessionId": sid1})).unwrap();
+            assert_eq!(list1["tabs"].as_array().unwrap().len(), 1);
+            assert_eq!(list1["tabs"][0]["tabId"], shell_tab_id);
+            assert!(list1["tabs"][0].get("cwd").is_none());
+            assert!(!list1.to_string().contains(&repo.path), "ptyList leaked host path");
+            assert_eq!(call("tablet", "ptyList", json!({"sessionId": sid2})).unwrap()["tabs"], json!([]));
+
+            // Resize standalone shell: enforces bounds, works directly on standalone shell.
+            assert!(call("phone", "ptyResize", json!({"sessionId": sid1, "tabId": shell_tab_id, "cols": 19, "rows": 24})).is_err());
+            assert!(call("phone", "ptyResize", json!({"sessionId": sid1, "tabId": shell_tab_id, "cols": 301, "rows": 24})).is_err());
+            assert!(call("phone", "ptyResize", json!({"sessionId": sid1, "tabId": shell_tab_id, "cols": 80, "rows": 4})).is_err());
+            assert!(call("phone", "ptyResize", json!({"sessionId": sid1, "tabId": shell_tab_id, "cols": 80, "rows": 121})).is_err());
+            let resized = call("phone", "ptyResize", json!({"sessionId": sid1, "tabId": shell_tab_id, "cols": 64, "rows": 28})).unwrap();
+            assert_eq!((&resized["cols"], &resized["rows"]), (&json!(64), &json!(28)));
+
+            // Shared agent PTY resize is refused unless holding steerLease or allowSharedResize: true.
+            assert!(
+                call("phone", "ptyResize", json!({"sessionId": sid1, "tabId": tid1, "cols": 80, "rows": 24}))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("steer lease")
+            );
+
+            // Rename and cross-session isolation.
+            assert!(call("phone", "ptyRename", json!({"sessionId": sid2, "tabId": shell_tab_id, "title": "Hijack"})).is_err());
+            assert!(call("phone", "ptyKill", json!({"sessionId": sid2, "tabId": shell_tab_id})).is_err());
+            let renamed = call("phone", "ptyRename", json!({"sessionId": sid1, "tabId": shell_tab_id, "title": "Server"})).unwrap();
+            assert_eq!(renamed["title"], "Server");
+            assert_eq!(call("tablet", "ptyList", json!({"sessionId": sid1})).unwrap()["tabs"][0]["title"], "Server");
+
+            // Kill cleans up the standalone shell so the final `panes().is_empty()` check holds.
+            assert_eq!(call("phone", "ptyKill", json!({"sessionId": sid1, "tabId": shell_tab_id})).unwrap()["killed"], true);
+
+            // Queue edit & cancel on a queued phone follow-up.
+            let pending = Pending {
+                queue_id: None,
+                session: sid1.clone(),
+                tab: tid1.clone(),
+                agent: "Original".into(),
+                display: "Original".into(),
+                images: Vec::new(),
+                permit: manager.mobile.permit(&owner, "phone", &sid1, &tid1).unwrap(),
+                message: None,
+            };
+            manager.mobile.enqueue(pending).unwrap();
+            let waiting = manager.mobile.waiting(&sid1, &tid1);
+            assert_eq!(waiting.len(), 1);
+            let qid = waiting[0].id.to_string();
+            let edited = call("phone", "editQueued", json!({"sessionId": sid1, "tabId": tid1, "itemId": qid, "text": "Updated prompt"})).unwrap();
+            assert_eq!(edited["edited"], true);
+            assert_eq!(edited["queue"]["phone"][0]["text"], "Updated prompt");
+            let cancelled = call("phone", "cancelQueued", json!({"sessionId": sid1, "tabId": tid1, "itemId": qid})).unwrap();
+            assert_eq!(cancelled["cancelled"], true);
+            assert!(cancelled["queue"]["phone"].as_array().unwrap().is_empty());
         }
         _ => unreachable!(),
     }
