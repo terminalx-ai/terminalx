@@ -1743,8 +1743,13 @@ pub(crate) fn is_placeholder_title(session: &SessionEntry) -> bool {
 /// Whether `session`'s title may be replaced by an adopted title from its
 /// first request or agent. System-owned bot chat titles (home chat, channel
 /// chats, duty runs) are never replaced (PRO-585).
-fn automatic_session_title(session: &SessionEntry, first_prompt: &str) -> bool {
+pub(crate) fn automatic_session_title(session: &SessionEntry, first_prompt: &str) -> bool {
     if crate::bots::chat::has_fixed_title(session) {
+        return false;
+    }
+    // A title written for the session from its opening message is kept, even
+    // when it happens to begin like the message (`session_title`).
+    if session.unknown.get(crate::session_title::GENERATED_KEY).and_then(|v| v.as_str()) == Some(session.title.as_str()) {
         return false;
     }
     is_placeholder_title(session) || automatic_title(&session.title, first_prompt)

@@ -4313,11 +4313,19 @@ impl SessionManager {
             }
         }
         if ev.subagent.is_none() && matches!(&ev.payload, Payload::UserMessage { .. }) {
-            match store::conversation_titles::name_tab(&ev.session_id, &ev.tab_id) {
-                Ok(Some(session)) => self.sink.emit("session_updated", &session),
-                Ok(None) => {}
-                Err(error) => log::warn!("name conversation: {error:#}"),
-            }
+            let fresh = match store::conversation_titles::name_tab(&ev.session_id, &ev.tab_id) {
+                Ok(Some(session)) => {
+                    self.sink.emit("session_updated", &session);
+                    true
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    log::warn!("name conversation: {error:#}");
+                    false
+                }
+            };
+            // Then a meaningful title from the opening message, off this thread.
+            crate::session_title::spawn(&ev.session_id, fresh, self.sink.clone());
         }
         if self.should_record_message_activity(rt, &ev) {
             #[cfg(test)]
