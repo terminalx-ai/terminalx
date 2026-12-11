@@ -61,7 +61,7 @@ impl std::fmt::Display for PhoneRpcError {
 
 impl std::error::Error for PhoneRpcError {}
 
-fn map_rpc<T>(result: std::result::Result<T, crate::remote::protocol::RpcError>) -> Result<T> {
+pub(super) fn map_rpc<T>(result: std::result::Result<T, crate::remote::protocol::RpcError>) -> Result<T> {
     result.map_err(|error| anyhow::Error::new(PhoneRpcError(error)))
 }
 // What one encrypted text frame carries on a direct connection: 6 MiB for the
@@ -317,6 +317,9 @@ pub(crate) struct MobileRuntime {
     /// Metadata-only APNs/FCM cloud push hook fired when no live phone client
     /// received a published notification over Relay/LAN.
     cloud_push: OnceLock<Arc<dyn Fn(super::cloud_push::CloudPushEvent) + Send + Sync>>,
+    /// Host-side workspace transfer job manager (PRO-637): packs and streams
+    /// host-to-host without ever sending raw bundles through the phone.
+    transfers: Arc<super::phase2_fleet_transfer::TransferManager>,
 }
 
 impl MobileRuntime {
@@ -337,7 +340,12 @@ impl MobileRuntime {
             send_ids: SendIds::new(),
             codex_models: OnceLock::new(),
             cloud_push: OnceLock::new(),
+            transfers: Arc::new(super::phase2_fleet_transfer::TransferManager::new()),
         }
+    }
+
+    pub(super) fn transfers(&self) -> &Arc<super::phase2_fleet_transfer::TransferManager> {
+        &self.transfers
     }
 
     pub(crate) fn attach_models(&self, cache: Arc<crate::harness::codex::models::Cache>) {
@@ -844,7 +852,7 @@ impl MobileConnection {
         })
     }
 
-    fn remember_active_session(&self, session_id: &str) {
+    pub(super) fn remember_active_session(&self, session_id: &str) {
         if !session_id.is_empty() {
             *self.active_session.lock().unwrap() = Some(session_id.to_string());
         }
@@ -854,7 +862,11 @@ impl MobileConnection {
         self.active_session.lock().unwrap().clone()
     }
 
-    fn files_for_root(&self, root: &Path) -> Arc<crate::remote::files::WorkspaceFiles> {
+    pub(super) fn fs_peer_id(&self) -> u64 {
+        self.fs_peer_id
+    }
+
+    pub(super) fn files_for_root(&self, root: &Path) -> Arc<crate::remote::files::WorkspaceFiles> {
         let mut cache = self.workspace_files.lock().unwrap();
         if let Some(existing) = cache.get(root) {
             return existing.clone();
@@ -950,7 +962,7 @@ impl MobileConnection {
         Ok(())
     }
 
-    fn call(&self, method: &str, mut params: Value) -> Result<Value> {
+    pub(super) fn call(&self, method: &str, mut params: Value) -> Result<Value> {
         params.as_object_mut().context("Mobile parameters must be an object.")?.insert("connection".into(), json!(self.id));
         self.owner.mobile(&self.actor, method, params).map_err(outdated)
     }
@@ -1473,6 +1485,59 @@ pub(crate) fn dispatch(
             connection.remember_active_session(&params.session_id);
             Ok(reply)
         })),
+        // Phase 2 — PRO-634: PRs, CI Checks & Git Sync (`gitNetworkPr: 1`).
+        "pr.info" => super::phase2_pr_git::pr_info(connection, params),
+        "pr.checks" => super::phase2_pr_git::pr_checks(connection, params),
+        "pr.checkLog" => super::phase2_pr_git::pr_check_log(connection, params),
+        "pr.conversation" => super::phase2_pr_git::pr_conversation(connection, params),
+        "pr.reviewThreads" => super::phase2_pr_git::pr_review_threads(connection, params),
+        "pr.stack" => super::phase2_pr_git::pr_stack(connection, params),
+        "git.conflicts" => super::phase2_pr_git::git_conflicts(connection, params),
+        "pr.create" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_create(connection, params)),
+        "pr.markReady" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_mark_ready(connection, params)),
+        "pr.merge" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_merge(connection, params)),
+        "pr.comment" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_comment(connection, params)),
+        "pr.replyThread" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_reply_thread(connection, params)),
+        "pr.setAutopilot" => require_driver(device).and_then(|_| super::phase2_pr_git::pr_set_autopilot(connection, params)),
+        "git.push" => require_driver(device).and_then(|_| super::phase2_pr_git::git_push(connection, params)),
+        "git.pull" => require_driver(device).and_then(|_| super::phase2_pr_git::git_pull(connection, params)),
+        "git.fetch" => require_driver(device).and_then(|_| super::phase2_pr_git::git_fetch(connection, params)),
+        "git.checkout" => require_driver(device).and_then(|_| super::phase2_pr_git::git_checkout(connection, params)),
+        "git.renameBranch" => require_driver(device).and_then(|_| super::phase2_pr_git::git_rename_branch(connection, params)),
+        "git.discard" => require_driver(device).and_then(|_| super::phase2_pr_git::git_discard(connection, params)),
+        "git.abortMerge" => require_driver(device).and_then(|_| super::phase2_pr_git::git_abort_merge(connection, params)),
+        // Phase 2 — PRO-635: Inline Diff Comments, Reviewed Files (`diffReview: 1`) & Scoped FS Writes (`fsWrite: 1`).
+        "review.listComments" => super::phase2_review_fs::review_list_comments(connection, params),
+        "review.reviewedFiles" => super::phase2_review_fs::review_reviewed_files(connection, params),
+        "review.addComment" => require_driver(device).and_then(|_| super::phase2_review_fs::review_add_comment(connection, device, params)),
+        "review.updateComment" => require_driver(device).and_then(|_| super::phase2_review_fs::review_update_comment(connection, params)),
+        "review.deleteComment" => require_driver(device).and_then(|_| super::phase2_review_fs::review_delete_comment(connection, params)),
+        "review.setFileReviewed" => require_driver(device).and_then(|_| super::phase2_review_fs::review_set_file_reviewed(connection, params)),
+        "review.submitToAgent" => require_driver(device).and_then(|_| super::phase2_review_fs::review_submit_to_agent(connection, params)),
+        "fs.write" => require_driver(device).and_then(|_| super::phase2_review_fs::fs_write(connection, params)),
+        "fs.mkdir" => require_driver(device).and_then(|_| super::phase2_review_fs::fs_mkdir(connection, params)),
+        "fs.rename" => require_driver(device).and_then(|_| super::phase2_review_fs::fs_rename(connection, params)),
+        "fs.delete" => require_driver(device).and_then(|_| super::phase2_review_fs::fs_delete(connection, params)),
+        // Phase 2 — PRO-636: Multi-Tracker Issues & Issue Pipeline (`issuesPipeline: 1`).
+        "issues.list" => super::phase2_issues_pipeline::issues_list(connection, params),
+        "issues.get" => super::phase2_issues_pipeline::issues_get(connection, params),
+        "issues.comments" => super::phase2_issues_pipeline::issues_comments(connection, params),
+        "issues.claims" => super::phase2_issues_pipeline::issues_claims(connection, params),
+        "pipeline.status" => super::phase2_issues_pipeline::pipeline_status(connection, params),
+        "issues.create" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_create(connection, params)),
+        "issues.update" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_update(connection, params)),
+        "issues.comment" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::issues_comment(connection, params)),
+        "pipeline.start" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_start(connection, params)),
+        "pipeline.pause" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_pause(connection, params)),
+        "pipeline.resume" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_resume(connection, params)),
+        "pipeline.cancel" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_cancel(connection, params)),
+        "pipeline.configure" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_configure(connection, params)),
+        // Phase 2 — PRO-637: SSH Fleet & Workspace Transfer (`multiMachineTransfer: 1`).
+        "sshFleet.list" => super::phase2_fleet_transfer::ssh_fleet_list(params),
+        "transfer.targets" => super::phase2_fleet_transfer::transfer_targets(connection, params),
+        "transfer.status" => super::phase2_fleet_transfer::transfer_status(manager, params),
+        "transfer.start" => require_driver(device).and_then(|_| super::phase2_fleet_transfer::transfer_start(manager, connection, params)),
+        "transfer.cancel" => require_driver(device).and_then(|_| super::phase2_fleet_transfer::transfer_cancel(manager, params)),
         _ => return None,
     };
     Some(result)
@@ -1517,6 +1582,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
         ("terminal", 1), ("closeTab", 1), ("layeredConfiguration", 1), ("questions", 1),
         ("bots", 1), ("pin", 1), ("messageQueue", 1),
         ("sessionLifecycle", 1), ("composerExtras", 1), ("transcriptTools", 1), ("shellTerminals", 1),
+        ("gitNetworkPr", 1), ("diffReview", 1), ("fsWrite", 1), ("issuesPipeline", 1), ("multiMachineTransfer", 1),
     ] {
         if feature == "bots" && !bots_on { continue; }
         if runtime.mobile.get(feature).and_then(Value::as_u64).is_some_and(|served| served >= level) {
@@ -1708,7 +1774,7 @@ pub(crate) fn success_response(id: &str, result: Value) -> Value {
     json!({ "id": id, "ok": true, "result": result, "_meta": { "runtimeId": "desktop" } })
 }
 
-fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T> {
+pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T> {
     serde_json::from_value(params).context("invalid paired-device RPC params")
 }
 
@@ -2532,7 +2598,7 @@ struct UnsubscribeParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RemoteAttachmentInput {
+pub(super) struct RemoteAttachmentInput {
     media_type: String,
     data: String,
     #[serde(default)]
@@ -2594,9 +2660,9 @@ fn settle(sent: OwnerSend) -> Result<Reply> {
 /// again, what it found of the first copy (#675). An older runtime ignores the
 /// id and never reports `repeat`; its outcome reads as it always has.
 #[derive(Deserialize)]
-struct OwnerSend {
+pub(super) struct OwnerSend {
     #[serde(flatten)]
-    outcome: crate::session::SendOutcome,
+    pub(super) outcome: crate::session::SendOutcome,
     #[serde(default)]
     repeat: Option<Repeat>,
 }
@@ -2831,6 +2897,9 @@ struct SessionCreateParams {
     /// Optional GitHub PR number to check out in a new worktree (PRO-629).
     #[serde(default)]
     checkout_pr: Option<u64>,
+    /// Optional tracker issue linked to the new session (PRO-636).
+    #[serde(default)]
+    issue: Option<crate::store::index::IssueRef>,
 }
 
 fn combine_create_attachments(
@@ -2880,6 +2949,18 @@ fn create_session(manager: &PhoneHost, connection: &MobileConnection, params: Se
     }
     if let Some(checkout_pr) = params.checkout_pr {
         request["checkoutPr"] = json!(checkout_pr);
+    }
+    if let Some(issue) = params.issue {
+        if !matches!(issue.provider.as_str(), "github" | "linear" | "jira") {
+            bail!("Unsupported issue provider '{}'.", issue.provider);
+        }
+        if issue.id.trim().is_empty() || issue.identifier.trim().is_empty() || issue.title.trim().is_empty() {
+            bail!("Issue reference must include id, identifier, and title.");
+        }
+        if !(issue.url.starts_with("https://") || issue.url.starts_with("http://")) {
+            bail!("Issue URL must start with https:// or http://.");
+        }
+        request["issue"] = serde_json::to_value(issue)?;
     }
     let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&json!([&request, send_digest(&params.text, &all_attachments)]))?));
     let created = create_once(&manager.mobile.send_ids, message.as_deref(), digest, || connection.call("create", request.clone()))?;
@@ -2973,9 +3054,9 @@ struct NotePromotion {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NoteAuthor {
-    user_id: String,
-    display_name: String,
+pub(super) struct NoteAuthor {
+    pub(super) user_id: String,
+    pub(super) display_name: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -3144,7 +3225,7 @@ fn mark_promoted(notes: &mut [ChatNote], ids: &HashSet<&String>, promotion: &Not
     changed
 }
 
-fn send_attributed(
+pub(super) fn send_attributed(
     connection: &MobileConnection,
     session_id: &str,
     tab_id: &str,
@@ -3238,7 +3319,7 @@ fn validate_note(body: &str) -> Result<String> {
     Ok(body.into())
 }
 
-fn effective_user(device: &DeviceEntry) -> Result<NoteAuthor> {
+pub(super) fn effective_user(device: &DeviceEntry) -> Result<NoteAuthor> {
     effective_user_from_mirror(device, account_mirror()?)
 }
 
@@ -3413,7 +3494,7 @@ fn forget_filter(slot: &ConnectionFilter, subscription_id: &str) {
     if filter.as_ref().is_some_and(|(id, _)| id == subscription_id) { *filter = None; }
 }
 
-fn validate_session_tab(session_id: &str, tab_id: &str) -> Result<(SessionEntry, TabEntry)> {
+pub(super) fn validate_session_tab(session_id: &str, tab_id: &str) -> Result<(SessionEntry, TabEntry)> {
     let session = index::get(session_id)?;
     let tab = session
         .tab(tab_id)
@@ -3445,7 +3526,7 @@ fn session_worktree_label(session: &SessionEntry) -> String {
     }
 }
 
-fn canonical_session_root(session: &SessionEntry) -> std::result::Result<std::path::PathBuf, crate::remote::protocol::RpcError> {
+pub(super) fn canonical_session_root(session: &SessionEntry) -> std::result::Result<std::path::PathBuf, crate::remote::protocol::RpcError> {
     use crate::remote::protocol::RpcError;
     if session.worktree_removed {
         return Err(RpcError::not_found("this session's worktree is no longer available"));
@@ -3497,7 +3578,7 @@ fn extract_session_and_clean_params(params: Value) -> Result<(Option<String>, Va
     Ok((session_id, Value::Object(map)))
 }
 
-fn resolve_workspace_root(
+pub(super) fn resolve_workspace_root(
     connection: &MobileConnection,
     explicit_session_id: Option<&str>,
     preferred_repo: Option<&str>,
@@ -3821,7 +3902,7 @@ const SESSION_FILES_DEFAULT_LIMIT: usize = 40;
 const SESSION_FILES_MAX_LIMIT: usize = 100;
 const MEDIA_PREVIEW_MAX_BYTES: usize = ATTACHMENT_BYTES_LIMIT; // 5 MiB raw cap
 
-fn is_strictly_relative_path(path: &str) -> bool {
+pub(super) fn is_strictly_relative_path(path: &str) -> bool {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
         return false;
     }
@@ -5466,6 +5547,11 @@ mod tests {
         every["composerExtras"] = json!(1);
         every["transcriptTools"] = json!(1);
         every["shellTerminals"] = json!(1);
+        every["gitNetworkPr"] = json!(1);
+        every["diffReview"] = json!(1);
+        every["fsWrite"] = json!(1);
+        every["issuesPipeline"] = json!(1);
+        every["multiMachineTransfer"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
         let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
@@ -6499,10 +6585,12 @@ mod tests {
             assert!(super::super::allowed_method(DeviceScope::Driver, write_method), "{write_method}");
             assert!(dispatch_req(&host, &viewer_conn, &viewer, write_method, json!({ "sessionId": "sess-1", "repo": "." })).is_err());
         }
-        // Network git writes and filesystem writes remain forbidden for both scopes.
-        for denied in ["git.push", "git.fetch", "git.pull", "fs.write", "fs.delete", "fs.rename", "fs.mkdir"] {
-            assert!(!super::super::allowed_method(DeviceScope::Viewer, denied), "{denied}");
-            assert!(!super::super::allowed_method(DeviceScope::Driver, denied), "{denied}");
+        // Phase 2 security policy update (PRO-634 & PRO-635):
+        // Viewer remains strictly read-only (refuses all mutating git.* and fs.* write calls),
+        // while Driver is explicitly permitted for scoped network git sync & worktree-confined fs writes.
+        for driver_write in ["git.push", "git.fetch", "git.pull", "fs.write", "fs.delete", "fs.rename", "fs.mkdir"] {
+            assert!(!super::super::allowed_method(DeviceScope::Viewer, driver_write), "{driver_write} must stay forbidden for Viewer");
+            assert!(super::super::allowed_method(DeviceScope::Driver, driver_write), "{driver_write} must be allowed for Driver");
         }
 
         // Driver can stage, unstage, and commit locally.
@@ -6931,5 +7019,559 @@ mod tests {
         })).is_ok());
         assert!(validate_side_question_request_id("../bad").is_err());
         assert!(validate_side_question_request_id("req_123-abc").is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 2 Tests (PRO-634, PRO-635, PRO-636, PRO-637)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn phase2_capabilities_and_viewer_vs_driver_scope_enforcement() {
+        use super::super::allowed_method;
+
+        // Current runtime advertises all five Phase 2 capabilities.
+        let caps = capabilities(&current_runtime());
+        for flag in [
+            "gitNetworkPr",
+            "diffReview",
+            "fsWrite",
+            "issuesPipeline",
+            "multiMachineTransfer",
+        ] {
+            assert_eq!(caps[flag], 1, "missing Phase 2 capability {flag}");
+            assert!(
+                capabilities(&runtime_of(Some("0.2.22"), None)).get(flag).is_none(),
+                "older runtime must not advertise {flag}"
+            );
+        }
+
+        // All 17 Phase 2 Viewer methods are allowed for both Viewer and Driver.
+        let viewer_methods = [
+            "pr.info", "pr.checks", "pr.checkLog", "pr.conversation", "pr.reviewThreads", "pr.stack",
+            "git.conflicts",
+            "review.listComments", "review.reviewedFiles",
+            "issues.list", "issues.get", "issues.comments", "issues.claims", "pipeline.status",
+            "sshFleet.list", "transfer.targets", "transfer.status",
+        ];
+        for method in viewer_methods {
+            assert!(allowed_method(DeviceScope::Viewer, method), "{method} must be allowed for Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+        }
+
+        // All 32 Phase 2 Driver methods are allowed ONLY for Driver and strictly refused to Viewer.
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let driver_methods = [
+            "pr.create", "pr.markReady", "pr.merge", "pr.comment", "pr.replyThread", "pr.setAutopilot",
+            "git.push", "git.pull", "git.fetch", "git.checkout", "git.renameBranch", "git.discard", "git.abortMerge",
+            "review.addComment", "review.updateComment", "review.deleteComment", "review.setFileReviewed", "review.submitToAgent",
+            "fs.write", "fs.mkdir", "fs.rename", "fs.delete",
+            "issues.create", "issues.update", "issues.comment",
+            "pipeline.start", "pipeline.pause", "pipeline.resume", "pipeline.cancel", "pipeline.configure",
+            "transfer.start", "transfer.cancel",
+        ];
+        for method in driver_methods {
+            assert!(!allowed_method(DeviceScope::Viewer, method), "{method} must be refused to Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+            let err = dispatch_req(&host, &conn, &viewer, method, json!({})).unwrap_err();
+            assert!(
+                err.to_string().contains("read-only"),
+                "{method} must enforce require_driver at dispatch, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase2_pr_check_log_pagination_ansi_strip_and_byte_cap() {
+        use super::super::phase2_pr_git::{slice_check_log, strip_ansi_escapes, CHECK_LOG_MAX_BYTES};
+
+        // ANSI stripping cleans CSI and OSC escape codes while keeping UTF-8 intact.
+        let colored = "\x1b[31mFAIL\x1b[0m \x1b]0;title\x07test_café\n\x1b[32mPASS\x1b[0m ok";
+        assert_eq!(strip_ansi_escapes(colored), "FAIL test_café\nPASS ok");
+
+        // Forward pagination with offsetLines / maxLines / nextOffset.
+        let raw = (0..10).map(|i| format!("\x1b[33mline-{i}\x1b[0m")).collect::<Vec<_>>().join("\n");
+        let page1 = slice_check_log(&raw, false, Some(0), Some(4), None, true, CHECK_LOG_MAX_BYTES);
+        assert_eq!(page1["offsetLines"], 0);
+        assert_eq!(page1["returnedLines"], 4);
+        assert_eq!(page1["totalLines"], 10);
+        assert_eq!(page1["nextOffset"], 4);
+        assert_eq!(page1["truncated"], true);
+        assert_eq!(page1["text"], "line-0\nline-1\nline-2\nline-3");
+
+        let page2 = slice_check_log(&raw, false, Some(4), Some(10), None, true, CHECK_LOG_MAX_BYTES);
+        assert_eq!(page2["offsetLines"], 4);
+        assert_eq!(page2["returnedLines"], 6);
+        assert!(page2["nextOffset"].is_null());
+        assert_eq!(page2["lines"][0], "line-4");
+        assert_eq!(page2["lines"][5], "line-9");
+
+        // Tail mode returns last N lines and preserves ANSI when stripAnsi=false.
+        let tailed = slice_check_log(&raw, false, None, None, Some(2), false, CHECK_LOG_MAX_BYTES);
+        assert_eq!(tailed["offsetLines"], 8);
+        assert_eq!(tailed["returnedLines"], 2);
+        assert!(tailed["text"].as_str().unwrap().contains("\x1b[33m"));
+
+        // Strict byte cap bounds payload well under Relay frame limit.
+        let capped = slice_check_log(&raw, false, Some(0), Some(100), None, true, 20);
+        assert!(capped["text"].as_str().unwrap().len() <= 20);
+        assert_eq!(capped["truncated"], true);
+        assert!(capped["nextOffset"].as_u64().is_some());
+    }
+
+    #[test]
+    fn phase2_git_sync_protected_branch_force_push_and_conflicts() {
+        use super::super::phase2_pr_git::is_protected_branch;
+
+        assert!(is_protected_branch("main", None));
+        assert!(is_protected_branch("master", None));
+        assert!(is_protected_branch("MAIN", None));
+        assert!(is_protected_branch("refs/heads/main", None));
+        assert!(is_protected_branch("develop", Some("develop")));
+        assert!(!is_protected_branch("feat/mobile-p2", Some("main")));
+
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let bare = workspace.path().join("origin.git");
+        let repo = workspace.path().join("repo");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "--bare", "-b", "main"]).current_dir(&bare).status().unwrap().success());
+        init_git_repo(&repo);
+        assert!(std::process::Command::new("git").args(["remote", "add", "origin", bare.to_str().unwrap()]).current_dir(&repo).status().unwrap().success());
+        assert!(std::process::Command::new("git").args(["push", "-u", "origin", "main"]).current_dir(&repo).status().unwrap().success());
+
+        index::save(&[session_entry("sess-git", "tab-git", &repo, None, Some("main"))]).unwrap();
+        let (host, conn, driver) = test_phone_connection(DeviceScope::Driver);
+
+        // Force and force-with-lease push against `main` MUST be rejected with `forbidden`.
+        for params in [
+            json!({ "sessionId": "sess-git", "branch": "main", "force": true }),
+            json!({ "sessionId": "sess-git", "branch": "main", "forceWithLease": true }),
+        ] {
+            let err = dispatch_req(&host, &conn, &driver, "git.push", params).unwrap_err();
+            let reply = super::super::error_response("req-1", &err);
+            assert_eq!(reply["error"]["code"], "forbidden", "expected forbidden: {reply}");
+        }
+
+        // Checkout new branch, rename it, push to bare origin, fetch, pull.
+        let co = dispatch_req(&host, &conn, &driver, "git.checkout", json!({ "sessionId": "sess-git", "branch": "feat/initial", "create": true })).unwrap();
+        assert_eq!(co["branch"], "feat/initial");
+
+        let renamed = dispatch_req(&host, &conn, &driver, "git.renameBranch", json!({ "sessionId": "sess-git", "newName": "feat/renamed" })).unwrap();
+        assert_eq!(renamed["oldName"], "feat/initial");
+        assert_eq!(renamed["newName"], "feat/renamed");
+
+        std::fs::write(repo.join("feature.txt"), "hello\n").unwrap();
+        assert!(std::process::Command::new("git").args(["add", "feature.txt"]).current_dir(&repo).status().unwrap().success());
+        assert!(std::process::Command::new("git").args(["commit", "-m", "Add feature"]).current_dir(&repo).status().unwrap().success());
+
+        let pushed = dispatch_req(&host, &conn, &driver, "git.push", json!({ "sessionId": "sess-git", "branch": "feat/renamed" })).unwrap();
+        assert_eq!(pushed["branch"], "feat/renamed");
+        assert_eq!(pushed["pushed"], true);
+
+        let fetched = dispatch_req(&host, &conn, &driver, "git.fetch", json!({ "sessionId": "sess-git" })).unwrap();
+        assert_eq!(fetched["repo"], ".");
+
+        let pulled = dispatch_req(&host, &conn, &driver, "git.pull", json!({ "sessionId": "sess-git" })).unwrap();
+        assert_eq!(pulled["repo"], ".");
+
+        // `git.discard` restores modified tracked files and rejects traversal paths.
+        std::fs::write(repo.join("README.md"), "dirty edit\n").unwrap();
+        let bad_discard = dispatch_req(&host, &conn, &driver, "git.discard", json!({ "sessionId": "sess-git", "paths": ["../outside.txt"] })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &bad_discard)["error"]["code"], "path_forbidden");
+        let discarded = dispatch_req(&host, &conn, &driver, "git.discard", json!({ "sessionId": "sess-git", "paths": ["README.md"] })).unwrap();
+        assert_eq!(discarded["discarded"], json!(["README.md"]));
+        assert_eq!(std::fs::read_to_string(repo.join("README.md")).unwrap(), "# Demo Repo\n");
+
+        // Create a real merge conflict, inspect via `git.conflicts`, and abort via `git.abortMerge`.
+        std::fs::write(repo.join("README.md"), "# Feature version\n").unwrap();
+        assert!(std::process::Command::new("git").args(["commit", "-am", "Feature README"]).current_dir(&repo).status().unwrap().success());
+        assert!(std::process::Command::new("git").args(["checkout", "main"]).current_dir(&repo).status().unwrap().success());
+        std::fs::write(repo.join("README.md"), "# Main version\n").unwrap();
+        assert!(std::process::Command::new("git").args(["commit", "-am", "Main README"]).current_dir(&repo).status().unwrap().success());
+        let merge_status = std::process::Command::new("git").args(["merge", "feat/renamed"]).current_dir(&repo).status().unwrap();
+        assert!(!merge_status.success(), "expected merge conflict");
+
+        let conflicts = dispatch_req(&host, &conn, &driver, "git.conflicts", json!({ "sessionId": "sess-git", "path": "README.md" })).unwrap();
+        assert_eq!(conflicts["operation"], "merge");
+        assert!(conflicts["merge"]["conflicted"].as_array().unwrap().iter().any(|p| p == "README.md"));
+        assert_eq!(conflicts["conflictFile"]["path"], "README.md");
+        assert!(!conflicts.to_string().contains(repo.to_str().unwrap()), "git.conflicts leaked host path");
+
+        let aborted = dispatch_req(&host, &conn, &driver, "git.abortMerge", json!({ "sessionId": "sess-git" })).unwrap();
+        assert_eq!(aborted["aborted"], "merge");
+        let after = dispatch_req(&host, &conn, &driver, "git.conflicts", json!({ "sessionId": "sess-git" })).unwrap();
+        assert!(after["operation"].is_null());
+        assert!(after["merge"].is_null());
+    }
+
+    struct SendCaptureOwner {
+        build: crate::local_runtime::client::Build,
+        sent_prompts: Mutex<Vec<String>>,
+    }
+
+    impl super::super::Owner for SendCaptureOwner {
+        fn attachment(&self) -> Result<crate::local_runtime::client::AttachmentIdentity> {
+            Ok(crate::local_runtime::client::AttachmentIdentity {
+                epoch: "epoch".into(),
+                lease: "lease".into(),
+            })
+        }
+        fn mobile(
+            &self,
+            _: &crate::local_runtime::mobile::Actor,
+            method: &str,
+            params: Value,
+        ) -> Result<Value> {
+            if method == "send" {
+                if let Some(prompt) = params["prompt"].as_str() {
+                    self.sent_prompts.lock().unwrap().push(prompt.to_string());
+                }
+                return Ok(json!({ "queued": false, "events": [] }));
+            }
+            Ok(json!({}))
+        }
+        fn build(&self) -> &crate::local_runtime::client::Build {
+            &self.build
+        }
+        fn disconnect(&self) {}
+    }
+
+    #[test]
+    fn phase2_review_comments_reviewed_files_and_submit_to_agent() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("review-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        index::save(&[session_entry("sess-rev", "tab-rev", &repo, None, Some("main"))]).unwrap();
+
+        let owner = Arc::new(SendCaptureOwner {
+            build: crate::local_runtime::client::Build::default(),
+            sent_prompts: Mutex::new(Vec::new()),
+        });
+        let host = Arc::new(PhoneHost::new(|| 0));
+        host.set_owner(Some(owner.clone()));
+        let mut dev_driver = device(DeviceProvenance::Explicit, None);
+        dev_driver.scope = DeviceScope::Driver;
+        let (tx, _rx) = mpsc::channel(16);
+        let conn_d = Arc::new(
+            MobileConnection::new(&host, &dev_driver, host.mobile.clone(), tx, Transport::Direct, None).unwrap(),
+        );
+
+        // Path traversal in review comments & reviewed files is rejected.
+        let bad_comment = dispatch_req(&host, &conn_d, &dev_driver, "review.addComment", json!({
+            "sessionId": "sess-rev", "path": "../outside.rs", "side": "after",
+            "startLine": 1, "endLine": 1, "lineText": "x", "note": "nope"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &bad_comment)["error"]["code"], "path_forbidden");
+
+        let bad_reviewed = dispatch_req(&host, &conn_d, &dev_driver, "review.setFileReviewed", json!({
+            "sessionId": "sess-rev", "path": "/etc/passwd", "reviewed": true
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &bad_reviewed)["error"]["code"], "path_forbidden");
+
+        // Add comment, list it, update it (and reject stale revision).
+        let added = dispatch_req(&host, &conn_d, &dev_driver, "review.addComment", json!({
+            "sessionId": "sess-rev", "path": "src/lib.rs", "side": "after",
+            "startLine": 2, "endLine": 2, "lineText": "    41", "note": "Return 42 instead"
+        })).unwrap();
+        let cid = added["comment"]["id"].as_str().unwrap().to_string();
+        let rev1 = added["comment"]["revision"].as_u64().unwrap();
+        assert_eq!(added["pendingCount"], 1);
+
+        let listed = dispatch_req(&host, &conn_d, &dev_driver, "review.listComments", json!({ "sessionId": "sess-rev" })).unwrap();
+        assert_eq!(listed["comments"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["pendingCount"], 1);
+
+        let updated = dispatch_req(&host, &conn_d, &dev_driver, "review.updateComment", json!({
+            "sessionId": "sess-rev", "id": cid, "revision": rev1, "note": "Please return 42 instead"
+        })).unwrap();
+        let rev2 = updated["comment"]["revision"].as_u64().unwrap();
+        assert!(rev2 > rev1);
+
+        let stale = dispatch_req(&host, &conn_d, &dev_driver, "review.updateComment", json!({
+            "sessionId": "sess-rev", "id": cid, "revision": rev1, "note": "Stale edit"
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &stale)["error"]["code"], "conflict");
+
+        // Mark file reviewed and unreviewed.
+        let marked = dispatch_req(&host, &conn_d, &dev_driver, "review.setFileReviewed", json!({
+            "sessionId": "sess-rev", "path": "src/lib.rs", "reviewed": true, "fingerprint": "abc123"
+        })).unwrap();
+        assert_eq!(marked["files"].as_array().unwrap().len(), 1);
+        assert_eq!(marked["files"][0]["path"], "src/lib.rs");
+        let read_rev = dispatch_req(&host, &conn_d, &dev_driver, "review.reviewedFiles", json!({ "sessionId": "sess-rev" })).unwrap();
+        assert_eq!(read_rev["files"].as_array().unwrap().len(), 1);
+
+        // Submit pending comments to agent: formats prompt, sends to owner, marks sent.
+        let submitted = dispatch_req(&host, &conn_d, &dev_driver, "review.submitToAgent", json!({
+            "sessionId": "sess-rev", "tabId": "tab-rev"
+        })).unwrap();
+        assert_eq!(submitted["submittedCount"], 1);
+        assert_eq!(submitted["pendingCount"], 0);
+        let prompts = owner.sent_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("src/lib.rs"));
+        assert!(prompts[0].contains("Please return 42 instead"));
+        drop(prompts);
+
+        // Delete comment with latest revision.
+        let latest_rev = submitted["comments"][0]["revision"].as_u64().unwrap();
+        let deleted = dispatch_req(&host, &conn_d, &dev_driver, "review.deleteComment", json!({
+            "sessionId": "sess-rev", "id": cid, "revision": latest_rev
+        })).unwrap();
+        assert_eq!(deleted["deletedId"], cid);
+        assert_eq!(deleted["comments"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn phase2_fs_write_confinement_optimistic_mtime_and_security_invariants() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("fs-repo");
+        let outside = workspace.path().join("outside");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        init_git_repo(&repo);
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "do-not-touch").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, repo.join("escape-file")).unwrap();
+            std::os::unix::fs::symlink(&outside, repo.join("escape-dir")).unwrap();
+        }
+
+        index::save(&[session_entry("sess-fs", "tab-fs", &repo, None, Some("main"))]).unwrap();
+        let (host, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+        let (_, conn_v, viewer) = test_phone_connection(DeviceScope::Viewer);
+
+        let assert_code = |method: &str, params: Value, expected: &str| {
+            let err = dispatch_req(&host, &conn_d, &driver, method, params).unwrap_err();
+            let reply = super::super::error_response("req-fs", &err);
+            assert_eq!(reply["error"]["code"], expected, "method={method} reply={reply}");
+            // Never leak raw host paths in errors!
+            assert!(
+                !reply.to_string().contains(repo.to_str().unwrap())
+                    && !reply.to_string().contains(outside.to_str().unwrap()),
+                "error leaked raw host path: {reply}"
+            );
+        };
+
+        // 1. Viewer scope is ALWAYS rejected on all fs write methods.
+        for method in ["fs.write", "fs.mkdir", "fs.rename", "fs.delete"] {
+            let err = dispatch_req(&host, &conn_v, &viewer, method, json!({ "sessionId": "sess-fs" })).unwrap_err();
+            assert!(err.to_string().contains("read-only"), "{method}: {err}");
+        }
+
+        // 2. Path traversal (`../`, absolute paths) ALWAYS rejected with `path_forbidden`.
+        for bad in ["../outside/pwn.txt", "src/../../outside/pwn.txt", "/tmp/pwn.txt", outside.join("pwn.txt").to_str().unwrap()] {
+            assert_code("fs.write", json!({ "sessionId": "sess-fs", "path": bad, "text": "x" }), "path_forbidden");
+            assert_code("fs.mkdir", json!({ "sessionId": "sess-fs", "path": bad }), "path_forbidden");
+            assert_code("fs.rename", json!({ "sessionId": "sess-fs", "from": bad, "to": "README.md" }), "path_forbidden");
+            assert_code("fs.rename", json!({ "sessionId": "sess-fs", "from": "README.md", "to": bad }), "path_forbidden");
+            assert_code("fs.delete", json!({ "sessionId": "sess-fs", "path": bad }), "path_forbidden");
+        }
+
+        // 3. Symlink escape outside worktree ALWAYS rejected with `path_forbidden`.
+        #[cfg(unix)]
+        {
+            assert_code("fs.write", json!({ "sessionId": "sess-fs", "path": "escape-file", "text": "pwned" }), "path_forbidden");
+            assert_code("fs.write", json!({ "sessionId": "sess-fs", "path": "escape-dir/pwn.txt", "text": "pwned" }), "path_forbidden");
+            assert_code("fs.mkdir", json!({ "sessionId": "sess-fs", "path": "escape-dir/sub" }), "path_forbidden");
+            assert_code("fs.rename", json!({ "sessionId": "sess-fs", "from": "README.md", "to": "escape-dir/moved.md" }), "path_forbidden");
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "do-not-touch");
+        }
+
+        // 4. Oversized payload rejected with `too_large`.
+        let huge = "a".repeat(super::super::phase2_review_fs::FS_WRITE_MAX_BYTES + 1);
+        assert_code("fs.write", json!({ "sessionId": "sess-fs", "path": "big.txt", "text": huge }), "too_large");
+
+        // 5. Optimistic `expectedMtimeMs` concurrency & CRUD happy path.
+        let created = dispatch_req(&host, &conn_d, &driver, "fs.write", json!({
+            "sessionId": "sess-fs", "path": "nested/new.txt", "text": "v1\n",
+            "expectedMtimeMs": null, "createParents": true
+        })).unwrap();
+        assert_eq!(created["path"], "nested/new.txt");
+        let mtime1 = created["mtimeMs"].as_u64().expect("mtimeMs returned");
+        assert!(!created.to_string().contains(repo.to_str().unwrap()));
+
+        // Creating again with `expectedMtimeMs: null` returns `conflict`.
+        assert_code("fs.write", json!({
+            "sessionId": "sess-fs", "path": "nested/new.txt", "text": "v2\n", "expectedMtimeMs": null
+        }), "conflict");
+
+        // Stale `expectedMtimeMs` returns `conflict`.
+        assert_code("fs.write", json!({
+            "sessionId": "sess-fs", "path": "nested/new.txt", "text": "v2\n", "expectedMtimeMs": mtime1.saturating_sub(5_000)
+        }), "conflict");
+
+        // Matching `expectedMtimeMs` succeeds.
+        let updated = dispatch_req(&host, &conn_d, &driver, "fs.write", json!({
+            "sessionId": "sess-fs", "path": "nested/new.txt", "text": "v2\n", "expectedMtimeMs": mtime1
+        })).unwrap();
+        assert_eq!(updated["size"], 3);
+        assert_eq!(std::fs::read_to_string(repo.join("nested/new.txt")).unwrap(), "v2\n");
+
+        // `fs.mkdir`, `fs.rename`, `fs.delete` inside worktree.
+        let mk = dispatch_req(&host, &conn_d, &driver, "fs.mkdir", json!({ "sessionId": "sess-fs", "path": "a/b/c", "recursive": true })).unwrap();
+        assert_eq!(mk["path"], "a/b/c");
+        assert_eq!(mk["created"], true);
+
+        let ren = dispatch_req(&host, &conn_d, &driver, "fs.rename", json!({ "sessionId": "sess-fs", "from": "nested/new.txt", "to": "a/b/c/moved.txt" })).unwrap();
+        assert_eq!(ren["from"], "nested/new.txt");
+        assert_eq!(ren["to"], "a/b/c/moved.txt");
+
+        let del = dispatch_req(&host, &conn_d, &driver, "fs.delete", json!({ "sessionId": "sess-fs", "path": "a", "recursive": true })).unwrap();
+        assert_eq!(del["path"], "a");
+        assert_eq!(del["deleted"], true);
+        assert!(!repo.join("a").exists());
+    }
+
+    #[test]
+    fn phase2_issues_pipeline_and_sessions_create_issue() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("issues-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let proj = store::projects::add(repo.to_str().unwrap()).unwrap();
+        let proj_id = store::projects::public_id(&proj.path);
+
+        // `sessions.create` accepts `issue` param and rejects unknown fields.
+        let create_with_issue: SessionCreateParams = serde_json::from_value(json!({
+            "projectId": proj_id,
+            "useWorktree": true,
+            "agent": "claude",
+            "text": "Fix PRO-636",
+            "issue": {
+                "provider": "linear",
+                "id": "uuid-636",
+                "identifier": "PRO-636",
+                "title": "Multi-tracker issues",
+                "url": "https://linear.app/procyon/issue/PRO-636"
+            }
+        })).unwrap();
+        assert_eq!(create_with_issue.issue.as_ref().unwrap().identifier, "PRO-636");
+
+        // Index a session linked to an issue and test `issues.claims`.
+        let mut linked = session_entry("sess-iss", "tab-iss", &repo, None, Some("feat/pro-636"));
+        linked.project_path = proj.path.clone();
+        linked.issue = create_with_issue.issue;
+        index::save(&[linked]).unwrap();
+
+        let (host, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+        let (_, conn_v, viewer) = test_phone_connection(DeviceScope::Viewer);
+
+        let claims = dispatch_req(&host, &conn_v, &viewer, "issues.claims", json!({ "provider": "linear", "projectId": proj_id })).unwrap();
+        assert_eq!(claims["available"], true);
+        let arr = claims["claims"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["issue"]["identifier"], "PRO-636");
+        assert_eq!(arr[0]["sessionId"], "sess-iss");
+        assert!(!claims.to_string().contains(&proj.path), "claims leaked host path");
+
+        // Jira writes are strictly refused with `unsupported` (read-only).
+        for (method, params) in [
+            ("issues.create", json!({ "provider": "jira", "title": "Nope" })),
+            ("issues.update", json!({ "provider": "jira", "id": "ENG-1", "title": "Nope" })),
+            ("issues.comment", json!({ "provider": "jira", "id": "ENG-1", "body": "Nope" })),
+        ] {
+            let err = dispatch_req(&host, &conn_d, &driver, method, params).unwrap_err();
+            assert_eq!(super::super::error_response("1", &err)["error"]["code"], "unsupported", "{method}");
+        }
+
+        // `pipeline.configure` updates project settings cleanly via `projectId` and `pipeline.status` never leaks `projectPath`.
+        let configured = dispatch_req(&host, &conn_d, &driver, "pipeline.configure", json!({
+            "projectId": proj_id,
+            "enabled": true,
+            "autoMerge": true,
+            "maxRounds": 3,
+            "mergeMethod": "squash"
+        })).unwrap();
+        assert_eq!(configured["settings"]["enabled"], true);
+        assert_eq!(configured["settings"]["autoMerge"], true);
+        assert_eq!(configured["settings"]["maxRounds"], 3);
+        assert_eq!(configured["settings"]["mergeMethod"], "squash");
+
+        let status = dispatch_req(&host, &conn_v, &viewer, "pipeline.status", json!({ "projectId": proj_id })).unwrap();
+        assert_eq!(status["settings"]["enabled"], true);
+        assert!(!status.to_string().contains(&proj.path), "pipeline.status leaked host path");
+    }
+
+    #[test]
+    fn phase2_ssh_fleet_and_host_to_host_transfer() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("transfer-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        index::save(&[session_entry("sess-tx", "tab-tx", &repo, None, Some("main"))]).unwrap();
+
+        // Write a paired machine fixture containing sensitive host SSH paths that MUST NOT leak.
+        let home_root = store::root().unwrap();
+        store::write_json(&home_root.join("machines.json"), &json!({
+            "v": 1,
+            "machines": [{
+                "machineId": "mach-linux-1",
+                "name": "GPU Box",
+                "os": "linux",
+                "version": "0.2.60",
+                "publicKeyB64": "AAAA",
+                "directEndpoints": [],
+                "route": "auto",
+                "pairedAt": 1700000000000i64,
+                "lastSeenAt": 1700000001000i64,
+                "ssh": {
+                    "target": "dev@gpu.example.internal",
+                    "sshPort": 2222,
+                    "identityFile": "/Users/secret/.ssh/id_ed25519",
+                    "remotePort": 6768,
+                    "configPath": "/Users/secret/.ssh/custom_config"
+                }
+            }]
+        })).unwrap();
+
+        let (host, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+        let (_, conn_v, viewer) = test_phone_connection(DeviceScope::Viewer);
+
+        // `sshFleet.list` returns paired machines without leaking raw host identity/config paths.
+        let fleet = dispatch_req(&host, &conn_v, &viewer, "sshFleet.list", json!({ "includeDiscovered": false })).unwrap();
+        let fleet_str = fleet.to_string();
+        assert_eq!(fleet["pairedMachines"].as_array().unwrap().len(), 1);
+        assert_eq!(fleet["pairedMachines"][0]["machineId"], "mach-linux-1");
+        assert_eq!(fleet["pairedMachines"][0]["hasSsh"], true);
+        assert_eq!(fleet["pairedMachines"][0]["sshTarget"], "dev@gpu.example.internal");
+        assert!(!fleet_str.contains("/Users/secret"), "sshFleet.list leaked host path: {fleet_str}");
+
+        // `transfer.targets` lists target without leaking session cwd.
+        let targets = dispatch_req(&host, &conn_v, &viewer, "transfer.targets", json!({ "sessionId": "sess-tx" })).unwrap();
+        assert_eq!(targets["sourceProjectName"], "transfer-repo");
+        assert_eq!(targets["sourceBranch"], "main");
+        assert_eq!(targets["targets"][0]["id"], "mach-linux-1");
+        assert_eq!(targets["targets"][0]["kind"], "ssh_machine");
+        assert!(!targets.to_string().contains(repo.to_str().unwrap()), "transfer.targets leaked host path");
+
+        // `transfer.start` executes on host (never streams raw bundle to phone) & `transfer.status` / `transfer.cancel` track it.
+        let started = dispatch_req(&host, &conn_d, &driver, "transfer.start", json!({
+            "sessionId": "sess-tx",
+            "targetId": "mach-linux-1",
+            "includeConversation": true
+        })).unwrap();
+        let tid = started["transfer"]["transferId"].as_str().unwrap().to_string();
+        assert_eq!(started["transfer"]["targetId"], "mach-linux-1");
+        assert_eq!(started["transfer"]["projectName"], "transfer-repo");
+        assert!(started["transfer"].get("dataB64").is_none(), "raw bundle must never be sent to phone");
+        assert!(!started.to_string().contains(repo.to_str().unwrap()), "transfer.start leaked host path");
+
+        let status = dispatch_req(&host, &conn_v, &viewer, "transfer.status", json!({ "transferId": tid })).unwrap();
+        assert_eq!(status["transfer"]["transferId"], tid);
+
+        // Invalid transferId rejected.
+        let bad_cancel = dispatch_req(&host, &conn_d, &driver, "transfer.cancel", json!({ "transferId": "../bad" })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &bad_cancel)["error"]["code"], "invalid_params");
+
+        let cancelled = dispatch_req(&host, &conn_d, &driver, "transfer.cancel", json!({ "transferId": tid })).unwrap();
+        assert_eq!(cancelled["transferId"], tid);
     }
 }
