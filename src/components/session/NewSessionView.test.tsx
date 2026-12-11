@@ -17,7 +17,7 @@ vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: () => null,
   NEW_SESSION_TARGET: "new-session",
-  useDictationInto: () => ({ dictating: false, toggle: vi.fn() }),
+  useDictationInto: () => ({ dictating: false, state: { phase: "idle" }, toggle: vi.fn() }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("@/lib/dictation", () => ({ stopDictation: vi.fn() }));

@@ -18,12 +18,14 @@ vi.mock("@tauri-apps/api/webview", () => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialog }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
+/** The composer's dictation, as a test sets it: on or off, and whether the mic is already closing. */
+const mic = vi.hoisted(() => ({ dictating: false, phase: "idle" as string, stop: vi.fn() }));
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   // Only what the composer hands it: whether dictating into this composer is off.
   MicButton: ({ disabled }: { disabled?: boolean }) =>
     disabled === undefined ? null : <button data-testid="composer-mic-button" aria-label="Dictate" disabled={disabled} />,
-  useDictationInto: () => ({ dictating: false, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
+  useDictationInto: () => ({ dictating: mic.dictating, state: { phase: mic.phase }, toggle: vi.fn(), stop: mic.stop, prepareSend: vi.fn(() => vi.fn()) }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("@/lib/hotkeys", () => ({ keycaps: () => [], useHotkey: vi.fn(), useShortcut: vi.fn(), useShortcutKeys: () => [], useShortcutKeycaps: () => () => [] }));
@@ -241,6 +243,61 @@ describe("composer height", () => {
     fireEvent.change(textarea, { target: { value: "a".repeat(2_000) } });
 
     expect(textarea.style.height).toBe("240px");
+  });
+});
+
+describe("sending while dictating", () => {
+  afterEach(() => {
+    mic.dictating = false;
+    mic.phase = "idle";
+    mic.stop.mockClear();
+  });
+
+  it("closes the mic and sends once the recogniser's last words are in the draft", async () => {
+    const onSend = vi.fn();
+    render(<TestComposer onSend={onSend} />);
+    mic.dictating = true;
+    mic.phase = "listening";
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Fix the" } });
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+    expect(mic.stop).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+
+    // The mic closes, writing the settled words into the draft as it does.
+    mic.dictating = false;
+    mic.phase = "idle";
+    await act(async () => fireEvent.change(screen.getByRole("textbox"), { target: { value: "Fix the build." } }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("Fix the build.", []));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("does not stop a mic that is already closing, and still sends after it", async () => {
+    const onSend = vi.fn();
+    render(<TestComposer onSend={onSend} />);
+    mic.dictating = true;
+    mic.phase = "finishing";
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Run the tests" } });
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+    expect(mic.stop).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+
+    mic.dictating = false;
+    mic.phase = "idle";
+    await act(async () => fireEvent.change(screen.getByRole("textbox"), { target: { value: "Run the tests." } }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("Run the tests.", []));
+  });
+
+  it("sends at once when not dictating", async () => {
+    const onSend = vi.fn();
+    render(<TestComposer onSend={onSend} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Hello" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+    expect(mic.stop).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledWith("Hello", []);
   });
 });
 

@@ -640,6 +640,8 @@ export function Composer({
   const dictationContext = useDictationContext(tab.id, cwd, remote, draft, caret);
   const dictation = useDictationInto(tab.id, draft, onDraftChange, ref, dictationContext);
   useDictationShortcuts(dictation, !!autoFocus);
+  // A send asked for while dictating, held until the mic has closed (see `send`).
+  const [sendAfterDictation, setSendAfterDictation] = useState<{ alternate: boolean; stage: "waiting" | "ready" } | null>(null);
   const keysOf = useShortcutKeycaps();
 
   const token = useMemo(() => tokenAtCaret(draft, caret), [draft, caret]);
@@ -1098,6 +1100,15 @@ export function Composer({
   const send = useCallback(async (alternate = false, override?: string) => {
     const rawText = override ?? draft;
     const text = expandPasteChipsForSend(rawText, pasteChips).trim();
+    // Sending means the reader is done talking. The mic closes first and the
+    // message goes once the recogniser has put its last words in the draft:
+    // sent now, those words would be left out, or land in the cleared draft.
+    if (override === undefined && dictation.dictating) {
+      // Already finishing (the mic toggled off): asking again would stop nothing.
+      if (dictation.state.phase !== "finishing") dictation.stop();
+      setSendAfterDictation({ alternate, stage: "waiting" });
+      return;
+    }
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
     if (!sendable.length && !pasteChips.length && onAppSlashCommand) {
       const appCommand = parseAppSlashCommand(text);
@@ -1295,7 +1306,19 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, dictation.prepareSend, dictation.dictating, dictation.state.phase, dictation.stop, people, mentioning, peopleList, checkingMentions]);
+
+  useEffect(() => {
+    if (!sendAfterDictation || dictation.dictating) return;
+    // The last words were written into the draft as the mic closed, and reach
+    // `draft` (and so `send`) one render later.
+    if (sendAfterDictation.stage === "waiting") {
+      setSendAfterDictation({ ...sendAfterDictation, stage: "ready" });
+      return;
+    }
+    setSendAfterDictation(null);
+    void send(sendAfterDictation.alternate);
+  }, [sendAfterDictation, dictation.dictating, send]);
 
   const voiceMode = useVoiceModeSession({
     disabled,
@@ -2008,7 +2031,7 @@ export function Composer({
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
                 {tab.harness === "claude" && <FastModeChip effective={tab.fastMode} requested={tab.requestedFastMode} />}
-                <ChevronDown className="size-3 text-faint" />
+                <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent

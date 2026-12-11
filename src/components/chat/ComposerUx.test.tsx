@@ -23,7 +23,7 @@ vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { childr
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: ({ disabled }: { disabled?: boolean }) => <button aria-label="Dictate" disabled={disabled} />,
-  useDictationInto: () => ({ dictating: false, available: true, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
+  useDictationInto: () => ({ dictating: false, state: { phase: "idle" }, available: true, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("@/lib/hotkeys", () => ({
