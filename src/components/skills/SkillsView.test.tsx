@@ -410,6 +410,7 @@ it("wires MCP-backed Marketplace plugins directly to mcp.save, mcp.signIn, mcp.s
 });
 */
 
+/* Custom Google OAuth client UI is temporarily commented out in SkillsView.tsx.
 it("lets open-source users save and clear a custom BYO Google OAuth Client ID in the Accounts tab", async () => {
   googleGetOAuthConfig.mockResolvedValue({
     configured: false,
@@ -452,6 +453,7 @@ it("lets open-source users save and clear a custom BYO Google OAuth Client ID in
   await waitFor(() => expect(googleClearOAuthConfig).toHaveBeenCalled());
   await waitFor(() => expect(within(detailPage).getByTestId("google-oauth-config-source").textContent).toBe("Setup required"));
 });
+*/
 
 /* Non-Google-Workspace catalog shelves are commented out for this release; re-enable alongside pluginCatalog.ts.
 it("renders the full Gemini API detail experience across Overview, Accounts, Skills, MCP, and Permissions tabs", async () => {

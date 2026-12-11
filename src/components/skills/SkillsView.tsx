@@ -1538,15 +1538,15 @@ function FeaturedCard({
 function PluginAuthCard({
   auth,
   accounts,
-  oauthConfig,
-  oauthConfigBusy,
+  oauthConfig: _oauthConfig,
+  oauthConfigBusy: _oauthConfigBusy,
   signingIn,
   authError,
   onSignIn,
   onSetAccountLabel,
   onSignOutAccount,
-  onSaveOAuthConfig,
-  onClearOAuthConfig,
+  onSaveOAuthConfig: _onSaveOAuthConfig,
+  onClearOAuthConfig: _onClearOAuthConfig,
 }: {
   auth: PluginAuthConfig;
   accounts: readonly GooglePluginAccount[];
@@ -1562,21 +1562,25 @@ function PluginAuthCard({
 }) {
   const [editingLabelFor, setEditingLabelFor] = useState<string | null>(null);
   const [labelInput, setLabelInput] = useState("");
+  /* Custom Google OAuth client state temporarily commented out:
   const [customOpen, setCustomOpen] = useState(false);
   const [clientIdInput, setClientIdInput] = useState("");
   const [clientSecretInput, setClientSecretInput] = useState("");
+  */
 
   const connected = accounts.length > 0;
+  /* Custom Google OAuth client helpers temporarily commented out:
   const missingClientError = !!authError && /client id|not configured/i.test(authError);
   const showCustomForm = customOpen || missingClientError;
 
-  const configBadgeLabel = !oauthConfig
+  const configBadgeLabel = !_oauthConfig
     ? null
-    : oauthConfig.source === "env"
+    : _oauthConfig.source === "env"
       ? "Configured via env"
-      : oauthConfig.source === "custom"
+      : _oauthConfig.source === "custom"
         ? "Custom client saved"
         : "Setup required";
+  */
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-veil-card/40 p-4" data-testid="plugin-auth-card">
@@ -1703,7 +1707,7 @@ function PluginAuthCard({
         </button>
       </div>
 
-      {/* Collapsible BYO OAuth client configuration for open-source / self-hosted builds */}
+      {/* Collapsible BYO OAuth client configuration temporarily commented out:
       {auth.providerId === "google" && (
         <div className="mt-1 border-t border-hairline pt-3">
           <button
@@ -1833,6 +1837,7 @@ function PluginAuthCard({
           )}
         </div>
       )}
+      */}
     </div>
   );
 }
