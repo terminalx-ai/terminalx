@@ -448,3 +448,29 @@ fn unknown_lookup_still_offers_a_direct_star_when_gh_can_try_it() {
     c.checked(ticket, StarStatus::Unknown, false, 0).unwrap();
     assert_eq!(c.view.mode, Some(Mode::Browser));
 }
+
+#[test]
+fn unknown_lookup_direct_star_failure_falls_back_to_the_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = core(&dir);
+    launches(&mut c, 35, 0);
+    let ticket = c.begin_check(0).expect("eligible");
+    c.checked(ticket, StarStatus::Unknown, true, 0).unwrap();
+    assert_eq!(c.view.mode, Some(Mode::Direct));
+
+    // The direct star fails: the card stays, now offering the browser.
+    let (ticket, mode) = c.begin_action().unwrap();
+    assert_eq!(mode, Mode::Direct);
+    c.acted(ticket, mode, false, 1).unwrap();
+    assert!(c.view.visible);
+    assert_eq!(c.view.mode, Some(Mode::Browser));
+    assert!(!c.saved.completed);
+
+    // Opening the browser only defers: the star itself is not confirmed.
+    let (ticket, mode) = c.begin_action().unwrap();
+    assert_eq!(mode, Mode::Browser);
+    c.acted(ticket, mode, true, 2).unwrap();
+    assert!(!c.view.visible);
+    assert!(!c.saved.completed);
+    assert_eq!(c.saved.cooldown_until, COOLDOWN_MS + 2);
+}
