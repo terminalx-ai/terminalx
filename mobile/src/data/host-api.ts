@@ -11,6 +11,14 @@ import { readAnswer, readHome, readOverview, type BotAnswerResult, type BotHome,
 
 /** A computer's answer to `host.describe`. */
 export type HostDescription = { name: string | null; hasWindow: boolean | null; platform: string | null };
+/** The paired device's authorization scope reported by `status.get` (`src-tauri/src/pairing/model.rs`). */
+export type DeviceScope = "driver" | "viewer" | "session";
+/** Answer to `status.get` (`src-tauri/src/phone/mod.rs`). */
+export interface HostStatus {
+  protocolVersion: number;
+  product: string;
+  deviceScope: DeviceScope;
+}
 export type SessionStatus = "idle" | "in_progress" | "completed" | "waiting";
 export interface SessionSummary {
   rowStatus?: import("@terminalx/portable/sessionStatus").SessionStatusInput;
@@ -61,6 +69,11 @@ export interface SessionSummary {
 export interface NotePromotion { tabId: string; seq: number }
 export interface ChatNote { id: string; body: string; createdAt: number; author: { userId: string; displayName?: string }; promotedTo?: NotePromotion[] }
 export type PostNoteResult = { sent: true; note: ChatNote } | { sent: false; message: string };
+/** Maximum notes accepted in a single `chat.promoteToAgent` call (`src-tauri/src/phone/rpc.rs`). */
+export const MAX_PROMOTE_NOTES = 20;
+export type PromoteNotesResult =
+  | { sent: true; queued: boolean }
+  | { sent: false; message: string; code?: string };
 /** `code`: the Mac's refusal code, when it refused (for the connection log). */
 export interface QueuedMessage { id: string; text: string }
 export interface MessageQueue { seq: number; held: HeldQueue; phone: QueuedMessage[] }
@@ -156,9 +169,11 @@ export class HostApi {
   private readonly clientId = `mobile-${Crypto.randomUUID()}`;
 
   private capabilities?: Promise<HostFeatures>;
+  private cachedStatus?: Promise<HostStatus | null>;
   private featureListeners = new Set<() => void>();
   private botListeners = new Set<() => void>();
   private settingsListeners = new Set<() => void>();
+  private notesListeners = new Set<(sessionId: string) => void>();
   private lists = new Map<string, { version: string; value: unknown }>();
   private pendingLists = new Map<string, Promise<{ value: unknown; notModified: boolean }>>();
   private cachedSummaries: { source: unknown; value: SessionSummary[] } | null = null;
@@ -170,7 +185,18 @@ export class HostApi {
       if (event.method === "sync.capabilitiesChanged") this.featuresChanged();
       if (event.method === "bots.changed") for (const listener of [...this.botListeners]) listener();
       if (event.method === "settings.changed") for (const listener of this.settingsListeners) listener();
+      if (event.method === "chat.changed") {
+        const worktreeId = (event.params as { worktreeId?: unknown } | null)?.worktreeId;
+        if (typeof worktreeId === "string" && worktreeId.length > 0) {
+          for (const listener of [...this.notesListeners]) listener(worktreeId);
+        }
+      }
     });
+  }
+
+  onNotesChanged(listener: (sessionId: string) => void): () => void {
+    this.notesListeners.add(listener);
+    return () => { this.notesListeners.delete(listener); };
   }
 
   onSettingsChanged(listener: () => void): () => void {
@@ -196,7 +222,34 @@ export class HostApi {
 
   private featuresChanged(): void {
     this.capabilities = undefined;
+    this.cachedStatus = undefined;
     for (const listener of [...this.featureListeners]) listener();
+  }
+
+  /**
+   * Protocol identity and paired device scope (`status.get`).
+   * Cached per connection and cleared whenever the connection resets.
+   */
+  status(): Promise<HostStatus | null> {
+    if (this.cachedStatus) return this.cachedStatus;
+    const pending = this.connection.request<unknown>("status.get")
+      .then((result) => (result.ok ? readHostStatus(result.value) : null))
+      .catch((cause) => {
+        if (this.cachedStatus === pending) this.cachedStatus = undefined;
+        throw cause;
+      });
+    this.cachedStatus = pending;
+    return pending;
+  }
+
+  /** Paired device scope (`"driver"`, `"viewer"`, or `"session"`), or `null` if unavailable. */
+  async deviceScope(): Promise<DeviceScope | null> {
+    return (await this.status())?.deviceScope ?? null;
+  }
+
+  /** Whether this paired phone has Driver authority for mutating RPCs (`git.stage`, `git.unstage`, `git.commit`, `chat.promoteToAgent`). */
+  async canDrive(): Promise<boolean> {
+    return (await this.deviceScope()) === "driver";
   }
 
   /** The path requests go over right now; null while disconnected. */
@@ -419,6 +472,38 @@ export class HostApi {
     if (!result.ok) return { sent: false, message: result.refusal.message };
     if (result.value.status === "sent" && isChatNote(result.value.message)) return { sent: true, note: result.value.message };
     return { sent: false, message: "The host did not add this note." };
+  }
+
+  /**
+   * Promote 1–20 session notes to a tab's agent (`chat.promoteToAgent`, driver-only).
+   * Wire shape: `{ worktreeId, tabId, messageIds, attachments? }` -> `{ status: "sent", queued: boolean }`.
+   */
+  async promoteNotes(
+    sessionId: string,
+    tabId: string,
+    messageIds: string[],
+    attachments: AttachmentInput[] = [],
+  ): Promise<PromoteNotesResult> {
+    if (messageIds.length === 0) {
+      return { sent: false, message: "Select at least one note to promote.", code: "invalid_params" };
+    }
+    if (messageIds.length > MAX_PROMOTE_NOTES) {
+      return { sent: false, message: `You can promote at most ${MAX_PROMOTE_NOTES} notes at a time.`, code: "invalid_params" };
+    }
+    if (new Set(messageIds).size !== messageIds.length) {
+      return { sent: false, message: "Promotion selection contains duplicate notes.", code: "invalid_params" };
+    }
+    const result = await this.connection.request<{ status?: unknown; queued?: unknown }>("chat.promoteToAgent", {
+      worktreeId: sessionId,
+      tabId,
+      messageIds,
+      ...(attachments.length ? { attachments } : {}),
+    });
+    if (!result.ok) return { sent: false, message: result.refusal.message, code: result.refusal.code };
+    if (result.value?.status === "sent" && typeof result.value.queued === "boolean") {
+      return { sent: true, queued: result.value.queued };
+    }
+    return { sent: false, message: "The host did not promote these notes." };
   }
 
   /** `messageId`: as for `postNote`. */
@@ -804,4 +889,21 @@ function isNotePromotion(value: unknown): value is NotePromotion {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   return typeof record.tabId === "string" && typeof record.seq === "number";
+}
+
+function readHostStatus(value: unknown): HostStatus | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.protocolVersion !== "number"
+    || typeof record.product !== "string"
+    || (record.deviceScope !== "driver" && record.deviceScope !== "viewer" && record.deviceScope !== "session")
+  ) {
+    return null;
+  }
+  return {
+    protocolVersion: record.protocolVersion,
+    product: record.product,
+    deviceScope: record.deviceScope,
+  };
 }

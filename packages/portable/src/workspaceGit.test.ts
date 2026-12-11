@@ -209,4 +209,31 @@ describe("workspace git", () => {
     expect(gitErrorMessage(error("ambiguous_repository"))).toMatch(/Choose one/);
     expect(gitErrorMessage(new Error("Workspace connection dropped"))).toMatch(/unknown whether/);
   });
+
+  it("supports git.diff with staged/path filters and typed stage/unstage/branches responses", async () => {
+    const { runtime, client } = connect({
+      "git.diff": () => ({ repo: "app", diff: "@@ -1 +1 @@\n-old\n+new\n", truncated: false }),
+      "git.stage": (p) => ({ repo: p.repo, paths: p.paths }),
+      "git.unstage": (p) => ({ repo: p.repo, paths: p.paths }),
+      "git.branches": () => ({
+        repo: "app",
+        branches: [{ name: "main", current: true, remote: false, updated: "2026-12-11T00:00:00Z", author: "Ada" }],
+        current: "main",
+        defaultBranch: "main",
+      }),
+    });
+    const git = new RemoteGit(client, "app");
+    expect(await git.diff({ staged: true, path: "src/index.ts" })).toEqual({
+      repo: "app",
+      diff: "@@ -1 +1 @@\n-old\n+new\n",
+      truncated: false,
+    });
+    expect(runtime.calls("git.diff")[0]).toEqual({ repo: "app", staged: true, path: "src/index.ts" });
+
+    expect(await git.stage(["src/index.ts"])).toEqual({ repo: "app", paths: ["src/index.ts"] });
+    expect(await git.unstage(["src/index.ts"])).toEqual({ repo: "app", paths: ["src/index.ts"] });
+    const branches = await git.branches();
+    expect(branches.branches[0]).toMatchObject({ name: "main", updated: "2026-12-11T00:00:00Z", author: "Ada" });
+    client.close();
+  });
 });
