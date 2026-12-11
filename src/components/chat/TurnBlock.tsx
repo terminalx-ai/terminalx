@@ -1,3 +1,5 @@
+import { errorMessage, type ResetBoundary } from "@/lib/api";
+import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { TurnDetailsPopover, turnStats, type TurnFallback } from "./UsagePopovers";
@@ -70,6 +72,15 @@ export const TurnBlock = memo(function TurnBlock(props: TurnProps) {
   );
 });
 
+/** Request emitted when the user submits an inline edit of a prompt bubble. */
+export interface EditMessageRequest {
+  seq: number;
+  turnIndex: number;
+  text: string;
+  images?: ImageRef[];
+  files?: FileRef[];
+}
+
 interface TurnProps {
   turn: Turn;
   sessionId: string;
@@ -94,13 +105,23 @@ interface TurnProps {
   onFork?: (endSeq: number, into: "tab" | "session") => void;
   /** Keep this turn's prompt as a snippet; absent where there is nowhere to keep it. */
   onSaveSnippet?: (text: string) => void;
-  /** Populate the composer draft with this turn's prompt to edit and resend without wiping history. */
+  /** Populate the composer draft with this turn's prompt to edit and resend without wiping history (legacy fallback). */
   onEditPrompt?: (text: string) => void;
+  /** True in-place edit & rewind for this turn's user prompt. Return false if cancelled to keep the editor open. */
+  onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** What the turn details say for settings a turn's own record lacks. */
   turnFallback?: TurnFallback;
   onReset?: (endSeq: number) => void;
-  /** Indexed reset callback so callers can pass a stable reference without allocating per-turn closures. */
-  onResetAt?: (endSeq: number, turnIndex: number) => void;
+  /** Indexed reset callback (footer "Reset chat to here…", defaults to `afterTurn`). */
+  onResetAt?: (endSeq: number, turnIndex: number, boundary?: ResetBoundary) => void;
+  /** Prompt hover Undo ("Undo to this point", always `beforeTurn` using `turn.prompt.seq`). */
+  onUndoTurn?: (promptSeq: number, turnIndex: number, boundary: "beforeTurn") => void;
+  /** Called when hovering/focusing a turn's Undo button so Chat can dim affected turns. */
+  onUndoHoverChange?: (promptSeq: number | null) => void;
+  /** True when the user is hovering this turn's own Undo button (dims this turn's reply). */
+  undoPreviewSelf?: boolean;
+  /** True when the user is hovering an earlier turn's Undo button (dims this entire turn). */
+  undoPreviewAfter?: boolean;
   turnIndex?: number;
   /** The agent's name, for what a message taken mid-turn says ("Codex reads it at its next tool call"). */
   agent?: { id: string; name: string };
@@ -147,9 +168,14 @@ function TurnBody({
   onFork,
   onSaveSnippet,
   onEditPrompt,
+  onEditMessage,
   turnFallback,
   onReset,
   onResetAt,
+  onUndoTurn,
+  onUndoHoverChange,
+  undoPreviewSelf = false,
+  undoPreviewAfter = false,
   turnIndex,
   workingSince,
   onRetry,
@@ -266,14 +292,32 @@ function TurnBody({
   const changes = useMemo(() => (prefs.turnChanges && turn.completed ? turnFileChanges(turn, cwd) : []), [prefs.turnChanges, turn, cwd]);
   const outcome = useMemo(() => turnOutcome(turn), [turn]);
   const effectiveOnReset = useMemo(
-    () => (onReset ?? (onResetAt && turnIndex != null ? (endSeq: number) => onResetAt(endSeq, turnIndex) : undefined)),
+    () => (onReset ?? (onResetAt && turnIndex != null ? (endSeq: number) => onResetAt(endSeq, turnIndex, "afterTurn") : undefined)),
     [onReset, onResetAt, turnIndex],
   );
+  const promptSeq = turn.prompt?.seq;
   const promptUndo = useMemo(() => {
-    const endSeq = turn.completed?.status === "ok" ? turn.completed.seq : undefined;
-    if (!effectiveOnReset || endSeq == null || turn.live) return undefined;
-    return () => effectiveOnReset(endSeq);
-  }, [effectiveOnReset, turn.completed, turn.live]);
+    if (promptSeq == null) return undefined;
+    if (onUndoTurn && turnIndex != null) return () => onUndoTurn(promptSeq, turnIndex, "beforeTurn");
+    if (onResetAt && turnIndex != null) return () => onResetAt(promptSeq, turnIndex, "beforeTurn");
+    if (onReset) return () => onReset(promptSeq);
+    return undefined;
+  }, [promptSeq, onUndoTurn, onResetAt, onReset, turnIndex]);
+  const handleUndoHoverChange = useMemo(() => {
+    if (!onUndoHoverChange || promptSeq == null) return undefined;
+    return (hovering: boolean) => onUndoHoverChange(hovering ? promptSeq : null);
+  }, [onUndoHoverChange, promptSeq]);
+  const handleEditMessage = useMemo(() => {
+    if (!onEditMessage || promptSeq == null || turnIndex == null) return undefined;
+    return (nextText: string) =>
+      onEditMessage({
+        seq: promptSeq,
+        turnIndex,
+        text: nextText,
+        images: turn.prompt?.images,
+        files: turn.prompt?.files,
+      });
+  }, [onEditMessage, promptSeq, turnIndex, turn.prompt?.images, turn.prompt?.files]);
   const firstTextKey = useMemo(() => work.find((w) => w.kind === "text")?.key ?? null, [work]);
   const turnSteps = useMemo(() => extractTurnSteps(work), [work]);
   const turnFocus = useMemo(() => extractTurnFocus(work), [work]);
@@ -507,12 +551,40 @@ function TurnBody({
   return (
     // A block formatting context: a last row's margin stays inside, so the turn's measured height is all the room it takes (#727).
     <div
-      className={cn("transcript-turn group/turn relative flow-root", compactBottom ? "pb-5" : "pb-9", highlighted && "turn-jump-highlight")}
+      className={cn(
+        "transcript-turn group/turn relative flow-root transition-opacity",
+        compactBottom ? "pb-5" : "pb-9",
+        highlighted && "turn-jump-highlight",
+        undoPreviewAfter && "opacity-55",
+      )}
       data-turn={turn.key}
       data-jump-highlighted={highlighted ? "true" : undefined}
+      data-undo-preview={undoPreviewAfter ? "after" : undoPreviewSelf ? "self" : undefined}
     >
       {/* What TerminalX put in a bot's chat is a card on the left, never the reader's bubble (PRO-539, PRO-518). */}
-      {turn.prompt && (botAuthored(turn.prompt) ? <BotMessageCard message={turn.prompt} className="mb-5" /> : <ReaderMessage message={turn.prompt} cwd={cwd} linkContext={linkContext} className="mb-5" onSendAgain={onSendAgain} turnKey={turn.key} speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])} onEditPrompt={onEditPrompt} onSaveSnippet={onSaveSnippet} onUndo={promptUndo} />)}
+      {turn.prompt && (botAuthored(turn.prompt) ? (
+        <BotMessageCard message={turn.prompt} className="mb-5" />
+      ) : (
+        <ReaderMessage
+          message={turn.prompt}
+          cwd={cwd}
+          linkContext={linkContext}
+          className="mb-5"
+          onSendAgain={onSendAgain}
+          turnKey={turn.key}
+          speechKey={JSON.stringify([sessionId, tabId ?? null, turn.key, "prompt"])}
+          onEditPrompt={onEditPrompt}
+          onEditMessage={handleEditMessage}
+          onSaveSnippet={onSaveSnippet}
+          onUndo={promptUndo}
+          onUndoHoverChange={handleUndoHoverChange}
+        />
+      ))}
+
+      <div
+        className={cn("transition-opacity", undoPreviewSelf && "opacity-55")}
+        data-testid="turn-reply-content"
+      >
 
       {liveFoldable ? (
         <div className="mb-3.5">
@@ -668,6 +740,7 @@ function TurnBody({
 
       {(turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
+      </div>
     </div>
   );
 }
@@ -1426,8 +1499,10 @@ function ReaderMessage({
   turnKey,
   speechKey,
   onEditPrompt,
+  onEditMessage,
   onSaveSnippet,
   onUndo,
+  onUndoHoverChange,
 }: {
   /** Said above a message the agent took mid-turn; the bubble is edged in blue and keeps its time inside. */
   steered?: string;
@@ -1439,8 +1514,10 @@ function ReaderMessage({
   turnKey?: string;
   speechKey?: string;
   onEditPrompt?: (text: string) => void;
+  onEditMessage?: (nextText: string) => Promise<boolean | void> | boolean | void;
   onSaveSnippet?: (text: string) => void;
   onUndo?: () => void;
+  onUndoHoverChange?: (hovering: boolean) => void;
 }) {
   const layout = usePrefs().transcriptLayout;
   const section = useSearchSection(`message:${message.seq}`);
@@ -1449,6 +1526,52 @@ function ReaderMessage({
     () => (swarmUserPrompt ? null : parseSwarmChatMessage(message.text)),
     [message.text, swarmUserPrompt],
   );
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const hasAttachments = Boolean(message.images?.length || message.files?.length);
+
+  useEffect(() => {
+    if (!editing) return;
+    const raf = requestAnimationFrame(() => {
+      const el = editTextareaRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [editing]);
+
+  const startEditing = () => {
+    setEditText(message.text);
+    setEditError(null);
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    if (savingEdit) return;
+    setEditing(false);
+    setEditError(null);
+  };
+
+  const submitEditing = async () => {
+    if (savingEdit || !onEditMessage) return;
+    if (!editText.trim() && !hasAttachments) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const result = await onEditMessage(editText);
+      if (result !== false) {
+        setEditing(false);
+      }
+    } catch (error) {
+      setEditError(errorMessage(error));
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const mediaNode = message.images?.length ? (
     <div className="mb-2 flex flex-wrap gap-2">
@@ -1520,7 +1643,64 @@ function ReaderMessage({
           {steered}
         </p>
       )}
-      {swarmUserPrompt ? (
+      {editing ? (
+        <div
+          data-testid="inline-edit-bubble"
+          className={cn(
+            "min-w-0 rounded-[16px] border border-accent/60 bg-composer px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-elevated ring-2 ring-accent/20",
+            layout === "chat" ? "w-full max-w-[min(85%,560px)]" : "w-full",
+          )}
+        >
+          {mediaNode}
+          {filesNode}
+          <textarea
+            ref={editTextareaRef}
+            aria-label="Edit message"
+            data-testid="inline-edit-textarea"
+            value={editText}
+            disabled={savingEdit}
+            rows={Math.max(2, Math.min(10, editText.split("\n").length))}
+            placeholder={hasAttachments ? "Add a message for these attachments…" : "Edit your message…"}
+            onChange={(event) => {
+              setEditText(event.target.value);
+              if (editError) setEditError(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelEditing();
+                return;
+              }
+              if (event.key === "Enter" && (!event.shiftKey || event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                void submitEditing();
+              }
+            }}
+            className="w-full resize-none bg-transparent text-sm leading-relaxed text-foreground placeholder:text-faint outline-none disabled:opacity-60"
+          />
+          {editError && (
+            <p role="alert" data-testid="inline-edit-error" className="mt-1.5 text-xs text-destructive">
+              {editError}
+            </p>
+          )}
+          <div className="mt-2 flex items-center justify-end gap-2">
+            <Button size="xs" variant="ghost" disabled={savingEdit} onClick={cancelEditing}>
+              Cancel
+            </Button>
+            <Button
+              size="xs"
+              variant="accent"
+              data-testid="inline-edit-save"
+              disabled={savingEdit || (!editText.trim() && !hasAttachments)}
+              onClick={() => void submitEditing()}
+            >
+              {savingEdit ? "Sending…" : "Save & Send"}
+            </Button>
+          </div>
+        </div>
+      ) : swarmUserPrompt ? (
         <SwarmLaunchBubble
           goal={swarmUserPrompt.goal}
           linkContext={linkContext}
@@ -1580,7 +1760,21 @@ function ReaderMessage({
           <BubbleTime ts={message.messageTs} />
         </div>
       )}
-      {(turnKey || speechKey || onEditPrompt || onSaveSnippet || onUndo) && <PromptHoverActions text={swarmUserPrompt ? swarmPromptCopyText(message.text) : message.text} ts={message.messageTs} turnKey={turnKey} speechKey={speechKey} onEditPrompt={onEditPrompt} onUndo={onUndo} onSaveSnippet={onSaveSnippet} align={layout === "chat" ? "end" : "start"} />}
+      {!editing && (turnKey || speechKey || onEditMessage || onEditPrompt || onSaveSnippet || onUndo) && (
+        <PromptHoverActions
+          text={swarmUserPrompt ? swarmPromptCopyText(message.text) : message.text}
+          hasAttachments={hasAttachments}
+          ts={message.messageTs}
+          turnKey={turnKey}
+          speechKey={speechKey}
+          onEditPrompt={onEditMessage ? startEditing : onEditPrompt}
+          editLabel={onEditMessage ? "Edit message" : "Edit & resend"}
+          onUndo={onUndo}
+          onUndoHoverChange={onUndoHoverChange}
+          onSaveSnippet={onSaveSnippet}
+          align={layout === "chat" ? "end" : "start"}
+        />
+      )}
     </div>
   );
 }

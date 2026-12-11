@@ -604,8 +604,6 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       ),
     [filter, store.sessions, store.selectedSessionId, reviewers, bots, visibility.showWorkerSessions, prefs],
   );
-  // Dedicated Archived Sub-View: when Show archived is active (and no live filter overrides it), swap the list cleanly.
-  const showArchived = store.showArchived && filter.filter === "all";
   const archivedList = useMemo(
     () =>
       archivedConversations(
@@ -659,6 +657,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden && !groups.some((group) => canon(group.path) === canon(project.path))), [projects, groups]);
   const showLocal = envFilter !== "remote";
   const showRemote = envFilter !== "local";
+  const isCloudProjectFilter = Boolean(prefs.sidebarProject?.startsWith("cloud:"));
+  // Dedicated Archived Sub-View: when Show archived is active on local/all views (and no live filter or cloud-only project filter overrides it), swap the list cleanly.
+  const showArchived = showLocal && !isCloudProjectFilter && store.showArchived && filter.filter === "all";
   const quickJumpSlots = useMemo(() => {
     const slots = new Map<string, number>();
     if (!showLocal) return slots;
@@ -775,8 +776,6 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
             chatsPath={chatsPath}
             workspaces={store.workspaces}
             selectedId={store.selectedSessionId}
-            showRemote={showRemote}
-            onOpenOrganizations={() => onOpenSettings("organizations")}
             onBack={() => setShowArchived(false)}
           />
         ) : (
@@ -919,9 +918,7 @@ export function ArchivedSidebarView({
   chatsPath,
   workspaces,
   selectedId,
-  showRemote,
   groupByStatus = false,
-  onOpenOrganizations,
   onBack,
 }: {
   sessions: SessionEntry[];
@@ -929,9 +926,7 @@ export function ArchivedSidebarView({
   chatsPath: string | null;
   workspaces: Record<string, Workspace[]>;
   selectedId: string | null;
-  showRemote: boolean;
   groupByStatus?: boolean;
-  onOpenOrganizations: () => void;
   onBack: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -1042,11 +1037,10 @@ export function ArchivedSidebarView({
           </Button>
           <span
             title={`Archived (${sessions.length})`}
-            className="ml-auto min-w-0 truncate text-xs font-medium tabular-nums text-muted-foreground"
+            className="ml-auto min-w-0 truncate pr-1 text-xs font-medium tabular-nums text-muted-foreground"
           >
             Archived ({sessions.length})
           </span>
-          <ViewMenu />
         </div>
         <div className="relative mt-1 min-w-0">
           <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
@@ -1170,12 +1164,6 @@ export function ArchivedSidebarView({
         </>
       )}
 
-      {showRemote && (
-        <>
-          <MachinesSection />
-          <CloudOrganizations onOpenOrganizations={onOpenOrganizations} />
-        </>
-      )}
     </div>
   );
 }

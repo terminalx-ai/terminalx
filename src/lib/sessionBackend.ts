@@ -1,7 +1,7 @@
 import type { AgentProcessState, AgentTabInfo, HeldFollowUpInfo, WorkspaceConnectionState, WorkspaceRpcClient, WorkspaceYou } from "@terminalx/portable/workspace";
 import { primeSharedPrompts, withNewChatPrompts } from "@/lib/sharedSetups";
 import { cloudComposerPeople, type ComposerPeople } from "@/lib/mentionSends";
-import { agent, attachments, errorMessage, experimental, type FileInput, type ImageInput, type SendOutcome } from "@/lib/api";
+import { agent, attachments, errorMessage, experimental, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview, type SendOutcome } from "@/lib/api";
 import type { ContinuationContext } from "@terminalx/portable/continuation";
 import type { FileRef } from "@/types/events";
 import type { WorkspaceStatus } from "@/lib/cloudPendingMessages";
@@ -196,13 +196,15 @@ export interface ForkedTab {
  */
 export interface TurnActions {
   checkpoints: TurnCheckpointApi;
+  /** Dry-run preview of resetting/undoing the chat to `endSeq`. */
+  previewReset?: (tabId: string, endSeq: number, boundary?: ResetBoundary) => Promise<ResetChatPreview>;
   /**
-   * Reset the chat to the end of the turn `endSeq`, or with null undo the
+   * Reset the chat to `endSeq` (before or after the turn per `boundary`), or with null undo the
    * last reset. Refused with `OVERLAP …` and a token when files would be
    * overwritten; sent again with that token as `confirm`, it goes ahead.
    * Resolves to a warning about what went wrong after the reset, or null.
    */
-  reset(tabId: string, endSeq: number | null, resetFiles: boolean, confirm: string | null): Promise<string | null>;
+  reset(tabId: string, endSeq: number | null, resetFiles: boolean, confirm: string | null, boundary?: ResetBoundary): Promise<string | null>;
   /** Fork the conversation as it stood at the end of the turn `endSeq`; the caller shows the fork. */
   fork(tabId: string, endSeq: number, into: "tab" | "session"): Promise<ForkedTab>;
 }
@@ -504,12 +506,19 @@ export function localSessionBackend(sessionId: string): SessionBackend {
   return backend;
 }
 
+/** Notify Changes & Review panels whenever a reset or undo-reset modifies workspace files. */
+function notifyWorkspaceFilesChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("workspace-files-changed"));
+}
+
 /** A local session's Reset and Fork: this computer's runtime, then the window's copy of the tab and the session list. */
 function localTurnActions(sessionId: string): TurnActions {
   return {
     checkpoints: localTurnCheckpoints,
-    reset: async (tabId, endSeq, resetFiles, confirm) => {
-      const warning = await agent.resetChat(sessionId, tabId, endSeq, resetFiles, confirm);
+    previewReset: (tabId, endSeq, boundary) => agent.previewResetChat(sessionId, tabId, endSeq, boundary),
+    reset: async (tabId, endSeq, resetFiles, confirm, boundary) => {
+      const warning = await agent.resetChat(sessionId, tabId, endSeq, resetFiles, confirm, boundary);
+      if (resetFiles || endSeq === null) notifyWorkspaceFilesChanged();
       // Also refresh directly: the window may have missed the owner event.
       const refreshed = await Promise.allSettled([reloadTabHistory(sessionId, tabId), refreshSessions()]);
       if (warning) return warning;
@@ -728,12 +737,28 @@ function remoteTurnCheckpoints(client: WorkspaceRpcClient, review: boolean): Tur
  * (`AgentTabInfo.history`), and a fork's tab or session through the
  * runtime's tab and session lists, as a tab added any other way does.
  */
+type ResetAwareWorkspaceClient = WorkspaceRpcClient & {
+  previewResetAgentTab?: (params: { sessionId: string; tabId: string; endSeq: number; boundary?: ResetBoundary }) => Promise<ResetChatPreview>;
+  resetAgentTab: (params: { sessionId: string; tabId: string; endSeq: number | null; resetFiles: boolean; confirm?: string | null; boundary?: ResetBoundary }) => Promise<{ warning: string | null; tab: AgentTabInfo | null }>;
+};
+
 function cloudTurnActions(ctx: CloudSessionContext, client: WorkspaceRpcClient): TurnActions {
   const sessionKey = (sessionId: string) => `${ctx.key.slice(0, ctx.key.length - ctx.sessionId.length)}${sessionId}`;
+  const resetClient = client as ResetAwareWorkspaceClient;
   return {
     checkpoints: remoteTurnCheckpoints(client, true),
-    reset: async (tabId, endSeq, resetFiles, confirm) => {
-      const { warning, tab } = await client.resetAgentTab({ sessionId: ctx.sessionId, tabId, endSeq, resetFiles, confirm });
+    previewReset: (tabId, endSeq, boundary) =>
+      resetClient.previewResetAgentTab
+        ? resetClient.previewResetAgentTab({ sessionId: ctx.sessionId, tabId, endSeq, boundary })
+        : client.call<ResetChatPreview>("session.previewReset", {
+            sessionId: ctx.sessionId,
+            tabId,
+            endSeq,
+            ...(boundary ? { boundary } : {}),
+          }),
+    reset: async (tabId, endSeq, resetFiles, confirm, boundary) => {
+      const { warning, tab } = await resetClient.resetAgentTab({ sessionId: ctx.sessionId, tabId, endSeq, resetFiles, confirm, boundary });
+      if (resetFiles || endSeq === null) notifyWorkspaceFilesChanged();
       // The runtime's own account of the tab, at once: its new history replaces the turns that went.
       if (tab) applyLiveTab(ctx.scope, tab);
       return warning;

@@ -166,7 +166,7 @@ describe("flat cloud session rows and authorized owner identity", () => {
     view.rerender(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
     expect(screen.queryByRole("button", { name: /^View profile: Bob/ })).toBeNull();
   });
-  it.each(["missing", "no-creator", "disabled", "refused", "no-access"])("uses a neutral owner when %s", (condition) => {
+  it.each(["missing", "no-creator", "disabled", "refused", "no-access"])("omits the unavailable owner circle when %s without leaking identity", (condition) => {
     const value = loaded();
     owners.enabled = condition !== "disabled";
     owners.members = [condition === "missing" ? unavailableSidebarOwner : sidebarOwner];
@@ -174,7 +174,7 @@ describe("flat cloud session rows and authorized owner identity", () => {
     if (condition === "refused") owners.error = { code: "forbidden" };
     if (condition === "no-access") value.workspaces[0].item.workspace.you = { role: "none" } as never;
     render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
-    expect(screen.getAllByRole("img", { name: "Workspace owner unavailable" })).toHaveLength(2);
+    expect(screen.queryByRole("img", { name: "Workspace owner unavailable" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Workspace owner: Avery/ })).toBeNull();
     expect(screen.queryByText(sidebarOwner.email)).toBeNull();
   });

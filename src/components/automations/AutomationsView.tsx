@@ -1200,7 +1200,7 @@ function RunTable({
         <col className="automation-column-workspace w-[20%]" />
         <col className="automation-column-result w-[15%]" />
       </colgroup>
-      <thead className="sticky top-0 z-10 bg-card">
+      <thead className="sticky top-0 z-10 bg-popover">
         <tr className="border-b border-hairline text-2xs font-medium uppercase tracking-wide text-faint">
           <th scope="col" className="px-3 py-2.5">Run</th>
           <th scope="col" className="px-3 py-2.5">Trigger or issue</th>

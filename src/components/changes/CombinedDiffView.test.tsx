@@ -326,4 +326,42 @@ describe("CombinedDiffView", () => {
     fireEvent.click(item);
     expect(onCloseRail).toHaveBeenCalledTimes(3);
   });
+
+  it("uses opaque bg-popover on sticky headers over scrollers in both standard and turn-review modes", () => {
+    const files: CombinedDiffFileInput[] = [
+      {
+        path: "src/app.ts",
+        status: "modified",
+        before: "const a = 1;\n",
+        after: "const a = 2;\n",
+      },
+    ];
+    const { rerender } = render(
+      <CombinedDiffView
+        workspaceKey="ws-opaque-headers"
+        files={files}
+        reviewedStore={createReviewedFilesStore("ws-opaque-headers")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+    const stickyBar = screen.getByTestId("combined-sticky-header");
+    expect(stickyBar.className).toContain("bg-popover");
+    expect(stickyBar.className).not.toContain("bg-card");
+    const fileHeader = screen.getByTestId("combined-file-src/app.ts").querySelector("header")!;
+    expect(fileHeader.className).toContain("bg-popover");
+    expect(fileHeader.className).not.toContain("bg-card");
+
+    rerender(
+      <CombinedDiffView
+        workspaceKey="ws-opaque-headers"
+        files={files}
+        turnReviewMode
+        reviewedStore={createReviewedFilesStore("ws-opaque-headers")}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+    const turnHeader = screen.getByTestId("combined-file-src/app.ts").querySelector("header")!;
+    expect(turnHeader.className).toContain("bg-popover");
+    expect(turnHeader.className).not.toContain("bg-card");
+  });
 });

@@ -43,8 +43,8 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const [error, setError] = useState<string | null>(null);
   const chatsPath = store.chatsPath ? canon(store.chatsPath) : null;
   const filter = useSidebarFilter();
-  // Archived conversations never pass a filter, so Show archived shows nothing more while one is on.
-  const showArchived = store.showArchived && filter.filter === "all";
+  // Archived conversations never pass a filter; cloud-only project filters render their archived sessions inside CloudOrganizations.
+  const showArchived = showLocal && !prefs.sidebarProject?.startsWith("cloud:") && store.showArchived && filter.filter === "all";
   // One row per session: a pipeline's reviewer that was opened as a session of its own folds under its author's (PRO-331).
   const pipelines = useIssuePipelines();
   const folded = useMemo(() => legacyReviewerSessions(pipelines, store.sessions), [pipelines, store.sessions]);
@@ -177,9 +177,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             chatsPath={chatsPath}
             workspaces={store.workspaces}
             selectedId={selectedRow}
-            showRemote={showRemote}
             groupByStatus={byStatus}
-            onOpenOrganizations={() => onOpenSettings("organizations")}
             onBack={() => setShowArchived(false)}
           />
         ) : (

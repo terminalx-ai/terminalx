@@ -1,3 +1,5 @@
+import type { ResetBoundary } from "@/lib/api";
+import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowDown, ChevronRight, Loader2, TriangleAlert } from "@/icons";
@@ -5,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { COMPACTING_LINE, type Transcript, type Turn } from "@/lib/transcript";
 import type { StreamBlock } from "@/lib/agentEvents";
-import { SendingMessage, TurnBlock } from "./TurnBlock";
+import { SendingMessage, TurnBlock, type EditMessageRequest } from "./TurnBlock";
+export type { EditMessageRequest };
 import { parseTurnAnchorHash } from "./MessageActions";
 import { PermissionCard, QuestionCard } from "./AskCards";
 import { PlanCard } from "./PlanCard";
@@ -144,6 +147,7 @@ export const Chat = memo(function Chat({
   onGoalCommand,
   onEditGoal,
   onEditPrompt,
+  onEditMessage,
   webLinksOnly = false,
 }: {
   sessionId: string;
@@ -228,8 +232,10 @@ export const Chat = memo(function Chat({
   onGoalCommand?: (command: string) => void;
   /** Puts the goal in the composer to change. */
   onEditGoal?: (objective: string) => void;
-  /** Loads an earlier turn's prompt into the composer to edit and resend without wiping history. */
+  /** Loads an earlier turn's prompt into the composer to edit and resend without wiping history (legacy fallback). */
   onEditPrompt?: (text: string) => void;
+  /** True in-place edit & rewind for a user prompt bubble. */
+  onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
   webLinksOnly?: boolean;
 }) {
@@ -814,9 +820,14 @@ export const Chat = memo(function Chat({
         : hasUnread
           ? "Jump to latest (new activity)"
           : "Jump to latest";
+  const [undoPreviewSeq, setUndoPreviewSeq] = useState<number | null>(null);
+  useEffect(() => {
+    setUndoPreviewSeq(null);
+  }, [turns.length]);
   const handleResetAt = useCallback(
-    (endSeq: number, turnIndex: number) => {
-      onReset?.(endSeq, resetTarget(turnList.current, turnIndex));
+    (endSeq: number, turnIndex: number, boundary: ResetBoundary = "afterTurn") => {
+      setUndoPreviewSeq(null);
+      onReset?.(endSeq, resetTarget(turnList.current, turnIndex, boundary));
     },
     [onReset],
   );
@@ -855,7 +866,7 @@ export const Chat = memo(function Chat({
           <DisclosureBulk value={bulkDisclosures}>
           <SearchDisclosures value={find.disclosures}>
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError != null && (
-            <ConversationLoadFailed onRetry={onRetryLoad} />
+            <ConversationLoadFailed error={loadError} onRetry={onRetryLoad} />
           )}
           {!turns.length && !live && !sending && !pending && !firstMessage && loadError == null && loading && (
             <ConversationLoading onRetry={onRetryLoad} />
@@ -888,9 +899,14 @@ export const Chat = memo(function Chat({
                 secondOpinionAgent={secondOpinionAgent}
                 onFork={onFork}
                 onSaveSnippet={onSaveSnippet}
-                onEditPrompt={onEditPrompt}
+                onEditPrompt={!sending ? onEditPrompt : undefined}
+                onEditMessage={!sending ? onEditMessage : undefined}
                 turnFallback={turnFallback}
                 onResetAt={!isLast && !live && !sending && onReset ? handleResetAt : undefined}
+                onUndoTurn={!sending && onReset ? handleResetAt : undefined}
+                onUndoHoverChange={!sending && onReset ? setUndoPreviewSeq : undefined}
+                undoPreviewSelf={undoPreviewSeq != null && t.prompt?.seq === undoPreviewSeq}
+                undoPreviewAfter={undoPreviewSeq != null && t.seq > undoPreviewSeq}
                 turnIndex={start + i}
                 workingSince={isLast ? transcript.workingSince : undefined}
                 // A failed last turn can go again: its prompt, sent as a new message.
@@ -1065,12 +1081,28 @@ export interface ResetTarget {
   turn: number;
   removed: number[];
   files: number;
+  boundary?: ResetBoundary;
+  prompt?: {
+    text: string;
+    images?: ImageRef[];
+    files?: FileRef[];
+  };
 }
 
-export function resetTarget(turns: Turn[], index: number): ResetTarget {
-  const later = turns.slice(index + 1);
-  const files = new Set(later.flatMap((t) => (t.completed ? turnFileChanges(t).map((change) => change.path) : [])));
-  return { turn: index + 1, removed: later.map((_, i) => index + 2 + i), files: files.size };
+export function resetTarget(turns: Turn[], index: number, boundary: ResetBoundary = "afterTurn"): ResetTarget {
+  const affected = boundary === "beforeTurn" ? turns.slice(index) : turns.slice(index + 1);
+  const files = new Set(affected.flatMap((t) => (t.completed ? turnFileChanges(t).map((change) => change.path) : [])));
+  const removed = boundary === "beforeTurn"
+    ? affected.map((_, i) => index + 1 + i)
+    : affected.map((_, i) => index + 2 + i);
+  const prompt = boundary === "beforeTurn" && turns[index]?.prompt
+    ? {
+        text: turns[index].prompt.text,
+        images: turns[index].prompt.images,
+        files: turns[index].prompt.files,
+      }
+    : undefined;
+  return { turn: index + 1, removed, files: files.size, boundary, ...(prompt ? { prompt } : {}) };
 }
 
 /** How long the plain loading label stands before the wait is counted and Retry offered. */
@@ -1116,7 +1148,7 @@ function ConversationLoading({ onRetry }: { onRetry?: () => void }) {
 }
 
 /** The saved conversation could not be read: said plainly, never drawn as an empty chat. */
-function ConversationLoadFailed({ onRetry }: { onRetry?: () => void }) {
+function ConversationLoadFailed({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return (
     <div role="alert" className="flex h-[40vh] min-h-[160px] flex-col items-center justify-center gap-2 text-center" data-testid="chat-load-error">
       <p className="flex items-center gap-1.5 text-xs text-foreground">
@@ -1124,6 +1156,11 @@ function ConversationLoadFailed({ onRetry }: { onRetry?: () => void }) {
         Couldn't load this conversation.
       </p>
       <p className="max-w-80 text-xs text-faint">Your messages are still saved. Try again in a moment.</p>
+      {error?.trim() && (
+        <p className="max-w-96 break-words font-mono text-xs text-muted-foreground" data-testid="chat-load-error-detail">
+          {error}
+        </p>
+      )}
       {onRetry && <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>}
     </div>
   );

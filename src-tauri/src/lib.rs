@@ -1299,6 +1299,7 @@ pub fn run() {
             commands::submit_waiting_prompt,
             commands::interrupt_turn,
             commands::stop_tab,
+            commands::preview_reset_chat,
             commands::reset_chat,
             commands::tab_handoff,
             commands::tab_to_terminal,
