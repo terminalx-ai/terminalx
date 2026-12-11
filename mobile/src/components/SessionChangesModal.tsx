@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
+import { Modal, Pressable, ScrollView, Share, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   Check,
@@ -11,12 +11,13 @@ import {
   GitCommitHorizontal,
   Image as ImageIcon,
   Minus,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   X,
 } from "lucide-react-native";
 import { WorkspaceRpcError, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import type { RemoteDirEntry } from "@terminalx/portable/workspaceFiles";
+import { readRemoteFile, type RemoteDirEntry } from "@terminalx/portable/workspaceFiles";
 import {
   RemoteGit,
   type GitAuthor,
@@ -25,7 +26,9 @@ import {
   type RemoteStatusFile,
 } from "@terminalx/portable/workspaceGit";
 import { statWithLargeFileGuard, type FileSizeAssessment } from "../data/fs-search";
-import type { DeviceScope } from "../data/host-api";
+import type { DeviceScope, HostApi } from "../data/host-api";
+import { useDiffReview, useWorktreeFileMutations } from "../data/use-diff-review";
+import { formatResolveConflictsPrompt, usePrSync } from "../data/use-pr-sync";
 import { DEFAULT_LOG_LIMIT, useRepoChanges } from "../data/use-repo-changes";
 import {
   formatWorkspaceRpcError,
@@ -33,16 +36,21 @@ import {
   type HostRequestTransport,
 } from "../data/workspace-rpc";
 import { useTheme } from "../ui/theme";
-import { CodeView, MONO_FONT, type CodeRow } from "./CodeView";
+import { CodeView, MONO_FONT, detectLanguageFromPath, tokenizeCodeLine, type CodeRow } from "./CodeView";
 import { CommitLogView, BranchSummaryCard } from "./CommitLogView";
 import { CommitSheet, type StagedFileSummary } from "./CommitSheet";
 import { DiffViewer, diffTones, loadWorkspaceDirectory, loadWorkspaceFileRows } from "./DiffViewer";
 import { FileSearchPanel } from "./FileSearchPanel";
 import { isImagePath } from "./ImageDiffView";
+import { ConflictBanner } from "./pr/ConflictBanner";
+import { PrTab } from "./pr/PrTab";
+import { ReviewBatchBar } from "./review/ReviewBatchBar";
+import { ReviewedFilesHeader } from "./review/ReviewedFilesHeader";
+import { WorktreeFileActionsSheet } from "./review/WorktreeFileActionsSheet";
 
 export { hostWorkspaceRpcClient, type HostRequestTransport };
 
-export type SessionChangesTab = "changes" | "files";
+export type SessionChangesTab = "changes" | "files" | "pr";
 type ChangesScopeSegment = "working" | "branch" | "commits";
 
 export interface SessionChangesModalProps {
@@ -59,6 +67,14 @@ export interface SessionChangesModalProps {
   transport?: () => "direct" | "relay" | null;
   /** Optional default Git author for local commits. */
   defaultAuthor?: GitAuthor | null;
+  /** Optional paired-machine HostApi enabling PRO-634 PR/Git sync & PRO-635 review/FS writes. */
+  hostApi?: HostApi | null;
+  /** Session ID on the paired host (required for PRO-634 & PRO-635 RPCs). */
+  sessionId?: string | null;
+  /** Optional active agent tab ID for one-tap agent prompts and `review.submitToAgent`. */
+  activeTabId?: string | null;
+  /** Optional handler invoked when sending prompts to the active agent. */
+  onSendToAgent?: (prompt: string) => void | Promise<void>;
   onClose(): void;
 }
 
@@ -137,6 +153,10 @@ export function SessionChangesModal({
   canDrive,
   transport,
   defaultAuthor,
+  hostApi,
+  sessionId,
+  activeTabId,
+  onSendToAgent,
   onClose,
 }: SessionChangesModalProps) {
   if (!visible) return null;
@@ -151,6 +171,10 @@ export function SessionChangesModal({
         canDrive={canDrive}
         transport={transport}
         defaultAuthor={defaultAuthor}
+        hostApi={hostApi}
+        sessionId={sessionId}
+        activeTabId={activeTabId}
+        onSendToAgent={onSendToAgent}
         onClose={onClose}
       />
     </Modal>
@@ -166,6 +190,10 @@ function SessionChangesSurface({
   canDrive,
   transport,
   defaultAuthor,
+  hostApi = null,
+  sessionId = null,
+  activeTabId = null,
+  onSendToAgent,
   onClose,
 }: Omit<SessionChangesModalProps, "visible">) {
   const { palette, name: themeName } = useTheme();
@@ -201,6 +229,15 @@ function SessionChangesSurface({
     rows: CodeRow[];
     language: string | null;
     binary: boolean;
+    text: string;
+    etag: string;
+    mtimeMs: number | null;
+  } | null>(null);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [confirmLeaveEditor, setConfirmLeaveEditor] = useState(false);
+  const [fileSheet, setFileSheet] = useState<{
+    mode: "create" | "actions";
+    entry?: RemoteDirEntry | null;
   } | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -251,6 +288,31 @@ function SessionChangesSurface({
   const activeBranch = status?.branch ?? currentBranch ?? activeRepoMeta?.branch ?? null;
   const effectiveBaseBranch =
     selectedBaseBranch ?? status?.defaultBranch ?? defaultBranch ?? activeRepoMeta?.defaultBranch ?? "main";
+
+  const prSync = usePrSync(hostApi, sessionId, {
+    repo,
+    defaultBranch: effectiveBaseBranch,
+    deviceScope: effectiveScope,
+    enabled: Boolean(hostApi && sessionId),
+    onMutated: refreshChanges,
+  });
+
+  const diffReview = useDiffReview(hostApi, sessionId, {
+    deviceScope: effectiveScope,
+    enabled: Boolean(hostApi && sessionId),
+  });
+
+  const fileMutations = useWorktreeFileMutations(hostApi, sessionId, {
+    deviceScope: effectiveScope,
+    onChanged: () => setFilesReloadTick((n) => n + 1),
+  });
+
+  // If the modal opened on `"pr"` but the host doesn't support `gitNetworkPr`, fall back to `"changes"`.
+  useEffect(() => {
+    if (tab === "pr" && !prSync.checking && !prSync.supported) {
+      setTab("changes");
+    }
+  }, [tab, prSync.checking, prSync.supported]);
   const shortHead = useMemo(() => {
     const raw = status?.head ?? activeRepoMeta?.head ?? (baseTree !== "HEAD" ? baseTree : null);
     if (!raw) return null;
@@ -391,8 +453,13 @@ function SessionChangesSurface({
   );
 
   const handleRefresh = useCallback(() => {
-    if (tab === "changes") {
+    if (tab === "pr") {
+      void prSync.refresh();
       refreshChanges();
+    } else if (tab === "changes") {
+      refreshChanges();
+      if (diffReview.supported) void diffReview.refresh();
+      if (prSync.supported) void prSync.refresh();
       if (segment === "commits" && !inspectedCommit) {
         setLoadingCommits(true);
         void loadCommits(null, DEFAULT_LOG_LIMIT)
@@ -402,7 +469,7 @@ function SessionChangesSurface({
     } else {
       setFilesReloadTick((n) => n + 1);
     }
-  }, [tab, refreshChanges, segment, inspectedCommit, loadCommits]);
+  }, [tab, prSync, diffReview, refreshChanges, segment, inspectedCommit, loadCommits]);
 
   // Directory listing in Files tab
   useEffect(() => {
@@ -436,14 +503,26 @@ function SessionChangesSurface({
   }, [client, tab, currentDir, openFile, filesReloadTick, transport]);
 
   const readFileDirectly = useCallback(
-    async (filePath: string) => {
+    async (filePath: string, mtimeMs: number | null = null) => {
       if (!client) return;
       setFileLoading(true);
       setFileError(null);
       try {
         const { file, rows, language } = await loadWorkspaceFileRows(client, filePath);
         setPendingLargeFile(null);
-        setOpenFile({ path: file.path, rows, language, binary: file.binary });
+        setEditorDirty(false);
+        setConfirmLeaveEditor(false);
+        fileMutations.clearConflict();
+        fileMutations.clearError();
+        setOpenFile({
+          path: file.path,
+          rows,
+          language,
+          binary: file.binary,
+          text: file.text ?? "",
+          etag: file.etag,
+          mtimeMs,
+        });
       } catch (cause: unknown) {
         const formatted = formatWorkspaceRpcError(cause, { transport: transport?.() ?? null });
         setFileError(formatted.message || "Could not read file.");
@@ -451,7 +530,7 @@ function SessionChangesSurface({
         setFileLoading(false);
       }
     },
-    [client, transport],
+    [client, transport, fileMutations],
   );
 
   const openWorkspaceFileWithGuard = useCallback(
@@ -459,8 +538,10 @@ function SessionChangesSurface({
       if (!client) return;
       setFileError(null);
       setPendingLargeFile(null);
+      let mtimeMs: number | null = null;
       try {
         const assessment = await statWithLargeFileGuard(client, filePath);
+        mtimeMs = assessment.stat.modifiedMs ?? null;
         if (assessment.isLarge || assessment.exceedsLimit) {
           setPendingLargeFile({ path: filePath, assessment });
           return;
@@ -473,7 +554,7 @@ function SessionChangesSurface({
           return;
         }
       }
-      await readFileDirectly(filePath);
+      await readFileDirectly(filePath, mtimeMs);
     },
     [client, readFileDirectly, transport],
   );
@@ -539,6 +620,165 @@ function SessionChangesSurface({
     }
     return { additions, deletions };
   }, [files]);
+
+  // PRO-635: Reviewed-files progress & filtering
+  const allChangePaths = useMemo(() => {
+    const seen = new Set<string>();
+    if (segment === "working" && status) {
+      for (const f of partitions.conflicted) seen.add(f.path);
+      for (const f of partitions.staged) seen.add(f.path);
+      for (const f of unstagedAll) seen.add(f.path);
+    } else {
+      for (const f of files) seen.add(f.path);
+    }
+    return [...seen];
+  }, [segment, status, partitions.conflicted, partitions.staged, unstagedAll, files]);
+
+  const reviewedProgress = useMemo(
+    () => diffReview.reviewedProgress(allChangePaths),
+    [diffReview, allChangePaths],
+  );
+  const reviewedPaths = reviewedProgress.reviewedPaths;
+
+  const visibleConflicted = useMemo(
+    () => (diffReview.supported ? diffReview.filterFiles(partitions.conflicted) : partitions.conflicted),
+    [diffReview, partitions.conflicted],
+  );
+  const visibleStaged = useMemo(
+    () => (diffReview.supported ? diffReview.filterFiles(partitions.staged) : partitions.staged),
+    [diffReview, partitions.staged],
+  );
+  const visibleUnstaged = useMemo(
+    () => (diffReview.supported ? diffReview.filterFiles(unstagedAll) : unstagedAll),
+    [diffReview, unstagedAll],
+  );
+  const visibleBranchFiles = useMemo(
+    () => (diffReview.supported ? diffReview.filterFiles(files) : files),
+    [diffReview, files],
+  );
+  const visibleDiffFiles = useMemo(
+    () => (diffReview.supported ? diffReview.filterFiles(diffFilesForViewer) : diffFilesForViewer),
+    [diffReview, diffFilesForViewer],
+  );
+
+  const pendingCommentFileCount = useMemo(() => {
+    const paths = new Set<string>();
+    for (const c of diffReview.comments) {
+      if (!c.sent) paths.add(c.path);
+    }
+    return paths.size;
+  }, [diffReview.comments]);
+
+  const handleResolveConflictsWithAgent = useCallback(async () => {
+    if (!prSync.conflicts) return;
+    if (onSendToAgent) {
+      const prompt = formatResolveConflictsPrompt({
+        conflicts: prSync.conflicts,
+        branch: prSync.info?.branch ?? activeBranch,
+      });
+      await onSendToAgent(prompt);
+      return;
+    }
+    if (activeTabId) {
+      await prSync.askAgentToResolveConflicts(activeTabId);
+    }
+  }, [prSync, activeBranch, onSendToAgent, activeTabId]);
+
+  const handleSubmitReviewCommentsToAgent = useCallback(async () => {
+    if (activeTabId) {
+      await diffReview.submitToAgent(activeTabId);
+      return;
+    }
+    if (onSendToAgent) {
+      const pending = diffReview.comments.filter((c) => !c.sent);
+      if (pending.length === 0) return;
+      const lines = [
+        `Please address the following ${pending.length} inline diff review ${pending.length === 1 ? "comment" : "comments"}:`,
+        ...pending.map((c, idx) => `${idx + 1}. \`${c.path}:${c.startLine}\` (${c.side}): ${c.note}`),
+      ];
+      await onSendToAgent(lines.join("\n"));
+    }
+  }, [activeTabId, diffReview, onSendToAgent]);
+
+  const buildRowsFromText = useCallback((filePath: string, text: string): CodeRow[] => {
+    const language = detectLanguageFromPath(filePath);
+    const normalized = text.replace(/\r\n/g, "\n");
+    const lines = normalized.split("\n");
+    if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    return lines.map((lineText, index) => ({
+      id: `${filePath}:${index + 1}`,
+      number: index + 1,
+      text: lineText,
+      tokens: tokenizeCodeLine(lineText, language),
+    }));
+  }, []);
+
+  const handleSaveOpenFile = useCallback(
+    async (nextText: string): Promise<boolean> => {
+      if (!openFile) return false;
+      const res = await fileMutations.writeFile({
+        path: openFile.path,
+        text: nextText,
+        expectedEtag: openFile.etag || undefined,
+        expectedMtimeMs: openFile.mtimeMs ?? undefined,
+      });
+      if (!res.ok) return false;
+      setEditorDirty(false);
+      setOpenFile((prev) =>
+        prev
+          ? {
+              ...prev,
+              text: nextText,
+              rows: buildRowsFromText(prev.path, nextText),
+              etag: res.value.etag,
+              mtimeMs: res.value.mtimeMs,
+            }
+          : null,
+      );
+      return true;
+    },
+    [openFile, fileMutations, buildRowsFromText],
+  );
+
+  const handleOverwriteOpenFile = useCallback(
+    async (nextText: string): Promise<boolean> => {
+      if (!openFile) return false;
+      const res = await fileMutations.overwriteFile(openFile.path, nextText);
+      if (!res.ok) return false;
+      setEditorDirty(false);
+      fileMutations.clearConflict();
+      setOpenFile((prev) =>
+        prev
+          ? {
+              ...prev,
+              text: nextText,
+              rows: buildRowsFromText(prev.path, nextText),
+              etag: res.value.etag,
+              mtimeMs: res.value.mtimeMs,
+            }
+          : null,
+      );
+      return true;
+    },
+    [openFile, fileMutations, buildRowsFromText],
+  );
+
+  const handleShareEntry = useCallback(
+    async (entry: RemoteDirEntry) => {
+      if (typeof Share?.share !== "function") return;
+      if (client && entry.kind === "file") {
+        try {
+          const loaded = await readRemoteFile(client, entry.path);
+          await Share.share({ title: entry.name, message: loaded.text ?? entry.path });
+          return;
+        } catch {
+          // Fall back to sharing the path if read fails.
+        }
+      }
+      await Share.share({ title: entry.name, message: entry.path });
+    },
+    [client],
+  );
 
   return (
     <View
@@ -607,6 +847,24 @@ function SessionChangesSurface({
               Files
             </Text>
           </Pressable>
+          {prSync.supported ? (
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityLabel="Branch / PR"
+              accessibilityState={{ selected: tab === "pr" }}
+              onPress={() => setTab("pr")}
+              style={[
+                styles.tabPill,
+                tab === "pr"
+                  ? { backgroundColor: palette.selected, borderColor: palette.border }
+                  : undefined,
+              ]}
+            >
+              <Text style={[styles.tabText, { color: tab === "pr" ? palette.ink : palette.muted }]}>
+                Branch / PR{prSync.pr ? ` #${prSync.pr.number}` : ""}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
         {shortHead ? (
           <View style={[styles.headPill, { backgroundColor: palette.raised }]}>
@@ -615,7 +873,39 @@ function SessionChangesSurface({
         ) : null}
       </View>
 
-      {tab === "changes" ? (
+      {prSync.supported && prSync.hasConflicts && prSync.conflicts ? (
+        <ConflictBanner
+          conflicts={prSync.conflicts}
+          canDrive={prSync.canMutate}
+          busy={prSync.busy}
+          onAbortMerge={async () => {
+            await prSync.abortMerge();
+            refreshChanges();
+          }}
+          onResolveWithAgent={
+            prSync.canMutate && (onSendToAgent || activeTabId)
+              ? handleResolveConflictsWithAgent
+              : undefined
+          }
+        />
+      ) : null}
+
+      {tab === "pr" && prSync.supported ? (
+        <PrTab
+          hostApi={hostApi}
+          sessionId={sessionId}
+          activeTabId={activeTabId}
+          prSync={prSync}
+          branch={activeBranch}
+          defaultBranch={effectiveBaseBranch}
+          ahead={status?.ahead ?? 0}
+          behind={status?.behind ?? 0}
+          dirty={status?.dirty ?? false}
+          branches={branches}
+          onSendToAgent={onSendToAgent}
+          onGitMutated={refreshChanges}
+        />
+      ) : tab === "changes" ? (
         <View style={styles.body}>
           {/* Multi-repo switcher (only shown when repositories.length > 1) + Diff Scope selector */}
           <View style={[styles.scopeHeader, { borderBottomColor: palette.border, backgroundColor: palette.page }]}>
@@ -725,6 +1015,14 @@ function SessionChangesSurface({
             </View>
           </View>
 
+          {diffReview.supported && segment !== "commits" && !inspectedCommit && allChangePaths.length > 0 ? (
+            <ReviewedFilesHeader
+              progress={reviewedProgress}
+              hideReviewed={diffReview.hideReviewed}
+              onToggleHideReviewed={() => diffReview.setHideReviewed(!diffReview.hideReviewed)}
+            />
+          ) : null}
+
           {/* Main Changes content */}
           {!client ? (
             <View style={styles.stateBox}>
@@ -832,12 +1130,21 @@ function SessionChangesSurface({
                 ) : null}
               </View>
               <DiffViewer
-                files={diffFilesForViewer}
+                files={visibleDiffFiles.length > 0 ? visibleDiffFiles : diffFilesForViewer}
                 selectedPath={inspectedPath}
                 git={git ?? undefined}
                 baseRef={baseTree}
                 headRef={headTree}
                 transport={transport}
+                commentsByPath={diffReview.supported ? diffReview.commentsByPath : undefined}
+                canComment={diffReview.canMutate}
+                reviewBusy={diffReview.busy}
+                onAddComment={async (p) => (await diffReview.addComment(p)).ok}
+                onUpdateComment={async (id, rev, note) => (await diffReview.updateComment(id, rev, note)).ok}
+                onDeleteComment={async (id, rev) => (await diffReview.deleteComment(id, rev)).ok}
+                reviewedPaths={diffReview.supported ? reviewedPaths : undefined}
+                canToggleReviewed={diffReview.canMutate}
+                onToggleReviewed={(filePath, rev) => void diffReview.setFileReviewed(filePath, rev)}
               />
             </View>
           ) : segment === "branch" ? (
@@ -927,66 +1234,98 @@ function SessionChangesSurface({
                 </View>
               ) : null}
 
-              {files.length === 0 ? (
+              {visibleBranchFiles.length === 0 ? (
                 <View style={styles.stateBox}>
                   <Text style={[styles.stateText, { color: palette.muted }]}>
-                    No changes compared to {effectiveBaseBranch}.
+                    {files.length > 0 && diffReview.hideReviewed
+                      ? "All changed files are marked reviewed."
+                      : `No changes compared to ${effectiveBaseBranch}.`}
                   </Text>
                 </View>
               ) : (
                 <View style={[styles.sectionCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-                  {files.map((file, idx) => {
+                  {visibleBranchFiles.map((file, idx) => {
                     const { name, dir } = splitPath(file.path);
                     const badge = statusBadgeInfo(changedStatusCode(file.status), palette);
                     const isImg = isImagePath(file.path);
+                    const isReviewed = diffReview.supported && reviewedPaths.has(file.path);
                     return (
-                      <Pressable
+                      <View
                         key={file.path}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Inspect diff for ${file.path}`}
-                        onPress={() => setInspectedPath(file.path)}
                         style={[
                           styles.fileRow,
-                          idx < files.length - 1
+                          idx < visibleBranchFiles.length - 1
                             ? { borderBottomColor: palette.border, borderBottomWidth: StyleSheet.hairlineWidth }
                             : undefined,
                         ]}
                       >
-                        <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-                          <Text style={[styles.statusBadgeText, { color: badge.color }]}>
-                            {badge.letter}
-                          </Text>
-                        </View>
-                        <View style={styles.fileRowMeta}>
-                          <View style={styles.fileNameLine}>
-                            {isImg ? <ImageIcon size={13} color={palette.warning} /> : null}
-                            <Text numberOfLines={1} style={[styles.fileRowName, { color: palette.ink }]}>
-                              {name}
+                        {diffReview.supported ? (
+                          <Pressable
+                            accessibilityRole="checkbox"
+                            accessibilityLabel={`Toggle reviewed for ${file.path}`}
+                            accessibilityState={{ checked: isReviewed, disabled: !diffReview.canMutate }}
+                            disabled={!diffReview.canMutate}
+                            onPress={() => void diffReview.setFileReviewed(file.path, !isReviewed)}
+                            style={[
+                              styles.reviewedCheckBtn,
+                              {
+                                backgroundColor: isReviewed ? palette.success : "transparent",
+                                borderColor: isReviewed ? palette.success : palette.border,
+                              },
+                            ]}
+                          >
+                            {isReviewed ? <Check size={11} color="#ffffff" /> : null}
+                          </Pressable>
+                        ) : null}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Inspect diff for ${file.path}`}
+                          onPress={() => setInspectedPath(file.path)}
+                          style={styles.fileRowMain}
+                        >
+                          <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
+                            <Text style={[styles.statusBadgeText, { color: badge.color }]}>
+                              {badge.letter}
                             </Text>
                           </View>
-                          {dir ? (
-                            <Text numberOfLines={1} style={[styles.fileRowDir, { color: palette.faint }]}>
-                              {dir}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <View style={styles.fileRowStats}>
-                          {isImg ? (
-                            <View style={[styles.imgChip, { backgroundColor: tint(palette.warning, "26") }]}>
-                              <Text style={[styles.imgChipText, { color: palette.warning }]}>IMG</Text>
+                          <View style={styles.fileRowMeta}>
+                            <View style={styles.fileNameLine}>
+                              {isImg ? <ImageIcon size={13} color={palette.warning} /> : null}
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  styles.fileRowName,
+                                  { color: palette.ink },
+                                  isReviewed ? styles.reviewedRowText : undefined,
+                                ]}
+                              >
+                                {name}
+                              </Text>
                             </View>
-                          ) : (
-                            <>
-                              <Text style={[styles.statPill, { backgroundColor: tones.add.row, color: tones.add.fg }]}>
-                                +{file.additions}
+                            {dir ? (
+                              <Text numberOfLines={1} style={[styles.fileRowDir, { color: palette.faint }]}>
+                                {dir}
                               </Text>
-                              <Text style={[styles.statPill, { backgroundColor: tones.del.row, color: tones.del.fg }]}>
-                                -{file.deletions}
-                              </Text>
-                            </>
-                          )}
-                        </View>
-                      </Pressable>
+                            ) : null}
+                          </View>
+                          <View style={styles.fileRowStats}>
+                            {isImg ? (
+                              <View style={[styles.imgChip, { backgroundColor: tint(palette.warning, "26") }]}>
+                                <Text style={[styles.imgChipText, { color: palette.warning }]}>IMG</Text>
+                              </View>
+                            ) : (
+                              <>
+                                <Text style={[styles.statPill, { backgroundColor: tones.add.row, color: tones.add.fg }]}>
+                                  +{file.additions}
+                                </Text>
+                                <Text style={[styles.statPill, { backgroundColor: tones.del.row, color: tones.del.fg }]}>
+                                  -{file.deletions}
+                                </Text>
+                              </>
+                            )}
+                          </View>
+                        </Pressable>
+                      </View>
                     );
                   })}
                 </View>
@@ -1007,25 +1346,28 @@ function SessionChangesSurface({
                   ]}
                   style={styles.body}
                 >
-                  {partitions.conflicted.length > 0 ? (
+                  {visibleConflicted.length > 0 ? (
                     <StatusFileSection
                       title="Conflicted"
-                      count={partitions.conflicted.length}
+                      count={visibleConflicted.length}
                       countTone={{ bg: tint(palette.danger, "26"), fg: palette.danger }}
-                      files={partitions.conflicted}
+                      files={visibleConflicted}
                       kind="conflicted"
                       fileStatsByPath={fileStatsByPath}
                       canMutate={false}
                       mutating={mutating}
                       tones={tones}
+                      reviewedPaths={diffReview.supported ? reviewedPaths : undefined}
+                      canToggleReviewed={diffReview.canMutate}
+                      onToggleReviewed={(p, rev) => void diffReview.setFileReviewed(p, rev)}
                       onOpenFile={setInspectedPath}
                     />
                   ) : null}
 
-                  {partitions.staged.length > 0 ? (
+                  {visibleStaged.length > 0 ? (
                     <StatusFileSection
                       title="Staged changes"
-                      count={partitions.staged.length}
+                      count={visibleStaged.length}
                       countTone={{ bg: tint(palette.success, "26"), fg: palette.success }}
                       actionLabel={capabilities.canUnstage ? "Unstage all" : undefined}
                       actionColor={palette.muted}
@@ -1034,21 +1376,24 @@ function SessionChangesSurface({
                           ? () => void unstage(partitions.staged.map((f) => f.path))
                           : undefined
                       }
-                      files={partitions.staged}
+                      files={visibleStaged}
                       kind="staged"
                       fileStatsByPath={fileStatsByPath}
                       canMutate={capabilities.canUnstage}
                       mutating={mutating}
                       tones={tones}
+                      reviewedPaths={diffReview.supported ? reviewedPaths : undefined}
+                      canToggleReviewed={diffReview.canMutate}
+                      onToggleReviewed={(p, rev) => void diffReview.setFileReviewed(p, rev)}
                       onToggleFile={(filePath) => void unstage([filePath])}
                       onOpenFile={setInspectedPath}
                     />
                   ) : null}
 
-                  {unstagedAll.length > 0 ? (
+                  {visibleUnstaged.length > 0 ? (
                     <StatusFileSection
                       title="Unstaged changes"
-                      count={unstagedAll.length}
+                      count={visibleUnstaged.length}
                       countTone={{ bg: palette.raised, fg: palette.muted }}
                       actionLabel={capabilities.canStage ? "Stage all" : undefined}
                       actionColor={palette.accent}
@@ -1057,15 +1402,30 @@ function SessionChangesSurface({
                           ? () => void stage(unstagedAll.map((f) => f.path))
                           : undefined
                       }
-                      files={unstagedAll}
+                      files={visibleUnstaged}
                       kind="unstaged"
                       fileStatsByPath={fileStatsByPath}
                       canMutate={capabilities.canStage}
                       mutating={mutating}
                       tones={tones}
+                      reviewedPaths={diffReview.supported ? reviewedPaths : undefined}
+                      canToggleReviewed={diffReview.canMutate}
+                      onToggleReviewed={(p, rev) => void diffReview.setFileReviewed(p, rev)}
                       onToggleFile={(filePath) => void stage([filePath])}
                       onOpenFile={setInspectedPath}
                     />
+                  ) : null}
+
+                  {diffReview.supported &&
+                  diffReview.hideReviewed &&
+                  visibleConflicted.length === 0 &&
+                  visibleStaged.length === 0 &&
+                  visibleUnstaged.length === 0 ? (
+                    <View style={styles.stateBox}>
+                      <Text style={[styles.stateText, { color: palette.muted }]}>
+                        All files are marked reviewed.
+                      </Text>
+                    </View>
                   ) : null}
                 </ScrollView>
 
@@ -1119,13 +1479,32 @@ function SessionChangesSurface({
             </View>
           ) : (
             <DiffViewer
-              files={files}
+              files={visibleDiffFiles.length > 0 ? visibleDiffFiles : files}
               git={git ?? undefined}
               baseRef={baseTree}
               headRef={headTree}
               transport={transport}
+              commentsByPath={diffReview.supported ? diffReview.commentsByPath : undefined}
+              canComment={diffReview.canMutate}
+              reviewBusy={diffReview.busy}
+              onAddComment={async (p) => (await diffReview.addComment(p)).ok}
+              onUpdateComment={async (id, rev, note) => (await diffReview.updateComment(id, rev, note)).ok}
+              onDeleteComment={async (id, rev) => (await diffReview.deleteComment(id, rev)).ok}
+              reviewedPaths={diffReview.supported ? reviewedPaths : undefined}
+              canToggleReviewed={diffReview.canMutate}
+              onToggleReviewed={(filePath, rev) => void diffReview.setFileReviewed(filePath, rev)}
             />
           )}
+
+          {diffReview.supported && diffReview.pendingCount > 0 ? (
+            <ReviewBatchBar
+              pendingCount={diffReview.pendingCount}
+              fileCount={pendingCommentFileCount}
+              canDrive={diffReview.canMutate && Boolean(activeTabId || onSendToAgent)}
+              submitting={diffReview.busy}
+              onSendAll={handleSubmitReviewCommentsToAgent}
+            />
+          ) : null}
 
           {capabilities.canCommit ? (
             <CommitSheet
@@ -1151,7 +1530,15 @@ function SessionChangesSurface({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Back to files"
-              onPress={() => setOpenFile(null)}
+              onPress={() => {
+                if (editorDirty) {
+                  setConfirmLeaveEditor(true);
+                } else {
+                  setOpenFile(null);
+                  fileMutations.clearConflict();
+                  fileMutations.clearError();
+                }
+              }}
               style={styles.backRow}
             >
               <ChevronLeft size={16} color={palette.ink} />
@@ -1160,6 +1547,41 @@ function SessionChangesSurface({
               </Text>
             </Pressable>
           </View>
+          {confirmLeaveEditor ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.unsavedGuardBar,
+                { backgroundColor: tint(palette.warning, "20"), borderBottomColor: palette.border },
+              ]}
+            >
+              <Text style={[styles.unsavedGuardText, { color: palette.ink }]}>
+                You have unsaved edits in {openFile.path}. Leave anyway?
+              </Text>
+              <View style={styles.unsavedGuardActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Stay in editor"
+                  onPress={() => setConfirmLeaveEditor(false)}
+                  style={[styles.inlineActionBtn, { backgroundColor: palette.card, borderColor: palette.border }]}
+                >
+                  <Text style={[styles.inlineActionText, { color: palette.ink }]}>Stay</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Leave and discard edits"
+                  onPress={() => {
+                    setConfirmLeaveEditor(false);
+                    setEditorDirty(false);
+                    setOpenFile(null);
+                  }}
+                  style={[styles.inlineActionBtn, { backgroundColor: palette.danger, borderColor: palette.danger }]}
+                >
+                  <Text style={[styles.inlineActionText, { color: "#ffffff" }]}>Discard</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
           {openFile.binary ? (
             <View style={styles.stateBox}>
               <Text style={[styles.stateText, { color: palette.muted }]}>
@@ -1171,6 +1593,20 @@ function SessionChangesSurface({
               rows={openFile.rows}
               language={openFile.language}
               accessibilityLabel={`File ${openFile.path}`}
+              filePath={openFile.path}
+              canEdit={fileMutations.canMutate}
+              initialText={openFile.text}
+              saving={fileMutations.busy}
+              saveError={fileMutations.error}
+              conflict={fileMutations.conflict}
+              onDirtyChange={setEditorDirty}
+              onSave={handleSaveOpenFile}
+              onReloadConflict={() => readFileDirectly(openFile.path)}
+              onOverwriteConflict={handleOverwriteOpenFile}
+              onDismissConflict={() => {
+                fileMutations.clearConflict();
+                fileMutations.clearError();
+              }}
             />
           )}
         </View>
@@ -1192,19 +1628,36 @@ function SessionChangesSurface({
           }
           onSelectFile={(filePath) => void openWorkspaceFileWithGuard(filePath)}
         >
-          {currentDir ? (
-            <View style={[styles.subBar, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Up one folder"
-                onPress={navigateUp}
-                style={styles.backRow}
-              >
-                <ChevronLeft size={16} color={palette.ink} />
-                <Text numberOfLines={1} style={[styles.pathLabel, { color: palette.ink }]}>
-                  {currentDir}
+          {currentDir || fileMutations.canMutate ? (
+            <View style={[styles.subBarRow, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
+              {currentDir ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Up one folder"
+                  onPress={navigateUp}
+                  style={styles.backRow}
+                >
+                  <ChevronLeft size={16} color={palette.ink} />
+                  <Text numberOfLines={1} style={[styles.pathLabel, { color: palette.ink }]}>
+                    {currentDir}
+                  </Text>
+                </Pressable>
+              ) : (
+                <Text numberOfLines={1} style={[styles.pathLabel, { color: palette.muted }]}>
+                  Worktree files
                 </Text>
-              </Pressable>
+              )}
+              {fileMutations.canMutate ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="New file or folder"
+                  onPress={() => setFileSheet({ mode: "create" })}
+                  style={[styles.inlineActionBtn, { backgroundColor: palette.accent, borderColor: palette.accent }]}
+                >
+                  <Plus size={14} color={palette.accentInk} />
+                  <Text style={[styles.inlineActionText, { color: palette.accentInk }]}>New</Text>
+                </Pressable>
+              ) : null}
             </View>
           ) : null}
           {fileError ? (
@@ -1233,27 +1686,48 @@ function SessionChangesSurface({
           ) : (
             <ScrollView accessibilityLabel="Workspace files" style={styles.body}>
               {entries.map((entry) => (
-                <Pressable
-                  key={entry.path}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    entry.kind === "directory" ? `Open folder ${entry.name}` : `Open file ${entry.path}`
-                  }
-                  onPress={() => handleOpenEntry(entry)}
-                  style={[styles.entryRow, { borderBottomColor: palette.border }]}
-                >
-                  {entry.kind === "directory" ? (
-                    <Folder size={16} color={palette.muted} />
-                  ) : (
-                    <FileCode2 size={16} color={palette.muted} />
-                  )}
-                  <Text numberOfLines={1} style={[styles.entryName, { color: palette.ink }]}>
-                    {entry.kind === "directory" ? `${entry.name}/` : entry.name}
-                  </Text>
-                </Pressable>
+                <View key={entry.path} style={[styles.entryRow, { borderBottomColor: palette.border }]}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      entry.kind === "directory" ? `Open folder ${entry.name}` : `Open file ${entry.path}`
+                    }
+                    onPress={() => handleOpenEntry(entry)}
+                    style={styles.entryMainPressable}
+                  >
+                    {entry.kind === "directory" ? (
+                      <Folder size={16} color={palette.muted} />
+                    ) : (
+                      <FileCode2 size={16} color={palette.muted} />
+                    )}
+                    <Text numberOfLines={1} style={[styles.entryName, { color: palette.ink }]}>
+                      {entry.kind === "directory" ? `${entry.name}/` : entry.name}
+                    </Text>
+                  </Pressable>
+                  {fileMutations.supported ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Actions for ${entry.name}`}
+                      onPress={() => setFileSheet({ mode: "actions", entry })}
+                      style={[styles.rowActionBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+                    >
+                      <MoreHorizontal size={15} color={palette.muted} />
+                    </Pressable>
+                  ) : null}
+                </View>
               ))}
             </ScrollView>
           )}
+          <WorktreeFileActionsSheet
+            visible={Boolean(fileSheet)}
+            mode={fileSheet?.mode ?? "create"}
+            currentDir={currentDir}
+            entry={fileSheet?.entry ?? null}
+            mutations={fileMutations}
+            onShareEntry={handleShareEntry}
+            onCompleted={() => setFilesReloadTick((n) => n + 1)}
+            onClose={() => setFileSheet(null)}
+          />
         </FileSearchPanel>
       )}
     </View>
@@ -1273,6 +1747,9 @@ function StatusFileSection({
   canMutate,
   mutating,
   tones,
+  reviewedPaths,
+  canToggleReviewed,
+  onToggleReviewed,
   onToggleFile,
   onOpenFile,
 }: {
@@ -1288,6 +1765,9 @@ function StatusFileSection({
   canMutate: boolean;
   mutating: boolean;
   tones: ReturnType<typeof diffTones>;
+  reviewedPaths?: ReadonlySet<string>;
+  canToggleReviewed?: boolean;
+  onToggleReviewed?(path: string, reviewed: boolean): void;
   onToggleFile?(path: string): void;
   onOpenFile(path: string): void;
 }) {
@@ -1330,6 +1810,7 @@ function StatusFileSection({
           const stats = fileStatsByPath.get(item.path);
           const isImg = isImagePath(item.path);
           const toggleVerb = kind === "staged" ? "Unstage" : "Stage";
+          const isReviewed = Boolean(reviewedPaths?.has(item.path));
 
           return (
             <View
@@ -1341,6 +1822,24 @@ function StatusFileSection({
                   : undefined,
               ]}
             >
+              {reviewedPaths !== undefined ? (
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityLabel={`Toggle reviewed for ${item.path}`}
+                  accessibilityState={{ checked: isReviewed, disabled: !canToggleReviewed }}
+                  disabled={!canToggleReviewed}
+                  onPress={() => onToggleReviewed?.(item.path, !isReviewed)}
+                  style={[
+                    styles.reviewedCheckBtn,
+                    {
+                      backgroundColor: isReviewed ? palette.success : "transparent",
+                      borderColor: isReviewed ? palette.success : palette.border,
+                    },
+                  ]}
+                >
+                  {isReviewed ? <Check size={11} color="#ffffff" /> : null}
+                </Pressable>
+              ) : null}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`Inspect diff for ${item.path}`}
@@ -1353,7 +1852,14 @@ function StatusFileSection({
                 <View style={styles.fileRowMeta}>
                   <View style={styles.fileNameLine}>
                     {isImg ? <ImageIcon size={13} color={palette.warning} /> : null}
-                    <Text numberOfLines={1} style={[styles.fileRowName, { color: palette.ink }]}>
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.fileRowName,
+                        { color: palette.ink },
+                        isReviewed ? styles.reviewedRowText : undefined,
+                      ]}
+                    >
                       {name}
                     </Text>
                   </View>
@@ -1638,6 +2144,35 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   entryName: { flex: 1, fontSize: 14, fontFamily: MONO_FONT },
+  entryMainPressable: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },
+  rowActionBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  reviewedCheckBtn: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  reviewedRowText: {
+    textDecorationLine: "line-through",
+    opacity: 0.62,
+  },
+  unsavedGuardBar: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  unsavedGuardText: { fontSize: 12.5, fontWeight: "500" },
+  unsavedGuardActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   stateBox: { padding: 24, alignItems: "center" },
   stateText: { fontSize: 14, textAlign: "center" },
 });

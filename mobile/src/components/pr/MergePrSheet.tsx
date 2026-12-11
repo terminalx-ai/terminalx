@@ -1,0 +1,398 @@
+/**
+ * PRO-634: Merge PR & Autopilot Sheet (Superdesign 34.03c).
+ *
+ * Allows Drivers to pick Merge / Squash / Rebase strategy, toggle Merge
+ * Autopilot (`pr.setAutopilot`), and confirm merging (`pr.merge`).
+ */
+import { useEffect, useState } from "react";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AlertTriangle, Check, GitMerge, X, Zap } from "lucide-react-native";
+import type { PrMergeStrategy, PullRequest } from "../../data/phase2-types";
+import type { PrSyncController } from "../../data/use-pr-sync";
+import { useTheme } from "../../ui/theme";
+import { MONO_FONT } from "../CodeView";
+
+function tint(color: string | undefined, alphaHex: string): string | undefined {
+  if (!color) return undefined;
+  return /^#[0-9a-fA-F]{6}$/.test(color) ? `${color}${alphaHex}` : color;
+}
+
+const STRATEGY_OPTIONS: ReadonlyArray<{
+  id: PrMergeStrategy;
+  label: string;
+  description: string;
+  confirmLabel: string;
+}> = [
+  {
+    id: "squash",
+    label: "Squash and merge",
+    description: "Combine branch commits into a single commit on the base branch.",
+    confirmLabel: "Confirm Squash & Merge",
+  },
+  {
+    id: "merge",
+    label: "Create a merge commit",
+    description: "Keep all commits from this branch and add a merge commit.",
+    confirmLabel: "Confirm Merge Commit",
+  },
+  {
+    id: "rebase",
+    label: "Rebase and merge",
+    description: "Replay commits linearly onto the base branch without a merge commit.",
+    confirmLabel: "Confirm Rebase & Merge",
+  },
+];
+
+export interface MergePrSheetProps {
+  visible: boolean;
+  pr: PullRequest | null;
+  prSync: PrSyncController;
+  onMerged?: () => void;
+  onClose: () => void;
+}
+
+export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePrSheetProps) {
+  const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [strategy, setStrategy] = useState<PrMergeStrategy>("squash");
+  const [autopilot, setAutopilot] = useState<boolean>(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!visible || !pr) return;
+    const def = pr.mergeMethods?.default?.toLowerCase();
+    if (def === "merge" || def === "squash" || def === "rebase") {
+      setStrategy(def);
+    } else if (pr.mergeMethods?.squash !== false) {
+      setStrategy("squash");
+    } else if (pr.mergeMethods?.merge !== false) {
+      setStrategy("merge");
+    } else {
+      setStrategy("rebase");
+    }
+    setAutopilot(Boolean(pr.autoMergeEnabled));
+    setLocalError(null);
+  }, [visible, pr]);
+
+  if (!visible || !pr) return null;
+
+  const isAllowed = (id: PrMergeStrategy): boolean => {
+    if (!pr.mergeMethods) return true;
+    return pr.mergeMethods[id] !== false;
+  };
+
+  const activeStrategy = STRATEGY_OPTIONS.find((s) => s.id === strategy) ?? STRATEGY_OPTIONS[0];
+
+  const handleToggleAutopilot = async () => {
+    const next = !autopilot;
+    setLocalError(null);
+    const res = await prSync.setAutopilot(pr.number, next, { method: strategy, url: pr.url });
+    if (res.ok) {
+      setAutopilot(res.value.enabled);
+    } else {
+      setLocalError(res.message);
+    }
+  };
+
+  const handleConfirmMerge = async () => {
+    setLocalError(null);
+    const res = await prSync.mergePr(pr.number, strategy, {
+      url: pr.url,
+      headSha: pr.headSha || undefined,
+    });
+    if (res.ok) {
+      onMerged?.();
+      onClose();
+    } else {
+      setLocalError(res.message);
+    }
+  };
+
+  const errorMessage = localError ?? prSync.error;
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={onClose}>
+      <View
+        style={[
+          styles.container,
+          { backgroundColor: palette.page, paddingTop: insets.top + 8, paddingBottom: insets.bottom },
+        ]}
+      >
+        <View style={[styles.header, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
+          <View style={styles.headerMeta}>
+            <Text style={[styles.title, { color: palette.ink }]}>Merge Pull Request #{pr.number}</Text>
+            <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
+              {pr.base} ← {pr.head}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close merge PR sheet"
+            onPress={onClose}
+            style={[styles.iconBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+          >
+            <X size={16} color={palette.ink} />
+          </Pressable>
+        </View>
+
+        <ScrollView contentContainerStyle={styles.content} style={styles.body}>
+          {pr.mergeBlockedBy ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.warningCard,
+                { backgroundColor: tint(palette.warning, "20"), borderColor: tint(palette.warning, "58") },
+              ]}
+            >
+              <AlertTriangle size={15} color={palette.warning} />
+              <Text style={[styles.warningText, { color: palette.ink }]}>
+                Merge blocked: {pr.mergeBlockedBy}
+              </Text>
+            </View>
+          ) : null}
+
+          {errorMessage ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.warningCard,
+                { backgroundColor: tint(palette.danger, "20"), borderColor: tint(palette.danger, "58") },
+              ]}
+            >
+              <Text style={[styles.errorText, { color: palette.danger }]}>{errorMessage}</Text>
+            </View>
+          ) : null}
+
+          <View style={styles.section}>
+            <Text style={[styles.eyebrow, { color: palette.muted }]}>MERGE STRATEGY</Text>
+            {STRATEGY_OPTIONS.map((opt) => {
+              const allowed = isAllowed(opt.id);
+              const selected = strategy === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  accessibilityRole="radio"
+                  accessibilityLabel={opt.label}
+                  accessibilityState={{ selected, disabled: !allowed }}
+                  disabled={!allowed}
+                  onPress={() => setStrategy(opt.id)}
+                  style={[
+                    styles.strategyCard,
+                    {
+                      backgroundColor: selected ? palette.selected : palette.card,
+                      borderColor: selected ? palette.accent : palette.border,
+                      opacity: allowed ? 1 : 0.45,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.radioOuter,
+                      { borderColor: selected ? palette.accent : palette.faint },
+                    ]}
+                  >
+                    {selected ? <View style={[styles.radioInner, { backgroundColor: palette.accent }]} /> : null}
+                  </View>
+                  <View style={styles.strategyCopy}>
+                    <Text style={[styles.strategyTitle, { color: palette.ink }]}>{opt.label}</Text>
+                    <Text style={[styles.strategyDesc, { color: palette.muted }]}>{opt.description}</Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={[styles.autopilotCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+            <View style={styles.autopilotLeft}>
+              <View style={[styles.autopilotIcon, { backgroundColor: tint(palette.accent, "24") }]}>
+                <Zap size={14} color={palette.accent} />
+              </View>
+              <View style={styles.strategyCopy}>
+                <Text style={[styles.strategyTitle, { color: palette.ink }]}>Merge Autopilot</Text>
+                <Text style={[styles.strategyDesc, { color: palette.muted }]}>
+                  Automatically merge via {strategy} once required checks and reviews turn green.
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityLabel="Toggle Merge Autopilot"
+              accessibilityState={{ checked: autopilot }}
+              disabled={prSync.busy}
+              onPress={() => void handleToggleAutopilot()}
+              style={[
+                styles.switchTrack,
+                {
+                  backgroundColor: autopilot ? palette.accent : palette.raised,
+                  borderColor: autopilot ? palette.accent : palette.border,
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.switchThumb,
+                  {
+                    backgroundColor: autopilot ? palette.accentInk : palette.muted,
+                    alignSelf: autopilot ? "flex-end" : "flex-start",
+                  },
+                ]}
+              >
+                {autopilot ? <Check size={11} color={palette.accent} /> : null}
+              </View>
+            </Pressable>
+          </View>
+        </ScrollView>
+
+        <View style={[styles.footer, { backgroundColor: palette.card, borderTopColor: palette.border }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel merge"
+            onPress={onClose}
+            style={[styles.cancelBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+          >
+            <Text style={[styles.cancelText, { color: palette.ink }]}>Cancel</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={activeStrategy.confirmLabel}
+            disabled={prSync.busy || pr.isDraft || pr.state !== "OPEN"}
+            onPress={() => void handleConfirmMerge()}
+            style={[
+              styles.confirmBtn,
+              {
+                backgroundColor: palette.accent,
+                opacity: prSync.busy || pr.isDraft || pr.state !== "OPEN" ? 0.5 : 1,
+              },
+            ]}
+          >
+            <GitMerge size={16} color={palette.accentInk} />
+            <Text style={[styles.confirmText, { color: palette.accentInk }]}>
+              {prSync.busy ? "Merging…" : activeStrategy.confirmLabel}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  headerMeta: { flex: 1, minWidth: 0 },
+  title: { fontSize: 16, fontWeight: "600" },
+  subtitle: { fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 1 },
+  iconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  body: { flex: 1 },
+  content: { padding: 16, gap: 14, paddingBottom: 32 },
+  warningCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  warningText: { flex: 1, fontSize: 12.5, lineHeight: 18 },
+  errorText: { flex: 1, fontSize: 12.5, fontWeight: "500" },
+  section: { gap: 8 },
+  eyebrow: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  strategyCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+    padding: 12,
+    borderRadius: 13,
+    borderWidth: 1,
+  },
+  radioOuter: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    marginTop: 2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  radioInner: { width: 8, height: 8, borderRadius: 4 },
+  strategyCopy: { flex: 1, minWidth: 0, gap: 2 },
+  strategyTitle: { fontSize: 13.5, fontWeight: "600" },
+  strategyDesc: { fontSize: 12, lineHeight: 17 },
+  autopilotCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    padding: 13,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  autopilotLeft: { flex: 1, flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  autopilotIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 1,
+  },
+  switchTrack: {
+    width: 46,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 2,
+    justifyContent: "center",
+  },
+  switchThumb: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  footer: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  cancelBtn: {
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelText: { fontSize: 14, fontWeight: "600" },
+  confirmBtn: {
+    flex: 1,
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+  },
+  confirmText: { fontSize: 14, fontWeight: "600" },
+});
