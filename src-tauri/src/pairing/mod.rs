@@ -2635,13 +2635,13 @@ mod tests {
             assert!(allowed_method(DeviceScope::Viewer, read), "{read}");
             assert!(allowed_method(DeviceScope::Driver, read), "{read}");
         }
-        for write in ["sessions.create", "mac.setSettings"] {
+        for write in ["sessions.create", "mac.setSettings", "git.push"] {
             assert!(!allowed_method(DeviceScope::Viewer, write), "{write}");
             assert!(allowed_method(DeviceScope::Driver, write), "{write}");
         }
         for denied in [
             "files.read",
-            "git.push",
+            "git.forcePush",
             "settings.update",
             "session.create",
             "terminal.create",
