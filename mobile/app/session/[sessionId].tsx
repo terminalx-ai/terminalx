@@ -48,9 +48,18 @@ import { addPasteImageListener, type PastedImage } from "../../modules/paste-ima
 import { PromptImageContext } from "@mobile/ui/PromptImages";
 import { useHostFeatures } from "@mobile/state/host-features";
 import { BotQuestionOver } from "@mobile/ui/BotQuestionSheet";
-import { FOREGROUND as TERMINAL_FOREGROUND, TerminalScreen, type Row as ScreenRow } from "@mobile/terminal/screen";
-import { controlSequence, keySequence, pasteSequence, type TerminalKey } from "@mobile/terminal/keys";
+import { FOREGROUND as TERMINAL_FOREGROUND, type Row as ScreenRow } from "@mobile/terminal/screen";
+import { keySequence, type TerminalKey } from "@mobile/terminal/keys";
 import { ScreenHistory } from "@mobile/terminal/history";
+import {
+  createTerminalRuntimeSession,
+  encodeTerminalBufferedInput,
+  encodeTerminalKeyInput,
+  encodeTerminalTypedInput,
+  type TerminalRuntimeSession,
+  type TxTerminalViewHandle,
+} from "@mobile/terminal/runtime";
+import { getActiveNativeTerminalModule, resolveNativeTerminalSurface } from "@mobile/terminal/NativeTerminalSurface";
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const MAX_ATTACHMENT_COUNT = 8;
@@ -845,8 +854,15 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   const [problem, setProblem] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [control, setControl] = useState(false);
+  const [alt, setAlt] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const screen = useRef<TerminalScreen | null>(null);
+  const [nativeFailed, setNativeFailed] = useState(false);
+  const NativeSurface = useMemo(() => (nativeFailed ? null : resolveNativeTerminalSurface()), [nativeFailed]);
+  const nativeSurfaceRef = useRef(NativeSurface);
+  nativeSurfaceRef.current = NativeSurface;
+  const nativeViewRef = useRef<TxTerminalViewHandle | null>(null);
+  const screen = useRef<TerminalRuntimeSession | null>(null);
+  const historyRef = useRef<ScreenHistory>(new ScreenHistory());
   const request = useMemo(() => ({ api: app.api, connection: app.connection, connected, sessionId, tabId, attempt }), [app.api, app.connection, connected, sessionId, tabId, attempt]);
   const [previousRequest, setPreviousRequest] = useState(request);
   if (previousRequest !== request) {
@@ -858,6 +874,12 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   }
 
   useEffect(() => {
+    if (NativeSurface || !screen.current) return;
+    const current = screen.current;
+    setRows([...historyRef.current.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]);
+  }, [NativeSurface]);
+
+  useEffect(() => {
     if (!connected) return;
     let active = true;
     let unsubscribe = () => {};
@@ -865,12 +887,23 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
     // Output is parsed in order, and drawn at most every 50 ms however fast it comes.
     let parsed = Promise.resolve();
     // A program that redraws its screen in place (Claude Code) leaves the terminal no history: the phone keeps it.
-    let history = new ScreenHistory();
-    const draw = () => { if (!frame) frame = setTimeout(() => { frame = null; const current = screen.current; if (active && current) setRows([...history.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]); }, 50); };
+    historyRef.current = new ScreenHistory();
+    const draw = () => {
+      if (!frame) frame = setTimeout(() => {
+        frame = null;
+        const current = screen.current;
+        if (active && current && (!nativeSurfaceRef.current || current.backend !== "libghostty-vt")) {
+          setRows([...historyRef.current.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]);
+        }
+      }, 50);
+    };
     /** Output parsed, then the screen looked at, so what moved off its top is kept. */
     // Only a normal screen with no history of its own: a terminal's own scrollback, or a full-screen program's moves, are not kept twice.
-    const feed = (text: string) => apply(async (current) => { await current.write(text); if (!current.hasHistory() && !current.modes().alternate) history.observe(current.viewport()); });
-    const apply = (step: (current: TerminalScreen) => void | Promise<void>) => {
+    const feed = (text: string, reset = false) => apply(async (current) => {
+      await current.writeOutput(text, reset);
+      if (!current.hasHistory() && !current.modes().alternate) historyRef.current.observe(current.viewport());
+    });
+    const apply = (step: (current: TerminalRuntimeSession) => void | Promise<void>) => {
       parsed = parsed.then(async () => { if (active && screen.current) await step(screen.current); }).then(draw, draw);
     };
     const ended = app.connection.onEvent((message) => {
@@ -886,12 +919,25 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
         else if (packet.type === "scrollback") {
           // A new subscription (also after a reconnect) starts from the retained output.
           screen.current?.dispose();
-          screen.current = new TerminalScreen(packet.cols ?? 80, packet.rows ?? 24);
-          history = new ScreenHistory();
+          const mountedNativeView = nativeSurfaceRef.current ? nativeViewRef.current : null;
+          screen.current = createTerminalRuntimeSession({
+            cols: packet.cols ?? 80,
+            rows: packet.rows ?? 24,
+            nativeModule: mountedNativeView ? getActiveNativeTerminalModule() : null,
+            nativeView: mountedNativeView,
+            onNativeError: () => { if (active) setNativeFailed(true); },
+          });
+          historyRef.current = new ScreenHistory();
           setProblem(null);
           // The retained output, a piece at a time, so the history it held is kept as it is replayed.
           const retained = packet.serialized ?? "";
-          for (let at = 0; at < retained.length; at += REPLAY_PIECE) feed(retained.slice(at, at + REPLAY_PIECE));
+          if (retained.length === 0) {
+            feed("", true);
+          } else {
+            for (let at = 0; at < retained.length; at += REPLAY_PIECE) {
+              feed(retained.slice(at, at + REPLAY_PIECE), at === 0);
+            }
+          }
         } else if (packet.type === "resized" && packet.cols && packet.rows) apply((current) => current.resize(packet.cols!, packet.rows!));
         else if (packet.type === "data" && packet.chunk) feed(packet.chunk);
       });
@@ -915,14 +961,20 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
       return false;
     }
   };
-  /** What was typed in direct mode: a character, or with Ctrl held its control code. */
+  /** What was typed in direct mode: a character, or with sticky Ctrl/Alt held its encoded sequence. */
   const typed = (text: string) => {
-    if (control && text.length === 1) {
-      setControl(false);
-      const code = controlSequence(text);
-      if (code) return void write(code);
+    const encoded = encodeTerminalTypedInput(text, { ctrl: control, alt });
+    if (encoded.consumedModifiers) {
+      if (control) setControl(false);
+      if (alt) setAlt(false);
     }
-    void write(text);
+    void write(encoded.data);
+  };
+  const pressKey = (id: TerminalKey) => {
+    const encoded = encodeTerminalKeyInput(id, modes(), { ctrl: control, alt });
+    if (control) setControl(false);
+    if (alt) setAlt(false);
+    void write(encoded);
   };
 
   const offline = connectionWords(state === "connected" ? "connecting" : state, words) ?? "Connecting…";
@@ -930,7 +982,7 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   const statusDetail = !connected ? `${offline} · what you type is kept` : opening ? "Opening the terminal…" : problem ? "The terminal isn't available" : refusal ? "Input refused" : `Live · typing here pauses typing on ${words.the}`;
   // Enter is the key most pressed: the big button at the thumb. Writing first, it sends the text and then Enter.
   const enter = () => {
-    if (mode === "buffered" && input) return void write(pasteSequence(input, modes()) + keySequence("enter", modes())).then((accepted) => { if (accepted) setInput(""); });
+    if (mode === "buffered" && input) return void write(encodeTerminalBufferedInput(input, modes()) + keySequence("enter", modes())).then((accepted) => { if (accepted) setInput(""); });
     void write(keySequence("enter", modes()));
   };
   const sendsText = mode === "buffered" && input.length > 0;
@@ -938,8 +990,34 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   return <KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}>
     {/* The agent's screen, edge to edge on the terminal's own black, with how the link is doing in a corner. */}
     <View style={[styles.flex, { backgroundColor: palette.terminal }]}>
-      {/* The screen and its history, scrolled as any list; a line wider than the screen wraps onto the next. */}
-      <FlatList inverted data={reversedRows} keyExtractor={keyOfTerminalRow} renderItem={renderTerminalRow} contentContainerStyle={styles.terminalOutput} />
+      {/* Native libghostty-vt surface when linked; falls back to headless xterm + FlatList otherwise. */}
+      {NativeSurface ? (
+        <NativeSurface
+          ref={nativeViewRef}
+          terminalKey={stateKey}
+          fontSize={11}
+          fontFamily={Platform.select({ ios: "Menlo", default: "monospace" })}
+          readOnly={!live}
+          autoFocus={false}
+          backgroundColor={palette.terminal}
+          foregroundColor={TERMINAL_FOREGROUND}
+          onInput={({ nativeEvent }) => {
+            const data = nativeEvent?.data;
+            if (!data || !live) return;
+            if (mode === "direct") typed(data);
+            else setInput((current) => current + data);
+          }}
+          onPaste={({ nativeEvent }) => {
+            const text = nativeEvent?.text;
+            if (!text || !live) return;
+            if (mode === "direct") void write(encodeTerminalBufferedInput(text, modes()));
+            else setInput((current) => current + text);
+          }}
+          style={styles.flex}
+        />
+      ) : (
+        <FlatList inverted data={reversedRows} keyExtractor={keyOfTerminalRow} renderItem={renderTerminalRow} contentContainerStyle={styles.terminalOutput} />
+      )}
       <View accessibilityLabel={statusDetail} style={[styles.terminalStatus, { backgroundColor: `${palette.page}cc`, borderColor: palette.border }]}>
         <StatusDot color={live && !refusal ? palette.success : palette.warning} />
         <Text style={[styles.terminalStatusText, { color: palette.muted }]}>{status}</Text>
@@ -950,7 +1028,8 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
     {/* The keys a phone keyboard lacks, and the symbols a shell wants most, a thumb's reach above the keyboard. */}
     <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" style={styles.terminalKeysBar} contentContainerStyle={styles.terminalKeys}>
       <KeyCap label="ctrl" name="Control" live={live} selected={control} onPress={() => setControl((held) => !held)} />
-      {TERMINAL_KEYS.filter(({ key: id }) => id !== "enter").map(({ key: id, label, name }) => <KeyCap key={name} label={label} name={name} live={live} onPress={() => void write(keySequence(id, modes()))} />)}
+      <KeyCap label="alt" name="Alt" live={live} selected={alt} onPress={() => setAlt((held) => !held)} />
+      {TERMINAL_KEYS.filter(({ key: id }) => id !== "enter").map(({ key: id, label, name }) => <KeyCap key={name} label={label} name={name} live={live} onPress={() => pressKey(id)} />)}
       {TERMINAL_SYMBOLS.map((symbol) => <KeyCap key={symbol} label={symbol} name={`Type ${symbol}`} live={live} onPress={() => typed(symbol)} />)}
     </ScrollView>
     {/* Clear of the home indicator, until the keyboard covers it. */}
