@@ -3,7 +3,7 @@ const waitFor = <T>(cb: () => T | Promise<T>, opts?: { timeout?: number; interva
 import { WorkspaceRpcClient, type WorkspaceConnectionState } from "@terminalx/portable/workspace";
 import { CloudApiError } from "./api";
 import { NOW, pairingCode, relayHostId, Runtime } from "./fake-runtime";
-import { CloudWorkspaceLink, MAX_ATTEMPTS, MAX_WAITS, PHONE_CAPABILITIES, STABLE_AFTER_MS, type CloudLinkOptions } from "./link";
+import { cloudCapabilities, CloudWorkspaceLink, MAX_ATTEMPTS, MAX_WAITS, PHONE_CAPABILITIES, STABLE_AFTER_MS, type CloudLinkOptions } from "./link";
 
 // The real link against a runtime that speaks the real handshake and frames
 // (as `relay-client.test.ts` does for a paired Mac): nothing of the encrypted
@@ -86,8 +86,9 @@ describe("the phone's connection to a cloud workspace", () => {
     expect(runtime.deviceToken).toBe("device-token-0123456789");
     expect(runtime.requests.map((request) => request.method)).toEqual(["pairing.provisionRelay", "rpc.hello"]);
     expect(runtime.requests[1].params).toEqual({ protocol: "terminalx-workspace-rpc/1", client: { app: "terminalx-mobile", version: "0.1.0" }, want: [...PHONE_CAPABILITIES] });
-    // No terminals, files or Git are asked for from a phone.
-    expect(PHONE_CAPABILITIES.some((capability) => /^(pty|fs|git)\//.test(capability))).toBe(false);
+    // Read-only files and Git are negotiated (PRO-626); terminals are never asked for from a phone.
+    expect(PHONE_CAPABILITIES).toEqual(expect.arrayContaining(["fs/1", "git/1"]));
+    expect(PHONE_CAPABILITIES.some((capability) => /^pty\//.test(capability))).toBe(false);
     expect(h.link.state).toEqual({ state: "connected", runtimeGeneration: 3, runtimeEpoch: "e1", runtimeVersion: "0.2.7", capabilities: [...PHONE_CAPABILITIES], authority: "participate", you: { userId: "u-me", role: "driver", canApprove: false } });
     expect(h.states.map((state) => state.state)).toEqual(["opening", "connecting", "connected"]);
     expect(h.link.problem).toBeNull();
@@ -489,5 +490,28 @@ describe("the phone's connection to a cloud workspace", () => {
       expect(refreshes(h)).toEqual([false, true, true, false]);
       expect(issued.count).toBe(2);
     });
+  });
+
+  it("reports negotiated fs/1 and git/1 capabilities and degrades cleanly on older runtimes (PRO-626)", async () => {
+    const current = harness();
+    current.link.start();
+    await connected(current);
+    expect(cloudCapabilities(current.link.state)).toEqual({ hasFiles: true, hasGit: true });
+    current.link.close();
+    expect(cloudCapabilities(current.link.state)).toEqual({ hasFiles: false, hasGit: false });
+
+    const older = harness();
+    older.each((runtime) => (runtime.withheld = ["fs/1", "git/1"]));
+    older.link.start();
+    await connected(older);
+    expect(cloudCapabilities(older.link.state)).toEqual({ hasFiles: false, hasGit: false });
+    older.link.close();
+
+    const filesOnly = harness();
+    filesOnly.each((runtime) => (runtime.withheld = ["git/1"]));
+    filesOnly.link.start();
+    await connected(filesOnly);
+    expect(cloudCapabilities(filesOnly.link.state)).toEqual({ hasFiles: true, hasGit: false });
+    filesOnly.link.close();
   });
 });

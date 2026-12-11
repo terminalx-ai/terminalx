@@ -74,6 +74,59 @@ export interface RemoteBranch {
   name: string;
   current: boolean;
   remote: boolean;
+  /** When the branch's tip was committed (RFC 3339), when reported by the runtime. */
+  updated?: string;
+  /** Who wrote the tip commit, when reported by the runtime. */
+  author?: string;
+}
+
+export type RemoteGitStatusResult = RemoteGitStatus | { repository: false };
+
+export interface RemoteGitDiff {
+  repo: string;
+  diff: string;
+  truncated: boolean;
+}
+
+export interface RemoteGitPathsResult {
+  repo: string;
+  paths: string[];
+}
+
+export interface RemoteGitMediaContent {
+  data: string;
+  mime: string;
+}
+
+export interface RemoteGitReviewRange {
+  target: string;
+  base: string;
+  head: string;
+}
+
+export interface RemoteGitBranchBase {
+  aheadOfBase: number;
+  head: string | null;
+}
+
+export interface RemoteGitBranchDiffSize {
+  additions: number;
+  deletions: number;
+  head: string | null;
+}
+
+export interface RemoteGitBranchesResult {
+  repo?: string;
+  branches: RemoteBranch[];
+  current: string | null;
+  defaultBranch: string | null;
+}
+
+export interface RemoteGitCommitResult {
+  repo?: string;
+  commit: string;
+  branch: string | null;
+  author?: GitAuthor;
 }
 
 export interface RemotePullRequest {
@@ -291,23 +344,30 @@ export class RemoteGit {
     return this.read("git.status");
   }
 
-  branchBase(base: string): Promise<{ aheadOfBase: number; head: string | null }> {
+  diff(options: { staged?: boolean; path?: string } = {}): Promise<RemoteGitDiff> {
+    return this.read("git.diff", {
+      ...(options.staged ? { staged: true } : {}),
+      ...(options.path ? { path: options.path } : {}),
+    });
+  }
+
+  branchBase(base: string): Promise<RemoteGitBranchBase> {
     return this.read("git.branchBase", { base });
   }
 
-  branchDiffSize(base: string): Promise<{ additions: number; deletions: number; head: string | null }> {
+  branchDiffSize(base: string): Promise<RemoteGitBranchDiffSize> {
     return this.read("git.branchDiffSize", { base });
   }
 
-  workingChanges(hideWhitespace = false): Promise<{ head: string; files: RemoteChangedFile[]; truncated: boolean }> {
+  workingChanges(hideWhitespace = false): Promise<{ repo?: string; head: string; files: RemoteChangedFile[]; truncated: boolean }> {
     return this.read("git.workingChanges", hideWhitespace ? { hideWhitespace } : {});
   }
 
-  reviewRange(target: string | null, uncommitted: boolean): Promise<{ target: string; base: string; head: string }> {
+  reviewRange(target: string | null, uncommitted: boolean): Promise<RemoteGitReviewRange> {
     return this.read("git.reviewRange", { target, uncommitted });
   }
 
-  changesBetween(base: string, head: string | null, hideWhitespace = false): Promise<{ files: RemoteChangedFile[]; truncated?: boolean }> {
+  changesBetween(base: string, head: string | null, hideWhitespace = false): Promise<{ repo?: string; files: RemoteChangedFile[]; truncated?: boolean }> {
     return this.read("git.changesBetween", { base, ...(head ? { head } : {}), ...(hideWhitespace ? { hideWhitespace } : {}) });
   }
 
@@ -315,16 +375,16 @@ export class RemoteGit {
     return this.read("git.fileContents", head ? { path, base, head } : { path, base });
   }
 
-  mediaContent(path: string, tree: string | null): Promise<{ data: string; mime: string } | null> {
+  mediaContent(path: string, tree: string | null): Promise<RemoteGitMediaContent | null> {
     return this.read("git.mediaContent", { path, ...(tree ? { tree } : {}) });
   }
 
   async log(limit = 60, from?: string | null): Promise<RemoteCommit[]> {
-    const listed = await this.read<{ commits: RemoteCommit[] }>("git.log", from ? { limit, from } : { limit });
+    const listed = await this.read<{ repo?: string; commits: RemoteCommit[] }>("git.log", from ? { limit, from } : { limit });
     return listed.commits;
   }
 
-  branches(): Promise<{ branches: RemoteBranch[]; current: string | null; defaultBranch: string | null }> {
+  branches(): Promise<RemoteGitBranchesResult> {
     return this.read("git.branches");
   }
 
@@ -371,16 +431,16 @@ export class RemoteGit {
     return this.read("git.prLanded");
   }
 
-  stage(paths: string[]): Promise<unknown> {
+  stage(paths: string[]): Promise<RemoteGitPathsResult> {
     return this.write("git.stage", { paths });
   }
 
-  unstage(paths: string[]): Promise<unknown> {
+  unstage(paths: string[]): Promise<RemoteGitPathsResult> {
     return this.write("git.unstage", { paths });
   }
 
   /** Stages everything (or only `paths`) and commits it as `author`. */
-  commit(message: string, author: GitAuthor, options: { paths?: string[]; staged?: boolean; expectedBranch?: string; expectedHead?: string } = {}): Promise<{ commit: string; branch: string | null }> {
+  commit(message: string, author: GitAuthor, options: { paths?: string[]; staged?: boolean; expectedBranch?: string; expectedHead?: string } = {}): Promise<RemoteGitCommitResult> {
     return this.write("git.commit", { message, author, ...options });
   }
 

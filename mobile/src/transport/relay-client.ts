@@ -5,6 +5,7 @@ import { MobileE2EESession } from "./e2ee-session";
 import { PHONE_CLOSE, type PhoneCloseCode } from "./phone-close";
 import { secureRandom } from "./random";
 import { decodeTerminalFrame } from "./terminal-stream";
+import { createTransportWebSocket } from "./websocket-factory";
 import { delivery, encodeFragments, FragmentAssembler, FRAGMENTS_VERSION, isFragment, MessageTooLargeError } from "./wire";
 
 export type RelayConnectionState = "connecting" | "handshaking" | "connected" | "disconnected";
@@ -162,7 +163,7 @@ export class RelayClient {
       this.resolveConnect = resolve;
       this.rejectConnect = reject;
     });
-    const socket = (this.options.createSocket ?? ((url) => new WebSocket(url)))(direct ? this.options.endpoint : relaySocketUrl(this.options.relay));
+    const socket = (this.options.createSocket ?? createTransportWebSocket)(direct ? this.options.endpoint : relaySocketUrl(this.options.relay));
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.handshakeTimer = setTimeout(() => this.fail(new Error(`${direct ? "Direct" : "Relay"} handshake timed out after 15 seconds`)), 15_000);

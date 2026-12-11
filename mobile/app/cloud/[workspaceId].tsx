@@ -156,6 +156,13 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   const [sheetText, setSheetText] = useConversationState(`cloud:${scope}:start-draft`, "");
   const [waking, setWaking] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  // PRO-626: gate Changes / Files on negotiated `fs/1` or `git/1` so older runtimes degrade cleanly.
+  const hasFiles = snapshot.capabilities?.hasFiles ?? false;
+  const hasGit = snapshot.capabilities?.hasGit ?? false;
+  const canInspectChanges = !unshared && live && !snapshot.checkingAccess && (hasFiles || hasGit);
+  useEffect(() => {
+    if (!canInspectChanges && changesOpen) setChangesOpen(false);
+  }, [canInspectChanges, changesOpen]);
   const [wakeFailure, setWakeFailure] = useState<string | null>(null);
   const [promptNotSent, setPromptNotSent] = useState<string | null>(null);
   const wake = () => {
@@ -215,8 +222,8 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     <Stack.Screen options={{ title, headerShown: false }} />
     <ScreenHeader title={title} onBack={() => router.back()}
       subtitle={<HeaderLine testID="workspace-state-line" text={subtitle} label={[line.tone === "live" ? line.text : line.short, role].filter(Boolean).join(", ")} />}
-      trailing={<>{!unshared && live ? <GlassIconButton label="Changes / Files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={() => setChangesOpen(true)} /> : null}{sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}<WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} /></>} />
-    <SessionChangesModal visible={changesOpen} title={title} client={live && !unshared ? session.client : null} onClose={() => setChangesOpen(false)} />
+      trailing={<>{canInspectChanges ? <GlassIconButton label="Changes / Files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={() => setChangesOpen(true)} /> : null}{sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}<WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} /></>} />
+    {canInspectChanges ? <SessionChangesModal visible={changesOpen} title={title} client={session.client} initialTab={hasGit ? "changes" : "files"} onClose={() => setChangesOpen(false)} /> : null}
     {/* A warning says more than fits under the title, here, with what can be done about it. */}
     {line.tone === "warn" ? <View accessibilityRole="summary" style={[styles.banner, { backgroundColor: `${palette.warning}18` }]}>
       <StatusDot color={palette.warning} />

@@ -4,7 +4,7 @@ import { collabGranted, WorkspaceCollab, type Participant, type TabLease, type W
 import { CloudApiError, type CloudApi, type CloudRole, type CloudWorkspace } from "./api";
 import type { CommandKind, CommandScope } from "./crypto";
 import { WorkspaceKeys, type SecretStorage } from "./keys";
-import { CloudWorkspaceLink, type CloudLinkOptions, type CloudLinkProblem } from "./link";
+import { cloudCapabilities, CloudWorkspaceLink, type CloudCapabilities, type CloudLinkOptions, type CloudLinkProblem } from "./link";
 import { CloudOutbox, OutboxError, type OutboxEntry, type OutboxPayload } from "./outbox";
 import { startAgents, startOffer, type StartAgent, type StartOffer, type TabSettings } from "./start-tab";
 import { CloudTranscripts, type BlobStorage } from "./transcripts";
@@ -91,6 +91,8 @@ export interface CloudWorkspaceSnapshot {
   hasKey: boolean;
   /** Whether Stop can interrupt (#427): a live connection to a runtime that granted `session/3`. Otherwise Stop is the mailbox `stop`. */
   interrupts: boolean;
+  /** Negotiated read-only file/git capabilities granted by the live runtime (`fs/1`, `git/1`, PRO-626). */
+  capabilities: CloudCapabilities;
   /**
    * Whether this phone may start a conversation or add an agent tab here
    * now (`start-tab.ts`); null while not connected, or while the runtime
@@ -260,6 +262,8 @@ export class CloudWorkspaceSession {
       prev.canApprove === next.canApprove &&
       prev.hasKey === next.hasKey &&
       prev.interrupts === next.interrupts &&
+      prev.capabilities.hasFiles === next.capabilities.hasFiles &&
+      prev.capabilities.hasGit === next.capabilities.hasGit &&
       prev.error === next.error &&
       prev.outbox === next.outbox &&
       prev.startOffer === next.startOffer &&
@@ -1029,6 +1033,7 @@ export class CloudWorkspaceSession {
       hasKey: !!this.keys?.current(),
       // As shown: in the moment after a trip to the home screen an interrupt is refused, never turned into the stop that ends the process.
       interrupts: connection.state === "connected" && connection.capabilities.includes("session/3"),
+      capabilities: cloudCapabilities(connection),
       startOffer: startOffer(actual, actual.state === "connected" ? (this.you ?? actual.you ?? null) : null, listed?.you?.role ?? null),
       tabs: [...(this.tabs?.values() ?? [])].map((tab) => ({ ...tab })),
       outbox: this.outbox?.entries() ?? [],

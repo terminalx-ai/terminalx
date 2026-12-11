@@ -1042,4 +1042,45 @@ describe("a cloud workspace on the phone", () => {
       h.session.close();
     });
   });
+
+  describe("negotiated fs/1 and git/1 capabilities on snapshot (PRO-626)", () => {
+    it("exposes hasFiles and hasGit when granted by the runtime and serves read-only calls", async () => {
+      const h = harness();
+      h.each((runtime) => {
+        runtime.methods["fs.list"] = () => ({ path: "", entries: [] });
+        runtime.methods["git.status"] = () => ({ repository: true, files: [] });
+      });
+      await h.session.start();
+      await connected(h);
+      expect(h.session.getSnapshot().capabilities).toEqual({ hasFiles: true, hasGit: true });
+      expect(await h.session.client.call("fs.list", {})).toEqual({ path: "", entries: [] });
+      expect(await h.session.client.call("git.status", {})).toEqual({ repository: true, files: [] });
+      // Dropping the live connection clears granted capabilities immediately.
+      h.runtimes[0].drop(1006);
+      await waitFor(() => expect(h.session.getSnapshot().connection.state).toBe("reconnecting"));
+      expect(h.session.getSnapshot().capabilities).toEqual({ hasFiles: false, hasGit: false });
+      h.session.close();
+    });
+
+    it("degrades gracefully when an older runtime omits fs/1 and git/1 or grants only one", async () => {
+      const older = harness();
+      older.each((runtime) => (runtime.withheld = ["fs/1", "git/1"]));
+      await older.session.start();
+      await connected(older);
+      expect(older.session.getSnapshot().capabilities).toEqual({ hasFiles: false, hasGit: false });
+      older.session.close();
+
+      const gitOnly = harness();
+      gitOnly.each((runtime) => (runtime.withheld = ["fs/1"]));
+      await gitOnly.session.start();
+      await connected(gitOnly);
+      expect(gitOnly.session.getSnapshot().capabilities).toEqual({ hasFiles: false, hasGit: true });
+      gitOnly.session.close();
+
+      const suspended = harness({ state: "suspended" });
+      await suspended.session.start();
+      expect(suspended.session.getSnapshot().capabilities).toEqual({ hasFiles: false, hasGit: false });
+      suspended.session.close();
+    });
+  });
 });

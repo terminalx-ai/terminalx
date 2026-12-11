@@ -310,6 +310,8 @@ pub const METHODS: &[Method] = &[
     method("fs.rename", "fs/1", Manage, true, NeedsProject),
     method("fs.delete", "fs/1", Manage, true, NeedsProject),
     method("fs.mkdir", "fs/1", Manage, true, NeedsProject),
+    // Desktop viewers may watch a shared workspace; phone (`terminalx-mobile`)
+    // participate connections are refused in `authorize_participant` (PRO-626).
     method("fs.watch", "fs/1", Participate, false, NeedsProject),
     method("fs.unwatch", "fs/1", Participate, false, Served),
     // PRO-25: the file set of a local mirror. It lists what `fs.read`
@@ -1085,5 +1087,55 @@ mod tests {
         assert!(Activation::CacheOnly < Activation::Sync);
         assert!(Activation::Sync < Activation::Connect);
         assert!(Activation::Connect < Activation::Wake);
+    }
+
+    /// PRO-626: read-only `fs/1` and `git/1` methods are `participate` so a
+    /// phone attachment may inspect files and diffs, while every filesystem
+    /// write and git write/network operation stays `manage`.
+    #[test]
+    fn phone_read_only_fs_and_git_methods_stay_separated_from_writes() {
+        for name in [
+            "fs.list",
+            "fs.read",
+            "fs.stat",
+            "fs.search",
+            "fs.cancel",
+            "git.repositories",
+            "git.status",
+            "git.workingChanges",
+            "git.diff",
+            "git.fileContents",
+            "git.mediaContent",
+            "git.reviewRange",
+            "git.changesBetween",
+            "git.log",
+            "git.branches",
+            "git.branchBase",
+            "git.branchDiffSize",
+        ] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!(method.authority, Participate, "{name} should be readable by participate attachments");
+            assert!(matches!(method.capability, "fs/1" | "git/1"), "{name}");
+        }
+        for name in [
+            "fs.write",
+            "fs.writePart",
+            "fs.delete",
+            "fs.rename",
+            "fs.mkdir",
+            "git.stage",
+            "git.unstage",
+            "git.commit",
+            "git.commitForPush",
+            "git.push",
+            "git.pushHead",
+            "git.fetch",
+            "git.pull",
+            "git.checkout",
+        ] {
+            let method = find_method(name).unwrap_or_else(|| panic!("missing method {name}"));
+            assert_eq!(method.authority, Manage, "{name} must require manage authority");
+            assert!(!MANAGER_START.contains(&name), "{name} must not bypass manage authority");
+        }
     }
 }

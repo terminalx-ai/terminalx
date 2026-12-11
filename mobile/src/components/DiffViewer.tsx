@@ -18,6 +18,7 @@ import {
   type RemoteFile,
 } from "@terminalx/portable/workspaceFiles";
 import type { RemoteChangedFile, RemoteGit } from "@terminalx/portable/workspaceGit";
+import { formatWorkspaceRpcError } from "../data/workspace-rpc";
 import { useTheme } from "../ui/theme";
 import {
   CodeView,
@@ -29,6 +30,7 @@ import {
   type CodeLineTone,
   type CodeRow,
 } from "./CodeView";
+import { ImageDiffView, isImagePath } from "./ImageDiffView";
 
 export type DiffLineKind = "context" | "add" | "del";
 
@@ -628,6 +630,7 @@ export interface DiffViewerProps {
   headRef?: string | null;
   initialMode?: DiffViewMode;
   wrap?: boolean;
+  transport?: () => "direct" | "relay" | null;
 }
 
 /**
@@ -648,6 +651,7 @@ export function DiffViewer({
   headRef = null,
   initialMode = "unified",
   wrap = false,
+  transport,
 }: DiffViewerProps) {
   const { palette, name: themeName } = useTheme();
   const scheme = typeof useColorScheme === "function" ? useColorScheme() : "dark";
@@ -660,7 +664,37 @@ export function DiffViewer({
   const [activeFile, setActiveFile] = useState<RemoteChangedFile | null>(() =>
     files?.find((f) => f.path === selectedPath) ?? files?.[0] ?? null,
   );
-  const requestKey = git && activeFile ? `${activeFile.path}:${baseRef}:${headRef ?? ""}` : null;
+
+  useEffect(() => {
+    if (!files || files.length === 0) {
+      setActiveFile(null);
+      return;
+    }
+    if (selectedPath) {
+      const matched = files.find((f) => f.path === selectedPath);
+      if (matched) {
+        setActiveFile(matched);
+        return;
+      }
+    }
+    setActiveFile((current) => {
+      if (current && files.some((f) => f.path === current.path)) return current;
+      return files[0] ?? null;
+    });
+  }, [files, selectedPath]);
+
+  const isActiveImage = Boolean(
+    git &&
+      !explicitDiff &&
+      patch === undefined &&
+      before === undefined &&
+      after === undefined &&
+      activeFile &&
+      isImagePath(activeFile.path),
+  );
+
+  const requestKey =
+    git && activeFile && !isActiveImage ? `${activeFile.path}:${baseRef}:${headRef ?? ""}` : null;
   const [loadState, setLoadState] = useState<{
     key: string | null;
     diff: ParsedFileDiff | null;
@@ -668,7 +702,7 @@ export function DiffViewer({
   }>({ key: null, diff: null, error: null });
 
   useEffect(() => {
-    if (!git || !activeFile || !requestKey) return;
+    if (!git || !activeFile || !requestKey || isActiveImage) return;
     let cancelled = false;
     void loadRemoteFileDiff(git, activeFile, baseRef, headRef)
       .then((result) => {
@@ -679,17 +713,18 @@ export function DiffViewer({
       })
       .catch((error: unknown) => {
         if (!cancelled) {
+          const formatted = formatWorkspaceRpcError(error, { transport: transport?.() ?? null });
           setLoadState({
             key: requestKey,
             diff: null,
-            error: error instanceof Error ? error.message : "Could not load file diff.",
+            error: formatted.message || (error instanceof Error ? error.message : "Could not load file diff."),
           });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [git, activeFile, baseRef, headRef, requestKey]);
+  }, [git, activeFile, baseRef, headRef, requestKey, isActiveImage, transport]);
 
   const loading = Boolean(requestKey && loadState.key !== requestKey);
   const loadedDiff = requestKey && loadState.key === requestKey ? loadState.diff : null;
@@ -749,7 +784,7 @@ export function DiffViewer({
       <View style={[styles.toolbar, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <View style={styles.headerMeta}>
           <Text numberOfLines={1} style={[styles.pathTitle, { color: palette.ink }]}>
-            {resolvedDiff?.path || path || "Diff"}
+            {activeFile?.path || resolvedDiff?.path || path || "Diff"}
           </Text>
           {resolvedDiff ? (
             <View style={styles.stats}>
@@ -775,16 +810,18 @@ export function DiffViewer({
               </Text>
             </Pressable>
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={mode === "unified" ? "Switch to split diff" : "Switch to unified diff"}
-            onPress={() => setMode((m) => (m === "unified" ? "split" : "unified"))}
-            style={[styles.pill, { backgroundColor: palette.raised, borderColor: palette.border }]}
-          >
-            <Text style={[styles.pillText, { color: palette.ink }]}>
-              {mode === "unified" ? "Unified" : "Split"}
-            </Text>
-          </Pressable>
+          {!isActiveImage ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={mode === "unified" ? "Switch to split diff" : "Switch to unified diff"}
+              onPress={() => setMode((m) => (m === "unified" ? "split" : "unified"))}
+              style={[styles.pill, { backgroundColor: palette.raised, borderColor: palette.border }]}
+            >
+              <Text style={[styles.pillText, { color: palette.ink }]}>
+                {mode === "unified" ? "Unified" : "Split"}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
@@ -803,7 +840,16 @@ export function DiffViewer({
         </ScrollView>
       ) : null}
 
-      {loading ? (
+      {isActiveImage && activeFile && git ? (
+        <ImageDiffView
+          path={activeFile.path}
+          status={activeFile.status}
+          git={git}
+          baseRef={baseRef}
+          headRef={headRef}
+          transport={transport}
+        />
+      ) : loading ? (
         <View style={styles.stateBox}>
           <Text style={[styles.stateText, { color: palette.muted }]}>Loading diff…</Text>
         </View>

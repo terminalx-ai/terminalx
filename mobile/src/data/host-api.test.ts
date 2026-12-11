@@ -521,3 +521,89 @@ describe("pins on the computer (#1403)", () => {
     expect(status.sessions).toBe(first);
   });
 });
+
+describe("device scope and chat.promoteToAgent (PRO-627)", () => {
+  it("reads and caches status.get deviceScope and clears cache on resetConnection", async () => {
+    let scope: "driver" | "viewer" = "viewer";
+    const request = vi.fn(async (method: string) => {
+      if (method === "status.get") {
+        return { ok: true, value: { protocolVersion: 2, product: "TerminalX", deviceScope: scope } };
+      }
+      return { ok: false, refusal: { code: "not_found", message: "unknown" } };
+    });
+    const api = hostApi(request);
+
+    await expect(api.deviceScope()).resolves.toBe("viewer");
+    await expect(api.canDrive()).resolves.toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    scope = "driver";
+    api.resetConnection();
+    await expect(api.status()).resolves.toEqual({ protocolVersion: 2, product: "TerminalX", deviceScope: "driver" });
+    await expect(api.canDrive()).resolves.toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("promotes 1–20 unique notes to an agent tab with optional attachments and preserves viewer refusals", async () => {
+    const request = vi.fn(async (_method: string, params?: Record<string, unknown>) => {
+      if (params?.tabId === "viewer-tab") {
+        return { ok: false, refusal: { code: "forbidden", message: "Method 'chat.promoteToAgent' is not available to this paired device" } };
+      }
+      return { ok: true, value: { status: "sent", queued: params?.tabId === "queued-tab" } };
+    });
+    const api = hostApi(request);
+
+    // Client-side validation matches Rust bounds (1..=20 unique IDs) without hitting the wire.
+    await expect(api.promoteNotes("s1", "t1", [])).resolves.toMatchObject({ sent: false, code: "invalid_params" });
+    await expect(api.promoteNotes("s1", "t1", ["n1", "n1"])).resolves.toMatchObject({ sent: false, code: "invalid_params" });
+    await expect(api.promoteNotes("s1", "t1", Array.from({ length: 21 }, (_, i) => `n${i}`))).resolves.toMatchObject({
+      sent: false,
+      code: "invalid_params",
+    });
+    expect(request).not.toHaveBeenCalled();
+
+    // Valid promotion without attachments
+    await expect(api.promoteNotes("s1", "t1", ["n1", "n2"])).resolves.toEqual({ sent: true, queued: false });
+    expect(request).toHaveBeenLastCalledWith("chat.promoteToAgent", {
+      worktreeId: "s1",
+      tabId: "t1",
+      messageIds: ["n1", "n2"],
+    });
+
+    // Valid promotion with attachments and queued reply
+    const attachment = { mediaType: "image/png", data: "AAAA", name: "shot.png" };
+    await expect(api.promoteNotes("s1", "queued-tab", ["n3"], [attachment])).resolves.toEqual({ sent: true, queued: true });
+    expect(request).toHaveBeenLastCalledWith("chat.promoteToAgent", {
+      worktreeId: "s1",
+      tabId: "queued-tab",
+      messageIds: ["n3"],
+      attachments: [attachment],
+    });
+
+    // Viewer refusal preserves `forbidden` code
+    await expect(api.promoteNotes("s1", "viewer-tab", ["n1"])).resolves.toEqual({
+      sent: false,
+      code: "forbidden",
+      message: "Method 'chat.promoteToAgent' is not available to this paired device",
+    });
+  });
+
+  it("notifies onNotesChanged listeners when chat.changed arrives", () => {
+    const listeners = new Set<(event: { method: string; params?: unknown }) => void>();
+    const api = new HostApi({
+      request: vi.fn(),
+      onEvent: (listener: (event: { method: string; params?: unknown }) => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      reassemblesFragments: async () => false,
+    } as unknown as HostConnection);
+    const seen: string[] = [];
+    const unsubscribe = api.onNotesChanged((sessionId) => seen.push(sessionId));
+    for (const listener of listeners) listener({ method: "chat.changed", params: { worktreeId: "session-42" } });
+    for (const listener of listeners) listener({ method: "chat.changed", params: {} });
+    unsubscribe();
+    for (const listener of listeners) listener({ method: "chat.changed", params: { worktreeId: "session-99" } });
+    expect(seen).toEqual(["session-42"]);
+  });
+});

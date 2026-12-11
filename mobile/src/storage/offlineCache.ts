@@ -7,6 +7,7 @@
  * web work seamlessly without native SQLite binaries.
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "../data/local-crypto";
 
 export type OfflineCacheKind = "session" | "transcript" | "workspace" | "checkpoint";
 
@@ -580,4 +581,100 @@ export async function getCachedJson<T>(
   } catch {
     return null;
   }
+}
+
+const sealedPurpose = (key: OfflineCacheKey) =>
+  `terminalx:offline-cache:v1:${JSON.stringify([key.hostId, key.kind, key.id])}`;
+
+/**
+ * Typed JSON helper that encrypts the value with device-only AES-256-GCM
+ * (`local-crypto.ts`) bound to `(hostId, kind, id)` before storing in `store`.
+ */
+export async function putSealedCachedJson<T>(
+  store: OfflineCacheStore,
+  key: OfflineCacheKey,
+  value: T,
+  updatedAtMs?: number,
+): Promise<void> {
+  const sealed = await sealLocalString(JSON.stringify(value), sealedPurpose(key));
+  await store.apply({
+    deletes: [],
+    upserts: [{ ...key, payload: sealed, updatedAtMs }],
+  });
+}
+
+/**
+ * Typed JSON helper that reads and decrypts a device-sealed record from `store`.
+ * Rejects unsealed plaintext or tampered envelopes by returning `null`.
+ */
+export async function getSealedCachedJson<T>(
+  store: OfflineCacheStore,
+  key: OfflineCacheKey,
+): Promise<T | null> {
+  const rows = await store.read(key.hostId, [key.kind], [key.id]);
+  if (rows.length === 0) return null;
+  const raw = rows[0].payload;
+  if (!isSealedLocalEnvelope(raw)) return null;
+  const plaintext = await openLocalString(raw, sealedPurpose(key));
+  if (plaintext === null) return null;
+  try {
+    return JSON.parse(plaintext) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Minimal `expo-sqlite` async database surface adapted into `OfflineSqliteDriver`. */
+export interface ExpoSqliteDatabaseLike {
+  execAsync(sql: string): Promise<void>;
+  runAsync(sql: string, ...params: SqliteValue[]): Promise<unknown>;
+  getAllAsync<Row>(sql: string, ...params: SqliteValue[]): Promise<Row[]>;
+  withExclusiveTransactionAsync?(task: (tx: ExpoSqliteDatabaseLike) => Promise<void>): Promise<void>;
+  withTransactionAsync?(task: () => Promise<void>): Promise<void>;
+}
+
+/**
+ * Adapts an `expo-sqlite` `openDatabaseAsync` function into an `OfflineSqliteDriver`
+ * without statically importing `expo-sqlite` (safe when `expo-sqlite` is not installed).
+ */
+export function createExpoSqliteDriver(
+  openDatabaseAsync: (databaseName: string) => Promise<ExpoSqliteDatabaseLike>,
+  databaseName = "terminalx-offline-cache.db",
+): OfflineSqliteDriver {
+  const wrap = (db: ExpoSqliteDatabaseLike): OfflineSqliteConnection => {
+    const conn: OfflineSqliteConnection = {
+      exec: (sql) => db.execAsync(sql),
+      run: async (sql, params = []) => {
+        await db.runAsync(sql, ...params);
+      },
+      all: <Row>(sql: string, params: readonly SqliteValue[] = []) => db.getAllAsync<Row>(sql, ...params),
+      transaction: async (operation) => {
+        if (typeof db.withExclusiveTransactionAsync === "function") {
+          await db.withExclusiveTransactionAsync(async (tx) => operation(wrap(tx)));
+          return;
+        }
+        if (typeof db.withTransactionAsync === "function") {
+          await db.withTransactionAsync(async () => operation(conn));
+          return;
+        }
+        await operation(conn);
+      },
+    };
+    return conn;
+  };
+  return {
+    open: async () => wrap(await openDatabaseAsync(databaseName)),
+  };
+}
+
+let registeredSqliteDriver: OfflineSqliteDriver | null = null;
+
+/** Registers a native SQLite driver (e.g. from `expo-sqlite`) for runtime offline caching. */
+export function registerOfflineSqliteDriver(driver: OfflineSqliteDriver | null): void {
+  registeredSqliteDriver = driver;
+}
+
+/** Returns the registered native SQLite driver, or `null` when unavailable. */
+export function resolveOfflineSqliteDriver(): OfflineSqliteDriver | null {
+  return registeredSqliteDriver;
 }

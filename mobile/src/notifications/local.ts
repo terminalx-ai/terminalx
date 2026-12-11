@@ -12,6 +12,11 @@ import { deliveryOn } from "./model";
 import { readNativeNotificationData } from "./native-data";
 import { notificationPermission, requestNotificationPermission, type PermissionState } from "./permissions";
 import { bindConnectionHost, connectionHost, loadNotificationSettings, onNotificationSettingsChanged, setMachineNotifications, updateNotificationSettings } from "./store";
+import {
+  syncLiveActivitiesForSettings,
+  syncLiveActivityActiveTarget,
+  syncLiveActivityFromNotification,
+} from "./live-activities";
 
 /** The session/thread currently open on screen, used for exact foreground push suppression. */
 export interface ActiveNotificationTarget {
@@ -37,6 +42,7 @@ let activeNotificationTarget: ActiveNotificationTarget | null = null;
  */
 export function setActiveNotificationTarget(target: ActiveNotificationTarget | null): void {
   activeNotificationTarget = target;
+  void syncLiveActivityActiveTarget(target);
   if (target?.sessionId || target?.threadId) {
     void dismissDeliveredNotificationsForSession({
       hostId: target.hostId ?? undefined,
@@ -122,7 +128,8 @@ Notifications.setNotificationHandler({
 });
 
 // A change of choices reaches every connected Mac: it subscribes, resubscribes with the new filter, or stops.
-onNotificationSettingsChanged(() => {
+onNotificationSettingsChanged((settings) => {
+  void syncLiveActivitiesForSettings(settings);
   for (const hostId of deliveries.keys()) void reconcile(hostId);
 });
 
@@ -183,6 +190,9 @@ export async function handleNotificationEvent(hostId: string, value: unknown): P
     const watermark = await readWatermark(hostId);
     if (watermark?.epoch === event.epoch && event.seq <= watermark.lastSeenSeq) return;
     if (event.sessionId && await wasDismissed({ hostId, notificationId: event.sessionId, epoch: event.epoch, seq: event.seq })) {
+      if (event.kind === "finished" || event.kind === "failed") {
+        void syncLiveActivityFromNotification(hostId, FALLBACK_HOST_LABEL, event, settings);
+      }
       await writeWatermark(hostId, event);
       return;
     }
@@ -313,8 +323,15 @@ function watchCapabilities(connection: HostConnection): void {
 /** Show the notification when the phone's choices let it through. A notification held back still counts as seen. */
 async function deliver(hostId: string, event: HostNotification): Promise<void> {
   const settings = await loadNotificationSettings();
-  if (!shouldShow(settings, hostId, event, new Date())) return;
-  const shown = present(settings, hostId, await machineName(hostId), event);
+  if (!shouldShow(settings, hostId, event, new Date())) {
+    if (event.kind === "finished" || event.kind === "failed") {
+      void syncLiveActivityFromNotification(hostId, FALLBACK_HOST_LABEL, event, settings);
+    }
+    return;
+  }
+  const hostLabel = await machineName(hostId);
+  void syncLiveActivityFromNotification(hostId, hostLabel, event, settings);
+  const shown = present(settings, hostId, hostLabel, event);
   // A question's options, or Allow and Deny, when the lock screen shows everything.
   const categoryIdentifier = await prepareCategory(shown);
   await Notifications.scheduleNotificationAsync({

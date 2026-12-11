@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RpcWireRequest } from "./rpc";
 import { WorkspaceRpcClient, type WorkspaceConnectionState, type WorkspaceTransport } from "./workspace";
-import { FS_PART_BYTES, readRemoteFile, remoteFilePath, remotePath, searchRemote, writeRemoteFile } from "./workspaceFiles";
+import { FS_PART_BYTES, cancelRemoteSearch, readRemoteFile, remoteFilePath, remotePath, searchRemote, statRemote, writeRemoteFile } from "./workspaceFiles";
 
 const connected: WorkspaceConnectionState = {
   state: "connected",
@@ -227,5 +227,30 @@ describe("workspace files", () => {
     runtime.deliver({ event: "fs.changed", params: { subscriptionId: "sub-2", paths: ["b.txt"] } });
     runtime.deliver({ event: "fs.changed", params: { subscriptionId: "sub-2", paths: [], overflow: true } });
     expect(seen).toEqual([["a.txt"], null, ["b.txt"], null]);
+  });
+
+  it("forwards wholeWord in fs.search, exposes statRemote, and supports explicit cancelRemoteSearch", async () => {
+    const { runtime, client } = connect({
+      "fs.stat": () => ({ name: "big.json", kind: "file", size: 600_000, modifiedMs: 1234, version: "v1", etag: "abc", mediaType: null }),
+      "fs.search": (p) => ({ searchId: p.searchId, hits: [], files: 0, capped: false, cancelled: false }),
+      "fs.cancel": () => ({ cancelled: true }),
+    });
+    const stat = await statRemote(client, "big.json", { etag: true });
+    expect(stat).toMatchObject({ name: "big.json", size: 600_000, etag: "abc" });
+    expect(runtime.calls("fs.stat")[0]).toEqual({ path: "big.json", etag: true });
+
+    await searchRemote(client, { query: "token", wholeWord: true, caseSensitive: true, path: "src", maxResults: 50 });
+    expect(runtime.calls("fs.search")[0]).toMatchObject({
+      query: "token",
+      wholeWord: true,
+      caseSensitive: true,
+      regex: false,
+      path: "src",
+      maxResults: 50,
+    });
+
+    expect(await cancelRemoteSearch(client, "search-12345678")).toEqual({ cancelled: true });
+    expect(runtime.calls("fs.cancel")[0]).toEqual({ searchId: "search-12345678" });
+    client.close();
   });
 });

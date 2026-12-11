@@ -6,10 +6,10 @@ import * as ImagePicker from "expo-image-picker";
 import { File as ExpoFile } from "expo-file-system";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ArrowUp, CornerDownLeft, FileText, Keyboard as KeyboardIcon, Mic, Plus, TextCursorInput, Shield, ShieldAlert, Square, StickyNote, WifiOff, X } from "lucide-react-native";
+import { ArrowUp, ArrowUpRight, CornerDownLeft, FileText, Keyboard as KeyboardIcon, Mic, Plus, TextCursorInput, Shield, ShieldAlert, Square, StickyNote, WifiOff, X } from "lucide-react-native";
 import type { PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
-import { mergeEvents, type AttachmentInput, type ChatNote } from "@mobile/data/host-api";
+import { mergeEvents, type AttachmentInput, type ChatNote, type DeviceScope } from "@mobile/data/host-api";
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
 import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "@mobile/data/local-crypto";
 import { retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "@mobile/data/transcript-sync";
@@ -34,6 +34,7 @@ import { agentConversations } from "@mobile/data/session-navigation";
 import { rowName } from "@mobile/data/session-list";
 import { ChatTabs, NewChatSheet, SessionHeader } from "@mobile/ui/SessionChrome";
 import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/SessionChangesModal";
+import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
 import { SessionNotificationsSheet, useSessionOverride } from "@mobile/ui/notifications/SessionNotifications";
 import { LinkedText } from "@mobile/ui/LinkedText";
 import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow } from "@mobile/ui/transcript";
@@ -48,17 +49,24 @@ import { addPasteImageListener, type PastedImage } from "../../modules/paste-ima
 import { PromptImageContext } from "@mobile/ui/PromptImages";
 import { useHostFeatures } from "@mobile/state/host-features";
 import { BotQuestionOver } from "@mobile/ui/BotQuestionSheet";
-import { FOREGROUND as TERMINAL_FOREGROUND, TerminalScreen, type Row as ScreenRow } from "@mobile/terminal/screen";
-import { controlSequence, keySequence, pasteSequence, type TerminalKey } from "@mobile/terminal/keys";
+import { FOREGROUND as TERMINAL_FOREGROUND, type Row as ScreenRow } from "@mobile/terminal/screen";
+import { keySequence, type TerminalKey } from "@mobile/terminal/keys";
 import { ScreenHistory } from "@mobile/terminal/history";
+import {
+  createTerminalRuntimeSession,
+  encodeTerminalBufferedInput,
+  encodeTerminalKeyInput,
+  encodeTerminalTypedInput,
+  type TerminalRuntimeSession,
+  type TxTerminalViewHandle,
+} from "@mobile/terminal/runtime";
+import { getActiveNativeTerminalModule, resolveNativeTerminalSurface } from "@mobile/terminal/NativeTerminalSurface";
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const MAX_ATTACHMENT_COUNT = 8;
 const DRAFT_SAVE_DEBOUNCE_MS = 450;
 
 const keyOfConversationItem = (item: ConversationItem) => item.key;
-const renderConversationItem = ({ item }: { item: ConversationItem }) =>
-  item.kind === "turn" ? <TranscriptRow row={item.row} /> : <NoteCard note={item.note} first={item.first} />;
 const keyOfTerminalRow = (row: ScreenRow) => row.key;
 const renderTerminalRow = ({ item }: { item: ScreenRow }) => <TerminalLine row={item} />;
 
@@ -101,10 +109,37 @@ export default function SessionScreen() {
   const [adding, setAdding] = useState(false);
   const [notifying, setNotifying] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [deviceScope, setDeviceScope] = useState<DeviceScope | null>(null);
   const override = useSessionOverride(app.activeHost?.id ?? "", sessionId);
+
+  useEffect(() => {
+    if (!linked || typeof app.api?.deviceScope !== "function") {
+      if (!linked) setDeviceScope(null);
+      return;
+    }
+    let active = true;
+    const loadScope = () => {
+      void app.api.deviceScope().then((scope) => {
+        if (active) setDeviceScope(scope);
+      }).catch(() => {
+        if (active) setDeviceScope(null);
+      });
+    };
+    loadScope();
+    const detach = typeof app.api.onFeaturesChanged === "function" ? app.api.onFeaturesChanged(loadScope) : undefined;
+    return () => { active = false; detach?.(); };
+  }, [app.api, linked, app.activeHost?.id]);
+
+  const canDrive = deviceScope === "driver";
   const workspaceClient = useMemo(
-    () => (typeof app.connection?.request === "function" ? hostWorkspaceRpcClient(app.connection) : null),
-    [app.connection],
+    () => (typeof app.connection?.request === "function"
+      ? hostWorkspaceRpcClient(app.connection, { sessionId, scope: deviceScope })
+      : null),
+    [app.connection, sessionId, deviceScope],
+  );
+  const readTransport = useCallback(
+    () => (typeof app.api?.transport === "function" ? app.api.transport() : null),
+    [app.api],
   );
 
   if (!app.activeHost || !tabId || (params.hostId && params.hostId !== app.activeHost.id)) return <View style={[styles.center, { backgroundColor: palette.page }]}><EmptyState title="Session unavailable" detail={`Reconnect to ${words.your} and open this session again.`} /></View>;
@@ -133,13 +168,13 @@ export default function SessionScreen() {
     <Stack.Screen options={{ title: label, headerShown: false }} />
     {params.botId && params.item && Number.isSafeInteger(Number(params.item)) ? <BotQuestionOver botId={params.botId} number={Number(params.item)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
     <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />
-    <SessionChangesModal visible={changesOpen} title={named} client={workspaceClient} worktree={summary?.worktree} onClose={() => setChangesOpen(false)} />
+    <SessionChangesModal visible={changesOpen} title={named} client={workspaceClient} worktree={summary?.worktree} deviceScope={deviceScope} canDrive={canDrive} transport={readTransport} onClose={() => setChangesOpen(false)} />
     {/* Named by the session's own title, as its notifications name it (22.07), not by the branch the header shows. */}
     <SessionNotificationsSheet visible={notifying} hostId={hostId} sessionId={sessionId} name={summary?.title?.trim() || named} onClose={() => setNotifying(false)} />
     {summary && (summary.tabs.length > 1 || canAdd) ? <ChatTabs key={JSON.stringify([hostId, sessionId])} session={summary} selectedTabId={tabId} onSelect={select} onAdd={canAdd ? () => setAdding(true) : undefined} onClose={canClose ? close : undefined} actionsDisabled={!linked} /> : null}
     <NewChatSheet visible={adding} sessionId={sessionId} tabId={tabId} onClose={() => setAdding(false)} onStarted={(next) => { setAdding(false); select(next); }} />
     {!available ? <Text style={{ color: palette.warning, paddingHorizontal: 16 }}>This conversation is no longer available on {words.the}.</Text> : null}
-    {!terminal ? <ChatPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} available={available} connected={available && linked} state={state} machine={machine} epoch={app.connectionEpoch ?? 0} answersQuestions={answersQuestions} /> : <TerminalPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} connected={available && linked} state={state} />}
+    {!terminal ? <ChatPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} available={available} connected={available && linked} state={state} machine={machine} epoch={app.connectionEpoch ?? 0} answersQuestions={answersQuestions} canDrive={canDrive} /> : <TerminalPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} connected={available && linked} state={state} />}
   </View>;
 }
 
@@ -169,7 +204,7 @@ const CHIP_SLOP = {
 /** What a question's card says on a phone paired with a computer that takes no answer from it (#979). */
 const answerThere = (words: HostWords) => `Answer this question from ${words.your}.`;
 
-function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions }: { hostId: string; sessionId: string; tabId: string; available: boolean; connected: boolean; state: ConnectionState; machine: string; epoch: number; answersQuestions: boolean | null }) {
+function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive }: { hostId: string; sessionId: string; tabId: string; available: boolean; connected: boolean; state: ConnectionState; machine: string; epoch: number; answersQuestions: boolean | null; canDrive: boolean }) {
   const app = useApp();
   const words = useHostWords();
   const router = useRouter();
@@ -187,6 +222,9 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   const earlierRequest = useRef<object | null>(null);
   const [sending, setSending] = useState(false);
   const [composerHeight, setComposerHeight] = useState(0);
+  const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
+  const [promotingNoteId, setPromotingNoteId] = useState<string | null>(null);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
   const [answeringPermission, setAnsweringPermission] = useConversationState<string | null>(`${stateKey}:answeringPermission`, null);
   const [permissionErrors, setPermissionErrors] = useConversationState<Record<string, string>>(`${stateKey}:permissionErrors`, {});
   // In flight as a ref too: a second tap lands before the first one's render.
@@ -312,6 +350,71 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     setNotes((current) => [...current.filter((item) => item.id !== note.id), note].sort((left, right) => left.createdAt - right.createdAt));
   }, [setNotes]);
 
+  const agentLabel = harness ? providerName(harness) : "Agent";
+
+  const promoteNote = useCallback(async (note: ChatNote) => {
+    if (!canDrive || !connected || promotingNoteId !== null || typeof app.api?.promoteNotes !== "function") return;
+    setPromotingNoteId(note.id);
+    setPromoteError(null);
+    try {
+      const result = await app.api.promoteNotes(sessionId, tabId, [note.id]);
+      if (!result.sent) {
+        setPromoteError(result.message);
+        return;
+      }
+      const refreshed = await app.api.listNotes(sessionId).catch(() => null);
+      if (refreshed) {
+        setNotes(refreshed);
+      } else {
+        setNotes((current) =>
+          current.map((item) =>
+            item.id === note.id
+              ? { ...item, promotedTo: [...(item.promotedTo ?? []), { tabId, seq: 0 }] }
+              : item,
+          ),
+        );
+      }
+    } catch (cause) {
+      setPromoteError(screenMessage(cause, "Could not promote note to agent."));
+    } finally {
+      setPromotingNoteId(null);
+    }
+  }, [app.api, canDrive, connected, promotingNoteId, sessionId, setNotes, tabId]);
+
+  const postDrawerNote = useCallback(async (body: string): Promise<boolean> => {
+    if (!connected || typeof app.api?.postNote !== "function") return false;
+    setPromoteError(null);
+    try {
+      const posted = await app.api.postNote(sessionId, body);
+      if (!posted.sent) {
+        setPromoteError(posted.message);
+        return false;
+      }
+      addNote(posted.note);
+      return true;
+    } catch (cause) {
+      setPromoteError(screenMessage(cause, "Could not post note."));
+      return false;
+    }
+  }, [addNote, app.api, connected, sessionId]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: ConversationItem }) =>
+      item.kind === "turn" ? (
+        <TranscriptRow row={item.row} />
+      ) : (
+        <NoteCard
+          note={item.note}
+          first={item.first}
+          canDrive={canDrive}
+          connected={connected}
+          promoting={promotingNoteId === item.note.id}
+          onPromote={() => void promoteNote(item.note)}
+        />
+      ),
+    [canDrive, connected, promoteNote, promotingNoteId],
+  );
+
   const openTab = useCallback((next: string) => {
     router.setParams({ tabId: next, hostId });
   }, [hostId, router]);
@@ -372,10 +475,10 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
 
   // The bar is drawn in this screen, so the view starts where the screen does: no offset.
   // The view makes room for the keyboard with padding, which a floating composer ignores: the inner view is what shrinks, and the composer floats at its foot.
-  return <PromptImageContext.Provider value={imageSource}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}<TranscriptList inset={composerHeight} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderConversationItem} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
+  return <PromptImageContext.Provider value={imageSource}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
   ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
-  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><ChatComposer
+  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} /><ChatComposer
     hostId={hostId}
     sessionId={sessionId}
     tabId={tabId}
@@ -805,9 +908,55 @@ function base64Size(value: string): number {
   return Math.max(0, Math.floor(value.length * 3 / 4) - padding);
 }
 
-const NoteCard = memo(function NoteCard({ note, first }: { note: ChatNote; first: boolean }) {
+const NoteCard = memo(function NoteCard({
+  note,
+  first,
+  canDrive = false,
+  connected = false,
+  promoting = false,
+  onPromote,
+}: {
+  note: ChatNote;
+  first: boolean;
+  canDrive?: boolean;
+  connected?: boolean;
+  promoting?: boolean;
+  onPromote?(): void;
+}) {
   const { palette } = useTheme();
-  return <Card style={styles.note}>{first ? <Text style={[styles.noteAuthor, { color: palette.accent }]}>{note.author.displayName ?? "Participant"} · note</Text> : null}<LinkedText style={[styles.body, { color: palette.ink }]}>{note.body}</LinkedText></Card>;
+  return (
+    <Card style={styles.note}>
+      {first ? (
+        <View style={styles.noteHeaderRow}>
+          <Text style={[styles.noteAuthor, { color: palette.accent }]}>
+            {note.author.displayName ?? "Participant"} · note
+          </Text>
+          {canDrive && onPromote ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Promote to agent"
+              disabled={!connected || promoting}
+              onPress={onPromote}
+              style={[
+                styles.notePromoteButton,
+                {
+                  backgroundColor: palette.raised,
+                  borderColor: palette.border,
+                  opacity: !connected || promoting ? 0.5 : 1,
+                },
+              ]}
+            >
+              <ArrowUpRight size={13} color={palette.accent} />
+              <Text style={[styles.notePromoteText, { color: palette.ink }]}>
+                {promoting ? "Promoting…" : "Promote to agent"}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      <LinkedText style={[styles.body, { color: palette.ink }]}>{note.body}</LinkedText>
+    </Card>
+  );
 });
 
 /** How much of the retained output is replayed at a time, so the history in it is seen as it scrolls by. */
@@ -845,8 +994,15 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   const [problem, setProblem] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [control, setControl] = useState(false);
+  const [alt, setAlt] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const screen = useRef<TerminalScreen | null>(null);
+  const [nativeFailed, setNativeFailed] = useState(false);
+  const NativeSurface = useMemo(() => (nativeFailed ? null : resolveNativeTerminalSurface()), [nativeFailed]);
+  const nativeSurfaceRef = useRef(NativeSurface);
+  nativeSurfaceRef.current = NativeSurface;
+  const nativeViewRef = useRef<TxTerminalViewHandle | null>(null);
+  const screen = useRef<TerminalRuntimeSession | null>(null);
+  const historyRef = useRef<ScreenHistory>(new ScreenHistory());
   const request = useMemo(() => ({ api: app.api, connection: app.connection, connected, sessionId, tabId, attempt }), [app.api, app.connection, connected, sessionId, tabId, attempt]);
   const [previousRequest, setPreviousRequest] = useState(request);
   if (previousRequest !== request) {
@@ -858,6 +1014,12 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   }
 
   useEffect(() => {
+    if (NativeSurface || !screen.current) return;
+    const current = screen.current;
+    setRows([...historyRef.current.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]);
+  }, [NativeSurface]);
+
+  useEffect(() => {
     if (!connected) return;
     let active = true;
     let unsubscribe = () => {};
@@ -865,12 +1027,23 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
     // Output is parsed in order, and drawn at most every 50 ms however fast it comes.
     let parsed = Promise.resolve();
     // A program that redraws its screen in place (Claude Code) leaves the terminal no history: the phone keeps it.
-    let history = new ScreenHistory();
-    const draw = () => { if (!frame) frame = setTimeout(() => { frame = null; const current = screen.current; if (active && current) setRows([...history.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]); }, 50); };
+    historyRef.current = new ScreenHistory();
+    const draw = () => {
+      if (!frame) frame = setTimeout(() => {
+        frame = null;
+        const current = screen.current;
+        if (active && current && (!nativeSurfaceRef.current || current.backend !== "libghostty-vt")) {
+          setRows([...historyRef.current.rows, ...(current.hasHistory() ? current.lines() : current.viewport())]);
+        }
+      }, 50);
+    };
     /** Output parsed, then the screen looked at, so what moved off its top is kept. */
     // Only a normal screen with no history of its own: a terminal's own scrollback, or a full-screen program's moves, are not kept twice.
-    const feed = (text: string) => apply(async (current) => { await current.write(text); if (!current.hasHistory() && !current.modes().alternate) history.observe(current.viewport()); });
-    const apply = (step: (current: TerminalScreen) => void | Promise<void>) => {
+    const feed = (text: string, reset = false) => apply(async (current) => {
+      await current.writeOutput(text, reset);
+      if (!current.hasHistory() && !current.modes().alternate) historyRef.current.observe(current.viewport());
+    });
+    const apply = (step: (current: TerminalRuntimeSession) => void | Promise<void>) => {
       parsed = parsed.then(async () => { if (active && screen.current) await step(screen.current); }).then(draw, draw);
     };
     const ended = app.connection.onEvent((message) => {
@@ -886,12 +1059,25 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
         else if (packet.type === "scrollback") {
           // A new subscription (also after a reconnect) starts from the retained output.
           screen.current?.dispose();
-          screen.current = new TerminalScreen(packet.cols ?? 80, packet.rows ?? 24);
-          history = new ScreenHistory();
+          const mountedNativeView = nativeSurfaceRef.current ? nativeViewRef.current : null;
+          screen.current = createTerminalRuntimeSession({
+            cols: packet.cols ?? 80,
+            rows: packet.rows ?? 24,
+            nativeModule: mountedNativeView ? getActiveNativeTerminalModule() : null,
+            nativeView: mountedNativeView,
+            onNativeError: () => { if (active) setNativeFailed(true); },
+          });
+          historyRef.current = new ScreenHistory();
           setProblem(null);
           // The retained output, a piece at a time, so the history it held is kept as it is replayed.
           const retained = packet.serialized ?? "";
-          for (let at = 0; at < retained.length; at += REPLAY_PIECE) feed(retained.slice(at, at + REPLAY_PIECE));
+          if (retained.length === 0) {
+            feed("", true);
+          } else {
+            for (let at = 0; at < retained.length; at += REPLAY_PIECE) {
+              feed(retained.slice(at, at + REPLAY_PIECE), at === 0);
+            }
+          }
         } else if (packet.type === "resized" && packet.cols && packet.rows) apply((current) => current.resize(packet.cols!, packet.rows!));
         else if (packet.type === "data" && packet.chunk) feed(packet.chunk);
       });
@@ -915,14 +1101,20 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
       return false;
     }
   };
-  /** What was typed in direct mode: a character, or with Ctrl held its control code. */
+  /** What was typed in direct mode: a character, or with sticky Ctrl/Alt held its encoded sequence. */
   const typed = (text: string) => {
-    if (control && text.length === 1) {
-      setControl(false);
-      const code = controlSequence(text);
-      if (code) return void write(code);
+    const encoded = encodeTerminalTypedInput(text, { ctrl: control, alt });
+    if (encoded.consumedModifiers) {
+      if (control) setControl(false);
+      if (alt) setAlt(false);
     }
-    void write(text);
+    void write(encoded.data);
+  };
+  const pressKey = (id: TerminalKey) => {
+    const encoded = encodeTerminalKeyInput(id, modes(), { ctrl: control, alt });
+    if (control) setControl(false);
+    if (alt) setAlt(false);
+    void write(encoded);
   };
 
   const offline = connectionWords(state === "connected" ? "connecting" : state, words) ?? "Connecting…";
@@ -930,7 +1122,7 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   const statusDetail = !connected ? `${offline} · what you type is kept` : opening ? "Opening the terminal…" : problem ? "The terminal isn't available" : refusal ? "Input refused" : `Live · typing here pauses typing on ${words.the}`;
   // Enter is the key most pressed: the big button at the thumb. Writing first, it sends the text and then Enter.
   const enter = () => {
-    if (mode === "buffered" && input) return void write(pasteSequence(input, modes()) + keySequence("enter", modes())).then((accepted) => { if (accepted) setInput(""); });
+    if (mode === "buffered" && input) return void write(encodeTerminalBufferedInput(input, modes()) + keySequence("enter", modes())).then((accepted) => { if (accepted) setInput(""); });
     void write(keySequence("enter", modes()));
   };
   const sendsText = mode === "buffered" && input.length > 0;
@@ -938,8 +1130,34 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
   return <KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}>
     {/* The agent's screen, edge to edge on the terminal's own black, with how the link is doing in a corner. */}
     <View style={[styles.flex, { backgroundColor: palette.terminal }]}>
-      {/* The screen and its history, scrolled as any list; a line wider than the screen wraps onto the next. */}
-      <FlatList inverted data={reversedRows} keyExtractor={keyOfTerminalRow} renderItem={renderTerminalRow} contentContainerStyle={styles.terminalOutput} />
+      {/* Native libghostty-vt surface when linked; falls back to headless xterm + FlatList otherwise. */}
+      {NativeSurface ? (
+        <NativeSurface
+          ref={nativeViewRef}
+          terminalKey={stateKey}
+          fontSize={11}
+          fontFamily={Platform.select({ ios: "Menlo", default: "monospace" })}
+          readOnly={!live}
+          autoFocus={false}
+          backgroundColor={palette.terminal}
+          foregroundColor={TERMINAL_FOREGROUND}
+          onInput={({ nativeEvent }) => {
+            const data = nativeEvent?.data;
+            if (!data || !live) return;
+            if (mode === "direct") typed(data);
+            else setInput((current) => current + data);
+          }}
+          onPaste={({ nativeEvent }) => {
+            const text = nativeEvent?.text;
+            if (!text || !live) return;
+            if (mode === "direct") void write(encodeTerminalBufferedInput(text, modes()));
+            else setInput((current) => current + text);
+          }}
+          style={styles.flex}
+        />
+      ) : (
+        <FlatList inverted data={reversedRows} keyExtractor={keyOfTerminalRow} renderItem={renderTerminalRow} contentContainerStyle={styles.terminalOutput} />
+      )}
       <View accessibilityLabel={statusDetail} style={[styles.terminalStatus, { backgroundColor: `${palette.page}cc`, borderColor: palette.border }]}>
         <StatusDot color={live && !refusal ? palette.success : palette.warning} />
         <Text style={[styles.terminalStatusText, { color: palette.muted }]}>{status}</Text>
@@ -950,7 +1168,8 @@ function TerminalPane({ hostId, sessionId, tabId, connected, state }: { hostId: 
     {/* The keys a phone keyboard lacks, and the symbols a shell wants most, a thumb's reach above the keyboard. */}
     <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" style={styles.terminalKeysBar} contentContainerStyle={styles.terminalKeys}>
       <KeyCap label="ctrl" name="Control" live={live} selected={control} onPress={() => setControl((held) => !held)} />
-      {TERMINAL_KEYS.filter(({ key: id }) => id !== "enter").map(({ key: id, label, name }) => <KeyCap key={name} label={label} name={name} live={live} onPress={() => void write(keySequence(id, modes()))} />)}
+      <KeyCap label="alt" name="Alt" live={live} selected={alt} onPress={() => setAlt((held) => !held)} />
+      {TERMINAL_KEYS.filter(({ key: id }) => id !== "enter").map(({ key: id, label, name }) => <KeyCap key={name} label={label} name={name} live={live} onPress={() => pressKey(id)} />)}
       {TERMINAL_SYMBOLS.map((symbol) => <KeyCap key={symbol} label={symbol} name={`Type ${symbol}`} live={live} onPress={() => typed(symbol)} />)}
     </ScrollView>
     {/* Clear of the home indicator, until the keyboard covers it. */}
@@ -998,7 +1217,14 @@ const styles = StyleSheet.create({
   tool: { minHeight: 38, borderRadius: 10, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 11, paddingVertical: 8 },
   toolText: { flex: 1, fontSize: 13 },
   note: { padding: 13, gap: 6 },
+  noteHeaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   noteAuthor: { fontSize: 12, fontWeight: "700" },
+  notePromoteButton: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth },
+  notePromoteText: { fontSize: 12, fontWeight: "600" },
+  notesStrip: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
+  notesPill: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  notesPillText: { fontSize: 12, fontWeight: "600" },
+  notesInlineError: { flex: 1, fontSize: 12 },
   permission: { padding: 15, gap: 7, marginTop: 10 },
   permissionLabel: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
   permissionActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },

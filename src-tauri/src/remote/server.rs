@@ -1845,6 +1845,11 @@ impl WorkspaceRpc {
             return Err(RpcError::forbidden(format!("{method} needs the workspace's member list, which has not arrived yet"))
                 .with_data(json!({ "role": Role::None, "reason": "access-unknown" })));
         }
+        // PRO-626: a phone attachment inspects files and diffs on demand and
+        // never holds persistent filesystem watch subscriptions on the runtime.
+        if method == "fs.watch" && peer.phone.load(Ordering::SeqCst) {
+            return Err(RpcError::forbidden("fs.watch is not available from a phone connection"));
+        }
         let needed = match method {
             "pty.write" | "pty.resize" | "pty.control" | "session.toTerminal" | "lease.acquire" | "lease.release" => Role::Driver,
             // Escape for a running turn is driving it, as a mailbox stop is.
