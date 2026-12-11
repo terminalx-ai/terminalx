@@ -2635,13 +2635,13 @@ mod tests {
             assert!(allowed_method(DeviceScope::Viewer, read), "{read}");
             assert!(allowed_method(DeviceScope::Driver, read), "{read}");
         }
-        for write in ["sessions.create", "mac.setSettings"] {
+        for write in ["sessions.create", "mac.setSettings", "git.push"] {
             assert!(!allowed_method(DeviceScope::Viewer, write), "{write}");
             assert!(allowed_method(DeviceScope::Driver, write), "{write}");
         }
         for denied in [
             "files.read",
-            "git.push",
+            "git.forcePush",
             "settings.update",
             "session.create",
             "terminal.create",
@@ -2783,14 +2783,14 @@ mod tests {
         assert!(options["result"]["agents"].as_array().unwrap().iter().any(|agent| agent["id"] == "claude" && agent["available"] == true), "{options}");
         // The phone's form opens in Ask every time, as a fresh profile's New Session does (PRO-162).
         assert_eq!(options["result"]["defaultMode"], "manual", "{options}");
-        assert_eq!(ask(&viewer, &tablet, "mac.settings", json!({})).await["result"], json!({"nativeCodex": false}));
+        assert_eq!(ask(&viewer, &tablet, "mac.settings", json!({})).await["result"]["nativeCodex"], json!(false));
         assert_eq!(refused(&ask(&viewer, &tablet, "sessions.create", create.clone()).await), (json!(false), json!("forbidden")));
         assert_eq!(refused(&ask(&viewer, &tablet, "mac.setSettings", json!({"nativeCodex": true})).await), (json!(false), json!("forbidden")));
         assert!(crate::store::index::load().unwrap().is_empty());
         assert!(!crate::store::settings::load().experimental.native_codex);
 
         // A driver does both, and starting the same draft again finds the first session.
-        assert_eq!(ask(&driver, &phone, "mac.setSettings", json!({"nativeCodex": true})).await["result"], json!({"nativeCodex": true}));
+        assert_eq!(ask(&driver, &phone, "mac.setSettings", json!({"nativeCodex": true})).await["result"]["nativeCodex"], json!(true));
         assert!(crate::store::settings::load().experimental.native_codex);
         let started = ask(&driver, &phone, "sessions.create", create.clone()).await;
         assert_eq!(started["ok"], true, "{started}");

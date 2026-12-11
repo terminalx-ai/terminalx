@@ -905,6 +905,12 @@ impl ApprovalPhone {
 /// - `botsManage`: full Bots authoring, Role/Memory/Brief editors, duties CRUD, backlog items, handoffs, chat apps, spend & quiet hours (PRO-638).
 /// - `swarmOrchestration`: live Swarm board, roster, worker steering, and Orchestrator Runs plan gate & piece steering (PRO-639).
 /// - `automations`: standalone Automations CRUD/run-now/history and Resident Personas management (PRO-640).
+/// - `artifacts`: local session & team artifacts browsing and bounded inline preview (PRO-641).
+/// - `customizations`: skills, plugins & MCP servers listing, toggling, and health probes (PRO-641).
+/// - `hostAdmin`: extended Mac settings, project run actions, setup script rerun, agent accounts, paired devices & updater (PRO-641).
+/// - `voiceDuplex`: full-duplex voice mode VAD/STT session controls and Read Aloud TTS synthesis (PRO-642).
+/// - `statsResources`: usage statistics, rate-limit quotas, host resource monitor & tracked-process termination (PRO-643).
+/// - `previewsSnapshots`: forwarded ports / preview URLs listing and read-only remote visual snapshots (PRO-643).
 pub fn features() -> Value {
     serde_json::json!({
         "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1,
@@ -912,7 +918,8 @@ pub fn features() -> Value {
         "sessionAccounts": 1, "bots": 1, "pin": 1, "messageQueue": 1,
         "sessionLifecycle": 1, "composerExtras": 1, "transcriptTools": 1, "shellTerminals": 1,
         "gitNetworkPr": 1, "diffReview": 1, "fsWrite": 1, "issuesPipeline": 1, "multiMachineTransfer": 1,
-        "botsManage": 1, "swarmOrchestration": 1, "automations": 1
+        "botsManage": 1, "swarmOrchestration": 1, "automations": 1,
+        "artifacts": 1, "customizations": 1, "hostAdmin": 1, "voiceDuplex": 1, "statsResources": 1, "previewsSnapshots": 1
     })
 }
 
@@ -1048,13 +1055,15 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
     if let Some(result) = lifecycle_and_tools(manager, &actor, &grant, string("connection")?, method, &params) {
         return result;
     }
-    if matches!(method, "botsManage" | "swarm" | "runs" | "automations") {
+    if matches!(method, "botsManage" | "swarm" | "runs" | "automations" | "hostAdmin" | "statsResources") {
         drop(grant.enter()?);
         return match method {
             "botsManage" => crate::phone::phase3_bots::runtime_execute(manager, &grant, &params),
             "swarm" => crate::phone::phase3_swarm_runs::runtime_execute_swarm(manager, &grant, &params),
             "runs" => crate::phone::phase3_swarm_runs::runtime_execute_runs(manager, &grant, &params),
             "automations" => crate::phone::phase3_automations::runtime_execute(manager, &grant, &params),
+            "hostAdmin" => crate::phone::phase4_host_admin::runtime_execute(manager, &grant, &params),
+            "statsResources" => crate::phone::phase4_stats_previews_voice::runtime_execute(manager, &grant, &params),
             _ => unreachable!(),
         };
     }
@@ -1114,12 +1123,7 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
         }
         "setSettings" => {
             grant.driver()?;
-            let native_codex = params["nativeCodex"].as_bool().context("nativeCodex must be true or false")?;
-            let mut settings = crate::store::settings::load();
-            settings.experimental.native_codex = native_codex;
-            crate::store::settings::save(&settings)?;
-            manager.sink().emit("experimental_settings_changed", &settings.experimental.clone().supported_only());
-            Ok(phone_settings(&settings))
+            crate::phone::phase4_host_admin::apply_phone_settings_patch(manager, &params)
         }
         "observe" => {
             if string("attachMode")? != "observe" || params["client"]["type"] != "mobile" || !params["capabilities"].is_object() {
@@ -2034,7 +2038,7 @@ impl ShellObservations {
 /// The settings of this Mac a phone shows and may change. Paths, credentials
 /// and what only this Mac's screen and hardware use stay on the desktop.
 fn phone_settings(settings: &crate::store::settings::Settings) -> Value {
-    serde_json::json!({"nativeCodex": settings.experimental.native_codex})
+    crate::phone::phase4_host_admin::phone_settings_snapshot(settings)
 }
 
 /// A session a paired phone starts: a project's (in a new worktree or on its

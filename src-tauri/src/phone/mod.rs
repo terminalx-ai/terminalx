@@ -19,6 +19,9 @@ mod phase2_review_fs;
 pub(crate) mod phase3_automations;
 pub(crate) mod phase3_bots;
 pub(crate) mod phase3_swarm_runs;
+pub(crate) mod phase4_artifacts_customizations;
+pub(crate) mod phase4_host_admin;
+pub(crate) mod phase4_stats_previews_voice;
 pub(crate) mod registry;
 pub(crate) mod rpc;
 pub(crate) mod send_ids;
@@ -939,6 +942,26 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "automations.get",
         "automations.runs",
         "residents.list",
+        // Phase 4 — Artifacts, Customizations & Host Admin reads (PRO-641).
+        "artifacts.list",
+        "artifacts.get",
+        "teamArtifacts.list",
+        "teamArtifacts.get",
+        "customizations.list",
+        "actions.list",
+        "actions.states",
+        "setup.status",
+        "accounts.list",
+        "devices.list",
+        "updater.status",
+        // Phase 4 — Full-Duplex Voice Mode status read (PRO-642).
+        "voice.status",
+        // Phase 4 — Stats, Resources, Forwarded Ports & Visual Snapshots reads (PRO-643).
+        "stats.usage",
+        "status.quotas",
+        "status.resources",
+        "ports.list",
+        "visual.snapshot",
     ];
     const DRIVER: &[&str] = &[
         // What the phone calls itself (PRO-314).
@@ -1089,6 +1112,23 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "automations.runNow",
         "residents.update",
         "residents.setEnabled",
+        // Phase 4 — Customizations & Host Admin mutations (PRO-641).
+        "customizations.setEnabled",
+        "mcp.probe",
+        "actions.run",
+        "setup.rerun",
+        "accounts.setDefault",
+        "accounts.setAutoSwitch",
+        "devices.revoke",
+        "updater.install",
+        // Phase 4 — Full-Duplex Voice Mode & Read Aloud TTS mutations (PRO-642).
+        "voice.start",
+        "voice.stop",
+        "voice.interrupt",
+        "voice.sendAudioChunk",
+        "voice.ttsSynthesize",
+        // Phase 4 — Host Resources tracked-process termination (PRO-643).
+        "status.killProcess",
     ];
     VIEWER.contains(&method) || (scope == DeviceScope::Driver && DRIVER.contains(&method))
 }

@@ -1221,6 +1221,12 @@ pub enum Status {
     Off,
 }
 
+/// Check one server answers using the default HTTP probe agent.
+pub(crate) fn check_with_default_http(deps: &Deps, key: &str) -> Result<Status> {
+    let http = probe::Ureq::new();
+    check_in(deps, key, &http)
+}
+
 /// Check one server answers, refreshing an OAuth sign-in on the way when it
 /// is about to run out. A secret goes only to the target it was given for.
 pub(crate) fn check_in(deps: &Deps, key: &str, http: &dyn probe::Http) -> Result<Status> {

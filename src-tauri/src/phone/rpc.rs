@@ -320,6 +320,18 @@ pub(crate) struct MobileRuntime {
     /// Host-side workspace transfer job manager (PRO-637): packs and streams
     /// host-to-host without ever sending raw bundles through the phone.
     transfers: Arc<super::phase2_fleet_transfer::TransferManager>,
+    /// Host-side full-duplex voice session manager (PRO-642).
+    voice: Arc<super::phase4_stats_previews_voice::VoiceSessionManager>,
+    /// Bounded latest-frame cache for read-only visual snapshots (PRO-643).
+    visual_frames: Arc<super::phase4_stats_previews_voice::VisualFrameCache>,
+    /// Local stats usage store (PRO-643).
+    stats_store: Arc<crate::stats::StatsUsageStore>,
+    /// Optional desktop hook for cloud Team Artifacts (PRO-641).
+    team_artifacts_provider: OnceLock<Arc<dyn super::phase4_artifacts_customizations::TeamArtifactProvider>>,
+    /// Optional desktop hook for host app updater (PRO-641).
+    updater_provider: OnceLock<Arc<dyn super::phase4_host_admin::UpdaterProvider>>,
+    /// Optional desktop hook for on-demand visual snapshot capture (PRO-643).
+    visual_snapshot_provider: OnceLock<Arc<dyn super::phase4_stats_previews_voice::VisualSnapshotProvider>>,
 }
 
 impl MobileRuntime {
@@ -341,11 +353,47 @@ impl MobileRuntime {
             codex_models: OnceLock::new(),
             cloud_push: OnceLock::new(),
             transfers: Arc::new(super::phase2_fleet_transfer::TransferManager::new()),
+            voice: Arc::new(super::phase4_stats_previews_voice::VoiceSessionManager::new()),
+            visual_frames: Arc::new(super::phase4_stats_previews_voice::VisualFrameCache::new()),
+            stats_store: Arc::new(crate::stats::StatsUsageStore::default()),
+            team_artifacts_provider: OnceLock::new(),
+            updater_provider: OnceLock::new(),
+            visual_snapshot_provider: OnceLock::new(),
         }
     }
 
     pub(super) fn transfers(&self) -> &Arc<super::phase2_fleet_transfer::TransferManager> {
         &self.transfers
+    }
+
+    pub(super) fn voice(&self) -> &Arc<super::phase4_stats_previews_voice::VoiceSessionManager> {
+        &self.voice
+    }
+
+    pub(super) fn visual_frames(&self) -> &Arc<super::phase4_stats_previews_voice::VisualFrameCache> {
+        &self.visual_frames
+    }
+
+    pub(super) fn stats_store(&self) -> &Arc<crate::stats::StatsUsageStore> {
+        &self.stats_store
+    }
+
+    pub(super) fn team_artifacts_provider(
+        &self,
+    ) -> Option<&Arc<dyn super::phase4_artifacts_customizations::TeamArtifactProvider>> {
+        self.team_artifacts_provider.get()
+    }
+
+    pub(super) fn updater_provider(
+        &self,
+    ) -> Option<&Arc<dyn super::phase4_host_admin::UpdaterProvider>> {
+        self.updater_provider.get()
+    }
+
+    pub(super) fn visual_snapshot_provider(
+        &self,
+    ) -> Option<&Arc<dyn super::phase4_stats_previews_voice::VisualSnapshotProvider>> {
+        self.visual_snapshot_provider.get()
     }
 
     pub(crate) fn attach_models(&self, cache: Arc<crate::harness::codex::models::Cache>) {
@@ -412,6 +460,19 @@ impl MobileRuntime {
         sink.listen(crate::orchestration::RUN_EVENT, Box::new(move |_| {
             if let Some(runtime) = runtime.upgrade() {
                 runtime.invalidate(super::Invalidation::Runs);
+            }
+        }));
+        // Read-only visual snapshot cache fed by desktop browser/simulator frames (PRO-643).
+        let runtime = Arc::downgrade(self);
+        sink.listen("browser_frame", Box::new(move |payload| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.visual_frames.ingest_browser_frame_payload(payload);
+            }
+        }));
+        let runtime = Arc::downgrade(self);
+        sink.listen("simulator_frame", Box::new(move |payload| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.visual_frames.ingest_simulator_frame_payload(payload);
             }
         }));
         // Bots switched on or off: what a phone is offered changes with it.
@@ -1321,7 +1382,14 @@ pub(crate) fn dispatch(
         }
         "mac.settings" => no_params(&params).and_then(|_| connection.call("settings", json!({}))),
         "mac.setSettings" => {
-            require_driver(device).and_then(|_| parse_params(params).and_then(|params: MacSettingsPatch| connection.call("setSettings", json!({"nativeCodex": params.native_codex}))))
+            require_driver(device).and_then(|_| {
+                parse_params(params).and_then(|patch: super::phase4_host_admin::MacSettingsPatch| {
+                    let call = patch.into_call()?;
+                    connection
+                        .call("setSettings", call)
+                        .map_err(super::phase3_bots::decode_runtime_err)
+                })
+            })
         }
         // The bots (PRO-479), while Bots is on: reads, and the owner's acts, which
         // the runtime makes through the window's own operations.
@@ -1632,6 +1700,40 @@ pub(crate) fn dispatch(
         "automations.runNow" => require_driver(device).and_then(|_| super::phase3_automations::automations_run_now(connection, params)),
         "residents.update" => require_driver(device).and_then(|_| super::phase3_automations::residents_update(params)),
         "residents.setEnabled" => require_driver(device).and_then(|_| super::phase3_automations::residents_set_enabled(params)),
+        // Phase 4 — PRO-641: Artifacts (`artifacts: 1`), Customizations (`customizations: 1`) & Host Admin (`hostAdmin: 1`).
+        "artifacts.list" => super::phase4_artifacts_customizations::artifacts_list(connection, params),
+        "artifacts.get" => super::phase4_artifacts_customizations::artifacts_get(connection, params),
+        "teamArtifacts.list" => super::phase4_artifacts_customizations::team_artifacts_list(&manager.mobile, params),
+        "teamArtifacts.get" => super::phase4_artifacts_customizations::team_artifacts_get(&manager.mobile, params),
+        "customizations.list" => super::phase4_artifacts_customizations::customizations_list(connection, params),
+        "customizations.setEnabled" => require_driver(device).and_then(|_| super::phase4_artifacts_customizations::customizations_set_enabled(params)),
+        "mcp.probe" => require_driver(device).and_then(|_| super::phase4_artifacts_customizations::mcp_probe(connection, params)),
+        "actions.list" => super::phase4_host_admin::actions_list(connection, params),
+        "actions.states" => super::phase4_host_admin::actions_states(connection, params),
+        "actions.run" => require_driver(device).and_then(|_| super::phase4_host_admin::actions_run(connection, params)),
+        "setup.status" => super::phase4_host_admin::setup_status(connection, params),
+        "setup.rerun" => require_driver(device).and_then(|_| super::phase4_host_admin::setup_rerun(connection, params)),
+        "accounts.list" => super::phase4_host_admin::accounts_list(connection, params),
+        "accounts.setDefault" => require_driver(device).and_then(|_| super::phase4_host_admin::accounts_set_default(params)),
+        "accounts.setAutoSwitch" => require_driver(device).and_then(|_| super::phase4_host_admin::accounts_set_auto_switch(params)),
+        "devices.list" => super::phase4_host_admin::devices_list(device, params),
+        "devices.revoke" => require_driver(device).and_then(|_| super::phase4_host_admin::devices_revoke(connection, device, params)),
+        "updater.status" => super::phase4_host_admin::updater_status(&manager.mobile, params),
+        "updater.install" => require_driver(device).and_then(|_| super::phase4_host_admin::updater_install(&manager.mobile, params)),
+        // Phase 4 — PRO-642: Full-Duplex Voice Mode & Read Aloud TTS (`voiceDuplex: 1`).
+        "voice.status" => super::phase4_stats_previews_voice::voice_status(&manager.mobile, params),
+        "voice.start" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_start(&manager.mobile, connection, params)),
+        "voice.stop" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_stop(&manager.mobile, params)),
+        "voice.interrupt" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_interrupt(&manager.mobile, connection, params)),
+        "voice.sendAudioChunk" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_send_audio_chunk(&manager.mobile, params)),
+        "voice.ttsSynthesize" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::voice_tts_synthesize(params)),
+        // Phase 4 — PRO-643: Stats, Host Resources (`statsResources: 1`) & Previews/Visual Snapshots (`previewsSnapshots: 1`).
+        "stats.usage" => super::phase4_stats_previews_voice::stats_usage(&manager.mobile, params),
+        "status.quotas" => super::phase4_stats_previews_voice::status_quotas(connection, params),
+        "status.resources" => super::phase4_stats_previews_voice::status_resources(connection, params),
+        "status.killProcess" => require_driver(device).and_then(|_| super::phase4_stats_previews_voice::status_kill_process(connection, params)),
+        "ports.list" => super::phase4_stats_previews_voice::ports_list(connection, params),
+        "visual.snapshot" => super::phase4_stats_previews_voice::visual_snapshot(&manager.mobile, params),
         _ => return None,
     };
     Some(result)
@@ -1678,6 +1780,7 @@ fn capabilities_for(runtime: &crate::local_runtime::client::Build, bots_on: bool
         ("sessionLifecycle", 1), ("composerExtras", 1), ("transcriptTools", 1), ("shellTerminals", 1),
         ("gitNetworkPr", 1), ("diffReview", 1), ("fsWrite", 1), ("issuesPipeline", 1), ("multiMachineTransfer", 1),
         ("botsManage", 1), ("swarmOrchestration", 1), ("automations", 1),
+        ("artifacts", 1), ("customizations", 1), ("hostAdmin", 1), ("voiceDuplex", 1), ("statsResources", 1), ("previewsSnapshots", 1),
     ] {
         if matches!(feature, "bots" | "botsManage") && !bots_on { continue; }
         if runtime.mobile.get(feature).and_then(Value::as_u64).is_some_and(|served| served >= level) {
@@ -3102,12 +3205,6 @@ fn create_once(ids: &SendIds, message: Option<&str>, digest: String, create: imp
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MacSettingsPatch {
-    native_codex: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PermissionRespondParams {
     session_id: String,
     tab_id: String,
@@ -4438,6 +4535,7 @@ fn collapse_notification_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::phase4_host_admin::MacSettingsPatch;
 
     /// What a phone is offered with Bots off, as a new install has it: the
     /// tests below do not depend on this computer's own settings.
@@ -5700,6 +5798,12 @@ mod tests {
         every["multiMachineTransfer"] = json!(1);
         every["swarmOrchestration"] = json!(1);
         every["automations"] = json!(1);
+        every["artifacts"] = json!(1);
+        every["customizations"] = json!(1);
+        every["hostAdmin"] = json!(1);
+        every["voiceDuplex"] = json!(1);
+        every["statsResources"] = json!(1);
+        every["previewsSnapshots"] = json!(1);
         assert_eq!(capabilities(&current_runtime()), every);
         assert_eq!(capabilities(&runtime_of(Some("0.2.22"), None)), released, "0.2.22 serves those it brought, without naming them; closing a tab, layered configuration, answering questions and pins came later");
         let app_only = json!({ "transcript": 1, "conditionalLists": 1, "promptImages": 1, "notificationFilters": 1, "prefetch": 1, "prefetchOpen": 1, "prefetchTargets": 1 });
@@ -8178,5 +8282,603 @@ mod tests {
         })).unwrap();
         assert_eq!(res_upd["resident"]["name"], "Steward Prime");
         assert_eq!(res_upd["resident"]["enabled"], true);
+    }
+
+    #[test]
+    fn phase4_capabilities_and_viewer_vs_driver_scope_enforcement() {
+        use super::super::allowed_method;
+
+        let caps = capabilities_for(&current_runtime(), false);
+        for flag in [
+            "artifacts",
+            "customizations",
+            "hostAdmin",
+            "voiceDuplex",
+            "statsResources",
+            "previewsSnapshots",
+        ] {
+            assert_eq!(caps[flag], 1, "current runtime must advertise {flag}: 1");
+            assert!(
+                capabilities_for(&runtime_of(Some("0.2.22"), None), true).get(flag).is_none(),
+                "older runtime must not advertise {flag}"
+            );
+        }
+
+        // All 17 Phase 4 Viewer methods are allowed for both Viewer and Driver.
+        let viewer_methods = [
+            "artifacts.list",
+            "artifacts.get",
+            "teamArtifacts.list",
+            "teamArtifacts.get",
+            "customizations.list",
+            "actions.list",
+            "actions.states",
+            "setup.status",
+            "accounts.list",
+            "devices.list",
+            "updater.status",
+            "voice.status",
+            "stats.usage",
+            "status.quotas",
+            "status.resources",
+            "ports.list",
+            "visual.snapshot",
+        ];
+        for method in viewer_methods {
+            assert!(allowed_method(DeviceScope::Viewer, method), "{method} must be allowed for Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+        }
+
+        // All 14 Phase 4 Driver methods are strictly refused to Viewer at allowlist AND dispatch.
+        let (host, conn, viewer) = test_phone_connection(DeviceScope::Viewer);
+        let driver_methods = [
+            "customizations.setEnabled",
+            "mcp.probe",
+            "actions.run",
+            "setup.rerun",
+            "accounts.setDefault",
+            "accounts.setAutoSwitch",
+            "devices.revoke",
+            "updater.install",
+            "voice.start",
+            "voice.stop",
+            "voice.interrupt",
+            "voice.sendAudioChunk",
+            "voice.ttsSynthesize",
+            "status.killProcess",
+        ];
+        for method in driver_methods {
+            assert!(!allowed_method(DeviceScope::Viewer, method), "{method} must be refused to Viewer");
+            assert!(allowed_method(DeviceScope::Driver, method), "{method} must be allowed for Driver");
+            let err = dispatch_req(&host, &conn, &viewer, method, json!({})).unwrap_err();
+            assert!(
+                err.to_string().contains("read-only"),
+                "{method} must enforce require_driver at dispatch, got: {err}"
+            );
+        }
+
+        // Verify deny_unknown_fields on Phase 4 request structs.
+        let (host_d, conn_d, driver) = test_phone_connection(DeviceScope::Driver);
+        assert!(dispatch_req(&host_d, &conn_d, &driver, "artifacts.list", json!({ "sessionId": "s1", "bogus": 1 })).is_err());
+        assert!(dispatch_req(&host_d, &conn_d, &driver, "voice.status", json!({ "unknownField": true })).is_err());
+        assert!(dispatch_req(&host_d, &conn_d, &driver, "status.killProcess", json!({ "processId": "x", "extra": 1 })).is_err());
+    }
+
+    #[test]
+    fn phase4_artifacts_and_customizations_round_trip_and_redaction() {
+        let _home = store::temp_home();
+        let home_str = store::root().unwrap().to_string_lossy().to_string();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("art-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let repo_str = repo.to_string_lossy().to_string();
+        let proj = store::projects::add(&repo_str).unwrap();
+
+        let session_id = "sess-p4-artifacts";
+        let now = Utc::now().to_rfc3339();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": session_id,
+            "projectPath": proj.path,
+            "cwd": proj.path,
+            "title": "Artifacts Session",
+            "created": now,
+            "modified": now,
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        // Publish a small HTML artifact and an oversized (> 512 KiB) text artifact.
+        crate::artifacts::publish_bytes(
+            session_id,
+            "report.html",
+            b"<html><body><h1>Hello</h1></body></html>",
+            Some("Preview Report"),
+            None,
+            None,
+        ).unwrap();
+        let huge_text = vec![b'A'; 600 * 1024];
+        crate::artifacts::publish_bytes(
+            session_id,
+            "huge.txt",
+            &huge_text,
+            Some("Huge Log"),
+            None,
+            None,
+        ).unwrap();
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // `artifacts.list`: sanitized relative paths, zero raw host paths.
+        let listed = dispatch_req(&host, &conn_d, &driver, "artifacts.list", json!({ "sessionId": session_id })).unwrap();
+        assert_eq!(listed["artifacts"].as_array().unwrap().len(), 2);
+        assert!(!listed.to_string().contains(&home_str), "artifacts.list leaked host home path");
+        assert!(!listed.to_string().contains(&repo_str), "artifacts.list leaked repo path");
+
+        // `artifacts.get` for HTML returns inline text + strict sandboxCsp.
+        let html = dispatch_req(&host, &conn_d, &driver, "artifacts.get", json!({
+            "sessionId": session_id, "slug": "preview-report"
+        })).unwrap();
+        assert_eq!(html["truncated"], false);
+        assert_eq!(html["kind"], "html");
+        assert!(html["sandboxCsp"].as_str().unwrap().contains("default-src 'none'"));
+        assert!(html["text"].as_str().unwrap().contains("<h1>Hello</h1>"));
+        assert!(!html.to_string().contains(&home_str));
+
+        // `artifacts.get` for oversized artifact caps inline payload <= 512 KiB cleanly.
+        let huge = dispatch_req(&host, &conn_d, &driver, "artifacts.get", json!({
+            "sessionId": session_id, "slug": "huge-log"
+        })).unwrap();
+        assert_eq!(huge["truncated"], true);
+        assert!(huge["text"].is_null());
+        assert_eq!(huge["inlineLimitBytes"], 512 * 1024);
+
+        // Team artifacts cache round-trip + 512 KiB truncation check.
+        store::write_json(
+            &store::root().unwrap().join("team-artifacts-cache.json"),
+            &json!({
+                "orgId": "org_1",
+                "artifacts": [
+                    {
+                        "id": "ta-1",
+                        "slug": "runbook",
+                        "title": "Deploy Runbook",
+                        "orgId": "org_1",
+                        "kind": "markdown",
+                        "contentType": "text/markdown",
+                        "latestVersion": 1,
+                        "isTemplate": true,
+                        "updatedAt": "2026-12-11T00:00:00Z",
+                        "versions": [{ "version": 1, "sizeBytes": 12, "createdAt": "2026-12-11T00:00:00Z", "content": "# Runbook\n" }]
+                    },
+                    {
+                        "id": "ta-big",
+                        "slug": "big-doc",
+                        "title": "Big Doc",
+                        "orgId": "org_1",
+                        "kind": "text",
+                        "contentType": "text/plain",
+                        "latestVersion": 1,
+                        "isTemplate": false,
+                        "updatedAt": "2026-12-11T00:00:00Z",
+                        "versions": [{ "version": 1, "sizeBytes": 600000, "createdAt": "2026-12-11T00:00:00Z", "content": "x".repeat(600 * 1024) }]
+                    }
+                ]
+            }),
+        ).unwrap();
+        let team_list = dispatch_req(&host, &conn_d, &driver, "teamArtifacts.list", json!({})).unwrap();
+        assert_eq!(team_list["available"], true);
+        assert_eq!(team_list["artifacts"].as_array().unwrap().len(), 2);
+        let team_doc = dispatch_req(&host, &conn_d, &driver, "teamArtifacts.get", json!({ "artifactId": "ta-1" })).unwrap();
+        assert_eq!(team_doc["truncated"], false);
+        assert_eq!(team_doc["text"], "# Runbook\n");
+        let team_big = dispatch_req(&host, &conn_d, &driver, "teamArtifacts.get", json!({ "artifactId": "ta-big" })).unwrap();
+        assert_eq!(team_big["truncated"], true);
+        assert!(team_big["text"].is_null());
+
+        // Customizations: seed MCP servers with secrets & raw paths and assert ZERO leakage!
+        store::write_json(
+            &store::root().unwrap().join("mcp-servers.json"),
+            &json!({
+                "servers": [
+                    {
+                        "id": "srv-http",
+                        "name": "Linear MCP",
+                        "target": "https://user:pass@mcp.linear.app/sse?api_key=sk-secret-9999",
+                        "auth": "bearer",
+                        "agents": { "claudeCode": true, "codex": false },
+                        "env": { "SECRET_API_KEY": "super-secret-env-value" }
+                    },
+                    {
+                        "id": "srv-stdio",
+                        "name": "Local Tool",
+                        "target": "/Users/secretuser/private/bin/my-mcp --token=leaked-arg",
+                        "auth": "none",
+                        "agents": { "claudeCode": true, "codex": true },
+                        "env": { "OAUTH_TOKEN": "oauth-secret-1234" }
+                    }
+                ],
+                "secrets": ["local/srv-http"]
+            }),
+        ).unwrap();
+
+        let cust = dispatch_req(&host, &conn_d, &driver, "customizations.list", json!({})).unwrap();
+        let cust_text = cust.to_string();
+        for forbidden in [
+            "sk-secret-9999",
+            "super-secret-env-value",
+            "oauth-secret-1234",
+            "leaked-arg",
+            "user:pass",
+            "/Users/secretuser/private",
+            &home_str,
+        ] {
+            assert!(!cust_text.contains(forbidden), "customizations.list leaked {forbidden}: {cust_text}");
+        }
+        let mcp_servers = cust["mcpServers"].as_array().unwrap();
+        let http_srv = mcp_servers.iter().find(|s| s["id"] == "local/srv-http").unwrap();
+        assert_eq!(http_srv["targetDisplay"], "https://mcp.linear.app/sse");
+        assert_eq!(http_srv["hasSecret"], true);
+        let stdio_srv = mcp_servers.iter().find(|s| s["id"] == "local/srv-stdio").unwrap();
+        assert_eq!(stdio_srv["targetDisplay"], "my-mcp");
+        assert!(cust["tokenBudget"]["budgetLimitTokens"].as_u64().unwrap() > 0);
+
+        // Toggle skill, plugin, and builtin MCP + probe builtin MCP.
+        let t_plugin = dispatch_req(&host, &conn_d, &driver, "customizations.setEnabled", json!({
+            "kind": "plugin", "id": "google-docs", "enabled": true
+        })).unwrap();
+        assert_eq!(t_plugin["updated"], true);
+        let t_mcp = dispatch_req(&host, &conn_d, &driver, "customizations.setEnabled", json!({
+            "kind": "mcp", "id": "builtin/terminalx", "enabled": false
+        })).unwrap();
+        assert_eq!(t_mcp["enabled"], false);
+        let probed = dispatch_req(&host, &conn_d, &driver, "mcp.probe", json!({ "id": "builtin/terminalx" })).unwrap();
+        assert_eq!(probed["servers"][0]["health"], "disabled");
+    }
+
+    #[test]
+    fn phase4_host_admin_extended_settings_accounts_devices_actions_setup_updater() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("admin-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let repo_str = repo.to_string_lossy().to_string();
+        let proj = store::projects::add(&repo_str).unwrap();
+        let proj_id = store::projects::public_id(&proj.path);
+
+        let session_id = "sess-p4-admin";
+        let now = Utc::now().to_rfc3339();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": session_id,
+            "projectPath": proj.path,
+            "cwd": proj.path,
+            "title": "Admin Session",
+            "created": now,
+            "modified": now,
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // 1. Extended `mac.settings` & backwards-compatible `mac.setSettings`.
+        let s0 = dispatch_req(&host, &conn_d, &driver, "mac.settings", json!({})).unwrap();
+        assert!(s0.get("nativeCodex").is_some());
+        assert_eq!(s0["dataPrivacyMode"], false);
+
+        // Legacy nativeCodex-only caller still works 100%.
+        let s1 = dispatch_req(&host, &conn_d, &driver, "mac.setSettings", json!({ "nativeCodex": true })).unwrap();
+        assert_eq!(s1["nativeCodex"], true);
+
+        // Extended fields: defaultAgent, defaultModel, defaultEffort.
+        let s2 = dispatch_req(&host, &conn_d, &driver, "mac.setSettings", json!({
+            "defaultAgent": "claude",
+            "defaultModel": "claude-sonnet-4-6",
+            "defaultEffort": "high"
+        })).unwrap();
+        assert_eq!(s2["nativeCodex"], true);
+        assert_eq!(s2["defaultAgent"], "claude");
+        assert_eq!(s2["defaultModel"], "claude-sonnet-4-6");
+        assert_eq!(s2["defaultEffort"], "high");
+
+        // Explicit null clears defaultEffort while keeping others.
+        let s3 = dispatch_req(&host, &conn_d, &driver, "mac.setSettings", json!({
+            "defaultEffort": null
+        })).unwrap();
+        assert_eq!(s3["defaultAgent"], "claude");
+        assert!(s3["defaultEffort"].is_null());
+
+        // 2. Actions list/states & Setup status.
+        let actions = dispatch_req(&host, &conn_d, &driver, "actions.list", json!({ "projectId": proj_id })).unwrap();
+        assert_eq!(actions["projectId"], proj_id);
+        assert!(!actions.to_string().contains(&repo_str));
+        let states = dispatch_req(&host, &conn_d, &driver, "actions.states", json!({ "sessionId": session_id })).unwrap();
+        assert!(states["runs"].as_array().unwrap().is_empty());
+        let setup = dispatch_req(&host, &conn_d, &driver, "setup.status", json!({ "sessionId": session_id })).unwrap();
+        assert_eq!(setup["status"], "none");
+        assert_eq!(setup["hasScript"], false);
+
+        // 3. Accounts list (redacted), setDefault, setAutoSwitch.
+        let accts = dispatch_req(&host, &conn_d, &driver, "accounts.list", json!({})).unwrap();
+        assert_eq!(accts["providers"].as_array().unwrap().len(), 2);
+        let acct_json = accts.to_string();
+        assert!(!acct_json.contains("token") && !acct_json.contains("apiKeyValue"));
+        let set_def = dispatch_req(&host, &conn_d, &driver, "accounts.setDefault", json!({
+            "provider": "claude", "accountId": "local"
+        })).unwrap();
+        assert_eq!(set_def["defaultAccountId"], "local");
+        let set_auto = dispatch_req(&host, &conn_d, &driver, "accounts.setAutoSwitch", json!({
+            "provider": "claude", "enabled": true, "threshold": 85, "order": "inOrder"
+        })).unwrap();
+        assert_eq!(set_auto["autoSwitch"]["enabled"], true);
+        assert_eq!(set_auto["autoSwitch"]["threshold"], 85);
+        assert!(dispatch_req(&host, &conn_d, &driver, "accounts.setAutoSwitch", json!({
+            "provider": "claude", "enabled": true, "threshold": 10
+        })).is_err());
+
+        // 4. Devices list & revoke (refuses revoking self, revokes another device safely).
+        let other = DeviceEntry {
+            id: "dev-other-ipad".into(),
+            label: "iPad Pro".into(),
+            platform: "ios".into(),
+            scope: DeviceScope::Viewer,
+            provenance: DeviceProvenance::Explicit,
+            bound_user_id: None,
+            binding_generation: 0,
+            installation_id: None,
+            created_request_id: None,
+            token: "secret-device-token-hash".into(),
+            public_key: "secret-public-key".into(),
+            fingerprint: Some("ABCD-1234".into()),
+            created_at: Utc::now().to_rfc3339(),
+            approved_at: Some(Utc::now().to_rfc3339()),
+            last_seen_at: None,
+            last_seen_transport: None,
+            revoked_at: None,
+            connection: None,
+        };
+        super::super::registry::DeviceRegistry.add(other).unwrap();
+        let listed_devs = dispatch_req(&host, &conn_d, &driver, "devices.list", json!({})).unwrap();
+        assert!(!listed_devs.to_string().contains("secret-device-token-hash"));
+        assert!(!listed_devs.to_string().contains("secret-public-key"));
+        assert!(listed_devs["devices"].as_array().unwrap().iter().any(|d| d["id"] == driver.id && d["isCurrent"] == true));
+        assert!(listed_devs["devices"].as_array().unwrap().iter().any(|d| d["id"] == "dev-other-ipad" && d["isCurrent"] == false));
+
+        // Refuses self-revoke via `devices.revoke`.
+        let self_err = dispatch_req(&host, &conn_d, &driver, "devices.revoke", json!({ "deviceId": driver.id })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &self_err)["error"]["code"], "invalid_params");
+
+        // Revokes other paired device cleanly.
+        let revoked = dispatch_req(&host, &conn_d, &driver, "devices.revoke", json!({ "deviceId": "dev-other-ipad" })).unwrap();
+        assert_eq!(revoked["revoked"], true);
+        let after_revoke = dispatch_req(&host, &conn_d, &driver, "devices.list", json!({})).unwrap();
+        assert!(!after_revoke["devices"].as_array().unwrap().iter().any(|d| d["id"] == "dev-other-ipad"));
+
+        // 5. Updater status & install.
+        let upd = dispatch_req(&host, &conn_d, &driver, "updater.status", json!({})).unwrap();
+        assert_eq!(upd["currentVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(upd["channel"], "stable");
+        let inst_err = dispatch_req(&host, &conn_d, &driver, "updater.install", json!({})).unwrap_err();
+        assert_eq!(super::super::error_response("1", &inst_err)["error"]["code"], "unavailable");
+    }
+
+    #[test]
+    fn phase4_voice_duplex_bounds_barge_in_and_tts_synthesis() {
+        let _home = store::temp_home();
+        let session_id = "sess-p4-voice";
+        let now = Utc::now().to_rfc3339();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": session_id,
+            "projectPath": "/tmp/voice-proj",
+            "cwd": "/tmp/voice-proj",
+            "title": "Voice Session",
+            "created": now,
+            "modified": now,
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        let (host, conn_d, driver, _mgr, _sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // 1. Idle status
+        let st0 = dispatch_req(&host, &conn_d, &driver, "voice.status", json!({})).unwrap();
+        assert_eq!(st0["active"], false);
+        assert_eq!(st0["state"], "idle");
+        assert_eq!(st0["maxChunkBytes"], 128 * 1024);
+
+        // 2. Start duplex session
+        let started = dispatch_req(&host, &conn_d, &driver, "voice.start", json!({
+            "sessionId": session_id,
+            "sampleRateHz": 16000,
+            "bargeInEnabled": true,
+            "vadMode": "hands_free"
+        })).unwrap();
+        let vid = started["voiceSessionId"].as_str().unwrap().to_string();
+        assert_eq!(started["state"], "listening");
+
+        // 3. Reject oversized PCM16 chunk (> 128 KiB) with `too_large`
+        let oversized = general_purpose::STANDARD.encode(vec![0u8; 128 * 1024 + 2]);
+        let over_err = dispatch_req(&host, &conn_d, &driver, "voice.sendAudioChunk", json!({
+            "voiceSessionId": vid, "seq": 1, "pcm16Base64": oversized
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &over_err)["error"]["code"], "too_large");
+
+        // Reject odd PCM16 length with `invalid_params`
+        let odd_err = dispatch_req(&host, &conn_d, &driver, "voice.sendAudioChunk", json!({
+            "voiceSessionId": vid, "seq": 1, "pcm16Base64": general_purpose::STANDARD.encode([1u8, 2, 3])
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &odd_err)["error"]["code"], "invalid_params");
+
+        // 4. Send loud PCM16 chunk (~250ms at 16kHz = 4000 samples = 8000 bytes) while agentSpeaking=true -> triggers barge-in!
+        let loud_samples: Vec<u8> = (0..4000)
+            .flat_map(|i| {
+                let s: i16 = if i % 2 == 0 { 16_000 } else { -16_000 };
+                s.to_le_bytes()
+            })
+            .collect();
+        let chunk_res = dispatch_req(&host, &conn_d, &driver, "voice.sendAudioChunk", json!({
+            "voiceSessionId": vid,
+            "seq": 1,
+            "pcm16Base64": general_purpose::STANDARD.encode(&loud_samples),
+            "agentSpeaking": true
+        })).unwrap();
+        assert_eq!(chunk_res["acceptedBytes"], 8000);
+        assert_eq!(chunk_res["bargeInDetected"], true);
+        assert_eq!(chunk_res["state"], "interrupted");
+
+        // 5. Manual interrupt & stop
+        let int_res = dispatch_req(&host, &conn_d, &driver, "voice.interrupt", json!({
+            "voiceSessionId": vid, "reason": "user_tap"
+        })).unwrap();
+        assert_eq!(int_res["interrupted"], true);
+
+        let stop_res = dispatch_req(&host, &conn_d, &driver, "voice.stop", json!({
+            "voiceSessionId": vid, "flush": true
+        })).unwrap();
+        assert_eq!(stop_res["stopped"], true);
+        assert_eq!(stop_res["state"], "idle");
+
+        // 6. TTS synthesize sanitizes markdown/code blocks & produces timed chunks
+        let tts = dispatch_req(&host, &conn_d, &driver, "voice.ttsSynthesize", json!({
+            "text": "## Summary\nAll tests passed!\n```rust\nfn main() {}\n```\nReady to merge.",
+            "rate": 1.25
+        })).unwrap();
+        assert_eq!(tts["fallbackMode"], "device_tts");
+        assert!(!tts["chunks"].as_array().unwrap().is_empty());
+        assert!(tts["totalEstimatedDurationMs"].as_u64().unwrap() > 0);
+        assert!(!tts["spokenText"].as_str().unwrap().contains("```"));
+    }
+
+    #[test]
+    fn phase4_stats_resources_strict_kill_invariant_ports_and_visual_snapshot() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("stats-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        let repo_str = repo.to_string_lossy().to_string();
+        let proj = store::projects::add(&repo_str).unwrap();
+        store::projects::update(
+            &proj.path,
+            store::projects::ProjectPatch {
+                preview_urls: Some(vec![store::projects::PreviewUrlEntry {
+                    id: "web".into(),
+                    name: "Web App".into(),
+                    url: "http://127.0.0.1:$TERMINALX_PORT".into(),
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let session_id = "sess-p4-stats";
+        let now = Utc::now().to_rfc3339();
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": session_id,
+            "projectPath": proj.path,
+            "cwd": proj.path,
+            "title": "Stats Session",
+            "created": now,
+            "modified": now,
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+
+        let (host, conn_d, driver, manager, sink, _rx) = real_phone_fixture(DeviceScope::Driver);
+
+        // 1. `stats.usage` & `status.quotas`
+        let usage = dispatch_req(&host, &conn_d, &driver, "stats.usage", json!({})).unwrap();
+        assert!(usage.get("totalTokens").is_some());
+        assert!(usage["daily"].is_array());
+        let quotas = dispatch_req(&host, &conn_d, &driver, "status.quotas", json!({})).unwrap();
+        assert!(quotas["windows"].is_array());
+
+        // 2. STRICT `status.killProcess` security invariant:
+        //    Raw OS PIDs, arbitrary strings, and forged handles MUST be rejected!
+        for bad_id in [
+            "1".to_string(),
+            "99999".to_string(),
+            std::process::id().to_string(),
+            "pid:12345".to_string(),
+        ] {
+            let err = dispatch_req(&host, &conn_d, &driver, "status.killProcess", json!({
+                "processId": bad_id, "confirmed": true
+            })).unwrap_err();
+            assert_eq!(
+                super::super::error_response("1", &err)["error"]["code"],
+                "forbidden",
+                "raw/untracked pid {bad_id} must be forbidden"
+            );
+        }
+        let forged_handle = super::super::phase4_stats_previews_voice::encode_process_handle("tab:untracked-ghost-pane");
+        let forged_err = dispatch_req(&host, &conn_d, &driver, "status.killProcess", json!({
+            "processId": forged_handle, "confirmed": true
+        })).unwrap_err();
+        assert_eq!(super::super::error_response("1", &forged_err)["error"]["code"], "not_found");
+
+        // Spawn a real TerminalX-tracked standalone shell pane and verify it appears sanitized
+        // in `status.resources` (zero raw `cwd` or `pid`) and can be confirmed-killed via its handle!
+        let spawned = dispatch_req(&host, &conn_d, &driver, "pty.spawn", json!({
+            "sessionId": session_id, "title": "Tracked Sleep"
+        })).unwrap();
+        let shell_tab = spawned["tab"]["tabId"].as_str().unwrap().to_string();
+        assert!(!shell_tab.is_empty());
+
+        let res = dispatch_req(&host, &conn_d, &driver, "status.resources", json!({})).unwrap();
+        let res_str = res.to_string();
+        assert!(!res_str.contains(&repo_str), "status.resources leaked workspace path: {res_str}");
+        let procs = res["processes"].as_array().unwrap();
+        let tracked = procs
+            .iter()
+            .find(|p| p["sessionId"] == session_id)
+            .expect("spawned terminal pane should appear in status.resources");
+        assert!(tracked.get("pid").is_none(), "status.resources must not expose raw OS pid");
+        assert!(tracked.get("cwd").is_none(), "status.resources must not expose raw cwd");
+        let proc_handle = tracked["processId"].as_str().unwrap().to_string();
+        assert!(proc_handle.starts_with("txp_"));
+
+        // Clean up the spawned pane through the tracked manager handle.
+        let _ = manager.terminals().kill(&format!("{session_id}:{shell_tab}"));
+
+        // 3. `ports.list` expands configured previewUrls with `$TERMINALX_PORT` and leaks zero paths.
+        let ports = dispatch_req(&host, &conn_d, &driver, "ports.list", json!({ "sessionId": session_id })).unwrap();
+        assert!(!ports.to_string().contains(&repo_str));
+        assert!(
+            ports["ports"].as_array().unwrap().iter().any(|p| p["source"] == "preview_url" && p["label"] == "Web App"),
+            "expected expanded preview_url entry in ports.list: {ports}"
+        );
+
+        // 4. `visual.snapshot`: empty -> valid JPEG frame -> oversized (> 512 KiB) frame capped!
+        let empty_snap = dispatch_req(&host, &conn_d, &driver, "visual.snapshot", json!({})).unwrap();
+        assert_eq!(empty_snap["available"], false);
+
+        let event_sink: &dyn crate::sink::EventSink = sink.as_ref();
+        let small_b64 = general_purpose::STANDARD.encode(b"\xff\xd8\xff\xe0small-jpeg-bytes");
+        event_sink.emit("browser_frame", &json!({
+            "pageId": "bp-demo",
+            "data": small_b64,
+            "width": 1280,
+            "height": 800
+        }));
+        let snap1 = dispatch_req(&host, &conn_d, &driver, "visual.snapshot", json!({ "source": "browser" })).unwrap();
+        assert_eq!(snap1["available"], true);
+        assert_eq!(snap1["source"], "browser");
+        assert_eq!(snap1["targetId"], "bp-demo");
+        assert_eq!(snap1["truncated"], false);
+        assert_eq!(snap1["dataBase64"], small_b64);
+
+        // Oversized frame (> 512 KiB base64) MUST be capped (truncated: true, dataBase64: null).
+        let huge_b64 = "A".repeat(600 * 1024);
+        event_sink.emit("simulator_frame", &json!({
+            "deviceKey": "ios:SIM-1",
+            "platform": "ios",
+            "deviceId": "SIM-1",
+            "mime": "image/jpeg",
+            "data": huge_b64,
+            "width": 1179,
+            "height": 2556
+        }));
+        let snap_big = dispatch_req(&host, &conn_d, &driver, "visual.snapshot", json!({ "source": "simulator" })).unwrap();
+        assert_eq!(snap_big["available"], true);
+        assert_eq!(snap_big["truncated"], true);
+        assert!(snap_big["dataBase64"].is_null());
+        assert_eq!(snap_big["inlineLimitBytes"], 512 * 1024);
     }
 }
