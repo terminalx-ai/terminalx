@@ -2,10 +2,11 @@ import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const waitFor = <T>(cb: () => T | Promise<T>, opts?: { timeout?: number; interval?: number }) => vi.waitFor(cb, { interval: 1, ...opts });
+import { BYPASS_NOT_FROM_PHONE } from "./agent-settings";
 import { CloudApiError, type CloudCommand, type CloudWorkspace } from "./api";
 import { b64, checkpointAad, unb64, type CheckpointEnvelope, type CommandEnvelope } from "./crypto";
 import { NOW, pairingCode, Runtime } from "./fake-runtime";
-import { CloudWorkspaceSession, RESUME_QUIET_MS, STREAM_BATCH_MS } from "./workspace";
+import { CLOUD_MAX_IMAGE_BYTES, CLOUD_MAX_IMAGES, CloudWorkspaceSession, RESUME_QUIET_MS, STREAM_BATCH_MS } from "./workspace";
 
 const scope = { organizationId: "org-1", workspaceId: "ws-1" };
 const key = new Uint8Array(randomBytes(32));
@@ -1043,8 +1044,8 @@ describe("a cloud workspace on the phone", () => {
     });
   });
 
-  describe("negotiated fs/1 and git/1 capabilities on snapshot (PRO-626)", () => {
-    it("exposes hasFiles and hasGit when granted by the runtime and serves read-only calls", async () => {
+  describe("negotiated capabilities on snapshot (PRO-626, PRO-632)", () => {
+    it("exposes hasFiles, hasGit, hasTerminal, session controls, and attachments when granted by the runtime", async () => {
       const h = harness();
       h.each((runtime) => {
         runtime.methods["fs.list"] = () => ({ path: "", entries: [] });
@@ -1052,35 +1053,253 @@ describe("a cloud workspace on the phone", () => {
       });
       await h.session.start();
       await connected(h);
-      expect(h.session.getSnapshot().capabilities).toEqual({ hasFiles: true, hasGit: true });
+      expect(h.session.getSnapshot().hasTerminal).toBe(true);
+      expect(h.session.getSnapshot().capabilities).toEqual({
+        hasFiles: true,
+        hasGit: true,
+        hasTerminal: true,
+        hasAgentTerminal: true,
+        hasSessionControls: true,
+        hasAttachments: true,
+        hasFileAttachments: true,
+      });
       expect(await h.session.client.call("fs.list", {})).toEqual({ path: "", entries: [] });
       expect(await h.session.client.call("git.status", {})).toEqual({ repository: true, files: [] });
       // Dropping the live connection clears granted capabilities immediately.
       h.runtimes[0].drop(1006);
       await waitFor(() => expect(h.session.getSnapshot().connection.state).toBe("reconnecting"));
-      expect(h.session.getSnapshot().capabilities).toEqual({ hasFiles: false, hasGit: false });
+      expect(h.session.getSnapshot().hasTerminal).toBe(false);
+      expect(h.session.getSnapshot().capabilities).toEqual({
+        hasFiles: false,
+        hasGit: false,
+        hasTerminal: false,
+        hasAgentTerminal: false,
+        hasSessionControls: false,
+        hasAttachments: false,
+        hasFileAttachments: false,
+      });
       h.session.close();
     });
 
-    it("degrades gracefully when an older runtime omits fs/1 and git/1 or grants only one", async () => {
+    it("degrades gracefully when an older runtime omits fs/1, git/1, pty/1, or session/4", async () => {
       const older = harness();
-      older.each((runtime) => (runtime.withheld = ["fs/1", "git/1"]));
+      older.each((runtime) => (runtime.withheld = ["fs/1", "git/1", "pty/1", "pty/2", "agent-pty/1", "session/4", "composer/3", "composer/4"]));
       await older.session.start();
       await connected(older);
-      expect(older.session.getSnapshot().capabilities).toEqual({ hasFiles: false, hasGit: false });
+      expect(older.session.getSnapshot().hasTerminal).toBe(false);
+      expect(older.session.getSnapshot().capabilities).toMatchObject({ hasFiles: false, hasGit: false, hasTerminal: false, hasSessionControls: false, hasAttachments: false });
       older.session.close();
 
       const gitOnly = harness();
-      gitOnly.each((runtime) => (runtime.withheld = ["fs/1"]));
+      gitOnly.each((runtime) => (runtime.withheld = ["fs/1", "pty/1"]));
       await gitOnly.session.start();
       await connected(gitOnly);
-      expect(gitOnly.session.getSnapshot().capabilities).toEqual({ hasFiles: false, hasGit: true });
+      expect(gitOnly.session.getSnapshot().hasTerminal).toBe(false);
+      expect(gitOnly.session.getSnapshot().capabilities).toMatchObject({ hasFiles: false, hasGit: true, hasTerminal: false });
       gitOnly.session.close();
 
       const suspended = harness({ state: "suspended" });
       await suspended.session.start();
-      expect(suspended.session.getSnapshot().capabilities).toEqual({ hasFiles: false, hasGit: false });
+      expect(suspended.session.getSnapshot().hasTerminal).toBe(false);
+      expect(suspended.session.getSnapshot().capabilities).toMatchObject({ hasFiles: false, hasGit: false, hasTerminal: false });
       suspended.session.close();
+    });
+  });
+
+  describe("live model/effort/mode controls, terminal plumbing, and image attachments (PRO-632)", () => {
+    it("switches model, effort, and non-Bypass mode live and strictly rejects Bypass locally", async () => {
+      const h = harness({ role: "manager", canApprove: true });
+      const seen: { method: string; params: Record<string, unknown> }[] = [];
+      h.each((runtime) => {
+        for (const method of ["session.setModel", "session.setEffort", "session.setMode"] as const) {
+          runtime.methods[method] = (params) => {
+            seen.push({ method, params });
+            return {
+              tab: {
+                sessionId: "s1",
+                tabId: "t1",
+                title: "Fix login",
+                harness: "claude",
+                model: String(params.model ?? "opus"),
+                effort: (params.effort as string | null | undefined) ?? null,
+                permissionMode: String(params.mode ?? "plan"),
+                status: "idle",
+                process: "running",
+                pendingPermissions: [],
+                followUps: [],
+                lastSeq: 1,
+                created: "",
+                modified: "",
+              },
+            };
+          };
+        }
+      });
+      await h.session.start();
+      await connected(h);
+
+      await h.session.setModel("t1", "opus");
+      await h.session.setEffort("t1", "high");
+      await h.session.setEffort("t1", null);
+      await h.session.setMode("t1", "plan");
+
+      expect(
+        seen.map((entry) => [
+          entry.method,
+          "effort" in entry.params ? entry.params.effort : entry.params.model ?? entry.params.mode,
+        ]),
+      ).toEqual([
+        ["session.setModel", "opus"],
+        ["session.setEffort", "high"],
+        ["session.setEffort", null],
+        ["session.setMode", "plan"],
+      ]);
+      expect(tab(h).settings).toEqual({ agent: "claude", model: "opus", effort: null, mode: "plan" });
+
+      // Bypass mode is rejected locally before any RPC is sent (preserving BYPASS_NOT_FROM_PHONE).
+      const beforeBypass = seen.length;
+      await expect(h.session.setMode("t1", "bypassPermissions")).rejects.toMatchObject({ code: "bypass-not-allowed", message: BYPASS_NOT_FROM_PHONE });
+      await expect(h.session.setMode("t1", "bypass")).rejects.toMatchObject({ code: "bypass-not-allowed", message: BYPASS_NOT_FROM_PHONE });
+      expect(seen).toHaveLength(beforeBypass);
+      h.session.close();
+
+      // Viewers are refused read-only, and older runtimes without session/4 fail unavailable.
+      const viewer = harness({ role: "viewer" });
+      await viewer.session.start();
+      await connected(viewer);
+      await expect(viewer.session.setModel("t1", "opus")).rejects.toMatchObject({ code: "read-only" });
+      await expect(viewer.session.setEffort("t1", "low")).rejects.toMatchObject({ code: "read-only" });
+      await expect(viewer.session.setMode("t1", "plan")).rejects.toMatchObject({ code: "read-only" });
+      viewer.session.close();
+
+      const older = harness({ role: "manager", canApprove: true });
+      older.each((runtime) => (runtime.withheld = ["session/4"]));
+      await older.session.start();
+      await connected(older);
+      await expect(older.session.setModel("t1", "opus")).rejects.toMatchObject({ code: "unavailable" });
+      older.session.close();
+    });
+
+    it("subscribes, opens, writes, resizes, and releases the agent tab terminal while keeping viewers read-only", async () => {
+      const h = harness({ role: "manager", canApprove: true });
+      const written: string[] = [];
+      let released = false;
+      h.each((runtime) => {
+        runtime.methods["collab.state"] = () => ({
+          you: { userId: "u-me", role: "manager", canApprove: true, listed: true },
+          participants: [],
+          leases: [{ tabId: "t1", holderId: "u-me", acquiredAt: NOW, expiresAt: NOW + 120_000 }],
+        });
+        runtime.methods["lease.release"] = () => ((released = true), {});
+        runtime.methods["pty.list"] = () => ({ epoch: "e1", terminals: [] });
+        runtime.methods["pty.attach"] = (params) => ({
+          ptyId: params.ptyId,
+          epoch: "e1",
+          cols: 80,
+          rows: 24,
+          control: "you",
+          controllerId: "u-me",
+          subscriptionId: "pty-sub-1",
+          offset: 0,
+          end: 5,
+          replayEnd: 5,
+          data: btoa("hello"),
+          truncated: false,
+        });
+        runtime.methods["pty.control"] = (params) => ({ ptyId: params.ptyId, epoch: "e1", cols: params.cols ?? 80, rows: params.rows ?? 24, control: "you", controllerId: "u-me" });
+        runtime.methods["pty.write"] = (params) => (written.push(String(params.data)), { applied: true, seq: params.seq });
+        runtime.methods["pty.resize"] = (params) => ({ cols: params.cols, rows: params.rows });
+        runtime.methods["pty.detach"] = () => ({});
+      });
+      await h.session.start();
+      await connected(h);
+
+      const chunks: string[] = [];
+      const attachment = await h.session.subscribeTerminal({ tabId: "t1" }, {
+        onData: (bytes) => chunks.push(new TextDecoder().decode(bytes)),
+      });
+      expect(chunks).toEqual(["hello"]);
+      expect((await h.session.openTerminal({ tabId: "t1" }, { cols: 72, rows: 22, start: true })).cols).toBe(72);
+      await h.session.sendTerminalInput({ tabId: "t1" }, "ls\n");
+      expect(written).toEqual(["ls\n"]);
+      expect(await h.session.resizeTerminal({ tabId: "t1" }, 60, 18)).toEqual({ cols: 60, rows: 18 });
+      await h.session.releaseTerminal({ tabId: "t1" }, attachment);
+      expect(released).toBe(true);
+      h.session.close();
+
+      // Viewers can observe (subscribeTerminal), but cannot open/write/resize.
+      const viewer = harness({ role: "viewer" });
+      viewer.each((runtime) => {
+        runtime.methods["pty.attach"] = (params) => ({
+          ptyId: params.ptyId,
+          epoch: "e1",
+          cols: 80,
+          rows: 24,
+          control: "other",
+          subscriptionId: "pty-sub-v",
+          offset: 0,
+          end: 0,
+          replayEnd: 0,
+          data: "",
+          truncated: false,
+        });
+        runtime.methods["pty.detach"] = () => ({});
+      });
+      await viewer.session.start();
+      await connected(viewer);
+      const observed = await viewer.session.subscribeTerminal({ tabId: "t1" }, { onData: () => undefined });
+      await expect(viewer.session.openTerminal({ tabId: "t1" })).rejects.toMatchObject({ code: "read-only" });
+      await expect(viewer.session.sendTerminalInput({ tabId: "t1" }, "x")).rejects.toMatchObject({ code: "read-only" });
+      await expect(viewer.session.resizeTerminal({ tabId: "t1" }, 80, 24)).rejects.toMatchObject({ code: "read-only" });
+      observed.detach();
+      viewer.session.close();
+
+      // A stopped workspace never wakes passively when opening a terminal.
+      const stopped = harness({ state: "suspended", role: "manager" });
+      await stopped.session.start();
+      await expect(stopped.session.openTerminal({ tabId: "t1" })).rejects.toMatchObject({ code: "would-wake" });
+      expect(stopped.api.open).not.toHaveBeenCalled();
+      stopped.session.close();
+    });
+
+    it("uploads prompt images via session.attach when live and surfaces offline 64 KB guidance when stopped", async () => {
+      const h = harness({ role: "driver" });
+      const parts: Record<string, unknown>[] = [];
+      h.each((runtime) => {
+        runtime.methods["session.attach"] = (params) => {
+          parts.push(params);
+          return { attachmentId: params.attachmentId, size: 8, complete: params.last };
+        };
+      });
+      await h.session.start();
+      await connected(h);
+
+      const png = btoa("\x89PNG\r\n\x1a\n");
+      const entry = await h.session.send("t1", "Look at this screenshot", {
+        images: [{ id: "attach-0001", data: png, mediaType: "image/png", name: "screen.png" }],
+      });
+      expect(entry.state).toBe("queued");
+      expect(parts).toHaveLength(1);
+      expect(parts[0]).toMatchObject({ sessionId: "s1", tabId: "t1", attachmentId: "attach-0001", mediaType: "image/png", name: "screen.png", offset: 0, data: png, last: true });
+
+      // Invalid MIME type, oversized image (>5 MB), and >8 images are rejected before upload.
+      await expect(h.session.send("t1", "bad", { images: [{ data: png, mediaType: "text/plain", name: "note.txt" }] })).rejects.toMatchObject({ code: "attachment-invalid" });
+      const oversized = "A".repeat(Math.ceil(((CLOUD_MAX_IMAGE_BYTES + 3) * 4) / 3));
+      await expect(h.session.send("t1", "huge", { images: [{ data: oversized, mediaType: "image/png", name: "big.png" }] })).rejects.toMatchObject({ code: "attachment-too-large" });
+      const tooMany = Array.from({ length: CLOUD_MAX_IMAGES + 1 }, (_, i) => ({ id: `attach-many-${i}`, data: png, mediaType: "image/png" }));
+      await expect(h.session.send("t1", "many", { images: tooMany })).rejects.toMatchObject({ code: "too-many-attachments" });
+      h.session.close();
+
+      // Stopped workspace: clear 64 KB offline mailbox guidance, nothing posted or woken.
+      const prev = await keyed();
+      const stopped = harness({ state: "suspended", secrets: prev.secrets });
+      await stopped.session.start();
+      const check = stopped.session.validateOfflineAttachments("check", [{ data: png, mediaType: "image/png" }]);
+      expect(check.fits).toBe(false);
+      expect(check.guidance).toContain("64 KB");
+      await expect(stopped.session.send("t1", "check", { images: [{ data: png, mediaType: "image/png" }] })).rejects.toMatchObject({ code: "attachment-too-large" });
+      expect(stopped.api.enqueue).not.toHaveBeenCalled();
+      stopped.session.close();
     });
   });
 });

@@ -1,7 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { SESSION_STATUSES, sessionStatus, statusText, type SessionStatusInput, type StatusTab } from "@terminalx/portable/sessionStatus";
 import type { SessionSummary } from "./host-api";
-import { agoTime, branchChats, chatRows, filterCounts, listSections, projectGroups, QUICK_CHATS, rowStatus, shortTime, spokenTime, withPinnedCloud, type CloudPinRow, type ListRow, type RowSection } from "./session-list";
+import {
+  activeRows,
+  agoTime,
+  archivedRows,
+  branchChats,
+  chatRows,
+  filterCounts,
+  filterRowsByManualStatus,
+  listSections,
+  MANUAL_STATUS_FILTERS,
+  manualStatusCounts,
+  manualStatusSections,
+  projectGroups,
+  QUICK_CHATS,
+  rowManualStatus,
+  rowStatus,
+  SESSION_LIST_FILTERS,
+  sessionFilterCounts,
+  shortTime,
+  spokenTime,
+  withPinnedCloud,
+  type CloudPinRow,
+  type ListRow,
+  type RowSection,
+} from "./session-list";
 import { bucketSessions } from "@terminalx/portable/dashboard";
 
 const session = (id: string, fields: Partial<SessionSummary> = {}): SessionSummary => ({
@@ -325,5 +349,77 @@ describe("the chats a branch holds", () => {
     // Nothing made yet, or an older Mac: the tab's own title stands.
     expect(names([{ ...prompt, generatedTitle: null }])).toEqual(["You are the owner's chief of staff for"]);
     expect(names([{ id: "c", harness: "codex", status: "idle", generatedTitle: "PRO-123 Short generated names" }])).toEqual(["PRO-123 Short generated names"]);
+  });
+});
+
+describe("archived and manual workflow status filtering & grouping (PRO-629)", () => {
+  const rows = chatRows([
+    reported("active-backlog", [{ status: "idle" }], {}, { project: "alpha", manualStatus: null, modified: "2026-11-07T09:00:00Z" }),
+    reported("active-progress", [{ status: "in_progress" }], {}, { project: "alpha", manualStatus: "in_progress", modified: "2026-11-07T10:00:00Z" }),
+    reported("active-review", [{ status: "waiting", activity: "needs_answer" }], {}, { project: "beta", manualStatus: "in_review", modified: "2026-11-07T09:30:00Z" }),
+    reported("active-done", [{ status: "completed" }], {}, { project: "beta", manualStatus: "done", modified: "2026-11-07T08:00:00Z" }),
+    reported("arch-1", [{ status: "waiting", activity: "needs_permission" }], {}, { project: "alpha", archived: true, manualStatus: "canceled", modified: "2026-11-06T12:00:00Z" }),
+    reported("arch-2", [{ status: "in_progress" }], {}, { project: "beta", archived: true, manualStatus: "done", modified: "2026-11-05T12:00:00Z" }),
+  ]);
+
+  it("separates archived sessions from active filters and counts them cleanly", () => {
+    expect(SESSION_LIST_FILTERS.map((f) => f.id)).toEqual(["all", "needs", "working", "archived"]);
+    expect(activeRows(rows).map((r) => r.key)).toEqual(["active-review", "active-progress", "active-backlog", "active-done"]);
+    expect(archivedRows(rows).map((r) => r.key)).toEqual(["arch-1", "arch-2"]);
+    expect(filterCounts(rows)).toEqual({ all: 4, needs: 1, working: 1 });
+    expect(sessionFilterCounts(rows)).toEqual({ all: 4, needs: 1, working: 1, archived: 2 });
+
+    // Archived sessions never appear under All, Needs you, or Working.
+    expect(listSections(rows, "all").flatMap((s) => s.data.map((r) => r.key))).not.toContain("arch-1");
+    expect(listSections(rows, "needs").flatMap((s) => s.data.map((r) => r.key))).toEqual(["active-review"]);
+    expect(listSections(rows, "working").flatMap((s) => s.data.map((r) => r.key))).toEqual(["active-progress"]);
+
+    // Archived filter groups archived sessions by project.
+    expect(listSections(rows, "archived").map((s) => [s.key, s.title, s.data.map((r) => r.key)])).toEqual([
+      ["archived:alpha", "alpha", ["arch-1"]],
+      ["archived:beta", "beta", ["arch-2"]],
+    ]);
+  });
+
+  it("filters and groups sessions by manual workflow status", () => {
+    expect(MANUAL_STATUS_FILTERS.map((f) => f.id)).toEqual(["all", "backlog", "in_progress", "in_review", "done", "canceled"]);
+    // Absent/null manualStatus normalizes to backlog.
+    expect(rowManualStatus(rows.find((r) => r.key === "active-backlog")!)).toBe("backlog");
+
+    expect(manualStatusCounts(rows)).toEqual({ backlog: 1, in_progress: 1, in_review: 1, done: 1, canceled: 0 });
+    expect(manualStatusCounts(rows, { includeArchived: true })).toEqual({ backlog: 1, in_progress: 1, in_review: 1, done: 2, canceled: 1 });
+
+    expect(filterRowsByManualStatus(activeRows(rows), "in_review").map((r) => r.key)).toEqual(["active-review"]);
+    expect(filterRowsByManualStatus(activeRows(rows), "all")).toHaveLength(4);
+
+    expect(manualStatusSections(rows).map((s) => [s.key, s.title, s.data.map((r) => r.key)])).toEqual([
+      ["status:backlog", "Backlog", ["active-backlog"]],
+      ["status:in_progress", "In progress", ["active-progress"]],
+      ["status:in_review", "In review", ["active-review"]],
+      ["status:done", "Done", ["active-done"]],
+    ]);
+
+    expect(manualStatusSections(rows, { includeEmpty: true }).map((s) => s.key)).toEqual([
+      "status:backlog",
+      "status:in_progress",
+      "status:in_review",
+      "status:done",
+      "status:canceled",
+    ]);
+
+    // listSections supports manualStatus filtering and manualStatus grouping.
+    expect(listSections(rows, "all", false, { manualStatus: "in_progress" }).map((s) => [s.title, s.data.map((r) => r.key)])).toEqual([
+      ["alpha", ["active-progress"]],
+    ]);
+    expect(listSections(rows, "all", false, { groupBy: "manualStatus" }).map((s) => s.title)).toEqual([
+      "Backlog",
+      "In progress",
+      "In review",
+      "Done",
+    ]);
+    expect(listSections(rows, "archived", false, { groupBy: "manualStatus" }).map((s) => [s.title, s.data.map((r) => r.key)])).toEqual([
+      ["Done", ["arch-2"]],
+      ["Canceled", ["arch-1"]],
+    ]);
   });
 });

@@ -1,0 +1,1120 @@
+/**
+ * Data hooks and pure helpers for PRO-631 Transcript Tools & Checkpoints:
+ * - In-chat search hit matcher & prev/next navigator (`buildTranscriptSearchHits`, `useChatFind`)
+ * - Prompt Map builder (`buildPromptMap`, `usePromptMap`)
+ * - Ephemeral `SideQuestion` controller (`useSideQuestion`, `buildSideQuestionContext`)
+ * - Turn checkpoints + undo/keep/restore/previewReset/resetChat/fork controller (`useTurnCheckpoints`)
+ * - Lazy `session.mediaPreview` loader with path-confinement & wire-limit guard (`useMediaPreviewLoader`)
+ *
+ * All host RPCs are capability-gated on `sync.capabilities.transcriptTools === 1`,
+ * and mutating actions are strictly Driver-gated (`canDrive`).
+ */
+import * as Crypto from "expo-crypto";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AgentEvent } from "@terminalx/portable/events";
+import type {
+  ControlResult,
+  DeviceScope,
+  ForkInto,
+  ForkSessionResult,
+  HostApi,
+  MediaPreviewResult,
+  ResetBoundary,
+  ResetChatInput,
+  ResetChatPreviewResult,
+  ResetChatResult,
+  SideQuestionAnswer,
+  SideQuestionResult,
+  TurnCheckpointSummary,
+  TurnRestoreResult,
+  TurnUndoResult,
+} from "./host-api";
+
+export const TRANSCRIPT_TOOLS_UNAVAILABLE_MESSAGE = "Update TerminalX on this computer to use transcript tools and checkpoints from your phone.";
+export const TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE = "This paired device is view-only and cannot run side questions, checkpoints, resets, or forks.";
+export const MAX_TRANSCRIPT_SEARCH_HITS = 5_000;
+export const DEFAULT_SIDE_QUESTION_CONTEXT_CHARS = 12_000;
+export const MAX_MEDIA_PREVIEW_CACHE_ENTRIES = 32;
+/** 5 MiB raw image limit matching Rust `session.mediaPreview`. */
+export const MAX_MEDIA_PREVIEW_BYTES = 5 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// In-Chat Search Hit Matcher & Navigator (`ChatFind`)
+// ---------------------------------------------------------------------------
+
+export type TranscriptHitKind = "prompt" | "assistant" | "reasoning" | "tool" | "error";
+
+export interface TranscriptSearchHit {
+  /** Stable key for React/FlatList rendering. */
+  id: string;
+  eventId: string;
+  seq: number;
+  /** 0-based turn index (incremented on each non-subagent `user_message`). */
+  turnIndex: number;
+  kind: TranscriptHitKind;
+  /** Normalized searchable text of the matched event segment. */
+  text: string;
+  /** Inclusive match start index inside `text`. */
+  from: number;
+  /** Exclusive match end index inside `text`. */
+  to: number;
+  /** 0-based occurrence index inside this event segment. */
+  occurrence: number;
+  /** Compact excerpt surrounding the match for mobile search result previews. */
+  snippet: string;
+}
+
+export interface TranscriptSearchOptions {
+  matchCase?: boolean;
+  includeToolOutput?: boolean;
+  maxHits?: number;
+}
+
+function normalizeWhitespace(text: string): string {
+  return text.split(/\s+/).join(" ");
+}
+
+function buildExcerpt(text: string, from: number, to: number, radius = 36): string {
+  const start = Math.max(0, from - radius);
+  const end = Math.min(text.length, to + radius);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < text.length ? "…" : "";
+  return `${prefix}${text.slice(start, end)}${suffix}`;
+}
+
+function escapeLiteralRegex(query: string, matchCase: boolean): RegExp | null {
+  const normalized = normalizeWhitespace(query).trim();
+  if (!normalized) return null;
+  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(escaped, matchCase ? "gu" : "giu");
+}
+
+function extractSearchableSegments(
+  event: AgentEvent,
+  includeToolOutput: boolean,
+): { part: string; kind: TranscriptHitKind; text: string }[] {
+  const payload = event.payload as Record<string, unknown>;
+  const type = typeof payload?.type === "string" ? payload.type : "";
+  switch (type) {
+    case "user_message":
+      return typeof payload.text === "string" && payload.text.trim()
+        ? [{ part: "prompt", kind: "prompt", text: normalizeWhitespace(payload.text) }]
+        : [];
+    case "assistant_text":
+    case "text":
+      return typeof payload.text === "string" && payload.text.trim()
+        ? [{ part: "assistant", kind: "assistant", text: normalizeWhitespace(payload.text) }]
+        : [];
+    case "assistant_reasoning":
+    case "thinking":
+      return typeof payload.text === "string" && payload.text.trim()
+        ? [{ part: "reasoning", kind: "reasoning", text: normalizeWhitespace(payload.text) }]
+        : [];
+    case "tool_call": {
+      if (!includeToolOutput) return [];
+      const pieces: string[] = [];
+      if (typeof payload.name === "string") pieces.push(payload.name);
+      if (typeof payload.command === "string") pieces.push(payload.command);
+      if (typeof payload.input === "string") pieces.push(payload.input);
+      const joined = normalizeWhitespace(pieces.join(" ")).trim();
+      return joined ? [{ part: "tool_call", kind: "tool", text: joined }] : [];
+    }
+    case "tool_result": {
+      if (!includeToolOutput) return [];
+      const result = payload.result as { text?: unknown } | undefined;
+      const text = typeof result?.text === "string" ? result.text : (typeof payload.text === "string" ? payload.text : "");
+      return text.trim() ? [{ part: "tool_result", kind: "tool", text: normalizeWhitespace(text) }] : [];
+    }
+    case "shell_output": {
+      if (!includeToolOutput) return [];
+      const combined = [payload.command, payload.stdout, payload.stderr]
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .join(" ");
+      return combined ? [{ part: "shell", kind: "tool", text: normalizeWhitespace(combined) }] : [];
+    }
+    case "turn_completed": {
+      const out: { part: string; kind: TranscriptHitKind; text: string }[] = [];
+      if (payload.status !== "ok" && typeof payload.finalText === "string" && payload.finalText.trim()) {
+        out.push({ part: "failure", kind: "error", text: normalizeWhitespace(payload.finalText) });
+      }
+      if (typeof payload.detail === "string" && payload.detail.trim()) {
+        out.push({ part: "failure_detail", kind: "error", text: normalizeWhitespace(payload.detail) });
+      }
+      return out;
+    }
+    case "error": {
+      const text = typeof payload.message === "string" ? payload.message : (typeof payload.text === "string" ? payload.text : "");
+      return text.trim() ? [{ part: "error", kind: "error", text: normalizeWhitespace(text) }] : [];
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * Search a mobile `AgentEvent[]` transcript with literal (non-regex) matching,
+ * optional case sensitivity and tool-output toggle, capped at `MAX_TRANSCRIPT_SEARCH_HITS`.
+ */
+export function buildTranscriptSearchHits(
+  events: readonly AgentEvent[],
+  query: string,
+  options: TranscriptSearchOptions = {},
+): TranscriptSearchHit[] {
+  const matchCase = options.matchCase === true;
+  const includeToolOutput = options.includeToolOutput !== false;
+  const maxHits = Math.max(1, options.maxHits ?? MAX_TRANSCRIPT_SEARCH_HITS);
+  const regex = escapeLiteralRegex(query, matchCase);
+  if (!regex) return [];
+
+  const hits: TranscriptSearchHit[] = [];
+  let turnIndex = -1;
+
+  for (const event of events) {
+    if (!event.subagent && event.payload.type === "user_message") {
+      turnIndex += 1;
+    }
+    const segments = extractSearchableSegments(event, includeToolOutput);
+    for (const seg of segments) {
+      let occurrence = 0;
+      for (const match of seg.text.matchAll(regex)) {
+        const from = match.index ?? 0;
+        const to = from + match[0].length;
+        hits.push({
+          id: `${event.id}:${seg.part}:${occurrence}`,
+          eventId: event.id,
+          seq: event.seq,
+          turnIndex: Math.max(0, turnIndex),
+          kind: seg.kind,
+          text: seg.text,
+          from,
+          to,
+          occurrence,
+          snippet: buildExcerpt(seg.text, from, to),
+        });
+        occurrence += 1;
+        if (hits.length >= maxHits) return hits;
+      }
+    }
+  }
+
+  return hits;
+}
+
+export interface ChatFindController {
+  open: boolean;
+  setOpen(open: boolean): void;
+  query: string;
+  setQuery(query: string): void;
+  matchCase: boolean;
+  setMatchCase(matchCase: boolean): void;
+  includeToolOutput: boolean;
+  setIncludeToolOutput(include: boolean): void;
+  hits: TranscriptSearchHit[];
+  activeIndex: number;
+  activeHit: TranscriptSearchHit | null;
+  /** Compact status label (`"3 / 12"`, `"No matches"`, or `""` when query is empty). */
+  counterLabel: string;
+  next(): void;
+  prev(): void;
+  jumpTo(index: number): void;
+  clear(): void;
+}
+
+export function useChatFind(events: readonly AgentEvent[]): ChatFindController {
+  const [open, setOpen] = useState(false);
+  const [query, setQueryState] = useState("");
+  const [matchCase, setMatchCaseState] = useState(false);
+  const [includeToolOutput, setIncludeToolOutputState] = useState(true);
+  const [selected, setSelected] = useState(0);
+
+  const hits = useMemo(
+    () => (query.trim() ? buildTranscriptSearchHits(events, query, { matchCase, includeToolOutput }) : []),
+    [events, query, matchCase, includeToolOutput],
+  );
+
+  const activeIndex = hits.length > 0 ? Math.min(selected, hits.length - 1) : -1;
+  const activeHit = activeIndex >= 0 ? hits[activeIndex] : null;
+
+  const setQuery = useCallback((next: string) => {
+    setQueryState(next);
+    setSelected(0);
+  }, []);
+
+  const setMatchCase = useCallback((next: boolean) => {
+    setMatchCaseState(next);
+    setSelected(0);
+  }, []);
+
+  const setIncludeToolOutput = useCallback((next: boolean) => {
+    setIncludeToolOutputState(next);
+    setSelected(0);
+  }, []);
+
+  const next = useCallback(() => {
+    if (!hits.length) return;
+    setSelected((prev) => (prev + 1) % hits.length);
+  }, [hits.length]);
+
+  const prev = useCallback(() => {
+    if (!hits.length) return;
+    setSelected((prevIndex) => (prevIndex - 1 + hits.length) % hits.length);
+  }, [hits.length]);
+
+  const jumpTo = useCallback((index: number) => {
+    if (!hits.length) return;
+    setSelected(Math.max(0, Math.min(hits.length - 1, Math.floor(index))));
+  }, [hits.length]);
+
+  const clear = useCallback(() => {
+    setQueryState("");
+    setSelected(0);
+  }, []);
+
+  const counterLabel = useMemo(() => {
+    if (!query.trim()) return "";
+    if (!hits.length) return "No matches";
+    const capped = hits.length >= MAX_TRANSCRIPT_SEARCH_HITS ? "+" : "";
+    return `${activeIndex + 1} / ${hits.length}${capped}`;
+  }, [query, hits.length, activeIndex]);
+
+  return {
+    open,
+    setOpen,
+    query,
+    setQuery,
+    matchCase,
+    setMatchCase,
+    includeToolOutput,
+    setIncludeToolOutput,
+    hits,
+    activeIndex,
+    activeHit,
+    counterLabel,
+    next,
+    prev,
+    jumpTo,
+    clear,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Prompt Map Builder (`buildPromptMap`, `usePromptMap`)
+// ---------------------------------------------------------------------------
+
+export type PromptTurnStatus = "idle" | "running" | "pending" | "error";
+
+export interface PromptMapEntry {
+  /** 1-based user turn number. */
+  number: number;
+  eventId: string;
+  seq: number;
+  text: string;
+  /** Compact single-line preview (max 120 chars). */
+  preview: string;
+  timestamp: string;
+  status: PromptTurnStatus;
+  checkpoint: TurnCheckpointSummary | null;
+}
+
+export interface BuildPromptMapOptions {
+  /** True when the active tab currently has an in-progress turn. */
+  isRunning?: boolean;
+  /** True when the active tab is waiting for permission or an agent question answer. */
+  hasPendingAsk?: boolean;
+  /** Optional turn checkpoints to attach by prompt `seq`. */
+  checkpoints?: readonly TurnCheckpointSummary[];
+}
+
+function truncatePreview(text: string, limit = 120): string {
+  const singleLine = normalizeWhitespace(text).trim();
+  if (singleLine.length <= limit) return singleLine;
+  return `${singleLine.slice(0, limit - 1).trimEnd()}…`;
+}
+
+/**
+ * Build a Prompt Map list from `AgentEvent[]`, one entry per top-level user prompt,
+ * with derived turn status (`idle | running | pending | error`) and matched checkpoint metadata.
+ */
+export function buildPromptMap(
+  events: readonly AgentEvent[],
+  options: BuildPromptMapOptions = {},
+): PromptMapEntry[] {
+  const { isRunning = false, hasPendingAsk = false, checkpoints = [] } = options;
+  const checkpointBySeq = new Map<number, TurnCheckpointSummary>();
+  for (const cp of checkpoints) {
+    checkpointBySeq.set(cp.seq, cp);
+  }
+
+  interface RawTurn {
+    event: AgentEvent;
+    text: string;
+    completedStatus: string | null;
+    hasError: boolean;
+  }
+
+  const rawTurns: RawTurn[] = [];
+  for (const event of events) {
+    if (event.subagent) continue;
+    const payload = event.payload as Record<string, unknown>;
+    if (payload.type === "user_message" && typeof payload.text === "string" && payload.text.trim()) {
+      rawTurns.push({
+        event,
+        text: payload.text.trim(),
+        completedStatus: null,
+        hasError: false,
+      });
+    } else if (rawTurns.length > 0) {
+      const current = rawTurns[rawTurns.length - 1];
+      if (payload.type === "turn_completed" && typeof payload.status === "string") {
+        current.completedStatus = payload.status;
+      } else if (payload.type === "error") {
+        current.hasError = true;
+      }
+    }
+  }
+
+  const lastIndex = rawTurns.length - 1;
+  return rawTurns.map((turn, idx): PromptMapEntry => {
+    const isLast = idx === lastIndex;
+    let status: PromptTurnStatus = "idle";
+    if (isLast && hasPendingAsk) {
+      status = "pending";
+    } else if (isLast && isRunning && turn.completedStatus === null) {
+      status = "running";
+    } else if (turn.completedStatus && turn.completedStatus !== "ok" && turn.completedStatus !== "aborted") {
+      status = "error";
+    } else if (turn.completedStatus === null && turn.hasError) {
+      status = "error";
+    }
+
+    return {
+      number: idx + 1,
+      eventId: turn.event.id,
+      seq: turn.event.seq,
+      text: turn.text,
+      preview: truncatePreview(turn.text),
+      timestamp: turn.event.messageTs ?? turn.event.ts,
+      status,
+      checkpoint: checkpointBySeq.get(turn.event.seq) ?? null,
+    };
+  });
+}
+
+export function usePromptMap(events: readonly AgentEvent[], options: BuildPromptMapOptions = {}) {
+  const { isRunning, hasPendingAsk, checkpoints } = options;
+  const entries = useMemo(
+    () => buildPromptMap(events, { isRunning, hasPendingAsk, checkpoints }),
+    [events, isRunning, hasPendingAsk, checkpoints],
+  );
+  return {
+    entries,
+    /** Desktop shows the prompt map rail once a conversation has at least 2 prompts. */
+    hasMap: entries.length >= 2,
+    count: entries.length,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Capability + Scope Helper
+// ---------------------------------------------------------------------------
+
+function useTranscriptToolsCapability(api: HostApi | null | undefined, deviceScope?: DeviceScope | null) {
+  const [supported, setSupported] = useState(false);
+  const [resolvedCanDrive, setResolvedCanDrive] = useState<boolean>(deviceScope === "driver");
+  const [checking, setChecking] = useState<boolean>(!!api);
+
+  const canDrive = deviceScope !== undefined ? deviceScope === "driver" : resolvedCanDrive;
+
+  useEffect(() => {
+    if (!api) {
+      setSupported(false);
+      setResolvedCanDrive(false);
+      setChecking(false);
+      return;
+    }
+    let cancelled = false;
+    const refresh = async () => {
+      setChecking(true);
+      try {
+        const [hasTools, drive] = await Promise.all([
+          api.hasTranscriptTools().catch(() => false),
+          deviceScope !== undefined ? Promise.resolve(deviceScope === "driver") : api.canDrive().catch(() => false),
+        ]);
+        if (cancelled) return;
+        setSupported(hasTools);
+        setResolvedCanDrive(drive);
+      } finally {
+        if (!cancelled) setChecking(false);
+      }
+    };
+    void refresh();
+    const unsub = api.onFeaturesChanged(() => {
+      void refresh();
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [api, deviceScope]);
+
+  return { supported, canDrive, checking };
+}
+
+// ---------------------------------------------------------------------------
+// Ephemeral `SideQuestion` Controller (`sideQuestion.ask` / `sideQuestion.cancel`)
+// ---------------------------------------------------------------------------
+
+export type SideQuestionStatus = "idle" | "asking" | "answered" | "error";
+
+export interface SideQuestionMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  createdAt: number;
+  harness?: string;
+  model?: string;
+  durationMs?: number;
+}
+
+/**
+ * Build a bounded read-only context summary from recent transcript events and
+ * prior ephemeral side-question messages (never mutates main thread).
+ */
+export function buildSideQuestionContext(
+  events: readonly AgentEvent[],
+  priorMessages: readonly SideQuestionMessage[] = [],
+  maxChars = DEFAULT_SIDE_QUESTION_CONTEXT_CHARS,
+): string | undefined {
+  const turnLines: string[] = [];
+  for (const event of events) {
+    if (event.subagent) continue;
+    const payload = event.payload as Record<string, unknown>;
+    if (payload.type === "user_message" && typeof payload.text === "string" && payload.text.trim()) {
+      turnLines.push(`User: ${payload.text.trim()}`);
+    } else if (
+      (payload.type === "assistant_text" || payload.type === "text")
+      && typeof payload.text === "string"
+      && payload.text.trim()
+    ) {
+      turnLines.push(`Assistant: ${payload.text.trim()}`);
+    }
+  }
+
+  const sections: string[] = [];
+  if (turnLines.length > 0) {
+    // Keep the most recent turns first when truncating.
+    const recent = turnLines.slice(-16);
+    sections.push(`Recent session turns:\n${recent.join("\n")}`);
+  }
+  if (priorMessages.length > 0) {
+    const prior = priorMessages.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`);
+    sections.push(`Prior side-question exchange:\n${prior.join("\n")}`);
+  }
+  if (!sections.length) return undefined;
+
+  const combined = sections.join("\n\n").trim();
+  if (combined.length <= maxChars) return combined;
+  if (maxChars <= 1) return "…";
+  return `${combined.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+export interface SideQuestionController {
+  supported: boolean;
+  canDrive: boolean;
+  canAsk: boolean;
+  status: SideQuestionStatus;
+  messages: SideQuestionMessage[];
+  activeRequestId: string | null;
+  lastAnswer: SideQuestionAnswer | null;
+  error: string | null;
+  ask(question: string, options?: { model?: string | null; contextSummary?: string | null }): Promise<SideQuestionResult>;
+  cancel(): Promise<void>;
+  clear(): void;
+}
+
+export function useSideQuestion(
+  api: HostApi | null | undefined,
+  sessionId: string | null,
+  tabId: string | null,
+  options: { events?: readonly AgentEvent[]; deviceScope?: DeviceScope | null; maxContextChars?: number } = {},
+): SideQuestionController {
+  const { events = [], deviceScope, maxContextChars = DEFAULT_SIDE_QUESTION_CONTEXT_CHARS } = options;
+  const { supported, canDrive } = useTranscriptToolsCapability(api, deviceScope);
+
+  const [status, setStatus] = useState<SideQuestionStatus>("idle");
+  const [messages, setMessages] = useState<SideQuestionMessage[]>([]);
+  const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
+  const [lastAnswer, setLastAnswer] = useState<SideQuestionAnswer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const activeIdRef = useRef<string | null>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+
+  // Cancel any in-flight side question on unmount or tab switch.
+  useEffect(() => {
+    return () => {
+      const id = activeIdRef.current;
+      activeIdRef.current = null;
+      if (id && api) {
+        void api.cancelSideQuestion(id).catch(() => undefined);
+      }
+    };
+  }, [api, sessionId, tabId]);
+
+  const ask = useCallback(
+    async (
+      rawQuestion: string,
+      askOptions: { model?: string | null; contextSummary?: string | null } = {},
+    ): Promise<SideQuestionResult> => {
+      if (!api || !supported || !sessionId || !tabId) {
+        setError(TRANSCRIPT_TOOLS_UNAVAILABLE_MESSAGE);
+        setStatus("error");
+        return { ok: false, message: TRANSCRIPT_TOOLS_UNAVAILABLE_MESSAGE, code: "unavailable" };
+      }
+      if (!canDrive) {
+        setError(TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE);
+        setStatus("error");
+        return { ok: false, message: TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE, code: "forbidden" };
+      }
+      const question = rawQuestion.trim();
+      if (!question) {
+        const message = "Type a side question first.";
+        setError(message);
+        return { ok: false, message, code: "invalid_params" };
+      }
+
+      // Cancel any previous in-flight side question before starting a new one.
+      if (activeIdRef.current) {
+        const previousId = activeIdRef.current;
+        void api.cancelSideQuestion(previousId).catch(() => undefined);
+      }
+
+      const requestId = `sq-${Crypto.randomUUID()}`;
+      activeIdRef.current = requestId;
+      setActiveRequestId(requestId);
+      setStatus("asking");
+      setError(null);
+
+      const prior = messagesRef.current;
+      const contextSummary =
+        askOptions.contextSummary !== undefined
+          ? askOptions.contextSummary
+          : buildSideQuestionContext(eventsRef.current, prior, maxContextChars) ?? null;
+
+      const userMsg: SideQuestionMessage = {
+        id: `${requestId}:u`,
+        role: "user",
+        text: question,
+        createdAt: Date.now(),
+      };
+      setMessages((prev) => [...prev, userMsg]);
+
+      try {
+        const result = await api.askSideQuestion({
+          sessionId,
+          tabId,
+          question,
+          ...(contextSummary !== null ? { contextSummary } : {}),
+          ...(askOptions.model !== undefined ? { model: askOptions.model } : {}),
+          requestId,
+        });
+
+        // Dropped because cancelled or superseded by a newer question.
+        if (activeIdRef.current !== requestId) {
+          return { ok: false, message: "Side question was cancelled.", code: "cancelled" };
+        }
+
+        activeIdRef.current = null;
+        setActiveRequestId(null);
+
+        if (!result.ok) {
+          setStatus("error");
+          setError(result.message);
+          return result;
+        }
+
+        const assistantMsg: SideQuestionMessage = {
+          id: `${requestId}:a`,
+          role: "assistant",
+          text: result.response.answer,
+          createdAt: Date.now(),
+          harness: result.response.harness,
+          model: result.response.model,
+          durationMs: result.response.durationMs,
+        };
+        setMessages((prev) => [...prev, assistantMsg]);
+        setLastAnswer(result.response);
+        setStatus("answered");
+        return result;
+      } catch (cause) {
+        if (activeIdRef.current !== requestId) {
+          return { ok: false, message: "Side question was cancelled.", code: "cancelled" };
+        }
+        activeIdRef.current = null;
+        setActiveRequestId(null);
+        const message = cause instanceof Error ? cause.message : "Side question failed.";
+        setStatus("error");
+        setError(message);
+        return { ok: false, message };
+      }
+    },
+    [api, supported, canDrive, sessionId, tabId, maxContextChars],
+  );
+
+  const cancel = useCallback(async () => {
+    const id = activeIdRef.current;
+    activeIdRef.current = null;
+    setActiveRequestId(null);
+    setStatus(messagesRef.current.length ? "answered" : "idle");
+    if (id && api) {
+      await api.cancelSideQuestion(id).catch(() => undefined);
+    }
+  }, [api]);
+
+  const clear = useCallback(() => {
+    const id = activeIdRef.current;
+    activeIdRef.current = null;
+    setActiveRequestId(null);
+    setMessages([]);
+    setLastAnswer(null);
+    setError(null);
+    setStatus("idle");
+    if (id && api) {
+      void api.cancelSideQuestion(id).catch(() => undefined);
+    }
+  }, [api]);
+
+  return {
+    supported,
+    canDrive,
+    canAsk: supported && canDrive,
+    status,
+    messages,
+    activeRequestId,
+    lastAnswer,
+    error,
+    ask,
+    cancel,
+    clear,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Turn Checkpoints + Undo / Keep / Restore / Reset / Fork Controller
+// ---------------------------------------------------------------------------
+
+export interface TurnCheckpointsController {
+  supported: boolean;
+  canDrive: boolean;
+  canMutate: boolean;
+  checkpoints: TurnCheckpointSummary[];
+  checkpointsBySeq: Map<number, TurnCheckpointSummary>;
+  loading: boolean;
+  busy: boolean;
+  error: string | null;
+  clearError(): void;
+  refresh(): Promise<TurnCheckpointSummary[]>;
+  undoTurn(seq: number, confirmed?: string | null): Promise<TurnUndoResult>;
+  keepTurn(seq: number): Promise<ControlResult>;
+  restoreUndo(seq: number, confirmed?: string | null): Promise<TurnRestoreResult>;
+  previewReset(endSeq: number, boundary?: ResetBoundary): Promise<ResetChatPreviewResult>;
+  resetChat(input?: ResetChatInput): Promise<ResetChatResult>;
+  fork(into: ForkInto, atSeq?: number | null): Promise<ForkSessionResult>;
+}
+
+export function useTurnCheckpoints(
+  api: HostApi | null | undefined,
+  sessionId: string | null,
+  tabId: string | null,
+  options: { deviceScope?: DeviceScope | null; autoLoad?: boolean; onTranscriptMutated?: () => void } = {},
+): TurnCheckpointsController {
+  const { deviceScope, autoLoad = true, onTranscriptMutated } = options;
+  const { supported, canDrive } = useTranscriptToolsCapability(api, deviceScope);
+
+  const [checkpoints, setCheckpoints] = useState<TurnCheckpointSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async (): Promise<TurnCheckpointSummary[]> => {
+    if (!api || !supported || !sessionId || !tabId) {
+      setCheckpoints([]);
+      return [];
+    }
+    setLoading(true);
+    try {
+      const list = await api.turnCheckpoints(sessionId, tabId);
+      setCheckpoints(list);
+      setError(null);
+      return list;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load turn checkpoints.");
+      return [];
+    } finally {
+      setLoading(false);
+    }
+  }, [api, supported, sessionId, tabId]);
+
+  useEffect(() => {
+    if (autoLoad && supported && sessionId && tabId) {
+      void refresh();
+    } else if (!supported || !sessionId || !tabId) {
+      setCheckpoints([]);
+    }
+  }, [autoLoad, supported, sessionId, tabId, refresh]);
+
+  const checkDriverGate = useCallback((): { ok: true } | { ok: false; message: string; code: string } => {
+    if (!api || !supported || !sessionId || !tabId) {
+      return { ok: false, message: TRANSCRIPT_TOOLS_UNAVAILABLE_MESSAGE, code: "unavailable" };
+    }
+    if (!canDrive) {
+      return { ok: false, message: TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE, code: "forbidden" };
+    }
+    return { ok: true };
+  }, [api, supported, canDrive, sessionId, tabId]);
+
+  const undoTurn = useCallback(
+    async (seq: number, confirmed?: string | null): Promise<TurnUndoResult> => {
+      const gate = checkDriverGate();
+      if (!gate.ok) {
+        setError(gate.message);
+        return { ok: false, message: gate.message, code: gate.code };
+      }
+      setPendingCount((n) => n + 1);
+      setError(null);
+      try {
+        const res = await api!.undoTurn(sessionId!, tabId!, seq, confirmed);
+        if (!res.ok) {
+          setError(res.message);
+        } else if (res.undone) {
+          await refresh();
+        }
+        return res;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Could not undo turn.";
+        setError(message);
+        return { ok: false, message };
+      } finally {
+        setPendingCount((n) => Math.max(0, n - 1));
+      }
+    },
+    [api, sessionId, tabId, checkDriverGate, refresh],
+  );
+
+  const keepTurn = useCallback(
+    async (seq: number): Promise<ControlResult> => {
+      const gate = checkDriverGate();
+      if (!gate.ok) {
+        setError(gate.message);
+        return { done: false, message: gate.message, code: gate.code };
+      }
+      setPendingCount((n) => n + 1);
+      setError(null);
+      try {
+        const res = await api!.keepTurn(sessionId!, tabId!, seq);
+        if (res.done) {
+          setCheckpoints((prev) => prev.map((cp) => (cp.seq === seq ? { ...cp, reviewed: true } : cp)));
+        } else {
+          setError(res.message);
+        }
+        return res;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Could not keep turn.";
+        setError(message);
+        return { done: false, message };
+      } finally {
+        setPendingCount((n) => Math.max(0, n - 1));
+      }
+    },
+    [api, sessionId, tabId, checkDriverGate],
+  );
+
+  const restoreUndo = useCallback(
+    async (seq: number, confirmed?: string | null): Promise<TurnRestoreResult> => {
+      const gate = checkDriverGate();
+      if (!gate.ok) {
+        setError(gate.message);
+        return { ok: false, message: gate.message, code: gate.code };
+      }
+      setPendingCount((n) => n + 1);
+      setError(null);
+      try {
+        const res = await api!.restoreUndo(sessionId!, tabId!, seq, confirmed);
+        if (!res.ok) {
+          setError(res.message);
+        } else if (res.restored) {
+          await refresh();
+        }
+        return res;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Could not restore undone turn.";
+        setError(message);
+        return { ok: false, message };
+      } finally {
+        setPendingCount((n) => Math.max(0, n - 1));
+      }
+    },
+    [api, sessionId, tabId, checkDriverGate, refresh],
+  );
+
+  const previewReset = useCallback(
+    async (endSeq: number, boundary?: ResetBoundary): Promise<ResetChatPreviewResult> => {
+      const gate = checkDriverGate();
+      if (!gate.ok) {
+        setError(gate.message);
+        return { ok: false, message: gate.message, code: gate.code };
+      }
+      setPendingCount((n) => n + 1);
+      setError(null);
+      try {
+        const res = await api!.previewResetChat(sessionId!, tabId!, endSeq, boundary);
+        if (!res.ok) setError(res.message);
+        return res;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Could not preview chat reset.";
+        setError(message);
+        return { ok: false, message };
+      } finally {
+        setPendingCount((n) => Math.max(0, n - 1));
+      }
+    },
+    [api, sessionId, tabId, checkDriverGate],
+  );
+
+  const resetChat = useCallback(
+    async (input?: ResetChatInput): Promise<ResetChatResult> => {
+      const gate = checkDriverGate();
+      if (!gate.ok) {
+        setError(gate.message);
+        return { done: false, message: gate.message, code: gate.code };
+      }
+      setPendingCount((n) => n + 1);
+      setError(null);
+      try {
+        const res = await api!.resetChat(sessionId!, tabId!, input);
+        if (res.done) {
+          onTranscriptMutated?.();
+          await refresh();
+        } else {
+          setError(res.message);
+        }
+        return res;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Could not reset chat.";
+        setError(message);
+        return { done: false, message };
+      } finally {
+        setPendingCount((n) => Math.max(0, n - 1));
+      }
+    },
+    [api, sessionId, tabId, checkDriverGate, onTranscriptMutated, refresh],
+  );
+
+  const fork = useCallback(
+    async (into: ForkInto, atSeq?: number | null): Promise<ForkSessionResult> => {
+      const gate = checkDriverGate();
+      if (!gate.ok) {
+        setError(gate.message);
+        return { done: false, message: gate.message, code: gate.code };
+      }
+      setPendingCount((n) => n + 1);
+      setError(null);
+      try {
+        const res = await api!.forkSession(sessionId!, tabId!, into, atSeq);
+        if (!res.done) setError(res.message);
+        return res;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Could not fork conversation.";
+        setError(message);
+        return { done: false, message };
+      } finally {
+        setPendingCount((n) => Math.max(0, n - 1));
+      }
+    },
+    [api, sessionId, tabId, checkDriverGate],
+  );
+
+  const checkpointsBySeq = useMemo(() => {
+    const map = new Map<number, TurnCheckpointSummary>();
+    for (const cp of checkpoints) map.set(cp.seq, cp);
+    return map;
+  }, [checkpoints]);
+
+  const clearError = useCallback(() => setError(null), []);
+
+  return {
+    supported,
+    canDrive,
+    canMutate: supported && canDrive,
+    checkpoints,
+    checkpointsBySeq,
+    loading,
+    busy: pendingCount > 0,
+    error,
+    clearError,
+    refresh,
+    undoTurn,
+    keepTurn,
+    restoreUndo,
+    previewReset,
+    resetChat,
+    fork,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Lazy `session.mediaPreview` Loader with Path-Confinement & Wire-Limit Guard
+// ---------------------------------------------------------------------------
+
+/** Validate that a media preview path is strictly worktree-relative before calling the host. */
+export function isSafeWorktreeRelativePath(path: string): boolean {
+  const trimmed = path.trim();
+  if (!trimmed || trimmed.includes("\0")) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[A-Za-z]:[\\/]/.test(trimmed)) return false;
+  const segments = trimmed.split(/[\\/]+/);
+  return !segments.some((seg) => seg === "..");
+}
+
+export function isOversizedMediaCode(code?: string, message?: string): boolean {
+  if (code === "too_large" || code === "payload_too_large") return true;
+  if (!message) return false;
+  return /too large|wire limit|exceeds .*limit|4413/i.test(message);
+}
+
+export type MediaPreviewEntry =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "loaded"; path: string; mediaType: string; sizeBytes: number; uri: string }
+  | { status: "oversized"; message: string }
+  | { status: "forbidden"; message: string }
+  | { status: "error"; message: string };
+
+export interface MediaPreviewLoader {
+  supported: boolean;
+  /** Read current cached state for a worktree-relative media path. */
+  get(path: string): MediaPreviewEntry;
+  /** Lazily fetch `session.mediaPreview` for `path`, deduplicating in-flight requests and caching results. */
+  load(path: string, options?: { force?: boolean }): Promise<MediaPreviewEntry>;
+  /** Evict cached previews (e.g. on session switch). */
+  clear(): void;
+}
+
+export function useMediaPreviewLoader(
+  api: HostApi | null | undefined,
+  sessionId: string | null,
+  options: { maxEntries?: number } = {},
+): MediaPreviewLoader {
+  const { maxEntries = MAX_MEDIA_PREVIEW_CACHE_ENTRIES } = options;
+  const { supported } = useTranscriptToolsCapability(api);
+  const [entries, setEntries] = useState<Map<string, MediaPreviewEntry>>(() => new Map());
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
+
+  // Clear cache when switching sessions.
+  useEffect(() => {
+    inFlightRef.current.clear();
+    setEntries(new Map());
+  }, [sessionId]);
+
+  const setEntry = useCallback(
+    (path: string, entry: MediaPreviewEntry) => {
+      setEntries((prev) => {
+        const next = new Map(prev);
+        next.delete(path);
+        next.set(path, entry);
+        while (next.size > maxEntries) {
+          const oldest = next.keys().next().value;
+          if (oldest === undefined) break;
+          next.delete(oldest);
+        }
+        return next;
+      });
+    },
+    [maxEntries],
+  );
+
+  const get = useCallback((path: string): MediaPreviewEntry => {
+    return entries.get(path) ?? { status: "idle" };
+  }, [entries]);
+
+  const load = useCallback(
+    async (rawPath: string, loadOptions: { force?: boolean } = {}): Promise<MediaPreviewEntry> => {
+      const path = rawPath.trim();
+      if (!isSafeWorktreeRelativePath(path)) {
+        const forbidden: MediaPreviewEntry = {
+          status: "forbidden",
+          message: "Media preview is only available for files inside this session's worktree.",
+        };
+        setEntry(rawPath, forbidden);
+        return forbidden;
+      }
+      if (!api || !supported || !sessionId) {
+        const unavailable: MediaPreviewEntry = { status: "error", message: TRANSCRIPT_TOOLS_UNAVAILABLE_MESSAGE };
+        setEntry(path, unavailable);
+        return unavailable;
+      }
+
+      const cached = entriesRef.current.get(path);
+      if (!loadOptions.force && cached && cached.status === "loaded") {
+        return cached;
+      }
+
+      const existingPromise = inFlightRef.current.get(path);
+      if (existingPromise) return existingPromise;
+
+      setEntry(path, { status: "loading" });
+
+      const task = (async (): Promise<MediaPreviewEntry> => {
+        try {
+          const res: MediaPreviewResult = await api.mediaPreview(sessionId, path);
+          let nextEntry: MediaPreviewEntry;
+          if (res.ok) {
+            if (res.sizeBytes > MAX_MEDIA_PREVIEW_BYTES) {
+              nextEntry = { status: "oversized", message: "Image exceeds the 5 MB mobile preview limit. View it on your computer." };
+            } else {
+              nextEntry = {
+                status: "loaded",
+                path: res.path,
+                mediaType: res.mediaType,
+                sizeBytes: res.sizeBytes,
+                uri: res.uri,
+              };
+            }
+          } else if (isOversizedMediaCode(res.code, res.message)) {
+            nextEntry = { status: "oversized", message: res.message };
+          } else if (res.code === "path_forbidden" || res.code === "forbidden") {
+            nextEntry = { status: "forbidden", message: res.message };
+          } else {
+            nextEntry = { status: "error", message: res.message };
+          }
+          setEntry(path, nextEntry);
+          return nextEntry;
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : "Could not load media preview.";
+          const nextEntry: MediaPreviewEntry = isOversizedMediaCode(undefined, message)
+            ? { status: "oversized", message }
+            : { status: "error", message };
+          setEntry(path, nextEntry);
+          return nextEntry;
+        } finally {
+          inFlightRef.current.delete(path);
+        }
+      })();
+
+      inFlightRef.current.set(path, task);
+      return task;
+    },
+    [api, supported, sessionId, setEntry],
+  );
+
+  const clear = useCallback(() => {
+    inFlightRef.current.clear();
+    setEntries(new Map());
+  }, []);
+
+  return { supported, get, load, clear };
+}

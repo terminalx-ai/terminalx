@@ -607,3 +607,198 @@ describe("device scope and chat.promoteToAgent (PRO-627)", () => {
     expect(seen).toEqual(["session-42"]);
   });
 });
+
+describe("Phase 1 Phone RPC HostApi wire contract (PRO-629, PRO-630, PRO-631, PRO-633)", () => {
+  it("detects all 4 Phase 1 capability flags and gates includeArchived / projectId on sessionLifecycle", async () => {
+    const oldRequest = vi.fn(async (method: string) => {
+      if (method === "sync.capabilities") return { ok: true, value: { sessionCreate: 1 } };
+      if (method === "sessions.summaries") return { ok: true, value: { sessions: [] } };
+      if (method === "sessions.options") {
+        return { ok: true, value: { projects: [], agents: [], modes: [], defaultMode: "default", nativeCodex: false } };
+      }
+      return { ok: true, value: {} };
+    });
+    const oldApi = hostApi(oldRequest);
+    await expect(oldApi.hasSessionLifecycle()).resolves.toBe(false);
+    await expect(oldApi.hasComposerExtras()).resolves.toBe(false);
+    await expect(oldApi.hasTranscriptTools()).resolves.toBe(false);
+    await expect(oldApi.hasShellTerminals()).resolves.toBe(false);
+    // Older host never receives unknown `includeArchived` or `projectId` fields.
+    await oldApi.summaries({ includeArchived: true });
+    expect(oldRequest).toHaveBeenLastCalledWith("sessions.summaries", {});
+    await oldApi.newSessionOptions("proj-1");
+    expect(oldRequest).toHaveBeenLastCalledWith("sessions.options");
+
+    const newRequest = vi.fn(async (method: string) => {
+      if (method === "sync.capabilities") {
+        return { ok: true, value: { sessionCreate: 1, sessionLifecycle: 1, composerExtras: 1, transcriptTools: 1, shellTerminals: 1 } };
+      }
+      if (method === "sessions.summaries") return { ok: true, value: { sessions: [] } };
+      if (method === "sessions.options") {
+        return { ok: true, value: { projects: [], agents: [], modes: [], defaultMode: "default", nativeCodex: false } };
+      }
+      return { ok: true, value: {} };
+    });
+    const newApi = hostApi(newRequest);
+    await expect(newApi.hasSessionLifecycle()).resolves.toBe(true);
+    await expect(newApi.hasComposerExtras()).resolves.toBe(true);
+    await expect(newApi.hasTranscriptTools()).resolves.toBe(true);
+    await expect(newApi.hasShellTerminals()).resolves.toBe(true);
+    await newApi.summaries({ includeArchived: true });
+    expect(newRequest).toHaveBeenLastCalledWith("sessions.summaries", { includeArchived: true });
+    await newApi.newSessionOptions("proj-1");
+    expect(newRequest).toHaveBeenLastCalledWith("sessions.options", { projectId: "proj-1" });
+  });
+
+  it("matches PRO-629 session & tab lifecycle request/response schemas 1:1", async () => {
+    const tab = { id: "t2", title: "Review", harness: "claude", model: "claude-opus-4-6", effort: "high", permissionMode: "plan", status: "idle", modified: "2026-12-11T10:00:00Z" };
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      switch (method) {
+        case "sessions.rename": return { ok: true, value: { sessionId: params?.sessionId, title: params?.title } };
+        case "sessions.setStatus": return { ok: true, value: { sessionId: params?.sessionId, manualStatus: params?.manualStatus } };
+        case "sessions.setArchived": return { ok: true, value: { sessionId: params?.sessionId, archived: params?.archived } };
+        case "sessions.deletePreflight": return { ok: true, value: { sessionId: params?.sessionId, unpushedCommits: 2, openPrUrl: "https://github.com/o/r/pull/1", dirtyFiles: 1, isWorktree: true } };
+        case "sessions.delete": return { ok: true, value: { sessionId: params?.sessionId, deleted: true } };
+        case "session.renameTab": return { ok: true, value: { sessionId: params?.sessionId, tabId: params?.tabId, title: params?.title } };
+        case "session.reopenTab": return { ok: true, value: { sessionId: params?.sessionId, tab } };
+        case "session.addTab": return { ok: true, value: { sessionId: params?.sessionId, tab } };
+        default: return { ok: false, refusal: { code: "unknown", message: method } };
+      }
+    });
+    const api = hostApi(request);
+
+    // Client-side trim/length check on renameSession (1..=200 chars).
+    await expect(api.renameSession("s1", "   ")).resolves.toMatchObject({ done: false, code: "invalid_params" });
+    await expect(api.renameSession("s1", "x".repeat(201))).resolves.toMatchObject({ done: false, code: "invalid_params" });
+    expect(request).not.toHaveBeenCalled();
+
+    await expect(api.renameSession("s1", "  Auth fix  ")).resolves.toEqual({ done: true, sessionId: "s1", title: "Auth fix" });
+    expect(request).toHaveBeenLastCalledWith("sessions.rename", { sessionId: "s1", title: "Auth fix" });
+
+    await expect(api.setSessionStatus("s1", "in_progress")).resolves.toEqual({ done: true, sessionId: "s1", manualStatus: "in_progress" });
+    await expect(api.setSessionArchived("s1", true)).resolves.toEqual({ done: true, sessionId: "s1", archived: true });
+    await expect(api.deleteSessionPreflight("s1")).resolves.toEqual({
+      ok: true,
+      preflight: { sessionId: "s1", unpushedCommits: 2, openPrUrl: "https://github.com/o/r/pull/1", dirtyFiles: 1, isWorktree: true },
+    });
+    await expect(api.deleteSession("s1")).resolves.toEqual({ done: true, sessionId: "s1", deleted: true });
+    expect(request).toHaveBeenLastCalledWith("sessions.delete", { sessionId: "s1" });
+    await expect(api.deleteSession("s1", { confirmDirty: true })).resolves.toEqual({ done: true, sessionId: "s1", deleted: true });
+    expect(request).toHaveBeenLastCalledWith("sessions.delete", { sessionId: "s1", confirmDirty: true });
+    await expect(api.renameTab("s1", "t1", null)).resolves.toEqual({ done: true, sessionId: "s1", tabId: "t1", title: null });
+    await expect(api.reopenTab("s1", "t2")).resolves.toEqual({ done: true, sessionId: "s1", tab });
+    await expect(api.addTab("s1", { harness: "claude", model: "claude-opus-4-6" })).resolves.toEqual({ done: true, sessionId: "s1", tab });
+    expect(request).toHaveBeenLastCalledWith("session.addTab", { sessionId: "s1", harness: "claude", model: "claude-opus-4-6" });
+  });
+
+  it("matches PRO-630 rich composer RPC schemas 1:1", async () => {
+    const queue = { seq: 4, held: { items: [], paused: false, sending: null, next: null, error: null }, phone: [] };
+    const snippet = { id: "sn-1", name: "Review", keyword: "review", body: "Check {{file}}", scope: "personal", readOnly: false, createdAt: "2026-12-11", updatedAt: "2026-12-11" };
+    const slot = { slot: 1, agent: "claude", model: "claude-opus-4-6", effort: "high", fast: true };
+    const request = vi.fn(async (method: string) => {
+      switch (method) {
+        case "session.files": return { ok: true, value: { files: [{ path: "src/index.ts", name: "index.ts", score: 90 }] } };
+        case "session.commands": return { ok: true, value: { harness: "claude", commands: [{ name: "plan", description: "Plan mode", source: "builtin" }], subagents: [{ name: "qa", description: "QA bot", source: "user" }] } };
+        case "snippets.list": return { ok: true, value: { snippets: [snippet] } };
+        case "snippets.save": return { ok: true, value: { snippet } };
+        case "snippets.delete": return { ok: true, value: { id: "sn-1", deleted: true } };
+        case "models.loadouts": return { ok: true, value: { slots: [slot, null, null, null, null] } };
+        case "session.cancelQueued": return { ok: true, value: { cancelled: true, queue } };
+        case "session.editQueued": return { ok: true, value: { edited: true, queue } };
+        case "session.sendQueuedNow": return { ok: true, value: { queued: false, queue } };
+        case "session.setFastMode": return { ok: true, value: { sessionId: "s1", tabId: "t1", enabled: true, fastMode: true, requestedFastMode: null } };
+        default: return { ok: false, refusal: { code: "unknown", message: method } };
+      }
+    });
+    const api = hostApi(request);
+
+    await expect(api.sessionFiles("s1", { query: "idx", limit: 250 })).resolves.toEqual([{ path: "src/index.ts", name: "index.ts", score: 90 }]);
+    expect(request).toHaveBeenLastCalledWith("session.files", { sessionId: "s1", query: "idx", limit: 100 });
+    await expect(api.sessionCommands("s1", { tabId: "t1", harness: "claude" })).resolves.toEqual({
+      harness: "claude",
+      commands: [{ name: "plan", description: "Plan mode", source: "builtin" }],
+      subagents: [{ name: "qa", description: "QA bot", source: "user" }],
+    });
+    await expect(api.listSnippets()).resolves.toEqual([snippet]);
+    await expect(api.saveSnippet({ name: "Review", keyword: "review", body: "Check {{file}}" })).resolves.toEqual({ saved: true, snippet });
+    await expect(api.deleteSnippet("sn-1")).resolves.toEqual({ done: true });
+    await expect(api.modelLoadouts()).resolves.toEqual([slot, null, null, null, null]);
+    await expect(api.cancelQueuedMessage("s1", "t1", "q1")).resolves.toEqual({ done: true, queue });
+    await expect(api.editQueuedMessage("s1", "t1", "q1", "hi")).resolves.toEqual({ done: true, queue });
+    await expect(api.sendQueuedMessageNow("s1", "t1", "q1")).resolves.toEqual({ done: true, queued: false, queue });
+    await expect(api.setFastMode("s1", "t1", true)).resolves.toEqual({
+      done: true,
+      sessionId: "s1",
+      tabId: "t1",
+      enabled: true,
+      fastMode: true,
+      requestedFastMode: null,
+    });
+  });
+
+  it("matches PRO-631 transcript tools & PRO-633 shell terminal RPC schemas 1:1", async () => {
+    const cp = { seq: 10, number: 2, reviewed: false, undone: false, restored: false, canRestoreUndo: false, fileCount: 1, files: [{ path: "a.ts", status: "modified", additions: 3, deletions: 1 }], expiresIn: 5, unavailableReason: null };
+    const shell = { tabId: "sh-1", title: "zsh", shell: "zsh", cols: 80, rows: 24, running: true, exitCode: null };
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      switch (method) {
+        case "session.checkpoints": return { ok: true, value: { checkpoints: [cp] } };
+        case "session.mediaPreview": return { ok: true, value: { path: "img.png", mediaType: "image/png", sizeBytes: 128, data: "AAAA" } };
+        case "sideQuestion.ask": return { ok: true, value: { requestId: "sq-1", answer: "42", harness: "claude", model: "haiku", durationMs: 90 } };
+        case "sideQuestion.cancel": return { ok: true, value: { requestId: "sq-1", cancelled: true } };
+        case "session.undoTurn": return { ok: true, value: { overlap: [], token: "tok", undone: true, canRestoreUndo: true } };
+        case "session.keepTurn": return { ok: true, value: { sessionId: "s1", tabId: "t1", seq: 10, reviewed: true } };
+        case "session.restoreUndo": return { ok: true, value: { overlap: [], token: "tok2", restored: true } };
+        case "session.previewReset": return { ok: true, value: { canRevertFiles: true, unavailableReason: null, files: [], overlap: [], overlapToken: null, isRunning: false, rewindStrategy: "nativeJsonl" } };
+        case "session.resetChat": return { ok: true, value: { reset: true, warning: null } };
+        case "session.fork": return { ok: true, value: { sessionId: "s2", tabId: "t2", title: "Fork", into: "session", note: null } };
+        case "pty.list": return { ok: true, value: { sessionId: "s1", tabs: [shell] } };
+        case "pty.spawn": return { ok: true, value: { sessionId: "s1", tab: shell } };
+        case "pty.resize": return { ok: true, value: { sessionId: "s1", tabId: params?.tabId, cols: params?.cols, rows: params?.rows } };
+        case "pty.rename": return { ok: true, value: { sessionId: "s1", tabId: params?.tabId, title: params?.title } };
+        case "pty.kill": return { ok: true, value: { sessionId: "s1", tabId: params?.tabId, killed: true } };
+        default: return { ok: false, refusal: { code: "unknown", message: method } };
+      }
+    });
+    const api = hostApi(request);
+
+    await expect(api.turnCheckpoints("s1", "t1")).resolves.toEqual([cp]);
+    await expect(api.mediaPreview("s1", "img.png")).resolves.toEqual({
+      ok: true,
+      path: "img.png",
+      mediaType: "image/png",
+      sizeBytes: 128,
+      data: "AAAA",
+      uri: "data:image/png;base64,AAAA",
+    });
+    await expect(api.askSideQuestion({ sessionId: "s1", tabId: "t1", question: "What?", requestId: "sq-1" })).resolves.toEqual({
+      ok: true,
+      response: { requestId: "sq-1", answer: "42", harness: "claude", model: "haiku", durationMs: 90 },
+    });
+    await expect(api.cancelSideQuestion("sq-1")).resolves.toEqual({ done: true });
+    await expect(api.undoTurn("s1", "t1", 10)).resolves.toEqual({ ok: true, overlap: [], token: "tok", undone: true, canRestoreUndo: true });
+    await expect(api.keepTurn("s1", "t1", 10)).resolves.toEqual({ done: true });
+    await expect(api.restoreUndo("s1", "t1", 10)).resolves.toEqual({ ok: true, overlap: [], token: "tok2", restored: true });
+    await expect(api.previewResetChat("s1", "t1", 10, "beforeTurn")).resolves.toMatchObject({ ok: true, preview: { rewindStrategy: "nativeJsonl" } });
+    await expect(api.resetChat("s1", "t1", { endSeq: 10, resetFiles: false })).resolves.toEqual({ done: true, reset: true, warning: null });
+    await expect(api.forkSession("s1", "t1", "session", 10)).resolves.toEqual({ done: true, sessionId: "s2", tabId: "t2", title: "Fork", into: "session", note: null });
+
+    await expect(api.listShellTerminals("s1")).resolves.toEqual([shell]);
+    await expect(api.spawnShellTerminal("s1", { cols: 10, rows: 200 })).resolves.toEqual({ done: true, sessionId: "s1", tab: shell });
+    expect(request).toHaveBeenLastCalledWith("pty.spawn", { sessionId: "s1", cols: 20, rows: 120 });
+    await expect(api.resizeShellTerminal("s1", "sh-1", 400, 1, { allowSharedResize: true })).resolves.toEqual({
+      done: true,
+      sessionId: "s1",
+      tabId: "sh-1",
+      cols: 300,
+      rows: 5,
+    });
+    await expect(api.renameShellTerminal("s1", "sh-1", "  build  ")).resolves.toEqual({
+      done: true,
+      sessionId: "s1",
+      tabId: "sh-1",
+      title: "build",
+    });
+    await expect(api.renameShellTerminal("s1", "sh-1", "   ")).resolves.toMatchObject({ done: false, code: "invalid_params" });
+    await expect(api.killShellTerminal("s1", "sh-1")).resolves.toEqual({ done: true });
+  });
+});

@@ -37,6 +37,15 @@ export const ORGANIZATION_DELETE_CAPABILITY = "organizations.delete.mobile.v1";
  * Without it the phone does not offer creating one.
  */
 export const ORGANIZATION_CREATE_CAPABILITY = "organizations.create.mobile.v1";
+/**
+ * Capability flags for mobile cloud workspace lifecycle & settings routes (PRO-632).
+ * Older servers omit these flags, so mobile degrades gracefully without sending unsupported requests.
+ */
+export const WORKSPACE_ARCHIVE_CAPABILITY = "cloud.workspaces.archive.mobile.v1";
+export const WORKSPACE_SETTINGS_CAPABILITY = "cloud.workspaces.settings.mobile.v1";
+export const WORKSPACE_SNAPSHOTS_CAPABILITY = "cloud.workspaces.snapshots.mobile.v1";
+/** Maximum archive retention days accepted by the server (`cloud_workspaces.rs::MAX_ARCHIVE_RETENTION_DAYS`). */
+export const MAX_ARCHIVE_RETENTION_DAYS = 365;
 /** An organization's name as the server takes it, after trimming (`inputValidation.ORGANIZATION_NAME`). */
 export const ORGANIZATION_NAME = { min: 2, max: 60 } as const;
 
@@ -229,6 +238,8 @@ const workspaceSchema = z
     lastActivityAt: z.number().nullish(),
     archivedAt: z.number().nullish(),
     deletedAt: z.number().nullish(),
+    idleSuspendMinutes: z.number().int().nonnegative().nullish().catch(undefined),
+    machineClassId: z.string().min(1).nullish().catch(undefined),
     // The server's word that the machine is gone at the provider (#1589); a malformed value reads as absent.
     machineMissingAt: z.number().nullish().catch(undefined),
     runtimeActivity: z
@@ -520,8 +531,49 @@ const lifecycleOperationSchema = z.object({
 });
 const lifecycleSchema = z.object({ workspace: workspaceSchema, operation: lifecycleOperationSchema });
 export type CloudOperation = z.infer<typeof lifecycleOperationSchema>;
-/** A workspace and the operation acting on it: the answer to create, suspend, delete, and to reading or cancelling an operation. */
+/** A workspace and the operation acting on it: the answer to create, suspend, archive, unarchive, delete, and to reading or cancelling an operation. */
 export type CloudLifecycle = z.infer<typeof lifecycleSchema>;
+
+const workspaceIdleSuspendSchema = z.object({
+  workspaceId: z.string().min(1),
+  idleSuspendMinutes: z.number().int().nonnegative().nullable(),
+  allowedIdleSuspendMinutes: z.array(z.number().int().nonnegative()),
+  maxIdleSuspendMinutes: z.number().int().nonnegative().nullish(),
+});
+export type CloudWorkspaceIdleSuspend = z.infer<typeof workspaceIdleSuspendSchema>;
+
+/** Post-launch workspace settings update (auto-stop idle timeout and/or machine size, PRO-632). */
+export interface CloudWorkspaceSettingsPatch {
+  /** Minutes of inactivity before auto-stop; 0 disables auto-stop. */
+  idleSuspendMinutes?: number;
+  /** Target machine class id for post-launch resize. */
+  machineClassId?: string;
+  /** Optional quote id confirming the price impact of a machine resize. */
+  quoteId?: string;
+  /** Explicit spend confirmation when resizing machine class. */
+  confirmProviderSpend?: true;
+}
+
+const workspaceSettingsResultSchema = z.object({
+  workspace: workspaceSchema,
+  operation: lifecycleOperationSchema.nullish(),
+});
+export type CloudWorkspaceSettingsResult = z.infer<typeof workspaceSettingsResultSchema>;
+
+const workspaceSnapshotItemSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1).optional(),
+  label: z.string().nullish(),
+  state: z.string().min(1),
+  kind: z.string().optional(),
+  sizeBytes: z.number().nonnegative().nullish(),
+  createdAt: millis,
+  expiresAt: millis.nullish(),
+});
+const workspaceSnapshotsSchema = z.object({
+  snapshots: z.array(workspaceSnapshotItemSchema),
+});
+export type CloudWorkspaceSnapshotItem = z.infer<typeof workspaceSnapshotItemSchema>;
 
 /** The agents and services an organization stores a login for. */
 export type CloudCredentialProvider = "github" | "codex" | "claude" | "cursor";
@@ -672,6 +724,15 @@ export class CloudApi {
   /** Whether the server takes this phone's token for creating an organization, from the last capabilities read. */
   private phoneCreation = false;
 
+  /** Whether the server exposes mobile workspace archive/unarchive routes, from the last capabilities read. */
+  private phoneArchive = false;
+
+  /** Whether the server exposes mobile post-launch workspace settings routes, from the last capabilities read. */
+  private phoneWorkspaceSettings = false;
+
+  /** Whether the server exposes mobile workspace snapshots listing, from the last capabilities read. */
+  private phoneWorkspaceSnapshots = false;
+
   constructor(private readonly options: CloudApiOptions) {
     this.fetcher = options.fetch ?? fetch;
     // An answer in a shape this app does not know is one thing to every caller: `cloud_workspace_invalid_response`.
@@ -699,6 +760,9 @@ export class CloudApi {
     this.doNotWakeKnown = parsed.capabilities?.flags[DO_NOT_WAKE_CAPABILITY] === true;
     this.phoneDeletion = parsed.capabilities?.flags[ORGANIZATION_DELETE_CAPABILITY] === true;
     this.phoneCreation = parsed.capabilities?.flags[ORGANIZATION_CREATE_CAPABILITY] === true;
+    this.phoneArchive = parsed.capabilities?.flags[WORKSPACE_ARCHIVE_CAPABILITY] === true;
+    this.phoneWorkspaceSettings = parsed.capabilities?.flags[WORKSPACE_SETTINGS_CAPABILITY] === true;
+    this.phoneWorkspaceSnapshots = parsed.capabilities?.flags[WORKSPACE_SNAPSHOTS_CAPABILITY] === true;
     return parsed.organizations;
   }
 
@@ -768,6 +832,21 @@ export class CloudApi {
   /** Whether this server creates organizations for a phone, as of the last organizations read. */
   createsOrganizations(): boolean {
     return this.phoneCreation;
+  }
+
+  /** Whether this server supports workspace archive/unarchive from mobile, as of the last organizations read. */
+  archivesWorkspaces(): boolean {
+    return this.phoneArchive;
+  }
+
+  /** Whether this server supports post-launch workspace settings patch from mobile, as of the last organizations read. */
+  updatesWorkspaceSettings(): boolean {
+    return this.phoneWorkspaceSettings;
+  }
+
+  /** Whether this server supports listing workspace snapshots from mobile, as of the last organizations read. */
+  listsWorkspaceSnapshots(): boolean {
+    return this.phoneWorkspaceSnapshots;
   }
 
   /**
@@ -972,6 +1051,89 @@ export class CloudApi {
     return this.lifecycle(orgId, workspaceId, "suspend");
   }
 
+  /**
+   * Archive a workspace (PRO-632, contract §10.1), as its managers may.
+   * Gate UI on `archivesWorkspaces()` so older servers degrade gracefully.
+   */
+  async archiveWorkspace(orgId: string, workspaceId: string, options: { force?: boolean; retentionDays?: number } = {}): Promise<CloudLifecycle> {
+    if (options.retentionDays !== undefined && (!Number.isInteger(options.retentionDays) || options.retentionDays < 1 || options.retentionDays > MAX_ARCHIVE_RETENTION_DAYS)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const body = {
+      ...(options.force ? { force: true } : {}),
+      ...(options.retentionDays !== undefined ? { retentionDays: options.retentionDays } : {}),
+    };
+    const answer = read(lifecycleSchema, await this.request("POST", `${base(orgId)}/cloud-workspaces/${id(workspaceId)}/archive`, body));
+    if (answer.workspace.id !== workspaceId || answer.workspace.orgId !== orgId || answer.operation.workspaceId !== workspaceId) throw invalidResponse();
+    return answer;
+  }
+
+  /**
+   * Take an archived workspace out of the archive (PRO-632, contract §10.1).
+   * It stays suspended until explicitly resumed. Gate UI on `archivesWorkspaces()`.
+   */
+  async unarchiveWorkspace(orgId: string, workspaceId: string): Promise<CloudLifecycle> {
+    const answer = read(lifecycleSchema, await this.request("POST", `${base(orgId)}/cloud-workspaces/${id(workspaceId)}/unarchive`, {}));
+    if (answer.workspace.id !== workspaceId || answer.workspace.orgId !== orgId || answer.operation.workspaceId !== workspaceId) throw invalidResponse();
+    return answer;
+  }
+
+  /**
+   * Read the workspace's auto-stop idle suspend window and allowed choices (PRO-410 / PRO-632).
+   * Gate UI on `updatesWorkspaceSettings()`.
+   */
+  async idleSuspend(orgId: string, workspaceId: string): Promise<CloudWorkspaceIdleSuspend> {
+    const answer = read(workspaceIdleSuspendSchema, await this.request("GET", `${base(orgId)}/cloud-workspaces/${id(workspaceId)}/idle-suspend`));
+    if (answer.workspaceId !== workspaceId) throw invalidResponse();
+    return answer;
+  }
+
+  /**
+   * Patch post-launch workspace settings: auto-stop idle timeout and/or machine size (PRO-632).
+   * Gate UI on `updatesWorkspaceSettings()` so older servers degrade gracefully.
+   */
+  async patchWorkspaceSettings(orgId: string, workspaceId: string, patch: CloudWorkspaceSettingsPatch): Promise<CloudWorkspaceSettingsResult> {
+    const hasIdle = patch.idleSuspendMinutes !== undefined;
+    const hasMachine = patch.machineClassId !== undefined;
+    if (!hasIdle && !hasMachine) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    if (hasIdle && (!Number.isInteger(patch.idleSuspendMinutes) || patch.idleSuspendMinutes! < 0)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const machineClassId = hasMachine ? patch.machineClassId!.trim() : undefined;
+    if (hasMachine && (!machineClassId || machineClassId.length > 128)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const quoteId = patch.quoteId !== undefined ? patch.quoteId.trim() : undefined;
+    if (patch.quoteId !== undefined && (!quoteId || quoteId.length > 128)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const body = {
+      ...(hasIdle ? { idleSuspendMinutes: patch.idleSuspendMinutes } : {}),
+      ...(machineClassId !== undefined ? { machineClassId } : {}),
+      ...(quoteId !== undefined ? { quoteId } : {}),
+      ...(patch.confirmProviderSpend ? { confirmProviderSpend: true } : {}),
+    };
+    const answer = read(workspaceSettingsResultSchema, await this.request("PATCH", `${base(orgId)}/cloud-workspaces/${id(workspaceId)}/settings`, body));
+    if (answer.workspace.id !== workspaceId || answer.workspace.orgId !== orgId) throw invalidResponse();
+    if (answer.operation && answer.operation.workspaceId !== workspaceId) throw invalidResponse();
+    if (hasIdle && answer.workspace.idleSuspendMinutes !== undefined && answer.workspace.idleSuspendMinutes !== null && answer.workspace.idleSuspendMinutes !== patch.idleSuspendMinutes) {
+      throw invalidResponse();
+    }
+    return answer;
+  }
+
+  /**
+   * List snapshots available for a workspace (PRO-632).
+   * Gate UI on `listsWorkspaceSnapshots()` so older servers degrade gracefully.
+   */
+  async snapshots(orgId: string, workspaceId: string): Promise<CloudWorkspaceSnapshotItem[]> {
+    const answer = read(workspaceSnapshotsSchema, await this.request("GET", `${base(orgId)}/cloud-workspaces/${id(workspaceId)}/snapshots`));
+    if (answer.snapshots.some((snapshot) => snapshot.workspaceId !== undefined && snapshot.workspaceId !== workspaceId)) {
+      throw invalidResponse();
+    }
+    return answer.snapshots;
+  }
+
   /** Delete a workspace and release its machine, as its managers may. The answer's operation reports the cleanup. */
   deleteWorkspace(orgId: string, workspaceId: string): Promise<CloudLifecycle> {
     return this.lifecycle(orgId, workspaceId, "delete");
@@ -1110,7 +1272,7 @@ export class CloudApi {
     return read(githubAppSchema, await this.request("PUT", `${base(orgId)}/github-app/repositories`, body));
   }
 
-  private async request(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers: Record<string, string> = {}, secrets: readonly string[] = []): Promise<unknown> {
+  private async request(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, headers: Record<string, string> = {}, secrets: readonly string[] = []): Promise<unknown> {
     const token = await this.options.accessToken();
     if (!token) throw new NotSentSignedOutError();
     const controller = new AbortController();

@@ -1,11 +1,13 @@
+import { BYPASS_MODE } from "@terminalx/portable/agentSettings";
 import { mergeAgentEvents, type AgentEvent } from "@terminalx/portable/events";
-import { WorkspaceRpcClient, type AgentTabInfo, type WorkspaceConnectionState, type WorkspaceYou } from "@terminalx/portable/workspace";
+import { agentPtyId, WorkspaceRpcClient, WorkspaceRpcError, type AgentTabInfo, type PtyAttachment, type PtyHandlers, type PtyInfo, type WorkspaceConnectionState, type WorkspaceYou } from "@terminalx/portable/workspace";
 import { collabGranted, WorkspaceCollab, type Participant, type TabLease, type WorkspaceNote } from "@terminalx/portable/workspaceCollab";
+import { BYPASS_NOT_FROM_PHONE, isPhoneMode } from "./agent-settings";
 import { CloudApiError, type CloudApi, type CloudRole, type CloudWorkspace } from "./api";
 import type { CommandKind, CommandScope } from "./crypto";
 import { WorkspaceKeys, type SecretStorage } from "./keys";
 import { cloudCapabilities, CloudWorkspaceLink, type CloudCapabilities, type CloudLinkOptions, type CloudLinkProblem } from "./link";
-import { CloudOutbox, OutboxError, type OutboxEntry, type OutboxPayload } from "./outbox";
+import { CloudOutbox, decodedBase64ByteLength, offlineAttachmentSizeGuidance, OutboxError, type OutboxEntry, type OutboxImageRef, type OutboxPayload, type OutboxSizeGuidance } from "./outbox";
 import { startAgents, startOffer, type StartAgent, type StartOffer, type TabSettings } from "./start-tab";
 import { CloudTranscripts, type BlobStorage } from "./transcripts";
 
@@ -91,7 +93,9 @@ export interface CloudWorkspaceSnapshot {
   hasKey: boolean;
   /** Whether Stop can interrupt (#427): a live connection to a runtime that granted `session/3`. Otherwise Stop is the mailbox `stop`. */
   interrupts: boolean;
-  /** Negotiated read-only file/git capabilities granted by the live runtime (`fs/1`, `git/1`, PRO-626). */
+  /** Whether the connected runtime granted terminal support (`pty/1`, PRO-632). */
+  hasTerminal: boolean;
+  /** Negotiated workspace capabilities granted by the live runtime (`fs/1`, `git/1`, `pty/1`, `session/4`, `composer/3`, PRO-626/PRO-632). */
   capabilities: CloudCapabilities;
   /**
    * Whether this phone may start a conversation or add an agent tab here
@@ -105,10 +109,64 @@ export interface CloudWorkspaceSnapshot {
   error: string | null;
 }
 
+export type CloudSendErrorCode =
+  | "read-only"
+  | "would-wake"
+  | "cannot-approve"
+  | "unavailable"
+  | "needs-attention"
+  | "bypass-not-allowed"
+  | "attachment-too-large"
+  | "attachment-invalid"
+  | "too-many-attachments";
+
 export class CloudSendError extends Error {
-  constructor(readonly code: "read-only" | "would-wake" | "cannot-approve" | "unavailable" | "needs-attention") {
-    super(code);
+  constructor(readonly code: CloudSendErrorCode, message?: string) {
+    super(message ?? code);
     this.name = "CloudSendError";
+  }
+}
+
+/** Allowed prompt image MIME types (`src-tauri/src/cloud_agents/attachments.rs`). */
+export const CLOUD_ALLOWED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+/** Maximum decoded bytes per prompt image (5 MiB, matching runtime `MAX_IMAGE_BYTES`). */
+export const CLOUD_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Maximum prompt images per message (matching runtime `MAX_IMAGES`). */
+export const CLOUD_MAX_IMAGES = 8;
+/** One upload chunk in base64 characters (384 KiB raw, matching `PART_BYTES`). */
+export const CLOUD_IMAGE_PART_CHARS = 512 * 1024;
+
+export interface CloudImageAttachment {
+  /** Optional stable id (8-128 `[A-Za-z0-9_-]`) so retries reuse the same upload on the runtime. */
+  id?: string;
+  /** Base64-encoded image bytes. */
+  data: string;
+  mediaType: string;
+  name?: string;
+}
+
+/** Terminal target: a raw `ptyId` (shell or `tab:<tabId>`) or an agent tab reference `{ tabId }`. */
+export type CloudTerminalTarget = string | { tabId: string };
+
+const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+
+/** Validate prompt images before uploading or sending. Throws `CloudSendError` on violation. */
+export function validateCloudImages(images: readonly CloudImageAttachment[]): void {
+  if (images.length > CLOUD_MAX_IMAGES) {
+    throw new CloudSendError("too-many-attachments", `You can attach at most ${CLOUD_MAX_IMAGES} images per message.`);
+  }
+  for (const image of images) {
+    if (!(CLOUD_ALLOWED_IMAGE_TYPES as readonly string[]).includes(image.mediaType)) {
+      throw new CloudSendError("attachment-invalid", `${image.name ?? "Image"} must be PNG, JPEG, GIF, or WebP.`);
+    }
+    const bytes = decodedBase64ByteLength(image.data);
+    if (bytes <= 0) {
+      throw new CloudSendError("attachment-invalid", `${image.name ?? "Image"} is empty.`);
+    }
+    if (bytes > CLOUD_MAX_IMAGE_BYTES) {
+      const maxMb = Math.floor(CLOUD_MAX_IMAGE_BYTES / (1024 * 1024));
+      throw new CloudSendError("attachment-too-large", `${image.name ?? "Image"} exceeds the ${maxMb} MB image limit.`);
+    }
   }
 }
 
@@ -165,6 +223,7 @@ export class CloudWorkspaceSession {
   private readonly tabs = new Map<string, CloudTab>();
   private readonly listeners = new Set<() => void>();
   private readonly stops: (() => void)[] = [];
+  private readonly terminalDetaches = new Set<() => void>();
   private readonly viewing = new Map<string, { stop: (() => void) | null; count: number }>();
   private readonly pendingEvents = new Map<string, AgentEvent[]>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -262,8 +321,14 @@ export class CloudWorkspaceSession {
       prev.canApprove === next.canApprove &&
       prev.hasKey === next.hasKey &&
       prev.interrupts === next.interrupts &&
+      prev.hasTerminal === next.hasTerminal &&
       prev.capabilities.hasFiles === next.capabilities.hasFiles &&
       prev.capabilities.hasGit === next.capabilities.hasGit &&
+      prev.capabilities.hasTerminal === next.capabilities.hasTerminal &&
+      prev.capabilities.hasAgentTerminal === next.capabilities.hasAgentTerminal &&
+      prev.capabilities.hasSessionControls === next.capabilities.hasSessionControls &&
+      prev.capabilities.hasAttachments === next.capabilities.hasAttachments &&
+      prev.capabilities.hasFileAttachments === next.capabilities.hasFileAttachments &&
       prev.error === next.error &&
       prev.outbox === next.outbox &&
       prev.startOffer === next.startOffer &&
@@ -370,9 +435,168 @@ export class CloudWorkspaceSession {
     };
   }
 
-  /** A prompt for the agent. To a stopped workspace only with `allowWake`: it starts the workspace. */
-  send(tabId: string, text: string, options: { allowWake?: boolean } = {}): Promise<OutboxEntry> {
-    return this.command(tabId, "send", { text }, options);
+  /**
+   * A prompt for the agent, optionally carrying images. To a stopped workspace
+   * only with `allowWake`: it starts the workspace. When images are attached:
+   * - While connected to a runtime with `composer/3`, uploads them via `session.attach`
+   *   and references them in the encrypted mailbox command.
+   * - While stopped/offline, refuses with clear 64 KB offline mailbox size guidance
+   *   (images cannot travel inline in the offline mailbox and require a running runtime).
+   */
+  async send(tabId: string, text: string, options: { allowWake?: boolean; images?: readonly CloudImageAttachment[] } = {}): Promise<OutboxEntry> {
+    const images = options.images;
+    if (!images?.length) {
+      return this.command(tabId, "send", { text }, options);
+    }
+    const { role } = this.snapshot;
+    if (role !== "manager" && role !== "driver") throw new CloudSendError(role === "viewer" ? "read-only" : "unavailable");
+    validateCloudImages(images);
+    if (this.client.connection.state !== "connected") {
+      const check = offlineAttachmentSizeGuidance(text, images);
+      throw new CloudSendError("attachment-too-large", check.guidance ?? "Attachments require a running workspace.");
+    }
+    const refs = await this.uploadImages(tabId, images);
+    return this.command(tabId, "send", { text, images: refs }, options);
+  }
+
+  /** Estimate whether text + attachments fit the 64 KB offline mailbox when the workspace is stopped. */
+  validateOfflineAttachments(text: string, images: readonly CloudImageAttachment[]): OutboxSizeGuidance {
+    return offlineAttachmentSizeGuidance(text, images);
+  }
+
+  /**
+   * Upload prompt images in parts to the live runtime (`session.attach`, `composer/3`)
+   * for the next message sent to `tabId`.
+   */
+  async uploadImages(tabId: string, images: readonly CloudImageAttachment[]): Promise<OutboxImageRef[]> {
+    const { role } = this.snapshot;
+    if (role !== "manager" && role !== "driver") throw new CloudSendError(role === "viewer" ? "read-only" : "unavailable");
+    validateCloudImages(images);
+    const sessionId = this.tabs.get(tabId)?.sessionId;
+    if (!sessionId || this.client.connection.state !== "connected" || !this.snapshot.capabilities.hasAttachments) {
+      throw new CloudSendError("unavailable", "Image attachments require a live connection to a compatible runtime.");
+    }
+    const refs: OutboxImageRef[] = [];
+    for (const image of images) {
+      const id = image.id && ATTACHMENT_ID_PATTERN.test(image.id) ? image.id : `img-${this.client.requestId().replace(/[^A-Za-z0-9_-]/g, "")}`;
+      if (refs.some((ref) => ref.id === id)) continue;
+      const cleaned = image.data.replace(/\s+/g, "");
+      const parts = Math.max(1, Math.ceil(cleaned.length / CLOUD_IMAGE_PART_CHARS));
+      for (let part = 0; part < parts; part++) {
+        const chunk = cleaned.slice(part * CLOUD_IMAGE_PART_CHARS, (part + 1) * CLOUD_IMAGE_PART_CHARS);
+        try {
+          await this.client.mutate("session.attach", {
+            sessionId,
+            tabId,
+            attachmentId: id,
+            mediaType: image.mediaType,
+            ...(image.name ? { name: image.name } : {}),
+            offset: (part * CLOUD_IMAGE_PART_CHARS * 3) / 4,
+            data: chunk,
+            last: part === parts - 1,
+          });
+        } catch (error) {
+          if (error instanceof WorkspaceRpcError) {
+            const reason = (error.data as { reason?: string } | undefined)?.reason;
+            if (reason === "image-too-large") throw new CloudSendError("attachment-too-large", error.message);
+            if (error.code === "forbidden") throw new CloudSendError("read-only", error.message);
+          }
+          throw error;
+        }
+      }
+      refs.push({ id, mediaType: image.mediaType, ...(image.name ? { name: image.name } : {}) });
+    }
+    return refs;
+  }
+
+  /** Switch a live agent tab's model (`session.setModel`, `session/4`, PRO-632). */
+  async setModel(tabId: string, model: string): Promise<AgentTabInfo | null> {
+    const trimmed = model.trim();
+    if (!trimmed) throw new CloudSendError("unavailable", "Model is required.");
+    return this.setTabSetting(tabId, "session.setModel", { model: trimmed });
+  }
+
+  /** Switch or clear a live agent tab's effort level (`session.setEffort`, `session/4`, PRO-632). */
+  async setEffort(tabId: string, effort: string | null): Promise<AgentTabInfo | null> {
+    const normalized = effort === null ? null : effort.trim() || null;
+    return this.setTabSetting(tabId, "session.setEffort", { effort: normalized });
+  }
+
+  /**
+   * Switch a live agent tab's permission mode (`session.setMode`, `session/4`, PRO-632).
+   * Strictly refuses Bypass mode locally before any RPC is sent (preserving `BYPASS_NOT_FROM_PHONE`).
+   */
+  async setMode(tabId: string, mode: string): Promise<AgentTabInfo | null> {
+    if (mode === BYPASS_MODE || mode === "bypass") {
+      throw new CloudSendError("bypass-not-allowed", BYPASS_NOT_FROM_PHONE);
+    }
+    if (!isPhoneMode(mode)) {
+      throw new CloudSendError("unavailable", `Unsupported permission mode: ${mode}`);
+    }
+    return this.setTabSetting(tabId, "session.setMode", { mode });
+  }
+
+  /** List shell terminals on the live runtime (`pty.list`, `pty/1` + `pty/2`). */
+  async listTerminals(): Promise<{ epoch: string; terminals: PtyInfo[] }> {
+    const { role, capabilities } = this.snapshot;
+    if (role === null || role === "none" || this.client.connection.state !== "connected" || !capabilities.hasTerminal) {
+      throw new CloudSendError("unavailable");
+    }
+    return this.client.listPtys();
+  }
+
+  /**
+   * Subscribe to a terminal's live output and control/resize/exit notifications (`pty.attach`).
+   * Viewers may observe read-only; driving requires `openTerminal` + driver/manager rights.
+   */
+  async subscribeTerminal(target: CloudTerminalTarget, handlers: PtyHandlers): Promise<PtyAttachment> {
+    const ptyId = this.resolveTerminalTarget(target, "observe");
+    const attachment = await this.client.attachPty(ptyId, handlers);
+    const cleanup = () => {
+      this.terminalDetaches.delete(cleanup);
+      attachment.detach();
+    };
+    this.terminalDetaches.add(cleanup);
+    return {
+      cursor: attachment.cursor,
+      detach: cleanup,
+    };
+  }
+
+  /**
+   * Take interactive control of a terminal (`pty.control`), optionally resizing and
+   * starting an idle agent tab's CLI (`start: true`). Never wakes a stopped workspace passively.
+   */
+  async openTerminal(target: CloudTerminalTarget, options: { cols?: number; rows?: number; start?: boolean } = {}): Promise<PtyInfo> {
+    const ptyId = this.resolveTerminalTarget(target, "drive");
+    return this.client.controlPty(ptyId, options.cols, options.rows, { ...(options.start ? { start: true } : {}) });
+  }
+
+  /** Send keyboard input to a controlled terminal (`pty.write`). */
+  async sendTerminalInput(target: CloudTerminalTarget, data: string, options: { report?: boolean } = {}): Promise<void> {
+    const ptyId = this.resolveTerminalTarget(target, "drive");
+    await this.client.write(ptyId, data, options);
+  }
+
+  /** Resize a controlled terminal (`pty.resize`). */
+  async resizeTerminal(target: CloudTerminalTarget, cols: number, rows: number): Promise<{ cols: number; rows: number }> {
+    const ptyId = this.resolveTerminalTarget(target, "drive");
+    return this.client.resizePty(ptyId, cols, rows);
+  }
+
+  /**
+   * Detach an active terminal subscription and, if this person currently holds the
+   * agent tab's driver lease ("the wheel"), release it cleanly.
+   */
+  async releaseTerminal(target: CloudTerminalTarget, attachment?: PtyAttachment | null): Promise<void> {
+    attachment?.detach();
+    const tabId = typeof target === "string" ? (target.startsWith("tab:") ? target.slice(4) : null) : target.tabId;
+    if (!tabId) return;
+    const holderId = this.leases.get(tabId)?.holderId;
+    const userId = this.you?.userId;
+    if (holderId && userId && holderId === userId && this.collab.available) {
+      await this.releaseWheel(tabId);
+    }
   }
 
   steer(tabId: string, text: string): Promise<OutboxEntry> {
@@ -508,6 +732,8 @@ export class CloudWorkspaceSession {
     this.typing = null;
     for (const entry of this.viewing.values()) entry.stop?.();
     this.viewing.clear();
+    for (const detach of [...this.terminalDetaches]) detach();
+    this.terminalDetaches.clear();
     for (const stop of this.stops.splice(0)) stop();
     this.transcripts.dispose();
     this.client.close();
@@ -521,6 +747,61 @@ export class CloudWorkspaceSession {
   }
 
   // ---- internals -----------------------------------------------------------
+
+  private async setTabSetting(tabId: string, method: "session.setModel" | "session.setEffort" | "session.setMode", patch: Record<string, unknown>): Promise<AgentTabInfo | null> {
+    const { role, capabilities } = this.snapshot;
+    if (role !== "manager" && role !== "driver") throw new CloudSendError(role === "viewer" ? "read-only" : "unavailable");
+    const sessionId = this.tabs.get(tabId)?.sessionId;
+    if (!sessionId || this.client.connection.state !== "connected" || !capabilities.hasSessionControls) {
+      throw new CloudSendError("unavailable");
+    }
+    const result = await this.client.mutate<{ tab?: AgentTabInfo | null }>(method, { sessionId, tabId, ...patch });
+    const updated = result?.tab ?? null;
+    if (updated) this.applyTabUpdate(updated);
+    return updated;
+  }
+
+  private applyTabUpdate(info: AgentTabInfo): void {
+    const tab = this.tabs.get(info.tabId);
+    if (!tab) return;
+    tab.sessionId = info.sessionId || tab.sessionId;
+    tab.title = info.title ?? tab.title;
+    tab.status = info.status;
+    tab.pendingPermissions = info.pendingPermissions ?? tab.pendingPermissions;
+    tab.followUps = info.followUps ?? tab.followUps;
+    if (info.harness) {
+      tab.settings = {
+        agent: info.harness,
+        model: info.requestedModel ?? info.model ?? null,
+        effort: info.requestedEffort ?? info.effort ?? null,
+        mode: info.requestedPermissionMode ?? info.permissionMode ?? null,
+      };
+    }
+    if (info.lease !== undefined) this.setLease(info.tabId, info.lease);
+    this.publish();
+  }
+
+  private resolveTerminalTarget(target: CloudTerminalTarget, access: "observe" | "drive"): string {
+    const { role, capabilities } = this.snapshot;
+    if (access === "drive") {
+      if (role !== "manager" && role !== "driver") throw new CloudSendError(role === "viewer" ? "read-only" : "unavailable");
+    } else if (role === null || role === "none") {
+      throw new CloudSendError("unavailable");
+    }
+    if (this.client.connection.state !== "connected") {
+      const listedState = this.options.listed()?.state ?? null;
+      if (access === "drive" && (listedState === "suspended" || listedState === "suspending")) {
+        throw new CloudSendError("would-wake");
+      }
+      throw new CloudSendError("unavailable");
+    }
+    const ptyId = typeof target === "string" ? target : agentPtyId(target.tabId);
+    const isAgentPty = ptyId.startsWith("tab:");
+    if (isAgentPty ? !capabilities.hasAgentTerminal : !capabilities.hasTerminal) {
+      throw new CloudSendError("unavailable");
+    }
+    return ptyId;
+  }
 
   private async command(tabId: string, kind: CommandKind, payload: OutboxPayload, options: { allowWake?: boolean }): Promise<OutboxEntry> {
     const { role } = this.snapshot;
@@ -1017,6 +1298,7 @@ export class CloudWorkspaceSession {
     const said = connection.state === "connected" ? (this.you ?? connection.you ?? null) : null;
     const you = said && said.listed !== false ? said : (listed?.you ?? null);
     const available = collabGranted(connection);
+    const capabilities = cloudCapabilities(connection);
     return {
       connection,
       collab: {
@@ -1033,7 +1315,8 @@ export class CloudWorkspaceSession {
       hasKey: !!this.keys?.current(),
       // As shown: in the moment after a trip to the home screen an interrupt is refused, never turned into the stop that ends the process.
       interrupts: connection.state === "connected" && connection.capabilities.includes("session/3"),
-      capabilities: cloudCapabilities(connection),
+      hasTerminal: capabilities.hasTerminal,
+      capabilities,
       startOffer: startOffer(actual, actual.state === "connected" ? (this.you ?? actual.you ?? null) : null, listed?.you?.role ?? null),
       tabs: [...(this.tabs?.values() ?? [])].map((tab) => ({ ...tab })),
       outbox: this.outbox?.entries() ?? [],

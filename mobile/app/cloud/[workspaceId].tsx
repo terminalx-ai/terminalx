@@ -1,19 +1,42 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Alert, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { FileDiff, MessageSquareDashed, Play, Send, Square, Users } from "lucide-react-native";
+import {
+  Camera,
+  ChevronDown,
+  ClipboardPaste,
+  FileCode,
+  FileDiff,
+  Image as ImageIcon,
+  Lock,
+  MessageSquare,
+  MessageSquareDashed,
+  Mic,
+  Paperclip,
+  Play,
+  Plus,
+  Send,
+  ShieldCheck,
+  Square,
+  SquareTerminal,
+  Users,
+  X,
+} from "lucide-react-native";
+import { modeLabel, prettyModelId } from "@terminalx/portable/agentSettings";
 import { interruptUnanswered, type AgentEvent } from "@terminalx/portable/events";
 import type { PendingAsk, Turn } from "@terminalx/portable/transcript";
 import { leaseHeldBy, NOTE_MAX_CHARS } from "@terminalx/portable/workspaceCollab";
+import { effortLabel } from "@mobile/cloud/agent-settings";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import { workspaceTitle, type CloudCatalog } from "@mobile/cloud/catalog";
 import { MACHINE_GONE_KEPT, MACHINE_GONE_TEXT, MACHINE_GONE_TITLE, machineGone, resumeFailure, resumeRetryable, type ResumeFailure } from "@mobile/cloud/resume";
 import type { CloudRole } from "@mobile/cloud/api";
 import { failureCause, isLaunch, launchRefusal, stopState } from "@mobile/cloud/launch";
+import { MAX_OUTBOX_COMMAND_BYTES, offlineAttachmentSizeGuidance } from "@mobile/cloud/outbox";
 import { accessText, attentionDetail, codeText, connectionLine, leaseLine, outboxLine, presenceLine, roleLabel, rolePhrase, whoCanStart } from "@mobile/cloud/words";
 import { PROVEN_BY_LIVE_CHECK, START_WORDS } from "@mobile/cloud/start-tab";
-import type { CloudWorkspaceSession } from "@mobile/cloud/workspace";
+import { CLOUD_MAX_IMAGES, type CloudWorkspaceSession } from "@mobile/cloud/workspace";
 import { setConversationState, useConversationState } from "@mobile/state/conversation-state";
 import { useKeyboardShown, keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, EmptyState, StatusDot } from "@mobile/ui/primitives";
@@ -33,6 +56,24 @@ import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { linkedText } from "@mobile/ui/LinkedText";
 import { CloudBotQuestions } from "@mobile/ui/CloudBotQuestions";
 import { SessionChangesModal } from "@mobile/components/SessionChangesModal";
+import { useDictation } from "@mobile/ui/useDictation";
+import { Waveform } from "@mobile/ui/Waveform";
+import { CloudControlsSheet } from "@mobile/ui/cloud/CloudControlsSheet";
+import { CloudTerminalPane } from "@mobile/ui/cloud/CloudTerminalPane";
+import { CloudWakeSheet } from "@mobile/ui/cloud/CloudWakeSheet";
+import { CloudWorkspaceSettingsSheet } from "@mobile/ui/cloud/CloudWorkspaceSettingsSheet";
+import {
+  formatAttachmentBytes,
+  pasteCloudImage,
+  pickCloudFiles,
+  pickCloudPhotos,
+  processPickedAssets,
+  takeCloudPhoto,
+  toCloudImageAttachments,
+  type CloudComposerAttachment,
+  type PickAttachmentsOutcome,
+} from "@mobile/ui/cloud/attachments";
+import { addPasteImageListener, type PastedImage } from "../../modules/paste-image";
 
 /**
  * One cloud workspace: its agent tabs and the conversation of the chosen one.
@@ -138,9 +179,12 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   const canReconnect = snapshot.connection.state === "stopped" && listedState === "ready";
   const title = listed ? workspaceTitle(listing, listed) : "Workspace";
   const sharing = listedState !== null && !unshared;
-  // Stop, Start and Delete, for whoever the server lets do them (25.06), behind one more button beside Sharing.
-  const item = listing.organizations.find((entry) => entry.organization.orgId === orgId)?.workspaces.find((held) => held.workspace.id === workspaceId) ?? null;
-  const actions = unshared ? [] : workspaceActions({ catalog, item, openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } }) });
+  // Stop, Start, Settings, Archive and Delete, for whoever the server lets do them (25.06, PRO-632), behind one more button beside Sharing.
+  const orgEntry = listing.organizations.find((entry) => entry.organization.orgId === orgId) ?? null;
+  const orgName = orgEntry?.organization.name ?? "Organization";
+  const item = orgEntry?.workspaces.find((held) => held.workspace.id === workspaceId) ?? null;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const actions = unshared ? [] : workspaceActions({ catalog, item, openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } }), openSettings: () => setSettingsOpen(true) });
   // Beside two buttons the line has less room: the role is then said in one word.
   const role = unshared ? null : sharing && actions.length ? roleLabel(roleNow) : rolePhrase(roleNow);
   const subtitle = [line.short, role].filter(Boolean).join(" · ");
@@ -163,6 +207,23 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   useEffect(() => {
     if (!canInspectChanges && changesOpen) setChangesOpen(false);
   }, [canInspectChanges, changesOpen]);
+
+  // PRO-632: Chat <-> Terminal header toggle gated on `live && !unshared && snapshot.hasTerminal`.
+  const hasTerminal = snapshot.hasTerminal === true || snapshot.capabilities?.hasTerminal === true;
+  const canToggleTerminal = live && !unshared && !snapshot.checkingAccess && hasTerminal;
+  const [view, setView] = useState<"chat" | "terminal">("chat");
+  const [pendingTerminalAfterWake, setPendingTerminalAfterWake] = useState(false);
+  const [wakePrompt, setWakePrompt] = useState<{ actionLabel: string; confirmLabel: string; openTerminal?: boolean } | null>(null);
+  useEffect(() => {
+    if (!canToggleTerminal && view === "terminal") setView("chat");
+  }, [canToggleTerminal, view]);
+  useEffect(() => {
+    if (canToggleTerminal && pendingTerminalAfterWake) {
+      setPendingTerminalAfterWake(false);
+      setView("terminal");
+    }
+  }, [canToggleTerminal, pendingTerminalAfterWake]);
+
   const [wakeFailure, setWakeFailure] = useState<string | null>(null);
   const [promptNotSent, setPromptNotSent] = useState<string | null>(null);
   const wake = () => {
@@ -174,6 +235,26 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     });
   };
   if (waking && live) setWaking(false);
+  const openWakeGate = (actionLabel: string, confirmLabel: string, options?: { openTerminal?: boolean }) => {
+    setWakeFailure(null);
+    setWakePrompt({ actionLabel, confirmLabel, openTerminal: options?.openTerminal });
+  };
+  const confirmWakeSheet = () => {
+    if (!wakePrompt || waking) return;
+    const openTerminal = wakePrompt.openTerminal === true;
+    setWaking(true);
+    setWakeFailure(null);
+    void catalog.start(orgId, workspaceId).then(
+      () => {
+        if (openTerminal) setPendingTerminalAfterWake(true);
+        setWakePrompt(null);
+      },
+      (error: unknown) => {
+        setWaking(false);
+        setWakeFailure(resumeFailure(error).text);
+      },
+    );
+  };
   const openSheet = (kind: "conversation" | "tab", text?: string, replaces?: string) => {
     if (text !== undefined) setSheetText(text);
     if (!stopped) return setSheet({ kind, replaces });
@@ -201,7 +282,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     addTab: tab && !tab.gone && tab.sessionId ? () => openSheet("tab") : undefined,
   } : undefined;
   const actionsMessage = manager && live && offer === "old" ? START_WORDS.old : undefined;
-  const allActions = unshared ? [] : workspaceActions({ catalog, item, openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } }), start: startActions });
+  const allActions = unshared ? [] : workspaceActions({ catalog, item, openDelete: () => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } }), openSettings: () => setSettingsOpen(true), start: startActions });
   const stopAction = allActions.find((action) => action.name === "stop");
   // A tab that is gone, for the conversation under it: what a manager can do about it, or who can.
   const goneHelp: GoneHelp = manager && offer === "yes" ? { kind: "button", run: (text, id) => openSheet("conversation", text, id) }
@@ -218,11 +299,58 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   const presence = presenceLine(snapshot.collab.participants, snapshot.collab.userId, (id) => snapshot.tabs.find((entry) => entry.tabId === id)?.title ?? null, nameOf);
 
   return <>
-    {/* The bar a session has (22.06): back, the title over its state and the person's role as plain words, and Sharing. */}
+    {/* The bar a session has (22.06, 32.02): back, the title over its state and the person's role as plain words, Chat <-> Terminal, Changes, Sharing, Actions. */}
     <Stack.Screen options={{ title, headerShown: false }} />
     <ScreenHeader title={title} onBack={() => router.back()}
       subtitle={<HeaderLine testID="workspace-state-line" text={subtitle} label={[line.tone === "live" ? line.text : line.short, role].filter(Boolean).join(", ")} />}
-      trailing={<>{canInspectChanges ? <GlassIconButton label="Changes / Files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={() => setChangesOpen(true)} /> : null}{sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}<WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} /></>} />
+      trailing={<>
+        {canToggleTerminal ? (
+          <View
+            testID="cloud-view-toggle"
+            accessibilityRole="tablist"
+            accessibilityLabel="Workspace view"
+            style={[styles.viewToggle, { backgroundColor: palette.raised, borderColor: palette.border }]}
+          >
+            <Pressable
+              testID="cloud-view-chat"
+              accessibilityRole="tab"
+              accessibilityLabel="Chat"
+              accessibilityState={{ selected: view === "chat" }}
+              onPress={() => setView("chat")}
+              style={[styles.viewToggleTab, view === "chat" ? { backgroundColor: palette.ink } : null]}
+            >
+              <MessageSquare size={14} color={view === "chat" ? palette.page : palette.muted} strokeWidth={2} />
+              <Text style={[styles.viewToggleText, { color: view === "chat" ? palette.page : palette.muted, fontWeight: view === "chat" ? "600" : "500" }]}>
+                Chat
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="cloud-view-terminal"
+              accessibilityRole="tab"
+              accessibilityLabel="Terminal"
+              accessibilityState={{ selected: view === "terminal" }}
+              onPress={() => setView("terminal")}
+              style={[styles.viewToggleTab, view === "terminal" ? { backgroundColor: palette.ink } : null]}
+            >
+              <SquareTerminal size={14} color={view === "terminal" ? palette.page : palette.muted} strokeWidth={2} />
+              <Text style={[styles.viewToggleText, { color: view === "terminal" ? palette.page : palette.muted, fontWeight: view === "terminal" ? "600" : "500" }]}>
+                Term
+              </Text>
+            </Pressable>
+          </View>
+        ) : stopped && !unshared && (manager || roleNow === "driver") ? (
+          <GlassIconButton
+            testID="cloud-stopped-terminal-button"
+            label="Terminal"
+            size={40}
+            icon={<SquareTerminal size={18} color={palette.ink} strokeWidth={1.9} />}
+            onPress={() => openWakeGate("Open live terminal", "Start workspace & open terminal", { openTerminal: true })}
+          />
+        ) : null}
+        {canInspectChanges ? <GlassIconButton label="Changes / Files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={() => setChangesOpen(true)} /> : null}
+        {sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}
+        <WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} />
+      </>} />
     {canInspectChanges ? <SessionChangesModal visible={changesOpen} title={title} client={session.client} initialTab={hasGit ? "changes" : "files"} onClose={() => setChangesOpen(false)} /> : null}
     {/* A warning says more than fits under the title, here, with what can be done about it. */}
     {line.tone === "warn" ? <View accessibilityRole="summary" style={[styles.banner, { backgroundColor: `${palette.warning}18` }]}>
@@ -236,8 +364,20 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     {!unshared ? <CloudBotQuestions client={session.client} live={live} /> : null}
     {snapshot.tabs.length > 1 && !unshared ? <View accessibilityRole="tablist" style={styles.tabs}><ScrollView ref={strip} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsContent}>{snapshot.tabs.map((entry, index) => <Pressable key={entry.tabId} accessibilityRole="tab" accessibilityState={{ selected: entry.tabId === tabId }} hitSlop={{ top: 4, bottom: 4 }} onPress={() => setChosen(entry.tabId)} style={[styles.tab, { backgroundColor: entry.tabId === tabId ? palette.selected : palette.raised }]}><Text numberOfLines={1} style={[styles.tabText, { color: palette.ink }]}>{entry.title ?? `Agent ${index + 1}`}</Text></Pressable>)}</ScrollView></View> : null}
     {unshared ? <EmptyState title={accessText("not-shared").title} detail={accessText("not-shared").detail} />
+      : canToggleTerminal && view === "terminal" ? (
+        <CloudTerminalPane
+          session={session}
+          snapshot={snapshot}
+          scope={scope}
+          tabId={tabId}
+          live={live}
+          nameOf={nameOf}
+          onWouldWake={() => openWakeGate("Open live terminal", "Start workspace & open terminal", { openTerminal: true })}
+        />
+      )
       : tab ? <Conversation key={tab.tabId} catalog={catalog} session={session} scope={scope} orgId={orgId} workspaceId={workspaceId} tabId={tab.tabId} live={live} listedState={listedState} stop={stop}
-        goneHelp={goneHelp} promptNotSent={promptNotSent === tab.tabId} />
+        goneHelp={goneHelp} promptNotSent={promptNotSent === tab.tabId}
+        onRequestWake={(actionLabel, confirmLabel) => openWakeGate(actionLabel, confirmLabel)} />
       : <View style={styles.flex}>
         <View style={[styles.flex, styles.centred]}>{live || (manager && (stopped || waking) && !starting) ? <EmptyStart manager={manager} offer={live ? offer : "yes"} disabled={!!sheet || waking}
             onStart={() => openSheet("conversation")} onStop={PROVEN_BY_LIVE_CHECK.stopAndStartReplacesRuntime && stopAction ? stopAction.run : undefined} />
@@ -248,6 +388,31 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
       </View>}
     {sheet ? <StartAgentSheet kind={sheet.kind} session={session} snapshot={snapshot} sessionId={tab?.sessionId ?? null} from={tab && !tab.gone ? tab.settings : null} text={sheetText} onText={setSheetText}
       waking={waking && !live} wakeFailure={live ? null : wakeFailure} onRetryWake={wake} onStarted={started} onClose={() => setSheet(null)} /> : null}
+    {listed && wakePrompt ? (
+      <CloudWakeSheet
+        visible={!!wakePrompt}
+        catalog={catalog}
+        workspace={listed}
+        organizationName={orgName}
+        actionLabel={wakePrompt.actionLabel}
+        confirmLabel={wakePrompt.confirmLabel}
+        waking={waking}
+        error={wakeFailure}
+        canWake={manager}
+        blockedMessage={!manager ? whoCanStart(listed.createdBy ? nameOf(listed.createdBy) : null) : null}
+        onConfirm={confirmWakeSheet}
+        onClose={() => { setWakePrompt(null); setWakeFailure(null); }}
+      />
+    ) : null}
+    {listed && manager && !unshared && settingsOpen ? (
+      <CloudWorkspaceSettingsSheet
+        visible={settingsOpen}
+        catalog={catalog}
+        workspace={listed}
+        organizationName={orgName}
+        onClose={() => setSettingsOpen(false)}
+      />
+    ) : null}
   </>;
 }
 
@@ -374,7 +539,7 @@ const EMPTY_EVENTS: readonly AgentEvent[] = [];
 const keyOfTurn = (turn: Turn) => turn.key;
 const renderCloudTurn = ({ item }: { item: Turn }) => <TurnCard turn={item} deliveredTo="workspace" />;
 
-function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live, listedState, stop, goneHelp, promptNotSent }: { catalog: CloudCatalog; session: CloudWorkspaceSession; scope: string; orgId: string; workspaceId: string; tabId: string; live: boolean; listedState: string | null; stop: "stopping" | "failed" | null; goneHelp: GoneHelp; promptNotSent: boolean }) {
+function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live, listedState, stop, goneHelp, promptNotSent, onRequestWake }: { catalog: CloudCatalog; session: CloudWorkspaceSession; scope: string; orgId: string; workspaceId: string; tabId: string; live: boolean; listedState: string | null; stop: "stopping" | "failed" | null; goneHelp: GoneHelp; promptNotSent: boolean; onRequestWake(actionLabel: string, confirmLabel: string): void }) {
   const { palette } = useTheme();
   // Docked at the bottom: clear of the home indicator and the screen's rounded corners, as the session screen's composer is.
   const insets = useSafeAreaInsets();
@@ -383,6 +548,10 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const tab = snapshot.tabs.find((entry) => entry.tabId === tabId);
   const [draft, setDraft] = useConversationState(`cloud:${scope}:${tabId}:draft`, "");
+  const [attachments, setAttachments] = useConversationState<CloudComposerAttachment[]>(`cloud:${scope}:${tabId}:attachments`, []);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [controlsOpen, setControlsOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const answeringQuestion = useRef(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -415,6 +584,83 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
   // queue wakes it (contract §11.2): for them the composer stays, and sending asks first, as it always has.
   const sendStarts = stopped && !starting && roleHere === "driver";
   const working = tab?.status === "in_progress";
+
+  // PRO-632: capability gating for attachments and live session controls.
+  const hasAttachments = snapshot.capabilities?.hasAttachments === true;
+  const hasFileAttachments = snapshot.capabilities?.hasFileAttachments === true;
+  const hasSessionControls = snapshot.capabilities?.hasSessionControls === true;
+  const canEdit = mayWrite && snapshot.hasKey && !wheel.heldByOther;
+  const canAttach = canEdit && (stopped || hasAttachments);
+  const canOpenControls = live && !snapshot.checkingAccess && hasSessionControls && mayWrite && !!tab;
+
+  // Offline 64 KB mailbox guidance when stopped with attachments or oversized text (never wakes passively).
+  const offlineGuidance = useMemo(() => {
+    if (!stopped) return null;
+    if (!attachments.length && !draft.length) return null;
+    return typeof session.validateOfflineAttachments === "function"
+      ? session.validateOfflineAttachments(draft, attachments)
+      : offlineAttachmentSizeGuidance(draft, attachments);
+  }, [attachments, draft, session, stopped]);
+
+  // OS Speech-to-Text Dictation (`useDictation` + `Waveform`, PRO-632, board 32.01).
+  const typedBefore = useRef("");
+  const dictation = useDictation((said) => {
+    const next = typedBefore.current ? `${typedBefore.current} ${said}` : said;
+    setDraft(next);
+    setFailure(null);
+    session.typingIn(tabId);
+  });
+  const beginDictation = async () => {
+    typedBefore.current = draft.trimEnd();
+    await dictation.start();
+  };
+  const cancelDictation = () => {
+    dictation.cancel();
+    setDraft(typedBefore.current);
+  };
+
+  // Native iOS paste-image listener when composer is focused.
+  const composerFocused = useRef(false);
+  const applyPicked = useCallback((outcome: PickAttachmentsOutcome) => {
+    setAttachmentError(outcome.error);
+    if (outcome.items.length) {
+      setAttachments((current) => [...current, ...outcome.items]);
+      setAttachMenuOpen(false);
+    }
+  }, [setAttachments]);
+  const onPastedImage = useRef<(image: PastedImage) => void>(() => undefined);
+  onPastedImage.current = (image) => {
+    if (!canAttach) return;
+    const uri = image.uri ?? (image.data ? `data:image/jpeg;base64,${image.data}` : "");
+    if (!uri) return;
+    setAttachmentError(null);
+    void processPickedAssets(attachments, [{ id: `paste-${Date.now()}`, uri, name: "Pasted image.jpg", mimeType: "image/jpeg", size: null, base64: image.data ?? null }])
+      .then(applyPicked)
+      .catch(() => setAttachmentError("The pasted image could not be attached."));
+  };
+  useEffect(() => addPasteImageListener((image) => { if (composerFocused.current) onPastedImage.current(image); }), []);
+
+  const handlePickPhotos = async () => {
+    setAttachmentError(null);
+    try { applyPicked(await pickCloudPhotos(attachments)); }
+    catch { setAttachmentError("This photo could not be attached. Please try another one."); }
+  };
+  const handleTakePhoto = async () => {
+    setAttachmentError(null);
+    try { applyPicked(await takeCloudPhoto(attachments)); }
+    catch { setAttachmentError("Could not capture a photo right now."); }
+  };
+  const handlePickFiles = async () => {
+    setAttachmentError(null);
+    try { applyPicked(await pickCloudFiles(attachments)); }
+    catch { setAttachmentError("This file could not be attached. Please try another file."); }
+  };
+  const handlePasteImage = async () => {
+    setAttachmentError(null);
+    try { applyPicked(await pasteCloudImage(attachments)); }
+    catch { setAttachmentError("The image on the clipboard could not be pasted."); }
+  };
+
   // Stop is Escape first (#427), as on the desktop: the turn is interrupted and the agent's process stays. While the
   // turn it was sent to is still the one running, the same button is the stop that ends the process. A runtime that
   // cannot take an interrupt (older, or not connected) only has that stop.
@@ -448,7 +694,53 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || sending) return;
+    if ((!text && !attachments.length) || sending) return;
+    if (dictation.listening) dictation.cancel();
+
+    // Attachments on a stopped workspace: never passively wake; validate and surface 64 KB offline mailbox guidance.
+    if (stopped && (attachments.length > 0 || (offlineGuidance && !offlineGuidance.fits))) {
+      const check = typeof session.validateOfflineAttachments === "function"
+        ? session.validateOfflineAttachments(text, attachments)
+        : offlineAttachmentSizeGuidance(text, attachments);
+      setAttachmentError(check.guidance ?? "Attachments require a running workspace.");
+      return;
+    }
+
+    if (attachments.length > 0) {
+      const nonImages = attachments.filter((item) => !item.isImage);
+      if (nonImages.length > 0 && !hasFileAttachments) {
+        setAttachmentError("This workspace runtime supports PNG, JPEG, GIF, and WebP image attachments.");
+        return;
+      }
+      const images = toCloudImageAttachments(attachments);
+      if (!images.length && !text) {
+        setAttachmentError("Add a message or an image attachment to send.");
+        return;
+      }
+      setSending(true);
+      setFailure(null);
+      setAttachmentError(null);
+      try {
+        await session.send(tabId, text, { images });
+        setDraft("");
+        setAttachments([]);
+        setAttachMenuOpen(false);
+        void catalog.refresh();
+      } catch (error) {
+        const code = (error as { code?: unknown })?.code;
+        if (code === "would-wake") {
+          onRequestWake("Upload attachments & send", "Start workspace");
+        } else if (code === "attachment-too-large" || code === "attachment-invalid" || code === "too-many-attachments") {
+          setAttachmentError(error instanceof Error ? error.message : "Could not upload attachment.");
+        } else {
+          setFailure(codeText(typeof code === "string" ? code : null) ?? "That did not work.");
+        }
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     const start = () => confirmStart("Sending this message", () => session.send(tabId, text, { allowWake: true }), () => setDraft(""));
     if (stopped) return start();
     setSending(true);
@@ -548,11 +840,207 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
       ? <View style={[styles.composer, dockBottom, { backgroundColor: palette.card, borderTopColor: palette.border }]}>
         {!snapshot.hasKey ? <Text style={[styles.notice, { color: palette.muted }]}>{codeText("no-key")}</Text> : null}
         {wheel.heldByOther ? <Text style={[styles.notice, { color: palette.warning }]}>{`${nameOf(lease?.holderId)} is driving this tab. ${wheel.canTakeOver ? "Take over to send." : "You can send when they release it."}`}</Text> : null}
+
+        {/* 64 KB Offline Encrypted Mailbox Guidance when stopped with attachments or oversized text */}
+        {stopped && offlineGuidance && !offlineGuidance.fits && offlineGuidance.guidance ? (
+          <View
+            testID="cloud-offline-mailbox-guidance"
+            accessibilityRole="alert"
+            style={[styles.offlineBanner, { backgroundColor: `${palette.warning}1f`, borderColor: `${palette.warning}52` }]}
+          >
+            <View style={[styles.offlineIcon, { backgroundColor: palette.card }]}>
+              <Lock size={14} color={palette.warning} />
+            </View>
+            <View style={styles.offlineCopy}>
+              <View style={styles.offlineHeader}>
+                <Text style={[styles.offlineTitle, { color: palette.warning }]}>Stopped-workspace encrypted mailbox</Text>
+                <View style={[styles.offlineBadge, { backgroundColor: palette.card }]}>
+                  <Text style={[styles.offlineBadgeText, { color: palette.muted }]}>{`${Math.floor(MAX_OUTBOX_COMMAND_BYTES / 1024)} KB offline`}</Text>
+                </View>
+              </View>
+              <Text style={[styles.offlineText, { color: palette.ink }]}>{offlineGuidance.guidance}</Text>
+              <Pressable
+                testID="cloud-offline-wake-action"
+                accessibilityRole="button"
+                accessibilityLabel="Start workspace to send attachments"
+                onPress={() => onRequestWake("Upload attachments & send", "Start workspace")}
+                style={[styles.offlineWakeBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
+              >
+                <Text style={[styles.offlineWakeText, { color: palette.accent }]}>Start workspace…</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Attachment Previews & Quota */}
+        {attachments.length > 0 ? (
+          <View testID="cloud-attachments-preview" style={styles.attachmentsRow}>
+            <View style={styles.attachmentsThumbs}>
+              {attachments.map((item) => (
+                <View key={item.id} style={[styles.attachmentTile, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                  {item.isImage ? (
+                    <Image source={{ uri: item.uri }} accessibilityLabel={item.name} style={styles.attachmentImage} />
+                  ) : (
+                    <View accessibilityLabel={item.name} style={styles.attachmentFileBox}>
+                      <FileCode size={18} color={palette.accent} />
+                      <Text numberOfLines={1} style={[styles.attachmentFileName, { color: palette.muted }]}>{item.name}</Text>
+                    </View>
+                  )}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${item.name}`}
+                    hitSlop={10}
+                    onPress={() => {
+                      setAttachments((current) => current.filter((entry) => entry.id !== item.id));
+                      setAttachmentError(null);
+                    }}
+                    style={styles.removeAttachment}
+                  >
+                    <X size={11} color="#ffffff" />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+            <View style={styles.attachmentQuota}>
+              <Text style={[styles.quotaCount, { color: palette.muted }]}>{`${attachments.length} / ${CLOUD_MAX_IMAGES} attached`}</Text>
+              <Text style={[styles.quotaSize, { color: palette.faint }]}>{`${formatAttachmentBytes(attachments.reduce((sum, entry) => sum + entry.size, 0))} / 5 MB`}</Text>
+            </View>
+          </View>
+        ) : null}
+
+        {attachmentError ? <Text testID="cloud-attachment-error" accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{attachmentError}</Text> : null}
+        {dictation.error ? <Text testID="cloud-dictation-error" accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{dictation.error}</Text> : null}
+
+        {/* Attachment Source Quick Strip (Photos, Camera, Files, Paste) */}
+        {attachMenuOpen && canAttach ? (
+          <View testID="cloud-attachment-sources" style={styles.sourceStrip}>
+            <Pressable testID="cloud-attach-photos" accessibilityRole="button" accessibilityLabel="Photo Library" onPress={() => void handlePickPhotos()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+              <ImageIcon size={15} color={palette.accent} />
+              <Text style={[styles.sourceLabel, { color: palette.ink }]}>Photos</Text>
+            </Pressable>
+            <Pressable testID="cloud-attach-camera" accessibilityRole="button" accessibilityLabel="Take Photo" onPress={() => void handleTakePhoto()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+              <Camera size={15} color={palette.accent} />
+              <Text style={[styles.sourceLabel, { color: palette.ink }]}>Camera</Text>
+            </Pressable>
+            <Pressable testID="cloud-attach-files" accessibilityRole="button" accessibilityLabel="Choose File" onPress={() => void handlePickFiles()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+              <Paperclip size={15} color={palette.accent} />
+              <Text style={[styles.sourceLabel, { color: palette.ink }]}>Files</Text>
+            </Pressable>
+            <Pressable testID="cloud-attach-paste" accessibilityRole="button" accessibilityLabel="Paste Image" onPress={() => void handlePasteImage()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+              <ClipboardPaste size={15} color={palette.accent} />
+              <Text style={[styles.sourceLabel, { color: palette.ink }]}>Paste</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         <View style={styles.composeLine}>
-          <TextInput accessibilityLabel={stopped ? "Message for the agent. Sending starts the workspace." : "Message for the agent"} value={draft} onChangeText={(value) => { setDraft(value); if (value) session.typingIn(tabId); }} multiline editable={snapshot.hasKey && !wheel.heldByOther} placeholder={stopped ? "Message (starts the workspace)" : "Message the agent"} placeholderTextColor={palette.faint} style={[styles.input, { color: palette.ink }]} />
+          <TextInput
+            accessibilityLabel={stopped ? "Message for the agent. Sending starts the workspace." : "Message for the agent"}
+            value={draft}
+            onFocus={() => { composerFocused.current = true; }}
+            onBlur={() => { composerFocused.current = false; }}
+            onChangeText={(value) => { setDraft(value); if (value) session.typingIn(tabId); }}
+            multiline
+            editable={snapshot.hasKey && !wheel.heldByOther}
+            placeholder={dictation.listening ? "Listening…" : stopped ? "Message (starts the workspace)" : "Message the agent"}
+            placeholderTextColor={palette.faint}
+            style={[styles.input, { color: palette.ink }]}
+          />
           {working && !stopped && (!wheel.heldByOther || snapshot.role === "manager") ? <Pressable accessibilityRole="button" accessibilityLabel={unanswered ? "Stop the session" : "Stop the agent"} accessibilityHint={unanswered ? "Ends the agent's process. The conversation resumes with the next message." : undefined} disabled={sending} onPress={stopAgent} style={[styles.round, { backgroundColor: unanswered ? palette.danger : palette.raised }]}><Square size={16} color={unanswered ? palette.accentInk : palette.ink} /></Pressable> : null}
-          <Pressable accessibilityRole="button" accessibilityLabel="Send" disabled={!draft.trim() || sending || !snapshot.hasKey || wheel.heldByOther} onPress={() => void send()} style={[styles.round, { backgroundColor: palette.accent }, (!draft.trim() || sending || !snapshot.hasKey || wheel.heldByOther) && styles.disabled]}><Send size={17} color={palette.accentInk} /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Send" disabled={(!draft.trim() && !attachments.length) || sending || !snapshot.hasKey || wheel.heldByOther} onPress={() => void send()} style={[styles.round, { backgroundColor: palette.accent }, ((!draft.trim() && !attachments.length) || sending || !snapshot.hasKey || wheel.heldByOther) && styles.disabled]}><Send size={17} color={palette.accentInk} /></Pressable>
         </View>
+
+        {/* OS Dictation Active Waveform Bar OR Composer Parity Toolbar (Attach + Model/Effort/Mode + Dictate) */}
+        {dictation.listening ? (
+          <View testID="cloud-dictation-bar" style={[styles.dictationBar, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+            <Pressable testID="cloud-dictation-cancel" accessibilityRole="button" accessibilityLabel="Cancel dictation" onPress={cancelDictation} style={styles.dictationIcon}>
+              <X size={18} color={palette.ink} strokeWidth={2.2} />
+            </Pressable>
+            <Waveform levels={dictation.levels} />
+            <View style={[styles.liveMicBadge, { backgroundColor: `${palette.danger}24` }]}>
+              <Text style={[styles.liveMicText, { color: palette.danger }]}>Live mic</Text>
+            </View>
+            <Pressable testID="cloud-dictation-stop" accessibilityRole="button" accessibilityLabel="Stop dictation" onPress={dictation.stop} style={[styles.dictationStop, { backgroundColor: palette.selected }]}>
+              <Square size={12} color={palette.ink} fill={palette.ink} />
+            </Pressable>
+          </View>
+        ) : (canAttach || canOpenControls || (dictation.available && canEdit)) ? (
+          <View style={styles.composerToolbar}>
+            <View style={styles.toolbarLeft}>
+              {canAttach ? (
+                <Pressable
+                  testID="cloud-attach-button"
+                  accessibilityRole="button"
+                  accessibilityLabel="Add attachment"
+                  accessibilityState={{ expanded: attachMenuOpen }}
+                  disabled={sending}
+                  onPress={() => setAttachMenuOpen((open) => !open)}
+                  style={[styles.toolbarIcon, { backgroundColor: attachMenuOpen ? palette.selected : "transparent" }]}
+                >
+                  <Plus size={19} color={palette.ink} strokeWidth={2} />
+                </Pressable>
+              ) : null}
+              {canOpenControls && tab ? (
+                <>
+                  <Pressable
+                    testID="cloud-controls-model-chip"
+                    accessibilityRole="button"
+                    accessibilityLabel="Model and effort"
+                    disabled={sending || wheel.heldByOther}
+                    onPress={() => setControlsOpen(true)}
+                    style={[styles.controlChip, { backgroundColor: palette.selected }]}
+                  >
+                    <Text numberOfLines={1} style={[styles.controlChipPrimary, { color: palette.ink }]}>
+                      {tab.settings?.model ? prettyModelId(tab.settings.model) : "Model"}
+                    </Text>
+                    {tab.settings?.effort ? (
+                      <Text numberOfLines={1} style={[styles.controlChipMuted, { color: palette.muted }]}>
+                        {effortLabel(tab.settings.effort)}
+                      </Text>
+                    ) : null}
+                    <ChevronDown size={13} color={palette.muted} />
+                  </Pressable>
+                  <Pressable
+                    testID="cloud-controls-mode-chip"
+                    accessibilityRole="button"
+                    accessibilityLabel={`Permission mode: ${tab.settings?.mode ? modeLabel(tab.settings.mode) : "Ask every time"}`}
+                    disabled={sending || wheel.heldByOther}
+                    onPress={() => setControlsOpen(true)}
+                    style={[styles.controlChip, { backgroundColor: palette.raised }]}
+                  >
+                    <ShieldCheck size={14} color={palette.accent} />
+                    <Text numberOfLines={1} style={[styles.controlChipMode, { color: palette.ink }]}>
+                      {tab.settings?.mode ? modeLabel(tab.settings.mode) : "Ask every time"}
+                    </Text>
+                  </Pressable>
+                </>
+              ) : null}
+            </View>
+            {dictation.available && canEdit ? (
+              <Pressable
+                testID="cloud-dictate-button"
+                accessibilityRole="button"
+                accessibilityLabel="Dictate"
+                disabled={sending}
+                onPress={() => void beginDictation()}
+                style={styles.toolbarIcon}
+              >
+                <Mic size={18} color={palette.muted} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {canOpenControls && tab && controlsOpen ? (
+          <CloudControlsSheet
+            visible={controlsOpen}
+            session={session}
+            tab={tab}
+            connected={live}
+            canEdit={mayWrite && !wheel.heldByOther}
+            onClose={() => setControlsOpen(false)}
+          />
+        ) : null}
       </View>
       : <View style={[styles.composer, dockBottom, { backgroundColor: palette.card, borderTopColor: palette.border }]}><Text style={[styles.notice, { color: palette.muted }]}>{listedState === "archived" ? "This workspace is archived. Its conversation can be read." : listedState === null ? codeText("cloud_workspace_not_found") : codeText("read-only")}</Text></View>}
   </KeyboardAvoidingView>;
@@ -605,4 +1093,138 @@ const styles = StyleSheet.create({
   emptyAction: { paddingHorizontal: 24, marginTop: 4 },
   goneHelp: { maxWidth: "88%", textAlign: "right" },
   promptNotice: { paddingHorizontal: 12, paddingBottom: 8 },
+  viewToggle: {
+    minHeight: 38,
+    padding: 3,
+    borderRadius: 19,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  viewToggleTab: {
+    minHeight: 30,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 15,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  viewToggleText: { fontSize: 12.5 },
+  offlineBanner: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 10,
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+  },
+  offlineIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 2,
+  },
+  offlineCopy: { flex: 1, minWidth: 0, gap: 4 },
+  offlineHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 },
+  offlineTitle: { fontSize: 12.5, fontWeight: "600" },
+  offlineBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
+  offlineBadgeText: { fontSize: 11, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
+  offlineText: { fontSize: 12.5, lineHeight: 18 },
+  offlineWakeBtn: {
+    alignSelf: "flex-start",
+    minHeight: 34,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: 2,
+    justifyContent: "center",
+  },
+  offlineWakeText: { fontSize: 12.5, fontWeight: "600" },
+  attachmentsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: 4,
+  },
+  attachmentsThumbs: { flexDirection: "row", flexWrap: "wrap", gap: 8, flex: 1 },
+  attachmentTile: {
+    width: 56,
+    height: 56,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "visible",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  attachmentImage: { width: 54, height: 54, borderRadius: 11 },
+  attachmentFileBox: { width: 54, height: 54, alignItems: "center", justifyContent: "center", paddingHorizontal: 4, gap: 2 },
+  attachmentFileName: { fontSize: 8.5, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), textAlign: "center" },
+  removeAttachment: {
+    position: "absolute",
+    top: -5,
+    right: -5,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: "#252525dd",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  attachmentQuota: { alignItems: "flex-end", gap: 2 },
+  quotaCount: { fontSize: 11.5, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  quotaSize: { fontSize: 11, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontVariant: ["tabular-nums"] },
+  sourceStrip: { flexDirection: "row", gap: 6 },
+  sourceButton: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+  },
+  sourceLabel: { fontSize: 11, fontWeight: "500" },
+  dictationBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  dictationIcon: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
+  liveMicBadge: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999 },
+  liveMicText: { fontSize: 11, fontWeight: "600" },
+  dictationStop: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
+  composerToolbar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingTop: 2,
+  },
+  toolbarLeft: { flex: 1, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
+  toolbarIcon: { width: 32, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  controlChip: {
+    minHeight: 30,
+    maxWidth: 180,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 9,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  controlChipPrimary: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
+  controlChipMuted: { fontSize: 12.5 },
+  controlChipMode: { fontSize: 12.5, fontWeight: "500", flexShrink: 1 },
 });

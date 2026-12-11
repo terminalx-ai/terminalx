@@ -29,6 +29,7 @@ pub struct Grant {
     pub device: DeviceEntry,
     active: Mutex<bool>,
     observations: super::mobile_output::Observations,
+    shell_observations: ShellObservations,
 }
 
 pub struct ReadGuard<'a> {
@@ -49,6 +50,7 @@ impl Grant {
     fn revoke(&self) {
         *self.active.lock().unwrap() = false;
         self.observations.clear();
+        self.shell_observations.clear();
     }
     pub fn driver(&self) -> Result<()> {
         if self.device.scope != DeviceScope::Driver { bail!("This paired device is read-only."); }
@@ -407,6 +409,60 @@ impl Registry {
         tabs.sort(); tabs.dedup(); tabs
     }
 
+    pub(crate) fn holds_driver(&self, connection: &str, session: &str, tab: &str) -> bool {
+        self.prune();
+        let key = format!("{session}/{tab}");
+        self.0.lock().unwrap().drivers.get(&key)
+            .is_some_and(|driver| driver.connection == connection && driver.valid())
+    }
+
+    fn cancel_queued(&self, session: &str, tab: &str, item_id: &str) -> bool {
+        let Ok(uuid) = uuid::Uuid::parse_str(item_id) else { return false };
+        let mut queue = self.1.lock().unwrap();
+        let Some(pos) = queue.items.iter().position(|item| item.session == session && item.tab == tab && item.queue_id == Some(uuid)) else {
+            return false;
+        };
+        queue.items.remove(pos);
+        true
+    }
+
+    fn edit_queued(&self, actor: &Actor, grant: &Grant, session: &str, tab: &str, item_id: &str, text: &str) -> Result<bool> {
+        let Ok(uuid) = uuid::Uuid::parse_str(item_id) else { return Ok(false) };
+        let agent = attributed(actor, grant, text)?;
+        let mut queue = self.1.lock().unwrap();
+        let Some(pos) = queue.items.iter().position(|item| item.session == session && item.tab == tab && item.queue_id == Some(uuid)) else {
+            return Ok(false);
+        };
+        let prev = &queue.items[pos];
+        let updated = Pending {
+            queue_id: prev.queue_id,
+            session: prev.session.clone(),
+            tab: prev.tab.clone(),
+            agent,
+            display: text.to_string(),
+            images: prev.images.clone(),
+            permit: prev.permit.clone(),
+            message: prev.message.clone(),
+        };
+        if updated.bytes() > MAX_PROMPT_BYTES {
+            bail!("The mobile prompt is too large.");
+        }
+        queue.items[pos] = Arc::new(updated);
+        Ok(true)
+    }
+
+    fn promote_queued(&self, session: &str, tab: &str, item_id: &str) -> bool {
+        let Ok(uuid) = uuid::Uuid::parse_str(item_id) else { return false };
+        let mut queue = self.1.lock().unwrap();
+        let Some(pos) = queue.items.iter().position(|item| item.session == session && item.tab == tab && item.queue_id == Some(uuid)) else {
+            return false;
+        };
+        if let Some(item) = queue.items.remove(pos) {
+            queue.items.push_front(item);
+        }
+        true
+    }
+
     pub fn has_pending(&self) -> bool {
         let queue = self.1.lock().unwrap();
         !queue.items.is_empty() || queue.in_flight != 0
@@ -578,7 +634,7 @@ impl Registry {
             route.device = Some(device_id.into());
         }
         state.owners.insert(actor.lease.clone(),Owner { actor:actor.clone(),attachment:attachment.clone(),revoked:false });
-        state.connections.insert(connection.into(),Arc::new(Grant { actor,privacy:Default::default(),attachment:attachment.clone(),device,active:Mutex::new(true),observations:Default::default() }));
+        state.connections.insert(connection.into(),Arc::new(Grant { actor,privacy:Default::default(),attachment:attachment.clone(),device,active:Mutex::new(true),observations:Default::default(),shell_observations:Default::default() }));
         Ok(())
     }
 
@@ -836,8 +892,18 @@ impl ApprovalPhone {
 /// - `messageQueue`: the held desktop follow-ups and waiting paired-device sends for a tab.
 /// - `pin`: `pin` and `cloudPin`, pinning a session or a cloud project as the
 ///   sidebar does (#1403).
+/// - `sessionLifecycle`: session rename, status, archive, deletePreflight, delete,
+///   tab rename/reopen/add, and extended `create` (`baseRef`/`checkoutBranch`/`checkoutPr`) (PRO-629).
+/// - `composerExtras`: held-queue edit/cancel/send-now, Fast mode toggle, composer file/command/snippet/loadout reads (PRO-630).
+/// - `transcriptTools`: turn checkpoints, undo/keep/restore, reset preview/execute, fork, media preview, side questions (PRO-631).
+/// - `shellTerminals`: session-scoped standalone shell `pty.list`/`spawn`/`resize`/`rename`/`kill` (PRO-633).
 pub fn features() -> Value {
-    serde_json::json!({ "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1, "terminal": 1, "closeTab": 1, "layeredConfiguration": 2, "questions": 1, "sessionAccounts": 1, "bots": 1, "pin": 1, "messageQueue": 1 })
+    serde_json::json!({
+        "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1,
+        "terminal": 1, "closeTab": 1, "layeredConfiguration": 2, "questions": 1,
+        "sessionAccounts": 1, "bots": 1, "pin": 1, "messageQueue": 1,
+        "sessionLifecycle": 1, "composerExtras": 1, "transcriptTools": 1, "shellTerminals": 1
+    })
 }
 
 /// What a runtime too old to name its features serves, by its version
@@ -912,6 +978,16 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
         let tab = string("tabId")?;
         let text = string("text")?;
         if text.is_empty() || text.len() > 64 * 1024 { bail!("Terminal input must contain 1 to 65536 bytes."); }
+        let entry = crate::store::index::get(session)?;
+        if entry.tab(tab).is_none() {
+            // Standalone shell tab belonging to this session (PRO-633).
+            grant.driver()?;
+            let _admitted = grant.enter()?;
+            let (pane, _) = resolve_standalone_shell(manager, &entry, tab)?;
+            let pid = manager.terminals().pid(&pane).context("The terminal is not running.")?;
+            manager.terminals().write_for_process(&pane, pid, text.as_bytes())?;
+            return Ok(serde_json::json!({"accepted":true,"bytesWritten":text.len()}));
+        }
         let permit = manager.mobile.permit(&actor,string("connection")?,session,tab)?;
         let pane = manager.pane_of(session,tab).context("The terminal is unavailable.")?.pane_id;
         let pid = manager.terminals().pid(&pane).context("The terminal is not running.")?;
@@ -957,6 +1033,9 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
         return phone_send(manager, &actor, &grant, (session, tab), permit, string("text")?.to_string(), string("prompt")?, images, message);
     }
     if let Some(result) = controls(manager, &actor, &grant, method, &params) {
+        return result;
+    }
+    if let Some(result) = lifecycle_and_tools(manager, &actor, &grant, string("connection")?, method, &params) {
         return result;
     }
     if matches!(method, "permission" | "questions") {
@@ -1026,23 +1105,44 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
             if string("attachMode")? != "observe" || params["client"]["type"] != "mobile" || !params["capabilities"].is_object() {
                 bail!("Terminal observation capabilities are invalid.");
             }
-            grant.observations.subscribe(manager,string("sessionId")?,string("tabId")?)
+            let session = string("sessionId")?;
+            let tab = string("tabId")?;
+            let entry = crate::store::index::get(session)?;
+            if entry.tab(tab).is_some() {
+                grant.observations.subscribe(manager, session, tab)
+            } else {
+                let (pane, _) = resolve_standalone_shell(manager, &entry, tab)?;
+                grant.shell_observations.subscribe(manager, session, tab, &pane)
+            }
         }
-        "unobserve" => Ok(serde_json::json!({"removed":grant.observations.unsubscribe(string("subscriptionId")?)})),
-        "output" => grant.observations.poll(),
+        "unobserve" => {
+            let id = string("subscriptionId")?;
+            let removed = grant.observations.unsubscribe(id) || grant.shell_observations.unsubscribe(id);
+            Ok(serde_json::json!({"removed": removed}))
+        }
+        "output" => {
+            let mut packets = grant.observations.poll()?.as_array().cloned().unwrap_or_default();
+            if let Some(shell_packets) = grant.shell_observations.poll()?.as_array() {
+                packets.extend(shell_packets.iter().cloned());
+            }
+            Ok(Value::Array(packets))
+        }
         "reconcile" | "terminalRead" => {
             let session = string("sessionId")?;
             let tab = string("tabId")?;
             let entry = crate::store::index::get(session)?;
-            if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
             match method {
                 "reconcile" => {
+                    if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
                     manager.load_events(session, tab)?;
                     Ok(Value::Null)
                 }
                 _ => {
-                    let pane = manager.pane_of(session, tab).map(|pane|pane.pane_id)
-                        .unwrap_or_else(||entry.tab(tab).expect("validated tab").pane_id());
+                    let pane = if let Some(entry_tab) = entry.tab(tab) {
+                        manager.pane_of(session, tab).map(|pane| pane.pane_id).unwrap_or_else(|| entry_tab.pane_id())
+                    } else {
+                        resolve_standalone_shell(manager, &entry, tab)?.0
+                    };
                     let bytes = manager.terminals().read_output(&pane).context("Terminal output is unavailable.")?;
                     Ok(serde_json::json!({"text":String::from_utf8_lossy(&bytes)}))
                 }
@@ -1055,6 +1155,11 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
 
 /// The most a phone's prompt may carry, attachments included.
 const MAX_PROMPT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_QUEUED_EDIT_BYTES: usize = 16 * 1024;
+pub(crate) const PTY_MIN_COLS: u16 = 20;
+pub(crate) const PTY_MAX_COLS: u16 = 300;
+pub(crate) const PTY_MIN_ROWS: u16 = 5;
+pub(crate) const PTY_MAX_ROWS: u16 = 120;
 
 /// A phone's prompt as the agent gets it: who it is from, then what was typed.
 fn attributed(actor: &Actor, grant: &Grant, prompt: &str) -> Result<String> {
@@ -1090,7 +1195,10 @@ fn phone_send(manager: &crate::session::SessionManager, actor: &Actor, grant: &G
 /// which come before a device's grant in the lock order. `None` for any other
 /// method.
 fn controls(manager: &crate::session::SessionManager, actor: &Actor, grant: &Grant, method: &str, params: &Value) -> Option<Result<Value>> {
-    const CHANGES: &[&str] = &["stop", "interrupt", "setModel", "setEffort", "setMode", "resendUnsent", "continue", "closeTab"];
+    const CHANGES: &[&str] = &[
+        "stop", "interrupt", "setModel", "setEffort", "setMode", "resendUnsent", "continue", "closeTab",
+        "cancelQueued", "editQueued", "sendQueuedNow", "setFastMode",
+    ];
     const READS: &[&str] = &["tab", "models", "prepareContinuation", "markRead", "messageQueue"];
     if !CHANGES.contains(&method) && !READS.contains(&method) { return None; }
     Some((|| {
@@ -1110,11 +1218,11 @@ fn controls(manager: &crate::session::SessionManager, actor: &Actor, grant: &Gra
                 "requestedModel": current.requested_model, "requestedEffort": current.requested_effort,
                 "requestedPermissionMode": current.requested_permission_mode, "status": manager.status_of(session, tab),
                 "transport": current.transport,
+                "fastMode": current.fast_mode(),
+                "requestedFastMode": current.requested_fast_mode(),
+                "fastModeNotice": current.fast_mode_notice(),
             }),
-            "messageQueue" => {
-                let (seq, held) = manager.held_queue_snapshot(session, tab)?;
-                serde_json::json!({"seq": seq, "held": held, "phone": manager.mobile.waiting(session, tab)})
-            }
+            "messageQueue" => queue_snapshot(manager, session, tab)?,
             "markRead" => { manager.mark_read(session, tab)?; Value::Null }
             "stop" => { manager.stop(session, tab)?; Value::Null }
             // Closing a tab as the desktop's tab strip does: its agent stops, its history stays.
@@ -1123,6 +1231,54 @@ fn controls(manager: &crate::session::SessionManager, actor: &Actor, grant: &Gra
             "setModel" => { manager.set_model(session, tab, string("model")?)?; Value::Null }
             "setEffort" => { manager.set_effort(session, tab, params["effort"].as_str())?; Value::Null }
             "setMode" => { manager.set_permission_mode(session, tab, string("mode")?)?; Value::Null }
+            "setFastMode" => {
+                let enabled = params["enabled"].as_bool().context("enabled must be true or false")?;
+                manager.set_fast_mode(session, tab, enabled)?;
+                let refreshed = crate::store::index::get(session)?;
+                let updated = refreshed.tab(tab).context("The tab does not belong to this session.")?;
+                serde_json::json!({
+                    "sessionId": session,
+                    "tabId": tab,
+                    "enabled": enabled,
+                    "fastMode": updated.fast_mode(),
+                    "requestedFastMode": updated.requested_fast_mode(),
+                })
+            }
+            "cancelQueued" => {
+                let item_id = string("itemId")?;
+                if manager.mobile.cancel_queued(session, tab, item_id) {
+                    manager.sink().emit(QUEUE_CHANGED, &());
+                } else {
+                    manager.change_held(session, tab, crate::session::held::Change::Delete { id: item_id.to_string() })?;
+                }
+                serde_json::json!({ "cancelled": true, "queue": queue_snapshot(manager, session, tab)? })
+            }
+            "editQueued" => {
+                let item_id = string("itemId")?;
+                let text = string("text")?.trim();
+                if text.is_empty() || text.len() > MAX_QUEUED_EDIT_BYTES {
+                    bail!("Queued message must contain 1 to {MAX_QUEUED_EDIT_BYTES} bytes.");
+                }
+                if manager.mobile.edit_queued(actor, grant, session, tab, item_id, text)? {
+                    manager.sink().emit(QUEUE_CHANGED, &());
+                } else {
+                    manager.change_held(session, tab, crate::session::held::Change::Edit { id: item_id.to_string(), text: text.to_string() })?;
+                }
+                serde_json::json!({ "edited": true, "queue": queue_snapshot(manager, session, tab)? })
+            }
+            "sendQueuedNow" => {
+                let item_id = string("itemId")?;
+                let queued = if manager.mobile.promote_queued(session, tab, item_id) {
+                    let _ = manager.interrupt(session, tab);
+                    manager.mobile.drain(manager);
+                    manager.sink().emit(QUEUE_CHANGED, &());
+                    manager.mobile.has_pending()
+                } else {
+                    let outcome = manager.change_held(session, tab, crate::session::held::Change::SendNow { id: item_id.to_string() })?;
+                    outcome.queued
+                };
+                serde_json::json!({ "queued": queued, "queue": queue_snapshot(manager, session, tab)? })
+            }
             "resendUnsent" => {
                 let (text, images) = manager.unsent_prompt(session, tab)?;
                 let permit = manager.mobile.permit(actor, string("connection")?, session, tab)?;
@@ -1153,6 +1309,674 @@ fn controls(manager: &crate::session::SessionManager, actor: &Actor, grant: &Gra
             }
         })
     })())
+}
+
+fn queue_snapshot(manager: &crate::session::SessionManager, session: &str, tab: &str) -> Result<Value> {
+    let (seq, held) = manager.held_queue_snapshot(session, tab)?;
+    Ok(serde_json::json!({"seq": seq, "held": held, "phone": manager.mobile.waiting(session, tab)}))
+}
+
+/// Phase 1 runtime operations for session lifecycle (PRO-629), checkpoints /
+/// reset / fork (PRO-631), and standalone shell terminals (PRO-633).
+fn lifecycle_and_tools(
+    manager: &crate::session::SessionManager,
+    _actor: &Actor,
+    grant: &Grant,
+    connection: &str,
+    method: &str,
+    params: &Value,
+) -> Option<Result<Value>> {
+    const READS: &[&str] = &["checkpoints", "ptyList"];
+    const CHANGES: &[&str] = &[
+        "renameSession", "setStatus", "setArchived", "deletePreflight", "deleteSession",
+        "renameTab", "reopenTab", "addTab",
+        "undoTurn", "keepTurn", "restoreUndo", "previewReset", "resetChat", "fork",
+        "ptySpawn", "ptyResize", "ptyRename", "ptyKill",
+    ];
+    if !READS.contains(&method) && !CHANGES.contains(&method) {
+        return None;
+    }
+    Some((|| {
+        let string = |key: &str| -> Result<&str> { params[key].as_str().with_context(|| format!("{key} must be a string")) };
+        if CHANGES.contains(&method) {
+            grant.driver()?;
+        }
+        drop(grant.enter()?);
+        match method {
+            // ---------------- PRO-629: Session & Worktree Lifecycle ----------------
+            "renameSession" => {
+                let session = string("sessionId")?;
+                let title = string("title")?.trim();
+                anyhow::ensure!(!title.is_empty() && title.chars().count() <= 200, "Session title must contain 1 to 200 characters.");
+                let patch = crate::session_ops::SessionPatch { title: Some(title.to_string()), ..Default::default() };
+                let updated = crate::session_ops::update_session_meta(session, &patch).map_err(anyhow::Error::msg)?;
+                manager.sink().emit("session_updated", &updated);
+                Ok(serde_json::json!({ "sessionId": updated.id, "title": updated.title }))
+            }
+            "setStatus" => {
+                let session = string("sessionId")?;
+                let status: Option<crate::store::index::ManualStatus> = match params.get("manualStatus") {
+                    None | Some(Value::Null) => None,
+                    Some(val) => Some(serde_json::from_value(val.clone()).context("Invalid manualStatus value.")?),
+                };
+                let updated = crate::store::index::update_session(session, |entry| {
+                    entry.manual_status = status;
+                    Ok(entry.clone())
+                })?;
+                manager.sink().emit("session_updated", &updated);
+                Ok(serde_json::json!({ "sessionId": updated.id, "manualStatus": updated.manual_status }))
+            }
+            "setArchived" => {
+                let session = string("sessionId")?;
+                let archived = params["archived"].as_bool().context("archived must be true or false")?;
+                let patch = crate::session_ops::SessionPatch { archived: Some(archived), ..Default::default() };
+                let updated = crate::session_ops::update_session_meta(session, &patch).map_err(anyhow::Error::msg)?;
+                manager.sink().emit("session_updated", &updated);
+                Ok(serde_json::json!({ "sessionId": updated.id, "archived": updated.archived }))
+            }
+            "deletePreflight" => {
+                let session = string("sessionId")?;
+                delete_preflight(session)
+            }
+            "deleteSession" => {
+                let session = string("sessionId")?;
+                let confirm_dirty = params.get("confirmDirty").and_then(Value::as_bool).unwrap_or(false);
+                if !confirm_dirty {
+                    let pre = delete_preflight(session)?;
+                    let is_worktree = pre["isWorktree"].as_bool().unwrap_or(false);
+                    let dirty = pre["dirtyFiles"].as_u64().unwrap_or(0);
+                    let unpushed = pre["unpushedCommits"].as_u64().unwrap_or(0);
+                    if is_worktree && (dirty > 0 || unpushed > 0) {
+                        bail!("This worktree has {dirty} uncommitted file(s) and {unpushed} unpushed commit(s). Confirm deletion with confirmDirty.");
+                    }
+                }
+                manager.delete_session(session)?;
+                Ok(serde_json::json!({ "sessionId": session, "deleted": true }))
+            }
+            "renameTab" => {
+                let session = string("sessionId")?;
+                let tab = string("tabId")?;
+                let entry = crate::store::index::get(session)?;
+                if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
+                let title = match params.get("title") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => {
+                        let trimmed = s.trim();
+                        anyhow::ensure!(trimmed.chars().count() <= 120, "Tab title must be at most 120 characters.");
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    }
+                    Some(_) => bail!("title must be a string or null"),
+                };
+                crate::session_ops::rename_tab_entry(session, tab, title).map_err(anyhow::Error::msg)?;
+                let updated = crate::store::index::get(session)?;
+                let resolved_title = updated.tab(tab).and_then(|t| t.title.clone());
+                manager.sink().emit("session_updated", &updated);
+                Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "title": resolved_title }))
+            }
+            "reopenTab" => {
+                let session = string("sessionId")?;
+                let _ = crate::store::index::get(session)?;
+                let target_tab_id = match params.get("tabId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(id) => id.to_string(),
+                    None => {
+                        let state = crate::store::index::tab_state()?;
+                        state.closed.into_iter().rev()
+                            .find(|closed| closed.session_id == session)
+                            .map(|closed| closed.tab.id)
+                            .context("There are no closed tabs to reopen in this session.")?
+                    }
+                };
+                let tab = crate::session_ops::reopen_tab_entry(session, &target_tab_id).map_err(anyhow::Error::msg)?;
+                let updated = crate::store::index::get(session)?;
+                manager.sink().emit("session_updated", &updated);
+                Ok(serde_json::json!({ "sessionId": session, "tab": sanitized_tab(&tab) }))
+            }
+            "addTab" => {
+                let session = string("sessionId")?;
+                let _ = crate::store::index::get(session)?;
+                let harness = string("harness")?;
+                let agent = crate::harness::offered().into_iter().find(|h| h.id == harness)
+                    .with_context(|| crate::platform_profile::localize(&format!("{harness} is not an agent this Mac offers.")))?;
+                if !agent.available {
+                    bail!("{}", crate::platform_profile::localize(&format!("{} is not installed on this Mac.", agent.name)));
+                }
+                let model = params.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+                let effort = params.get("effort").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+                let mode = crate::store::index::requested_mode(params.get("permissionMode").and_then(Value::as_str).map(String::from));
+                if let Some(m) = mode.as_deref() {
+                    if !matches!(m, "plan" | "manual" | "auto" | "acceptEdits" | "bypassPermissions") {
+                        bail!("Unknown permission mode {m}.");
+                    }
+                }
+                let account = crate::session_ops::requested_account(params.get("account").and_then(Value::as_str)).map_err(anyhow::Error::msg)?;
+                let mut new_tab = crate::session_ops::NewTab {
+                    harness: agent.id,
+                    transport: Default::default(),
+                    model,
+                    effort,
+                    permission_mode: mode,
+                };
+                crate::session_ops::prefer_native_codex(&mut new_tab, false);
+                let created = manager.add_tab_on(session, &new_tab, account.as_deref())?;
+                Ok(serde_json::json!({ "sessionId": session, "tab": sanitized_tab(&created) }))
+            }
+
+            // ---------------- PRO-631: Checkpoints, Reset, Fork ----------------
+            "checkpoints" => {
+                let (session, tab) = (string("sessionId")?, string("tabId")?);
+                let entry = crate::store::index::get(session)?;
+                if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
+                let _ = manager.flush_checkpoints();
+                checkpoints_for_tab(session, tab)
+            }
+            "undoTurn" => {
+                let (session, tab) = (string("sessionId")?, string("tabId")?);
+                let entry = crate::store::index::get(session)?;
+                if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
+                let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
+                let confirmed = params.get("confirmed").and_then(Value::as_str);
+                let _ = manager.flush_checkpoints();
+                let res = crate::checkpoints::undo(session, tab, seq, confirmed)?;
+                Ok(serde_json::json!({
+                    "overlap": res.overlap,
+                    "token": res.token,
+                    "undone": res.undone,
+                    "canRestoreUndo": res.backup_ref.is_some(),
+                }))
+            }
+            "keepTurn" => {
+                let (session, tab) = (string("sessionId")?, string("tabId")?);
+                let entry = crate::store::index::get(session)?;
+                if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
+                let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
+                let _ = manager.flush_checkpoints();
+                crate::checkpoints::keep(session, tab, seq)?;
+                Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "seq": seq, "reviewed": true }))
+            }
+            "restoreUndo" => {
+                let (session, tab) = (string("sessionId")?, string("tabId")?);
+                let entry = crate::store::index::get(session)?;
+                if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
+                let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
+                let confirmed = params.get("confirmed").and_then(Value::as_str);
+                let _ = manager.flush_checkpoints();
+                let res = crate::checkpoints::restore_undo(session, tab, seq, confirmed)?;
+                Ok(serde_json::json!({
+                    "overlap": res.overlap,
+                    "token": res.token,
+                    "restored": res.undone,
+                }))
+            }
+            "previewReset" => {
+                let (session, tab) = (string("sessionId")?, string("tabId")?);
+                let entry = crate::store::index::get(session)?;
+                if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
+                let end_seq = params["endSeq"].as_u64().context("endSeq must be an integer")?;
+                let boundary = parse_reset_boundary(params.get("boundary"))?;
+                let preview = manager.preview_reset_chat(session, tab, end_seq, boundary)?;
+                Ok(serde_json::to_value(preview)?)
+            }
+            "resetChat" => {
+                let (session, tab) = (string("sessionId")?, string("tabId")?);
+                let entry = crate::store::index::get(session)?;
+                if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
+                let end_seq = params.get("endSeq").and_then(Value::as_u64);
+                let boundary = parse_reset_boundary(params.get("boundary"))?;
+                let reset_files = params.get("resetFiles").and_then(Value::as_bool).unwrap_or(false);
+                let confirm = params.get("confirm").and_then(Value::as_str);
+                let warning = manager.reset_chat_with_boundary(session, tab, end_seq, boundary, reset_files, confirm)?;
+                Ok(serde_json::json!({ "reset": true, "warning": warning }))
+            }
+            "fork" => {
+                let (session, tab) = (string("sessionId")?, string("tabId")?);
+                let entry = crate::store::index::get(session)?;
+                if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
+                let into: crate::session_fork::ForkInto = serde_json::from_value(params["into"].clone())
+                    .context("into must be \"tab\" or \"session\"")?;
+                let at_seq = params.get("atSeq").and_then(Value::as_u64);
+                match into {
+                    crate::session_fork::ForkInto::Tab => {
+                        let (updated, new_tab_id) = match at_seq {
+                            Some(seq) => crate::session_fork::fork_into_tab_contents(session, tab, seq).map_err(anyhow::Error::msg)?,
+                            None => crate::session_fork::fork_into_tab_latest_contents(session, tab).map_err(anyhow::Error::msg)?,
+                        };
+                        manager.sink().emit("session_updated", &updated);
+                        Ok(serde_json::json!({
+                            "sessionId": updated.id,
+                            "tabId": new_tab_id,
+                            "title": updated.title,
+                            "into": "tab",
+                            "note": Value::Null,
+                        }))
+                    }
+                    crate::session_fork::ForkInto::Session => {
+                        let (forked, note) = crate::session_fork::fork_session_contents(session, tab, at_seq).map_err(anyhow::Error::msg)?;
+                        let new_tab_id = forked.tabs.first().map(|t| t.id.clone()).unwrap_or_default();
+                        manager.sink().emit("session_created", &forked);
+                        Ok(serde_json::json!({
+                            "sessionId": forked.id,
+                            "tabId": new_tab_id,
+                            "title": forked.title,
+                            "into": "session",
+                            "note": note,
+                        }))
+                    }
+                }
+            }
+
+            // ---------------- PRO-633: Standalone Shell Terminals ----------------
+            "ptyList" => {
+                let session = string("sessionId")?;
+                let entry = crate::store::index::get(session)?;
+                let agent_panes: HashSet<&str> = entry.tabs.iter().filter_map(|t| t.follow.pane.as_deref()).collect();
+                let shell_name = default_shell_name();
+                let prefix = format!("{session}:");
+                let tabs: Vec<Value> = manager.terminals().shells().into_iter()
+                    .filter(|shell| shell.session_id == session && !agent_panes.contains(shell.id.as_str()))
+                    .filter_map(|shell| {
+                        let tab_id = shell.id.strip_prefix(&prefix)?.to_string();
+                        let (cols, rows) = manager.terminals().size(&shell.id).unwrap_or((80, 24));
+                        Some(serde_json::json!({
+                            "tabId": tab_id,
+                            "title": shell.title.unwrap_or_else(|| "Shell".into()),
+                            "shell": shell_name,
+                            "cols": cols,
+                            "rows": rows,
+                            "running": !shell.exited,
+                            "exitCode": Value::Null,
+                        }))
+                    })
+                    .collect();
+                Ok(serde_json::json!({ "sessionId": session, "tabs": tabs }))
+            }
+            "ptySpawn" => {
+                let session = string("sessionId")?;
+                let entry = crate::store::index::get(session)?;
+                if entry.worktree_removed {
+                    bail!("This session's worktree is no longer available.");
+                }
+                let root = crate::paths::canonicalize(std::path::Path::new(&entry.cwd))
+                    .context("This session's directory is no longer available.")?;
+                if !root.is_dir() {
+                    bail!("This session's directory is no longer available.");
+                }
+                let cols = parse_pty_dim(params.get("cols"), 80, PTY_MIN_COLS, PTY_MAX_COLS, "cols")?;
+                let rows = parse_pty_dim(params.get("rows"), 24, PTY_MIN_ROWS, PTY_MAX_ROWS, "rows")?;
+                let title = params.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+                    anyhow::ensure!(s.chars().count() <= 120, "Shell title must be at most 120 characters.");
+                    Ok(s.to_string())
+                }).transpose()?;
+                let tab_id = format!("shell-{}", uuid::Uuid::now_v7());
+                let pane_id = format!("{session}:{tab_id}");
+                let env = crate::session_ops::session_account_env(&entry);
+                let cwd_str = root.to_string_lossy().into_owned();
+                manager.terminals().spawn(
+                    manager.sink().clone(),
+                    &pane_id,
+                    crate::pty::PaneSpec { cwd: &cwd_str, cols, rows, command: None, env: &env },
+                )?;
+                let effective_title = if let Some(title) = title {
+                    manager.terminals().rename(&pane_id, &title);
+                    title
+                } else {
+                    let count = manager.terminals().shells().into_iter().filter(|s| s.session_id == session).count();
+                    let default_title = format!("Shell {count}");
+                    manager.terminals().set_title(&pane_id, &default_title);
+                    default_title
+                };
+                Ok(serde_json::json!({
+                    "sessionId": session,
+                    "tab": {
+                        "tabId": tab_id,
+                        "title": effective_title,
+                        "shell": default_shell_name(),
+                        "cols": cols,
+                        "rows": rows,
+                        "running": true,
+                        "exitCode": Value::Null,
+                    }
+                }))
+            }
+            "ptyResize" => {
+                let session = string("sessionId")?;
+                let tab = string("tabId")?;
+                let cols = parse_pty_dim(params.get("cols"), 0, PTY_MIN_COLS, PTY_MAX_COLS, "cols")?;
+                let rows = parse_pty_dim(params.get("rows"), 0, PTY_MIN_ROWS, PTY_MAX_ROWS, "rows")?;
+                let allow_shared = params.get("allowSharedResize").and_then(Value::as_bool).unwrap_or(false);
+                let entry = crate::store::index::get(session)?;
+                if let Some(entry_tab) = entry.tab(tab) {
+                    if !allow_shared && !manager.mobile.holds_driver(connection, session, tab) {
+                        bail!("Resizing a shared agent terminal requires holding the steer lease or explicit opt-in.");
+                    }
+                    let pane_id = manager.pane_of(session, tab).map(|p| p.pane_id).unwrap_or_else(|| entry_tab.pane_id());
+                    manager.terminals().resize(&pane_id, cols, rows)?;
+                } else {
+                    let (pane_id, _) = resolve_standalone_shell(manager, &entry, tab)?;
+                    manager.terminals().resize(&pane_id, cols, rows)?;
+                }
+                Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "cols": cols, "rows": rows }))
+            }
+            "ptyRename" => {
+                let session = string("sessionId")?;
+                let tab = string("tabId")?;
+                let title = string("title")?.trim();
+                anyhow::ensure!(!title.is_empty() && title.chars().count() <= 120, "Shell title must contain 1 to 120 characters.");
+                let entry = crate::store::index::get(session)?;
+                let (pane_id, _) = resolve_standalone_shell(manager, &entry, tab)?;
+                manager.terminals().rename(&pane_id, title);
+                Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "title": title }))
+            }
+            "ptyKill" => {
+                let session = string("sessionId")?;
+                let tab = string("tabId")?;
+                let entry = crate::store::index::get(session)?;
+                let (pane_id, _) = resolve_standalone_shell(manager, &entry, tab)?;
+                manager.terminals().kill(&pane_id);
+                Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "killed": true }))
+            }
+            _ => unreachable!(),
+        }
+    })())
+}
+
+fn sanitized_tab(tab: &crate::store::index::TabEntry) -> Value {
+    serde_json::json!({
+        "id": tab.id,
+        "title": tab.title,
+        "harness": tab.harness,
+        "model": tab.model,
+        "effort": tab.effort,
+        "permissionMode": tab.permission_mode,
+        "status": tab.status,
+        "modified": tab.modified,
+    })
+}
+
+fn parse_reset_boundary(value: Option<&Value>) -> Result<crate::checkpoints::ResetBoundary> {
+    match value {
+        None | Some(Value::Null) => Ok(crate::checkpoints::ResetBoundary::AfterTurn),
+        Some(val) => serde_json::from_value(val.clone()).context("boundary must be \"beforeTurn\" or \"afterTurn\""),
+    }
+}
+
+pub(crate) fn delete_preflight(session_id: &str) -> Result<Value> {
+    let entry = crate::store::index::get(session_id)?;
+    let is_worktree = entry.worktree_name.is_some() && !entry.worktree_removed;
+    let cwd = std::path::Path::new(&entry.cwd);
+    let (dirty_files, unpushed_commits) = if is_worktree {
+        let name = entry.worktree_name.as_deref().unwrap();
+        let disp = crate::git::worktree_disposition(std::path::Path::new(&entry.project_path), name);
+        if disp.checked {
+            (disp.uncommitted, disp.unpushed)
+        } else if cwd.is_dir() {
+            let dirty = crate::git::run(cwd, &["status", "--porcelain", "--"]).map(|s| s.lines().count() as u32).unwrap_or(0);
+            (dirty, 0)
+        } else {
+            (0, 0)
+        }
+    } else if !entry.is_quick() && !entry.worktree_removed && cwd.is_dir() && crate::git::common_dir(cwd).is_some() {
+        let dirty = crate::git::run(cwd, &["status", "--porcelain", "--"]).map(|s| s.lines().count() as u32).unwrap_or(0);
+        let unpushed = crate::git::run(cwd, &["rev-list", "--count", "@{u}..HEAD"]).ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        (dirty, unpushed)
+    } else {
+        (0, 0)
+    };
+    let mut open_pr_url: Option<String> = crate::pr_associations::for_session(session_id, Vec::new())
+        .ok()
+        .and_then(|assocs| assocs.into_iter().next().map(|a| a.url));
+    if open_pr_url.is_none()
+        && !entry.is_quick()
+        && !entry.worktree_removed
+        && cwd.is_dir()
+        && crate::data_privacy::require_network().is_ok()
+    {
+        if let Some(branch) = entry.branch.as_deref().filter(|b| !b.is_empty()) {
+            if let Ok(prs) = crate::github::prs_for_branch(cwd, branch) {
+                open_pr_url = prs.into_iter()
+                    .find(|pr| pr.state.eq_ignore_ascii_case("OPEN"))
+                    .map(|pr| pr.url);
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "sessionId": entry.id,
+        "unpushedCommits": unpushed_commits,
+        "openPrUrl": open_pr_url,
+        "dirtyFiles": dirty_files,
+        "isWorktree": is_worktree,
+    }))
+}
+
+fn checkpoints_for_tab(session: &str, tab: &str) -> Result<Value> {
+    #[derive(Deserialize)]
+    struct RawTurn {
+        seq: u64,
+        #[serde(default)]
+        end: Option<String>,
+        #[serde(default)]
+        abandoned: bool,
+    }
+    #[derive(Default, Deserialize)]
+    struct RawState {
+        #[serde(default)]
+        turns: Vec<RawTurn>,
+    }
+    let path = crate::store::root()?.join("sessions").join(session).join(format!("checkpoints-{tab}.json"));
+    let state: RawState = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => RawState::default(),
+        Err(err) => return Err(err.into()),
+    };
+    let mut out = Vec::new();
+    for turn in state.turns.into_iter().filter(|t| t.end.is_some() && !t.abandoned) {
+        if let Ok(Some(cp)) = crate::checkpoints::get(session, tab, turn.seq) {
+            out.push(serde_json::json!({
+                "seq": turn.seq,
+                "number": cp.number,
+                "reviewed": cp.reviewed,
+                "undone": cp.undone,
+                "restored": cp.restored,
+                "canRestoreUndo": cp.backup_ref.is_some(),
+                "fileCount": cp.files.len(),
+                "files": cp.files.iter().map(|f| serde_json::json!({
+                    "path": f.path,
+                    "oldPath": f.old_path,
+                    "status": f.status,
+                    "additions": f.additions,
+                    "deletions": f.deletions,
+                })).collect::<Vec<_>>(),
+                "expiresIn": cp.expires_in,
+                "unavailableReason": cp.unavailable_reason,
+            }));
+        }
+    }
+    Ok(serde_json::json!({ "checkpoints": out }))
+}
+
+fn validate_shell_tab_id(tab_id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !tab_id.is_empty()
+            && tab_id.len() <= 128
+            && !tab_id.contains("..")
+            && tab_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')),
+        "Invalid shell tab id."
+    );
+    Ok(())
+}
+
+fn resolve_standalone_shell(
+    manager: &crate::session::SessionManager,
+    entry: &crate::store::index::SessionEntry,
+    tab_id: &str,
+) -> Result<(String, crate::pty::ShellPane)> {
+    validate_shell_tab_id(tab_id)?;
+    let pane_id = format!("{}:{tab_id}", entry.id);
+    if entry.tabs.iter().any(|t| t.follow.pane.as_deref() == Some(pane_id.as_str())) {
+        bail!("That terminal belongs to an agent tab, not a standalone shell.");
+    }
+    let shell = manager.terminals().shell(&pane_id)
+        .filter(|s| s.session_id == entry.id)
+        .context("Shell terminal not found in this session.")?;
+    Ok((pane_id, shell))
+}
+
+fn parse_pty_dim(value: Option<&Value>, default: u16, min: u16, max: u16, name: &str) -> Result<u16> {
+    let raw = match value {
+        None | Some(Value::Null) if default > 0 => default,
+        Some(v) => v.as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .with_context(|| format!("{name} must be an integer between {min} and {max}"))?,
+        _ => bail!("{name} must be an integer between {min} and {max}"),
+    };
+    anyhow::ensure!((min..=max).contains(&raw), "{name} must be between {min} and {max}");
+    Ok(raw)
+}
+
+fn default_shell_name() -> String {
+    #[cfg(unix)]
+    let raw = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
+    #[cfg(windows)]
+    let raw = std::env::var("COMSPEC").unwrap_or_else(|_| "powershell".into());
+    std::path::Path::new(&raw)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("shell")
+        .to_string()
+}
+
+/// Bounded observations for standalone shell panes (PRO-633), paralleling
+/// `mobile_output::Observations` without altering agent tab observation paths.
+#[derive(Default)]
+struct ShellObservations(Mutex<HashMap<String, ShellView>>);
+
+struct ShellView {
+    terminals: Arc<crate::pty::Terminals>,
+    pane: String,
+    token: String,
+    buffer: Arc<Mutex<ShellBuffer>>,
+    size: Mutex<Option<(u16, u16)>>,
+}
+
+#[derive(Default)]
+struct ShellBuffer {
+    bytes: Vec<u8>,
+    failed: bool,
+    received: u64,
+    carry: Vec<u8>,
+}
+
+const SHELL_VIEW_LIMIT: usize = 1024 * 1024;
+const SHELL_LIVE_PACKET: usize = 64 * 1024;
+
+impl ShellBuffer {
+    fn push(&mut self, bytes: &[u8]) -> bool {
+        if self.failed || self.bytes.len() + bytes.len() > SHELL_VIEW_LIMIT {
+            self.failed = true;
+            return false;
+        }
+        self.bytes.extend_from_slice(bytes);
+        self.received += bytes.len() as u64;
+        true
+    }
+
+    fn take(&mut self, limit: usize) -> Result<(String, u64)> {
+        if self.failed { bail!("Mobile terminal observation fell behind. Subscribe again for retained scrollback."); }
+        let count = self.bytes.len().min(limit);
+        let mut bytes = std::mem::take(&mut self.carry);
+        bytes.extend(self.bytes.drain(..count));
+        let mut complete = bytes.len();
+        let mut cursor = 0;
+        while cursor < bytes.len() {
+            match std::str::from_utf8(&bytes[cursor..]) {
+                Ok(_) => break,
+                Err(error) => match error.error_len() {
+                    Some(length) => cursor += error.valid_up_to() + length,
+                    None => { complete = cursor + error.valid_up_to(); break; }
+                }
+            }
+        }
+        self.carry = bytes.split_off(complete);
+        Ok((String::from_utf8_lossy(&bytes).into_owned(), self.received - self.bytes.len() as u64))
+    }
+}
+
+impl ShellView {
+    fn read(&self, limit: usize) -> Result<String> {
+        let (text, drawn) = self.buffer.lock().unwrap().take(limit)?;
+        self.terminals.ack(&self.pane, &self.token, drawn);
+        Ok(text)
+    }
+
+    fn resized(&self) -> Option<(u16, u16)> {
+        let now = self.terminals.size(&self.pane).ok()?;
+        let mut told = self.size.lock().unwrap();
+        (*told != Some(now)).then(|| { *told = Some(now); now })
+    }
+}
+
+impl Drop for ShellView {
+    fn drop(&mut self) {
+        self.terminals.detach(&self.pane, &self.token);
+    }
+}
+
+impl ShellObservations {
+    fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+
+    fn subscribe(&self, manager: &crate::session::SessionManager, _session: &str, _tab: &str, pane: &str) -> Result<Value> {
+        let mut views = self.0.lock().unwrap();
+        if views.len() >= 8 { bail!("Too many mobile terminal observations."); }
+        let terminals = manager.terminals();
+        if terminals.read_output(pane).is_none() { bail!("Terminal output is unavailable."); }
+        let token = uuid::Uuid::new_v4().to_string();
+        let buffer = Arc::new(Mutex::new(ShellBuffer::default()));
+        let output = buffer.clone();
+        let view = ShellView {
+            terminals: terminals.clone(),
+            pane: pane.to_string(),
+            token: token.clone(),
+            buffer,
+            size: Mutex::new(None),
+        };
+        terminals.attach(&format!("mobile-shell-{token}"), &view.pane, &token, Box::new(move |bytes| output.lock().unwrap().push(bytes)));
+        let initial = view.read(usize::MAX)?;
+        let mut reply = serde_json::json!({"subscriptionId": token, "type": "scrollback", "serialized": initial});
+        if let Some((cols, rows)) = view.resized() {
+            reply["cols"] = serde_json::json!(cols);
+            reply["rows"] = serde_json::json!(rows);
+        }
+        views.insert(token, view);
+        Ok(reply)
+    }
+
+    fn unsubscribe(&self, id: &str) -> bool {
+        self.0.lock().unwrap().remove(id).is_some()
+    }
+
+    fn poll(&self) -> Result<Value> {
+        let views = self.0.lock().unwrap();
+        let mut packets = Vec::new();
+        for (id, view) in views.iter() {
+            if view.terminals.shell(&view.pane).is_none() {
+                bail!("The observed shell terminal was closed.");
+            }
+            let resized = view.resized();
+            let text = view.read(SHELL_LIVE_PACKET)?;
+            if text.is_empty() && resized.is_none() { continue; }
+            let mut packet = serde_json::json!({"subscriptionId": id, "text": text});
+            if let Some((cols, rows)) = resized {
+                packet["cols"] = serde_json::json!(cols);
+                packet["rows"] = serde_json::json!(rows);
+            }
+            packets.push(packet);
+        }
+        Ok(serde_json::json!(packets))
+    }
 }
 
 /// The settings of this Mac a phone shows and may change. Paths, credentials
@@ -1190,9 +2014,34 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
         /// The agent account the phone chose (#980); none starts on the agent's default, as before accounts.
         #[serde(default)]
         account: Option<String>,
+        /// Optional Git base ref for a new worktree (PRO-629).
+        #[serde(default)]
+        base_ref: Option<String>,
+        /// Optional existing Git branch to check out in a new worktree (PRO-629).
+        #[serde(default)]
+        checkout_branch: Option<String>,
+        /// Optional GitHub pull request number to check out in a new worktree (PRO-629).
+        #[serde(default)]
+        checkout_pr: Option<u64>,
     }
     use crate::session_ops::{NewQuickChat, NewSession, NewTab};
     let p: Create = serde_json::from_value(params.clone()).context("Invalid new session request.")?;
+    let base_ref = p.base_ref.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let checkout_branch = p.checkout_branch.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let checkout_pr = p.checkout_pr;
+    if base_ref.as_deref().is_some_and(|r| r.starts_with('-')) {
+        bail!("Invalid baseRef.");
+    }
+    if checkout_branch.as_deref().is_some_and(|b| b.starts_with('-')) {
+        bail!("Invalid checkoutBranch.");
+    }
+    if base_ref.is_some() && checkout_branch.is_some() {
+        bail!("Choose either baseRef or checkoutBranch, not both.");
+    }
+    let has_git_target = base_ref.is_some() || checkout_branch.is_some() || checkout_pr.is_some();
+    if has_git_target && (p.quick || !p.use_worktree) {
+        bail!("baseRef, checkoutBranch, and checkoutPr require a Git project worktree.");
+    }
     let agent = crate::harness::offered().into_iter().find(|harness| harness.id == p.agent)
         .with_context(|| crate::platform_profile::localize(&format!("{} is not an agent this Mac offers.", p.agent)))?;
     if !agent.available { bail!("{}", crate::platform_profile::localize(&format!("{} is not installed on this Mac.", agent.name))); }
@@ -1215,13 +2064,14 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
                 bail!("{} is not a Git repository, so it has no worktrees. Start the session on its folder.", project.name);
             }
             let named = crate::names::from_prompt(&p.prompt);
+            let worktree_name = (p.use_worktree && checkout_branch.is_none() && checkout_pr.is_none() && !named.is_empty()).then_some(named);
             let req = NewSession {
                 parent: None,
                 section_id: None,
                 project_path: project.path, title, use_worktree: p.use_worktree, on_main: !p.use_worktree,
-                base_ref: None, worktree_name: (p.use_worktree && !named.is_empty()).then_some(named),
-                checkout_branch: None, issue: None, automation: None, cwd: None, tab: Some(tab),
-                checkout_pr: None,
+                base_ref, worktree_name,
+                checkout_branch, issue: None, automation: None, cwd: None, tab: Some(tab),
+                checkout_pr,
                 orchestrate: false,
             };
             crate::session_ops::validate_session_target(&req).map_err(|error| anyhow::anyhow!(error))?;

@@ -1,3 +1,9 @@
+import {
+  MANUAL_STATUSES,
+  MANUAL_STATUS_LABELS,
+  normalizeManualStatus,
+  type ManualStatus,
+} from "@terminalx/portable/manualStatus";
 import { SESSION_STATUSES, sessionStatus, statusText, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
@@ -65,6 +71,10 @@ export interface ChatRow {
   pinned: boolean;
   /** Its place in the Mac's Pinned group while the sidebar is in its custom order; null otherwise. */
   pinnedRank: number | null;
+  /** Whether the session is archived on the Mac (PRO-629); absent from older Macs means active. */
+  archived: boolean;
+  /** Manual workflow status (`backlog`..`canceled`), or `null` when absent from older Macs. */
+  manualStatus: ManualStatus | null;
   tabs: TabRow[];
   /** Last activity, in ms; 0 when unknown. */
   time: number;
@@ -139,6 +149,8 @@ function chatRow(session: SessionSummary): ChatRow {
     needsYou: needsYou(status.status),
     pinned: session.pinned === true,
     pinnedRank: session.pinned === true && typeof session.pinnedRank === "number" && Number.isFinite(session.pinnedRank) ? session.pinnedRank : null,
+    archived: session.archived === true,
+    manualStatus: session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null,
     tabs,
     time: parsedTime(session.modified),
   };
@@ -175,10 +187,98 @@ export function projectGroups(rows: ChatRow[]): ProjectGroup[] {
 export type ListFilter = "all" | "needs" | "working";
 export const LIST_FILTERS: readonly { id: ListFilter; label: string }[] = [{ id: "all", label: "All" }, { id: "needs", label: "Needs you" }, { id: "working", label: "Working" }];
 
-const inFilter = (row: ChatRow, filter: ListFilter) => filter === "all" || (filter === "needs" ? row.needsYou : row.status.mark === "working");
+/** Extended list filters including Archived sessions (PRO-629). */
+export type SessionListFilter = ListFilter | "archived";
+export const SESSION_LIST_FILTERS: readonly { id: SessionListFilter; label: string }[] = [
+  ...LIST_FILTERS,
+  { id: "archived", label: "Archived" },
+];
+
+/** Filter choice for manual workflow status (`backlog`..`canceled`, or `"all"`). */
+export type ManualStatusFilter = "all" | ManualStatus;
+export const MANUAL_STATUS_FILTERS: readonly { id: ManualStatusFilter; label: string }[] = [
+  { id: "all", label: "All statuses" },
+  ...MANUAL_STATUSES.map((id) => ({ id, label: MANUAL_STATUS_LABELS[id] })),
+];
+
+/** The Archived section's key. */
+export const ARCHIVED_SECTION = "archived";
+
+/** Non-archived sessions. */
+export function activeRows(rows: ChatRow[]): ChatRow[] {
+  return rows.filter((row) => !row.archived);
+}
+
+/** Archived sessions only. */
+export function archivedRows(rows: ChatRow[]): ChatRow[] {
+  return rows.filter((row) => row.archived);
+}
+
+/** Normalized manual workflow status for a row (older hosts without `manualStatus` default to `"backlog"`). */
+export function rowManualStatus(row: ChatRow): ManualStatus {
+  return normalizeManualStatus(row.manualStatus);
+}
+
+/** Filter rows by manual workflow status (`"all"` returns all rows). */
+export function filterRowsByManualStatus(rows: ChatRow[], filter: ManualStatusFilter): ChatRow[] {
+  if (filter === "all") return rows;
+  return rows.filter((row) => rowManualStatus(row) === filter);
+}
+
+const inFilter = (row: ChatRow, filter: SessionListFilter) => {
+  if (filter === "archived") return row.archived;
+  if (row.archived) return false;
+  return filter === "all" || (filter === "needs" ? row.needsYou : row.status.mark === "working");
+};
 
 export function filterCounts(rows: ChatRow[]): Record<ListFilter, number> {
-  return { all: rows.length, needs: rows.filter((row) => inFilter(row, "needs")).length, working: rows.filter((row) => inFilter(row, "working")).length };
+  const active = activeRows(rows);
+  return { all: active.length, needs: active.filter((row) => inFilter(row, "needs")).length, working: active.filter((row) => inFilter(row, "working")).length };
+}
+
+/** Counts across all filters including Archived (PRO-629). */
+export function sessionFilterCounts(rows: ChatRow[]): Record<SessionListFilter, number> {
+  const base = filterCounts(rows);
+  return { ...base, archived: archivedRows(rows).length };
+}
+
+/** Count rows in each manual workflow status (`backlog`..`canceled`). Excludes archived by default. */
+export function manualStatusCounts(
+  rows: ChatRow[],
+  options: { includeArchived?: boolean } = {},
+): Record<ManualStatus, number> {
+  const counts: Record<ManualStatus, number> = {
+    backlog: 0,
+    in_progress: 0,
+    in_review: 0,
+    done: 0,
+    canceled: 0,
+  };
+  const pool = options.includeArchived ? rows : activeRows(rows);
+  for (const row of pool) {
+    counts[rowManualStatus(row)] += 1;
+  }
+  return counts;
+}
+
+/** Group rows by manual workflow status in canonical workflow order (`backlog` → `canceled`). */
+export function manualStatusSections(
+  rows: ChatRow[],
+  options: { includeEmpty?: boolean; includeArchived?: boolean } = {},
+): RowSection[] {
+  const pool = options.includeArchived ? rows : activeRows(rows);
+  const buckets = new Map<ManualStatus, ChatRow[]>(MANUAL_STATUSES.map((status) => [status, []]));
+  for (const row of pool) {
+    buckets.get(rowManualStatus(row))!.push(row);
+  }
+  const sections: RowSection[] = [];
+  for (const status of MANUAL_STATUSES) {
+    const data = buckets.get(status)!;
+    if (data.length || options.includeEmpty) {
+      sections.push({ key: `status:${status}`, title: MANUAL_STATUS_LABELS[status], data });
+    }
+  }
+  return sections;
 }
 
 /** A run of rows under a heading; an empty title has none. */
@@ -199,6 +299,13 @@ export function pinnedOrder(rows: ChatRow[]): ChatRow[] {
     : right.time - left.time);
 }
 
+export interface ListSectionsOptions {
+  /** Restrict rows to a specific manual workflow status (defaults to `"all"`). */
+  manualStatus?: ManualStatusFilter;
+  /** Group rows by manual workflow status instead of project (`filter === "all"` / `"archived"`). */
+  groupBy?: "project" | "manualStatus";
+}
+
 /**
  * The list as 22.04 lays it out. Under All, what waits on the person comes
  * first in its own section, across projects; then what the Mac pinned, out
@@ -206,9 +313,27 @@ export function pinnedOrder(rows: ChatRow[]): ChatRow[] {
  * project. A pinned session waiting on the person is in "Needs you" only, so
  * no session is listed twice. "Needs you" is that section alone; "Working"
  * and a search keep their rows by project, pinned ones among them.
+ * Under "archived", only archived sessions are shown (grouped by project or
+ * manual status). Active filters always exclude archived sessions.
  */
-export function listSections(rows: ChatRow[], filter: ListFilter, searching = false): RowSection[] {
-  const shown = rows.filter((row) => inFilter(row, filter));
+export function listSections(
+  rows: ChatRow[],
+  filter: SessionListFilter,
+  searching = false,
+  options?: ListSectionsOptions,
+): RowSection[] {
+  const byFilter = rows.filter((row) => inFilter(row, filter));
+  const shown = options?.manualStatus ? filterRowsByManualStatus(byFilter, options.manualStatus) : byFilter;
+  if (filter === "archived") {
+    if (!shown.length) return [];
+    if (options?.groupBy === "manualStatus") {
+      return manualStatusSections(shown, { includeArchived: true });
+    }
+    return projectGroups(shown).map((group) => ({ key: `${ARCHIVED_SECTION}:${group.project}`, title: group.project, data: group.rows }));
+  }
+  if (options?.groupBy === "manualStatus") {
+    return manualStatusSections(shown, { includeArchived: false });
+  }
   if (filter === "needs") return shown.length ? [{ key: "needs", title: "", data: shown }] : [];
   const all = filter === "all";
   const waiting = all ? shown.filter((row) => row.needsYou) : [];
@@ -244,7 +369,7 @@ export const isCloudRow = (row: ListRow): row is CloudPinRow => "kind" in row &&
  * the cloud ones follow; otherwise all go by their latest activity. Only the
  * All list, out of a search, has a Pinned section.
  */
-export function withPinnedCloud(sections: RowSection[], cloud: CloudPinRow[], filter: ListFilter, searching = false): RowSection<ListRow>[] {
+export function withPinnedCloud(sections: RowSection[], cloud: CloudPinRow[], filter: SessionListFilter, searching = false): RowSection<ListRow>[] {
   if (filter !== "all" || searching || !cloud.length) return sections;
   const byTime = [...cloud].sort((left, right) => right.time - left.time);
   const at = sections.findIndex((section) => section.key === PINNED_SECTION);

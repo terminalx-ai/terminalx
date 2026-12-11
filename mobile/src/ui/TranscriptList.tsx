@@ -1,4 +1,4 @@
-import { createContext, createElement, isValidElement, useCallback, useContext, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactElement } from "react";
+import { createContext, createElement, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactElement } from "react";
 import { FlatList, StyleSheet, View, type FlatListProps } from "react-native";
 import { ArrowDown } from "lucide-react-native";
 import { keyboardDismissMode } from "./keyboard";
@@ -38,12 +38,14 @@ type Props<Item> = Pick<FlatListProps<Item>, "data" | "renderItem" | "keyExtract
   latest?: ReactElement | null;
   /** Room kept at the latest edge for a composer floating over the list, which the latest rows scroll clear of. */
   inset?: number;
+  /** Optional scroll target (`ChatFind` active match or `PromptMap` jump); `nonce` forces re-scroll to same item. */
+  scrollTarget?: { key: string; nonce: number } | null;
 };
 
 // Give this component a conversation key (or remount its parent) when switching
 // agents. Data stays chronological at the call site; native offset zero is the
 // latest edge, even before cache/host data or variable-height rows finish layout.
-export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentContainerStyle, ListEmptyComponent, inset = 0, ...props }: Props<Item>) {
+export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentContainerStyle, ListEmptyComponent, inset = 0, scrollTarget = null, keyExtractor, ...props }: Props<Item>) {
   const { palette } = useTheme();
   const list = useRef<FlatList<Item>>(null);
   const container = useRef<ComponentRef<typeof View>>(null);
@@ -67,13 +69,31 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
     }));
   }, [inset]);
 
+  // Scroll to a specific row key when requested by ChatFind or PromptMap (PRO-631).
+  useEffect(() => {
+    if (!scrollTarget || !keyExtractor) return;
+    const targetIndex = newestFirst.findIndex((item, index) => keyExtractor(item, index) === scrollTarget.key);
+    if (targetIndex < 0) return;
+    following.current = targetIndex === 0;
+    if (targetIndex > 0) setAwayFromLatest(true);
+    try {
+      list.current?.scrollToIndex?.({ index: targetIndex, animated: true, viewPosition: 0.5 });
+    } catch {
+      list.current?.scrollToOffset?.({ offset: targetIndex * 84, animated: true });
+    }
+  }, [scrollTarget, newestFirst, keyExtractor]);
+
   return <RevealContext.Provider value={reveal}><View ref={container} style={styles.container}>
     <FlatList
       {...props}
+      keyExtractor={keyExtractor}
       ref={list}
       testID="conversation-transcript"
       data={newestFirst}
       inverted
+      onScrollToIndexFailed={({ index, averageItemLength }) => {
+        list.current?.scrollToOffset?.({ offset: Math.max(0, index * Math.max(40, averageItemLength)), animated: true });
+      }}
       // Native row measurements determine the window. The initial batch stays
       // mounted even while reading history, so keep it small as well.
       initialNumToRender={8}
