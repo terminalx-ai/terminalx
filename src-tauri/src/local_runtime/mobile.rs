@@ -897,12 +897,18 @@ impl ApprovalPhone {
 /// - `composerExtras`: held-queue edit/cancel/send-now, Fast mode toggle, composer file/command/snippet/loadout reads (PRO-630).
 /// - `transcriptTools`: turn checkpoints, undo/keep/restore, reset preview/execute, fork, media preview, side questions (PRO-631).
 /// - `shellTerminals`: session-scoped standalone shell `pty.list`/`spawn`/`resize`/`rename`/`kill` (PRO-633).
+/// - `gitNetworkPr`: PR inspection/actions, CI check logs, conflicts, and network/sync git operations (PRO-634).
+/// - `diffReview`: inline diff review comments, reviewed files tracking, and batch submit to agent (PRO-635).
+/// - `fsWrite`: worktree-confined file write, mkdir, rename, and delete with optimistic mtime concurrency (PRO-635).
+/// - `issuesPipeline`: multi-tracker issues, work claims, issue pipeline controls, and `sessions.create.issue` (PRO-636).
+/// - `multiMachineTransfer`: SSH fleet discovery/listing and host-to-host workspace transfer orchestration (PRO-637).
 pub fn features() -> Value {
     serde_json::json!({
         "sendIds": 1, "sessionControls": 1, "sessionCreate": 1, "macSettings": 1,
         "terminal": 1, "closeTab": 1, "layeredConfiguration": 2, "questions": 1,
         "sessionAccounts": 1, "bots": 1, "pin": 1, "messageQueue": 1,
-        "sessionLifecycle": 1, "composerExtras": 1, "transcriptTools": 1, "shellTerminals": 1
+        "sessionLifecycle": 1, "composerExtras": 1, "transcriptTools": 1, "shellTerminals": 1,
+        "gitNetworkPr": 1, "diffReview": 1, "fsWrite": 1, "issuesPipeline": 1, "multiMachineTransfer": 1
     })
 }
 
@@ -1332,6 +1338,7 @@ fn lifecycle_and_tools(
         "renameTab", "reopenTab", "addTab",
         "undoTurn", "keepTurn", "restoreUndo", "previewReset", "resetChat", "fork",
         "ptySpawn", "ptyResize", "ptyRename", "ptyKill",
+        "pipelineStart", "pipelineAct", "pipelineConfigure",
     ];
     if !READS.contains(&method) && !CHANGES.contains(&method) {
         return None;
@@ -1673,6 +1680,37 @@ fn lifecycle_and_tools(
                 let (pane_id, _) = resolve_standalone_shell(manager, &entry, tab)?;
                 manager.terminals().kill(&pane_id);
                 Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "killed": true }))
+            }
+            // ---------------- PRO-636: Issue Pipeline Controls ----------------
+            "pipelineStart" => {
+                let session = string("sessionId")?;
+                let tab = string("tabId")?;
+                let adopt_pr = params.get("adoptPr").and_then(Value::as_bool).unwrap_or(true);
+                let op = if adopt_pr { "attach" } else { "start" };
+                let mut payload = serde_json::json!({ "sessionId": session, "tabId": tab });
+                if let Some(v) = params.get("autoMerge").and_then(Value::as_bool) {
+                    payload["autoMerge"] = serde_json::json!(v);
+                }
+                if let Some(v) = params.get("resolveConflicts").and_then(Value::as_bool) {
+                    payload["resolveConflicts"] = serde_json::json!(v);
+                }
+                manager.pipeline(op, payload)
+            }
+            "pipelineAct" => {
+                let id = string("id")?;
+                let action = params.get("action").cloned().context("action is required")?;
+                manager.pipeline("act", serde_json::json!({ "id": id, "action": action }))
+            }
+            "pipelineConfigure" => {
+                let id = string("id")?;
+                let mut last: Option<Value> = None;
+                if let Some(v) = params.get("autoMerge").and_then(Value::as_bool) {
+                    last = Some(manager.pipeline("autoMerge", serde_json::json!({ "id": id, "value": v }))?);
+                }
+                if let Some(v) = params.get("resolveConflicts").and_then(Value::as_bool) {
+                    last = Some(manager.pipeline("resolveConflicts", serde_json::json!({ "id": id, "value": v }))?);
+                }
+                last.context("At least one pipeline switch (autoMerge or resolveConflicts) must be provided.")
             }
             _ => unreachable!(),
         }
@@ -2023,12 +2061,30 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
         /// Optional GitHub pull request number to check out in a new worktree (PRO-629).
         #[serde(default)]
         checkout_pr: Option<u64>,
+        /// Optional linked tracker issue for the new session (PRO-636).
+        #[serde(default)]
+        issue: Option<crate::store::index::IssueRef>,
     }
     use crate::session_ops::{NewQuickChat, NewSession, NewTab};
     let p: Create = serde_json::from_value(params.clone()).context("Invalid new session request.")?;
     let base_ref = p.base_ref.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let checkout_branch = p.checkout_branch.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let checkout_pr = p.checkout_pr;
+    let issue = match p.issue {
+        Some(issue) => {
+            if !matches!(issue.provider.as_str(), "github" | "linear" | "jira") {
+                bail!("Unsupported issue provider '{}'.", issue.provider);
+            }
+            if issue.id.trim().is_empty() || issue.identifier.trim().is_empty() || issue.title.trim().is_empty() {
+                bail!("Issue reference must include id, identifier, and title.");
+            }
+            if !(issue.url.starts_with("https://") || issue.url.starts_with("http://")) {
+                bail!("Issue URL must start with https:// or http://.");
+            }
+            Some(issue)
+        }
+        None => None,
+    };
     if base_ref.as_deref().is_some_and(|r| r.starts_with('-')) {
         bail!("Invalid baseRef.");
     }
@@ -2070,7 +2126,7 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
                 section_id: None,
                 project_path: project.path, title, use_worktree: p.use_worktree, on_main: !p.use_worktree,
                 base_ref, worktree_name,
-                checkout_branch, issue: None, automation: None, cwd: None, tab: Some(tab),
+                checkout_branch, issue, automation: None, cwd: None, tab: Some(tab),
                 checkout_pr,
                 orchestrate: false,
             };

@@ -628,7 +628,9 @@ async fn paired_phone_can_browse_files_and_changes_over_e2ee_connection() {
     assert_eq!(escape["ok"], false, "{escape}");
     assert_eq!(escape["error"]["code"], "path_forbidden");
 
-    phone.request_with("8", "git.push", json!({ "repo": "." })).await;
+    // Phase 2 (PRO-634): Driver may call `git.push`, but force push on default/protected
+    // branch `main` is strictly forbidden over E2EE.
+    phone.request_with("8", "git.push", json!({ "repo": ".", "force": true })).await;
     let pushed = phone.read().await.unwrap();
     assert_eq!(pushed["ok"], false, "{pushed}");
     assert_eq!(pushed["error"]["code"], "forbidden");

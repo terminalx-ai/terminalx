@@ -12,6 +12,10 @@
 
 pub(crate) mod cloud_push;
 mod latest_worker;
+mod phase2_fleet_transfer;
+mod phase2_issues_pipeline;
+mod phase2_pr_git;
+mod phase2_review_fs;
 pub(crate) mod registry;
 pub(crate) mod rpc;
 pub(crate) mod send_ids;
@@ -881,6 +885,27 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "session.mediaPreview",
         // Standalone shell terminal listing (PRO-633).
         "pty.list",
+        // PR inspection, CI check logs & conflict reads (PRO-634).
+        "pr.info",
+        "pr.checks",
+        "pr.checkLog",
+        "pr.conversation",
+        "pr.reviewThreads",
+        "pr.stack",
+        "git.conflicts",
+        // Inline diff review comments & reviewed files reads (PRO-635).
+        "review.listComments",
+        "review.reviewedFiles",
+        // Multi-tracker issues & pipeline status reads (PRO-636).
+        "issues.list",
+        "issues.get",
+        "issues.comments",
+        "issues.claims",
+        "pipeline.status",
+        // SSH fleet & workspace transfer status reads (PRO-637).
+        "sshFleet.list",
+        "transfer.targets",
+        "transfer.status",
     ];
     const DRIVER: &[&str] = &[
         // What the phone calls itself (PRO-314).
@@ -950,6 +975,42 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "pty.resize",
         "pty.rename",
         "pty.kill",
+        // PR mutations & network/sync Git operations (PRO-634).
+        "pr.create",
+        "pr.markReady",
+        "pr.merge",
+        "pr.comment",
+        "pr.replyThread",
+        "pr.setAutopilot",
+        "git.push",
+        "git.pull",
+        "git.fetch",
+        "git.checkout",
+        "git.renameBranch",
+        "git.discard",
+        "git.abortMerge",
+        // Inline diff review mutations & worktree-confined FS writes (PRO-635).
+        "review.addComment",
+        "review.updateComment",
+        "review.deleteComment",
+        "review.setFileReviewed",
+        "review.submitToAgent",
+        "fs.write",
+        "fs.mkdir",
+        "fs.rename",
+        "fs.delete",
+        // Multi-tracker issue writes & pipeline lifecycle mutations (PRO-636).
+        "issues.create",
+        "issues.update",
+        "issues.comment",
+        "pipeline.start",
+        "pipeline.pause",
+        "pipeline.resume",
+        "pipeline.cancel",
+        "pipeline.configure",
+        // Host-to-host workspace transfer mutations (PRO-637).
+        "transfer.start",
+        "transfer.cancel",
     ];
     VIEWER.contains(&method) || (scope == DeviceScope::Driver && DRIVER.contains(&method))
 }
