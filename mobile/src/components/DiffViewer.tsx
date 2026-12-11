@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
+import { Check } from "lucide-react-native";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import {
   listRemoteDir,
@@ -18,6 +19,11 @@ import {
   type RemoteFile,
 } from "@terminalx/portable/workspaceFiles";
 import type { RemoteChangedFile, RemoteGit } from "@terminalx/portable/workspaceGit";
+import type {
+  ReviewAddCommentParams,
+  ReviewComment,
+  ReviewCommentSide,
+} from "../data/phase2-types";
 import { formatWorkspaceRpcError } from "../data/workspace-rpc";
 import { useTheme } from "../ui/theme";
 import {
@@ -31,6 +37,8 @@ import {
   type CodeRow,
 } from "./CodeView";
 import { ImageDiffView, isImagePath } from "./ImageDiffView";
+import { InlineCommentBubble } from "./review/InlineCommentBubble";
+import { InlineCommentComposer } from "./review/InlineCommentComposer";
 
 export type DiffLineKind = "context" | "add" | "del";
 
@@ -631,6 +639,26 @@ export interface DiffViewerProps {
   initialMode?: DiffViewMode;
   wrap?: boolean;
   transport?: () => "direct" | "relay" | null;
+  /** PRO-635: Inline review comments for this diff or across the session. */
+  comments?: readonly ReviewComment[];
+  /** PRO-635: Optional pre-grouped review comments by path. */
+  commentsByPath?: ReadonlyMap<string, ReviewComment[]>;
+  /** PRO-635: Enables tappable line gutter + composer + comment edit/delete (Driver + `diffReview`). */
+  canComment?: boolean;
+  /** PRO-635: Mutation-in-progress state for review actions. */
+  reviewBusy?: boolean;
+  /** PRO-635: Adds a new inline review comment anchored to `(path, line, side)`. */
+  onAddComment?: (params: Omit<ReviewAddCommentParams, "sessionId">) => Promise<boolean | void> | boolean | void;
+  /** PRO-635: Updates an existing inline review comment. */
+  onUpdateComment?: (id: string, revision: number, note: string) => Promise<boolean | void> | boolean | void;
+  /** PRO-635: Deletes an existing inline review comment. */
+  onDeleteComment?: (id: string, revision: number) => Promise<boolean | void> | boolean | void;
+  /** PRO-635: Set of file paths currently marked as reviewed. */
+  reviewedPaths?: ReadonlySet<string>;
+  /** PRO-635: Whether the user can toggle per-file reviewed checkboxes (Driver + `diffReview`). */
+  canToggleReviewed?: boolean;
+  /** PRO-635: Toggles reviewed state for a file path. */
+  onToggleReviewed?: (path: string, reviewed: boolean) => void;
 }
 
 /**
@@ -652,6 +680,16 @@ export function DiffViewer({
   initialMode = "unified",
   wrap = false,
   transport,
+  comments,
+  commentsByPath,
+  canComment = false,
+  reviewBusy = false,
+  onAddComment,
+  onUpdateComment,
+  onDeleteComment,
+  reviewedPaths,
+  canToggleReviewed = false,
+  onToggleReviewed,
 }: DiffViewerProps) {
   const { palette, name: themeName } = useTheme();
   const scheme = typeof useColorScheme === "function" ? useColorScheme() : "dark";
@@ -661,6 +699,12 @@ export function DiffViewer({
   const [mode, setMode] = useState<DiffViewMode>(initialMode);
   const [treeOpen, setTreeOpen] = useState(false);
   const [expandedGaps, setExpandedGaps] = useState<Set<string>>(() => new Set());
+  const [composerAnchor, setComposerAnchor] = useState<{
+    path: string;
+    line: number;
+    side: ReviewCommentSide;
+    lineText: string;
+  } | null>(null);
   const [activeFile, setActiveFile] = useState<RemoteChangedFile | null>(() =>
     files?.find((f) => f.path === selectedPath) ?? files?.[0] ?? null,
   );
@@ -767,6 +811,130 @@ export function DiffViewer({
   );
 
   const fileTree = useMemo(() => (files ? buildChangedFileTree(files) : []), [files]);
+  const activePath = activeFile?.path || resolvedDiff?.path || path || "";
+
+  useEffect(() => {
+    setComposerAnchor(null);
+  }, [activePath]);
+
+  const activeFileComments = useMemo<ReviewComment[]>(() => {
+    if (!activePath) return [];
+    if (commentsByPath) return commentsByPath.get(activePath) ?? [];
+    if (comments) return comments.filter((c) => c.path === activePath);
+    return [];
+  }, [activePath, commentsByPath, comments]);
+
+  const isActiveReviewed = Boolean(activePath && reviewedPaths?.has(activePath));
+
+  const handlePressDiffLine = useCallback(
+    (row: CodeRow) => {
+      if (!canComment || !activePath || row.hunk || row.expandable) return;
+      const side: ReviewCommentSide = row.sign === "−" ? "before" : "after";
+      const line = side === "before" ? (row.oldNumber ?? row.number) : (row.newNumber ?? row.number);
+      if (line === null) return;
+      setComposerAnchor({ path: activePath, line, side, lineText: row.text });
+    },
+    [canComment, activePath],
+  );
+
+  const handleSubmitInlineComment = useCallback(
+    async (note: string): Promise<boolean> => {
+      if (!composerAnchor || !onAddComment) return false;
+      const idx = unifiedRows.findIndex((r) =>
+        composerAnchor.side === "before"
+          ? r.sign !== "+" && r.oldNumber === composerAnchor.line
+          : r.sign !== "−" && r.newNumber === composerAnchor.line,
+      );
+      const contextBefore =
+        idx > 0
+          ? unifiedRows
+              .slice(Math.max(0, idx - 2), idx)
+              .filter((r) => !r.hunk && !r.expandable)
+              .map((r) => r.text)
+          : [];
+      const contextAfter =
+        idx >= 0
+          ? unifiedRows
+              .slice(idx + 1, idx + 3)
+              .filter((r) => !r.hunk && !r.expandable)
+              .map((r) => r.text)
+          : [];
+      const ok = await onAddComment({
+        path: composerAnchor.path,
+        side: composerAnchor.side,
+        startLine: composerAnchor.line,
+        endLine: composerAnchor.line,
+        lineText: composerAnchor.lineText,
+        note,
+        contextBefore,
+        contextAfter,
+      });
+      if (ok !== false) {
+        setComposerAnchor(null);
+        return true;
+      }
+      return false;
+    },
+    [composerAnchor, onAddComment, unifiedRows],
+  );
+
+  const hasInlineReviewSurface = Boolean(
+    canComment || activeFileComments.length > 0 || composerAnchor,
+  );
+
+  const renderAfterDiffRow = useCallback(
+    (row: CodeRow) => {
+      if (row.hunk || row.expandable) return null;
+      const matchingComments = activeFileComments.filter((comment) =>
+        comment.side === "before"
+          ? row.sign !== "+" && row.oldNumber === comment.startLine
+          : row.sign !== "−" && row.newNumber === comment.startLine,
+      );
+      const showComposer = Boolean(
+        composerAnchor &&
+          composerAnchor.path === activePath &&
+          (composerAnchor.side === "before"
+            ? row.sign !== "+" && row.oldNumber === composerAnchor.line
+            : row.sign !== "−" && row.newNumber === composerAnchor.line),
+      );
+      if (matchingComments.length === 0 && !showComposer) return null;
+      return (
+        <View style={styles.inlineThreadContainer}>
+          {matchingComments.map((comment) => (
+            <InlineCommentBubble
+              key={comment.id}
+              comment={comment}
+              canDrive={canComment}
+              busy={reviewBusy}
+              onUpdate={onUpdateComment}
+              onDelete={onDeleteComment}
+            />
+          ))}
+          {showComposer && composerAnchor ? (
+            <InlineCommentComposer
+              path={composerAnchor.path}
+              line={composerAnchor.line}
+              side={composerAnchor.side}
+              lineText={composerAnchor.lineText}
+              busy={reviewBusy}
+              onSubmit={handleSubmitInlineComment}
+              onCancel={() => setComposerAnchor(null)}
+            />
+          ) : null}
+        </View>
+      );
+    },
+    [
+      activeFileComments,
+      composerAnchor,
+      activePath,
+      canComment,
+      reviewBusy,
+      onUpdateComment,
+      onDeleteComment,
+      handleSubmitInlineComment,
+    ],
+  );
 
   const handleSelectFile = useCallback(
     (filePath: string) => {
@@ -784,7 +952,7 @@ export function DiffViewer({
       <View style={[styles.toolbar, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <View style={styles.headerMeta}>
           <Text numberOfLines={1} style={[styles.pathTitle, { color: palette.ink }]}>
-            {activeFile?.path || resolvedDiff?.path || path || "Diff"}
+            {activePath || "Diff"}
           </Text>
           {resolvedDiff ? (
             <View style={styles.stats}>
@@ -798,6 +966,47 @@ export function DiffViewer({
           ) : null}
         </View>
         <View style={styles.controls}>
+          {reviewedPaths !== undefined && activePath ? (
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityLabel={
+                isActiveReviewed
+                  ? `Unmark ${activePath} as reviewed`
+                  : `Mark ${activePath} as reviewed`
+              }
+              accessibilityState={{ checked: isActiveReviewed, disabled: !canToggleReviewed }}
+              disabled={!canToggleReviewed}
+              onPress={() => onToggleReviewed?.(activePath, !isActiveReviewed)}
+              style={[
+                styles.reviewedPill,
+                {
+                  backgroundColor: isActiveReviewed ? `${palette.success}24` : palette.raised,
+                  borderColor: isActiveReviewed ? palette.success : palette.border,
+                  opacity: canToggleReviewed ? 1 : 0.65,
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.reviewedBox,
+                  {
+                    backgroundColor: isActiveReviewed ? palette.success : "transparent",
+                    borderColor: isActiveReviewed ? palette.success : palette.muted,
+                  },
+                ]}
+              >
+                {isActiveReviewed ? <Check size={10} color="#ffffff" /> : null}
+              </View>
+              <Text
+                style={[
+                  styles.pillText,
+                  { color: isActiveReviewed ? palette.success : palette.ink },
+                ]}
+              >
+                Reviewed
+              </Text>
+            </Pressable>
+          ) : null}
           {files && files.length > 0 ? (
             <Pressable
               accessibilityRole="button"
@@ -836,6 +1045,9 @@ export function DiffViewer({
             selectedPath={activeFile?.path ?? resolvedDiff?.path}
             onSelect={handleSelectFile}
             tones={tones}
+            reviewedPaths={reviewedPaths}
+            canToggleReviewed={canToggleReviewed}
+            onToggleReviewed={onToggleReviewed}
           />
         </ScrollView>
       ) : null}
@@ -868,6 +1080,8 @@ export function DiffViewer({
           dualGutter
           wrap={wrap}
           onExpandGap={onExpandGap}
+          onPressLine={canComment ? handlePressDiffLine : undefined}
+          renderAfterRow={hasInlineReviewSurface ? renderAfterDiffRow : undefined}
           accessibilityLabel="Unified diff"
         />
       ) : (
@@ -889,12 +1103,18 @@ function FileTreeBranch({
   selectedPath,
   onSelect,
   tones,
+  reviewedPaths,
+  canToggleReviewed,
+  onToggleReviewed,
 }: {
   nodes: FileTreeNode[];
   depth: number;
   selectedPath?: string;
   onSelect: (path: string) => void;
   tones: DiffTones;
+  reviewedPaths?: ReadonlySet<string>;
+  canToggleReviewed?: boolean;
+  onToggleReviewed?: (path: string, reviewed: boolean) => void;
 }) {
   const { palette } = useTheme();
   return (
@@ -912,27 +1132,59 @@ function FileTreeBranch({
                 selectedPath={selectedPath}
                 onSelect={onSelect}
                 tones={tones}
+                reviewedPaths={reviewedPaths}
+                canToggleReviewed={canToggleReviewed}
+                onToggleReviewed={onToggleReviewed}
               />
             </>
           ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Open diff for ${node.path}`}
-              onPress={() => onSelect(node.path)}
+            <View
               style={[
                 styles.treeRow,
                 { paddingLeft: 12 + depth * 14 },
                 selectedPath === node.path ? { backgroundColor: palette.selected } : undefined,
               ]}
             >
-              <Text numberOfLines={1} style={[styles.treeFile, { color: palette.ink }]}>
-                {node.name}
-              </Text>
-              <Text style={styles.treeCounts}>
-                {node.additions ? <Text style={{ color: tones.add.fg }}>+{node.additions} </Text> : null}
-                {node.deletions ? <Text style={{ color: tones.del.fg }}>-{node.deletions}</Text> : null}
-              </Text>
-            </Pressable>
+              {reviewedPaths !== undefined ? (
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityLabel={`Toggle reviewed for ${node.path}`}
+                  accessibilityState={{ checked: reviewedPaths.has(node.path), disabled: !canToggleReviewed }}
+                  disabled={!canToggleReviewed}
+                  onPress={() => onToggleReviewed?.(node.path, !reviewedPaths.has(node.path))}
+                  style={[
+                    styles.treeCheckbox,
+                    {
+                      backgroundColor: reviewedPaths.has(node.path) ? palette.success : "transparent",
+                      borderColor: reviewedPaths.has(node.path) ? palette.success : palette.border,
+                    },
+                  ]}
+                >
+                  {reviewedPaths.has(node.path) ? <Check size={11} color="#ffffff" /> : null}
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Open diff for ${node.path}`}
+                onPress={() => onSelect(node.path)}
+                style={styles.treeFilePressable}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.treeFile,
+                    { color: palette.ink },
+                    reviewedPaths?.has(node.path) ? styles.treeFileReviewed : undefined,
+                  ]}
+                >
+                  {node.name}
+                </Text>
+                <Text style={styles.treeCounts}>
+                  {node.additions ? <Text style={{ color: tones.add.fg }}>+{node.additions} </Text> : null}
+                  {node.deletions ? <Text style={{ color: tones.del.fg }}>-{node.deletions}</Text> : null}
+                </Text>
+              </Pressable>
+            </View>
           )}
         </View>
       ))}
@@ -1161,4 +1413,42 @@ const styles = StyleSheet.create({
   },
   splitHunkText: { fontSize: 11, fontFamily: MONO_FONT, letterSpacing: 0.15 },
   splitExpandText: { fontSize: 11, fontWeight: "600", fontFamily: MONO_FONT },
+  inlineThreadContainer: { paddingVertical: 2 },
+  reviewedPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  reviewedBox: {
+    width: 15,
+    height: 15,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  treeCheckbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  treeFilePressable: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  treeFileReviewed: {
+    textDecorationLine: "line-through",
+    opacity: 0.65,
+  },
 });

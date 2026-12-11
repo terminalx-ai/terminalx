@@ -16,6 +16,7 @@ import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/dat
 import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "@mobile/data/local-crypto";
 import { retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "@mobile/data/transcript-sync";
 import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
+import { useIssuePipeline } from "@mobile/data/use-issues-pipeline";
 import {
   applyComposerTrigger,
   extractSnippetVariables,
@@ -57,6 +58,8 @@ import { rowName } from "@mobile/data/session-list";
 import { ChatTabs, NewChatSheet, SessionHeader } from "@mobile/ui/SessionChrome";
 import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/SessionChangesModal";
 import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
+import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
+import { LinkedIssueChip } from "@mobile/components/issues/LinkedIssueChip";
 import { SessionNotificationsSheet, useSessionOverride } from "@mobile/ui/notifications/SessionNotifications";
 import { LinkedText } from "@mobile/ui/LinkedText";
 import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow, TranscriptToolsContext } from "@mobile/ui/transcript";
@@ -152,6 +155,7 @@ export default function SessionScreen() {
   const hasComposerExtras = features?.composerExtras === 1 && typeof app.api?.hasComposerExtras === "function";
   const hasTranscriptTools = features?.transcriptTools === 1 && typeof app.api?.hasTranscriptTools === "function";
   const hasShellTerminals = features?.shellTerminals === 1 && typeof app.api?.hasShellTerminals === "function";
+  const hasIssuesPipeline = features?.issuesPipeline === 1 && typeof app.api?.hasIssuesPipeline === "function";
   // Whether this Mac takes an answer to an agent's question from a phone (#979): null until it has said.
   const answersQuestions = features ? features.questions === 1 : null;
   const [adding, setAdding] = useState(false);
@@ -164,6 +168,7 @@ export default function SessionScreen() {
   const [shellMenuTabId, setShellMenuTabId] = useState<string | null>(null);
   const [notifying, setNotifying] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [pipelineDrawerOpen, setPipelineDrawerOpen] = useState(false);
   const [deviceScope, setDeviceScope] = useState<DeviceScope | null>(null);
   const override = useSessionOverride(app.activeHost?.id ?? "", sessionId);
 
@@ -193,6 +198,11 @@ export default function SessionScreen() {
   const shellTerminals = useShellTerminals(hasShellTerminals ? app.api : null, sessionId, {
     deviceScope,
     autoLoad: linked && hasShellTerminals,
+  });
+  const issuePipeline = useIssuePipeline(hasIssuesPipeline ? app.api : null, {
+    sessionId,
+    deviceScope,
+    enabled: linked && hasIssuesPipeline,
   });
 
   useEffect(() => {
@@ -317,7 +327,61 @@ export default function SessionScreen() {
     <Stack.Screen options={{ title: label, headerShown: false }} />
     {params.botId && params.item && Number.isSafeInteger(Number(params.item)) ? <BotQuestionOver botId={params.botId} number={Number(params.item)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
     <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />
-    <SessionChangesModal visible={changesOpen} title={named} client={workspaceClient} worktree={summary?.worktree} deviceScope={deviceScope} canDrive={canDrive} transport={readTransport} onClose={() => setChangesOpen(false)} />
+    {hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline) ? (
+      <>
+        <LinkedIssueChip
+          issueRef={summary?.issueRef}
+          pipeline={issuePipeline.pipeline}
+          onPress={() => {
+            issuePipeline.clearError();
+            setPipelineDrawerOpen(true);
+          }}
+        />
+        <IssuePipelineDrawer
+          visible={pipelineDrawerOpen}
+          pipeline={issuePipeline.pipeline}
+          settings={issuePipeline.settings}
+          sessionId={sessionId}
+          tabId={tabId}
+          issueRef={summary?.issueRef}
+          canMutate={issuePipeline.canMutate}
+          loading={issuePipeline.loading}
+          busy={issuePipeline.busy}
+          error={issuePipeline.error}
+          onClose={() => setPipelineDrawerOpen(false)}
+          onStart={issuePipeline.start}
+          onPause={issuePipeline.pause}
+          onResume={issuePipeline.resume}
+          onCancel={issuePipeline.cancel}
+          onConfigure={issuePipeline.configure}
+          onJumpToSession={(ref) => {
+            router.push({
+              pathname: "/session/[sessionId]",
+              params: { sessionId: ref.sessionId, tabId: ref.tabId, hostId },
+            });
+          }}
+          onOpenIssue={(issue) => {
+            router.push({
+              pathname: "/issues/[issueId]",
+              params: { issueId: issue.id, provider: issue.provider, sessionId },
+            });
+          }}
+        />
+      </>
+    ) : null}
+    <SessionChangesModal
+      visible={changesOpen}
+      title={named}
+      client={workspaceClient}
+      worktree={summary?.worktree}
+      deviceScope={deviceScope}
+      canDrive={canDrive}
+      transport={readTransport}
+      hostApi={app.api}
+      sessionId={sessionId}
+      activeTabId={tabId}
+      onClose={() => setChangesOpen(false)}
+    />
     {/* Named by the session's own title, as its notifications name it (22.07), not by the branch the header shows. */}
     <SessionNotificationsSheet visible={notifying} hostId={hostId} sessionId={sessionId} name={summary?.title?.trim() || named} onClose={() => setNotifying(false)} />
     {useEnhancedStrip ? (

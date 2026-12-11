@@ -6,8 +6,9 @@
  * lightweight syntax tokenization, dual-column line numbers, and expandable
  * context controls.
  */
-import { memo, useMemo, type ReactElement } from "react";
-import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
+import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme } from "react-native";
+import { AlertTriangle, Check, RefreshCw } from "lucide-react-native";
 import { useTheme } from "../ui/theme";
 
 export type CodeLineTone = {
@@ -63,10 +64,36 @@ export interface CodeViewProps {
   dualGutter?: boolean;
   /** Called when the user taps an expandable context gap row. */
   onExpandGap?: (gapId: string) => void;
+  /** Called when the user taps a line's gutter (e.g. to open an inline diff comment composer). */
+  onPressLine?: (row: CodeRow) => void;
+  /** Optional inline content rendered directly below a code row (e.g. review comments / composer). */
+  renderAfterRow?: (row: CodeRow) => ReactNode;
   /** Optional footer component. */
   footer?: ReactElement | null;
   /** Optional accessibility label. */
   accessibilityLabel?: string;
+  /** PRO-635: Optional file path shown in Edit Mode save bar. */
+  filePath?: string;
+  /** PRO-635: Enables `Read | Edit` segmented toggle (Driver + `hasFsWrite`). */
+  canEdit?: boolean;
+  /** PRO-635: Raw UTF-8 text of the file for editing. */
+  initialText?: string;
+  /** PRO-635: Save-in-progress indicator. */
+  saving?: boolean;
+  /** PRO-635: Inline error message from `fs.write`. */
+  saveError?: string | null;
+  /** PRO-635: External-edit optimistic-concurrency conflict (`mtime`/`etag`). */
+  conflict?: { path: string; message: string } | null;
+  /** PRO-635: Called when the user taps Save in Edit Mode. Return `false` to keep editor open. */
+  onSave?: (text: string) => Promise<boolean | void> | boolean | void;
+  /** PRO-635: Called when the user chooses Reload on an external-edit conflict. */
+  onReloadConflict?: () => Promise<void> | void;
+  /** PRO-635: Called when the user chooses Overwrite on an external-edit conflict. */
+  onOverwriteConflict?: (text: string) => Promise<boolean | void> | boolean | void;
+  /** PRO-635: Dismisses conflict state if needed. */
+  onDismissConflict?: () => void;
+  /** PRO-635: Notifies parent whenever unsaved dirty state changes. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export const MONO_FONT = Platform?.select?.({ ios: "Menlo", android: "monospace", default: "monospace" }) ?? "monospace";
@@ -311,9 +338,16 @@ export function tokenizeCodeLine(line: string, language?: string | null): Syntax
   return tokens;
 }
 
+function tint(color: string | undefined, alphaHex: string): string | undefined {
+  if (!color) return undefined;
+  return /^#[0-9a-fA-F]{6}$/.test(color) ? `${color}${alphaHex}` : color;
+}
+
 /**
  * Renders file or diff rows with fixed-height virtualization, line numbers,
- * diff signs, syntax-highlighted tokens, and expandable context rows.
+ * diff signs, syntax-highlighted tokens, expandable context rows, optional
+ * inline diff review hooks, and optional PRO-635 Read/Edit mode with
+ * unsaved-changes guard and external-edit conflict resolution.
  */
 export function CodeView({
   rows,
@@ -322,13 +356,45 @@ export function CodeView({
   wrap = false,
   dualGutter = false,
   onExpandGap,
+  onPressLine,
+  renderAfterRow,
   footer,
   accessibilityLabel = "Code viewer",
+  filePath,
+  canEdit = false,
+  initialText,
+  saving = false,
+  saveError = null,
+  conflict = null,
+  onSave,
+  onReloadConflict,
+  onOverwriteConflict,
+  onDismissConflict,
+  onDirtyChange,
 }: CodeViewProps) {
   const { palette: themePalette, name: themeName } = useTheme();
   const scheme = typeof useColorScheme === "function" ? useColorScheme() : "dark";
   const isLight = scheme === "light" && themeName !== "Ember";
   const hasSigns = useMemo(() => rows.some((row) => row.sign !== undefined), [rows]);
+
+  const resolvedInitialText = useMemo(
+    () => (initialText !== undefined ? initialText : rows.map((r) => r.text).join("\n")),
+    [initialText, rows],
+  );
+  const [viewMode, setViewMode] = useState<"read" | "edit">("read");
+  const [draftText, setDraftText] = useState<string>(resolvedInitialText);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<"read" | "cancel" | null>(null);
+
+  useEffect(() => {
+    setDraftText(resolvedInitialText);
+    setPendingDiscardAction(null);
+  }, [resolvedInitialText, filePath]);
+
+  const isDirty = viewMode === "edit" && draftText !== resolvedInitialText;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   const mappedPalette = useMemo(
     () =>
@@ -354,40 +420,109 @@ export function CodeView({
     index,
   });
 
-  const renderRow = ({ item }: { item: CodeRow }) => (
-    <CodeLineRow
-      row={item}
-      palette={mappedPalette}
-      syntaxColors={syntaxColors}
-      language={language}
-      hasSigns={hasSigns}
-      dualGutter={dualGutter}
-      wrap={wrap}
-      mutedColor={themePalette.muted}
-      borderColor={themePalette.border}
-      raisedColor={themePalette.raised}
-      accentColor={themePalette.accent}
-      onExpandGap={onExpandGap}
-    />
-  );
+  const handleRequestReadMode = () => {
+    if (viewMode === "read") return;
+    if (isDirty) {
+      setPendingDiscardAction("read");
+      return;
+    }
+    onDismissConflict?.();
+    setViewMode("read");
+  };
 
-  if (wrap) {
-    return (
-      <FlatList
-        accessibilityLabel={accessibilityLabel}
-        style={styles.list}
-        data={rows}
-        keyExtractor={(item, index) => item.id ?? String(index)}
-        renderItem={renderRow}
-        initialNumToRender={50}
-        maxToRenderPerBatch={50}
-        windowSize={11}
-        ListFooterComponent={footer ?? undefined}
+  const handleRequestCancel = () => {
+    if (isDirty) {
+      setPendingDiscardAction("cancel");
+      return;
+    }
+    onDismissConflict?.();
+    setViewMode("read");
+  };
+
+  const handleConfirmDiscard = () => {
+    setDraftText(resolvedInitialText);
+    setPendingDiscardAction(null);
+    onDismissConflict?.();
+    setViewMode("read");
+  };
+
+  const handleSavePress = async () => {
+    if (!onSave || saving) return;
+    const res = await onSave(draftText);
+    if (res !== false) {
+      setPendingDiscardAction(null);
+      setViewMode("read");
+    }
+  };
+
+  const handleOverwritePress = async () => {
+    if (!onOverwriteConflict || saving) return;
+    const res = await onOverwriteConflict(draftText);
+    if (res !== false) {
+      setPendingDiscardAction(null);
+      setViewMode("read");
+    }
+  };
+
+  const handleReloadPress = async () => {
+    if (!onReloadConflict || saving) return;
+    await onReloadConflict();
+    setPendingDiscardAction(null);
+  };
+
+  const renderRow = ({ item }: { item: CodeRow }) => {
+    const after = renderAfterRow ? renderAfterRow(item) : null;
+    const lineNode = (
+      <CodeLineRow
+        row={item}
+        palette={mappedPalette}
+        syntaxColors={syntaxColors}
+        language={language}
+        hasSigns={hasSigns}
+        dualGutter={dualGutter}
+        wrap={wrap}
+        mutedColor={themePalette.muted}
+        borderColor={themePalette.border}
+        raisedColor={themePalette.raised}
+        accentColor={themePalette.accent}
+        onExpandGap={onExpandGap}
+        onPressLine={onPressLine}
       />
     );
-  }
+    if (!after) return lineNode;
+    return (
+      <View>
+        {lineNode}
+        {after}
+      </View>
+    );
+  };
 
-  return (
+  const readSurface = wrap ? (
+    <FlatList
+      accessibilityLabel={accessibilityLabel}
+      style={styles.list}
+      data={rows}
+      keyExtractor={(item, index) => item.id ?? String(index)}
+      renderItem={renderRow}
+      initialNumToRender={50}
+      maxToRenderPerBatch={50}
+      windowSize={11}
+      ListFooterComponent={footer ?? undefined}
+    />
+  ) : renderAfterRow ? (
+    <FlatList
+      accessibilityLabel={accessibilityLabel}
+      style={styles.list}
+      data={rows}
+      keyExtractor={(item, index) => item.id ?? String(index)}
+      renderItem={renderRow}
+      initialNumToRender={50}
+      maxToRenderPerBatch={50}
+      windowSize={11}
+      ListFooterComponent={footer ?? undefined}
+    />
+  ) : (
     <ScrollView horizontal accessibilityLabel={accessibilityLabel} style={styles.list}>
       <FlatList
         data={rows}
@@ -400,6 +535,229 @@ export function CodeView({
         ListFooterComponent={footer ?? undefined}
       />
     </ScrollView>
+  );
+
+  if (!canEdit) {
+    return readSurface;
+  }
+
+  const lineCount = draftText.split("\n").length;
+
+  return (
+    <View style={styles.editorContainer}>
+      <View style={[styles.editToolbar, { backgroundColor: themePalette.card, borderBottomColor: themePalette.border }]}>
+        <View style={styles.editToolbarMeta}>
+          {isDirty ? (
+            <View style={[styles.unsavedPill, { backgroundColor: tint(themePalette.warning, "24") }]}>
+              <Text style={[styles.unsavedPillText, { color: themePalette.warning }]}>Unsaved</Text>
+            </View>
+          ) : (
+            <Text style={[styles.lineCountText, { color: themePalette.muted }]}>
+              {rows.length} {rows.length === 1 ? "line" : "lines"}
+            </Text>
+          )}
+        </View>
+        <View
+          accessibilityRole="tablist"
+          style={[styles.modeToggle, { backgroundColor: themePalette.raised, borderColor: themePalette.border }]}
+        >
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel="Read mode"
+            accessibilityState={{ selected: viewMode === "read" }}
+            onPress={handleRequestReadMode}
+            style={[
+              styles.modePill,
+              viewMode === "read" ? { backgroundColor: themePalette.selected } : undefined,
+            ]}
+          >
+            <Text style={[styles.modePillText, { color: viewMode === "read" ? themePalette.ink : themePalette.muted }]}>
+              Read
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel="Edit mode"
+            accessibilityState={{ selected: viewMode === "edit" }}
+            onPress={() => setViewMode("edit")}
+            style={[
+              styles.modePill,
+              viewMode === "edit" ? { backgroundColor: themePalette.selected } : undefined,
+            ]}
+          >
+            <Text style={[styles.modePillText, { color: viewMode === "edit" ? themePalette.ink : themePalette.muted }]}>
+              Edit
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      {viewMode === "read" ? (
+        readSurface
+      ) : (
+        <View style={styles.editorBody}>
+          {conflict ? (
+            <View
+              accessibilityRole="alert"
+              accessibilityLabel="External edit conflict alert"
+              style={[
+                styles.conflictCard,
+                {
+                  backgroundColor: tint(themePalette.danger, "20"),
+                  borderColor: tint(themePalette.danger, "5c"),
+                },
+              ]}
+            >
+              <View style={styles.conflictTop}>
+                <AlertTriangle size={16} color={themePalette.danger} />
+                <View style={styles.conflictCopy}>
+                  <Text style={[styles.conflictTitle, { color: themePalette.danger }]}>
+                    External edit conflict
+                  </Text>
+                  <Text style={[styles.conflictMessage, { color: themePalette.ink }]}>
+                    {conflict.message || `${conflict.path} changed on disk since you opened it.`}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.conflictActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Reload file from disk"
+                  disabled={saving}
+                  onPress={() => void handleReloadPress()}
+                  style={[
+                    styles.conflictReloadBtn,
+                    { backgroundColor: themePalette.card, borderColor: themePalette.border },
+                  ]}
+                >
+                  <RefreshCw size={13} color={themePalette.ink} />
+                  <Text style={[styles.conflictBtnText, { color: themePalette.ink }]}>Reload</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Overwrite file on disk"
+                  disabled={saving}
+                  onPress={() => void handleOverwritePress()}
+                  style={[styles.conflictOverwriteBtn, { backgroundColor: themePalette.danger, opacity: saving ? 0.6 : 1 }]}
+                >
+                  <Text style={styles.conflictOverwriteText}>Overwrite</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : saveError ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.conflictCard,
+                {
+                  backgroundColor: tint(themePalette.danger, "20"),
+                  borderColor: tint(themePalette.danger, "5c"),
+                },
+              ]}
+            >
+              <Text style={[styles.conflictTitle, { color: themePalette.danger }]}>{saveError}</Text>
+            </View>
+          ) : null}
+
+          {pendingDiscardAction ? (
+            <View
+              accessibilityRole="alert"
+              accessibilityLabel="Unsaved changes guard"
+              style={[
+                styles.conflictCard,
+                {
+                  backgroundColor: tint(themePalette.warning, "20"),
+                  borderColor: tint(themePalette.warning, "5c"),
+                },
+              ]}
+            >
+              <Text style={[styles.conflictTitle, { color: themePalette.warning }]}>
+                Discard unsaved changes?
+              </Text>
+              <Text style={[styles.conflictMessage, { color: themePalette.ink }]}>
+                Your edits to {filePath ?? "this file"} have not been saved yet.
+              </Text>
+              <View style={styles.conflictActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Keep editing"
+                  onPress={() => setPendingDiscardAction(null)}
+                  style={[
+                    styles.conflictReloadBtn,
+                    { backgroundColor: themePalette.card, borderColor: themePalette.border },
+                  ]}
+                >
+                  <Text style={[styles.conflictBtnText, { color: themePalette.ink }]}>Keep editing</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Discard unsaved edits"
+                  onPress={handleConfirmDiscard}
+                  style={[styles.conflictOverwriteBtn, { backgroundColor: themePalette.danger }]}
+                >
+                  <Text style={styles.conflictOverwriteText}>Discard</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+
+          <TextInput
+            accessibilityLabel={`Edit ${filePath ?? "file"}`}
+            value={draftText}
+            onChangeText={setDraftText}
+            multiline
+            autoCapitalize="none"
+            autoCorrect={false}
+            spellCheck={false}
+            style={[
+              styles.editorInput,
+              {
+                backgroundColor: themePalette.page,
+                color: themePalette.ink,
+              },
+            ]}
+          />
+
+          <View style={[styles.saveBar, { backgroundColor: themePalette.card, borderTopColor: themePalette.border }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel editing file"
+              disabled={saving}
+              onPress={handleRequestCancel}
+              style={[
+                styles.cancelEditBtn,
+                { backgroundColor: themePalette.raised, borderColor: themePalette.border },
+              ]}
+            >
+              <Text style={[styles.cancelEditText, { color: themePalette.ink }]}>Cancel</Text>
+            </Pressable>
+            <View style={styles.saveBarMeta}>
+              <Text numberOfLines={1} style={[styles.saveBarFile, { color: themePalette.ink }]}>
+                {filePath?.split("/").pop() ?? "Editor"}
+              </Text>
+              <Text style={[styles.saveBarSub, { color: isDirty ? themePalette.warning : themePalette.muted }]}>
+                {isDirty ? `Unsaved · ${lineCount} lines` : `${lineCount} lines`}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Save file"
+              disabled={saving || !isDirty}
+              onPress={() => void handleSavePress()}
+              style={[
+                styles.saveEditBtn,
+                { backgroundColor: themePalette.accent, opacity: saving || !isDirty ? 0.5 : 1 },
+              ]}
+            >
+              <Check size={15} color={themePalette.accentInk} />
+              <Text style={[styles.saveEditText, { color: themePalette.accentInk }]}>
+                {saving ? "Saving…" : "Save"}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -416,6 +774,7 @@ const CodeLineRow = memo(function CodeLineRow({
   raisedColor,
   accentColor,
   onExpandGap,
+  onPressLine,
 }: {
   row: CodeRow;
   palette?: string[];
@@ -429,6 +788,7 @@ const CodeLineRow = memo(function CodeLineRow({
   raisedColor: string;
   accentColor: string;
   onExpandGap?: (gapId: string) => void;
+  onPressLine?: (row: CodeRow) => void;
 }) {
   if (row.expandable) {
     const label = row.expandable.label ?? `Expand ${row.expandable.hiddenCount} hidden line${row.expandable.hiddenCount === 1 ? "" : "s"}`;
@@ -458,36 +818,62 @@ const CodeLineRow = memo(function CodeLineRow({
   }
 
   const tone = row.tone;
+  const lineNumberForA11y = row.newNumber ?? row.oldNumber ?? row.number;
+  const gutterContent = (
+    <>
+      {onPressLine ? (
+        <Text style={[styles.commentHint, { color: accentColor }]}>+</Text>
+      ) : null}
+      {dualGutter ? (
+        <>
+          <Text style={[styles.lineNumber, { color: tone ? tone.fg : mutedColor }]}>
+            {row.oldNumber ?? ""}
+          </Text>
+          <Text style={[styles.lineNumber, styles.dualSecondNumber, { color: tone ? tone.fg : mutedColor }]}>
+            {row.newNumber ?? ""}
+          </Text>
+        </>
+      ) : (
+        <Text style={[styles.lineNumber, { color: tone ? tone.fg : mutedColor }]}>
+          {row.number ?? ""}
+        </Text>
+      )}
+      {hasSigns ? (
+        <Text style={[styles.sign, { color: tone ? tone.fg : mutedColor }]}>
+          {row.sign ?? " "}
+        </Text>
+      ) : null}
+    </>
+  );
+
   return (
     <View style={[wrap ? styles.wrappedRow : styles.row, tone ? { backgroundColor: tone.row } : undefined]}>
-      <View
-        style={[
-          styles.gutter,
-          wrap ? styles.wrappedGutter : undefined,
-          { borderRightColor: borderColor },
-          tone ? { backgroundColor: tone.gutter } : undefined,
-        ]}
-      >
-        {dualGutter ? (
-          <>
-            <Text style={[styles.lineNumber, { color: tone ? tone.fg : mutedColor }]}>
-              {row.oldNumber ?? ""}
-            </Text>
-            <Text style={[styles.lineNumber, styles.dualSecondNumber, { color: tone ? tone.fg : mutedColor }]}>
-              {row.newNumber ?? ""}
-            </Text>
-          </>
-        ) : (
-          <Text style={[styles.lineNumber, { color: tone ? tone.fg : mutedColor }]}>
-            {row.number ?? ""}
-          </Text>
-        )}
-        {hasSigns ? (
-          <Text style={[styles.sign, { color: tone ? tone.fg : mutedColor }]}>
-            {row.sign ?? " "}
-          </Text>
-        ) : null}
-      </View>
+      {onPressLine && lineNumberForA11y !== null ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Comment on line ${lineNumberForA11y}`}
+          onPress={() => onPressLine(row)}
+          style={[
+            styles.gutter,
+            wrap ? styles.wrappedGutter : undefined,
+            { borderRightColor: borderColor },
+            tone ? { backgroundColor: tone.gutter } : undefined,
+          ]}
+        >
+          {gutterContent}
+        </Pressable>
+      ) : (
+        <View
+          style={[
+            styles.gutter,
+            wrap ? styles.wrappedGutter : undefined,
+            { borderRightColor: borderColor },
+            tone ? { backgroundColor: tone.gutter } : undefined,
+          ]}
+        >
+          {gutterContent}
+        </View>
+      )}
       <Text
         selectable
         numberOfLines={wrap ? undefined : 1}
@@ -594,4 +980,111 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "600",
   },
+  commentHint: {
+    width: 14,
+    textAlign: "center",
+    fontFamily: MONO_FONT,
+    fontSize: 11,
+    fontWeight: "700",
+    opacity: 0.65,
+  },
+  editorContainer: { flex: 1 },
+  editToolbar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  editToolbarMeta: { flexDirection: "row", alignItems: "center", gap: 6 },
+  unsavedPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
+  unsavedPillText: { fontSize: 11, fontWeight: "700" },
+  lineCountText: { fontSize: 11.5, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  modeToggle: {
+    flexDirection: "row",
+    padding: 3,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 3,
+  },
+  modePill: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 7,
+  },
+  modePillText: { fontSize: 12, fontWeight: "600" },
+  editorBody: { flex: 1 },
+  editorInput: {
+    flex: 1,
+    padding: 14,
+    fontFamily: MONO_FONT,
+    fontSize: 12.5,
+    lineHeight: 20,
+    textAlignVertical: "top",
+  },
+  conflictCard: {
+    marginHorizontal: 12,
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 13,
+    borderWidth: 1,
+    gap: 9,
+  },
+  conflictTop: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
+  conflictCopy: { flex: 1, minWidth: 0, gap: 2 },
+  conflictTitle: { fontSize: 13, fontWeight: "700" },
+  conflictMessage: { fontSize: 12, lineHeight: 17 },
+  conflictActions: { flexDirection: "row", gap: 8 },
+  conflictReloadBtn: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  conflictBtnText: { fontSize: 12.5, fontWeight: "600" },
+  conflictOverwriteBtn: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  conflictOverwriteText: { color: "#ffffff", fontSize: 12.5, fontWeight: "600" },
+  saveBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  cancelEditBtn: {
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelEditText: { fontSize: 13.5, fontWeight: "600" },
+  saveBarMeta: { flex: 1, minWidth: 0, alignItems: "center" },
+  saveBarFile: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT },
+  saveBarSub: { fontSize: 11, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  saveEditBtn: {
+    minHeight: 40,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  saveEditText: { fontSize: 13.5, fontWeight: "600" },
 });

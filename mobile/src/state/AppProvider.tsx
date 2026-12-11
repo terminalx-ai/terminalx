@@ -6,7 +6,7 @@ import { usePrefetchSetting } from "../data/prefetch-setting";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
 import { AppState, Linking } from "react-native";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren } from "react";
 import type { AccessCodeAnswer, AccessCodeRequest } from "../auth/access-code";
 import { beginSignIn, finishSignIn, forgetStoredSession, readSession, redeemHeldAccessCode, refreshStoredSession, signOut as revokeCloudSession, type SignInResult } from "../auth/native";
 import { AUTH_CONFIG, isAuthCallbackUrl, REDEEM_NOT_REACHED, revokeSession, type AccessHold, type CloudSession } from "../auth/protocol";
@@ -36,12 +36,39 @@ import { readAccountMachinePrefs, setAccountMachineHidden, setAccountMachineName
 import { cleanHostName, FALLBACK_HOST_LABEL, hostDisplayName } from "../store/host-name";
 import { CONNECTION_LOG_CAPACITY, HostConnection, type ConnectionLogEntry, type ConnectionStage } from "../transport/connection";
 import { isTransportError } from "../transport/connection-errors";
+import { HostConnectionPool, type HostPoolSnapshot, type PoolableConnection } from "../transport/host-pool";
 import { phoneNetwork } from "../transport/network";
+import type { RelayEvent } from "../transport/relay-client";
 import { useWaited } from "./connection-view";
 import { CONNECTION_LOG_STORAGE_KEY, connectionLogStore, useConnectionLogs } from "./connection-log-store";
 import { currentDeviceDescription } from "./device-name";
 
 export { connectionLogStore, useConnectionLogs };
+
+export type DashboardMode = "host" | "all";
+
+const EMPTY_HOST_POOL_SNAPSHOT: HostPoolSnapshot = {
+  foregroundHostId: null,
+  appState: "active",
+  idle: true,
+  maxSecondaryHosts: 4,
+  hosts: {},
+  orderedHostIds: [],
+  secondaryCount: 0,
+  revision: 0,
+};
+
+const noopSubscribe = () => () => undefined;
+
+/**
+ * Subscribe to the `HostConnectionPool` coalesced snapshot via `useSyncExternalStore`.
+ * Safely falls back to an empty snapshot when tests mock `AppProvider` without a pool.
+ */
+export function useHostPool(pool?: HostConnectionPool | null): HostPoolSnapshot {
+  const subscribe = pool ? pool.subscribe : noopSubscribe;
+  const getSnapshot = pool ? pool.getSnapshot : () => EMPTY_HOST_POOL_SNAPSHOT;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
 
 interface AppContextValue {
   ready: boolean;
@@ -81,6 +108,11 @@ interface AppContextValue {
   logs: ConnectionLogEntry[];
   connection: HostConnection;
   api: HostApi;
+  /** Multi-host connection pool for Unified Agent Dashboard mode (PRO-637). */
+  hostPool: HostConnectionPool;
+  /** Whether the Sessions screen shows the active single host or "All machines & Cloud". */
+  dashboardMode: DashboardMode;
+  setDashboardMode(mode: DashboardMode): void;
   signIn(): Promise<void>;
   /** A sign-in is under way, from its sheet closing until the phone knows how it ended (25.08: "Signing in…"). */
   signingIn: boolean;
@@ -146,6 +178,8 @@ export interface AppConnectionState {
 export interface AppActions {
   connection: HostConnection;
   api: HostApi;
+  hostPool: HostConnectionPool;
+  setDashboardMode(mode: DashboardMode): void;
   refreshNetwork(): void;
   retryConnection(): void;
   signIn(): Promise<void>;
@@ -179,6 +213,64 @@ export function AppProvider({ children }: PropsWithChildren) {
   const device = useMemo(() => currentDeviceDescription(), []);
   const connection = useMemo(() => new HostConnection(device), [device]);
   const api = useMemo(() => new HostApi(connection), [connection]);
+  const [dashboardMode, setDashboardMode] = useState<DashboardMode>("host");
+  const foregroundListenersRef = useRef<{
+    stage: Set<(stage: ConnectionStage, attempt: number) => void>;
+    event: Set<(event: RelayEvent) => void>;
+    connected: Set<(kind: "new" | "resumed") => void>;
+  }>({ stage: new Set(), event: new Set(), connected: new Set() });
+  // Proxy foreground connection for HostConnectionPool so we never attach extra
+  // listeners directly on `connection` (preserving single-slot test mocks and
+  // avoiding duplicate background/foreground/stop calls).
+  const foregroundProxy = useMemo<PoolableConnection>(() => ({
+    start: (host, credential) => connection.start(host, credential),
+    stop: (reason) => connection.stop(reason),
+    restart: (reason, byPerson) => connection.restart(reason, byPerson),
+    background: () => connection.background(),
+    foreground: () => connection.foreground(),
+    networkChanged: (network) => connection.networkChanged(network),
+    transport: () => (typeof connection.transport === "function" ? connection.transport() : null),
+    onStage: (listener) => {
+      foregroundListenersRef.current.stage.add(listener);
+      return () => { foregroundListenersRef.current.stage.delete(listener); };
+    },
+    onEvent: (listener) => {
+      foregroundListenersRef.current.event.add(listener);
+      return () => { foregroundListenersRef.current.event.delete(listener); };
+    },
+    onConnected: (listener) => {
+      foregroundListenersRef.current.connected.add(listener);
+      return () => { foregroundListenersRef.current.connected.delete(listener); };
+    },
+    subscribe: (method, params, listener) =>
+      typeof connection.subscribe === "function"
+        ? connection.subscribe(method, params, listener)
+        : () => undefined,
+    request: (method, params) =>
+      typeof connection.request === "function"
+        ? connection.request(method, params)
+        : Promise.resolve({ ok: false as const, refusal: { code: "unavailable", message: "Unavailable" } }),
+    reassemblesFragments: () =>
+      typeof connection.reassemblesFragments === "function"
+        ? connection.reassemblesFragments()
+        : Promise.resolve(false),
+    awaitConnected: (ms) =>
+      typeof connection.awaitConnected === "function"
+        ? connection.awaitConnected(ms)
+        : Promise.resolve(false),
+  }), [connection]);
+  const hostPool = useMemo(
+    () =>
+      new HostConnectionPool({
+        device,
+        foreground: { connection: foregroundProxy, api },
+        onSecondaryNotification: ({ hostId, event }) => {
+          void handleNotificationEvent(hostId, event);
+        },
+      }),
+    [api, device, foregroundProxy],
+  );
+  useEffect(() => () => { hostPool.dispose(); }, [hostPool]);
   const [ready, setReady] = useState(false);
   const [session, setSessionState] = useState<CloudSession | null>(null);
   const sessionRef = useRef<CloudSession | null>(null);
@@ -316,8 +408,10 @@ export function AppProvider({ children }: PropsWithChildren) {
       void clearAllLiveActivities();
       activeHostRef.current = null;
       setActiveHost(null);
+      setDashboardMode("host");
       setSessions([]);
       setAccountHosts([]);
+      hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
       forgetConversationState("");
       connectionLogStore.reset();
       await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
@@ -333,7 +427,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     // Refreshed here or elsewhere: the copy in state is the stored one again, or it would be refreshed with a spent token.
     if (outcome.session.accessToken !== stored.accessToken || outcome.session.refreshToken !== stored.refreshToken) setSession(outcome.session);
     return outcome.session;
-  }, [api, connection, loadHosts, setAccountHosts, setSession, setSessions]);
+  }, [api, connection, hostPool, loadHosts, setAccountHosts, setSession, setSessions]);
 
   const restoringSessions = useRef<Promise<void> | null>(null);
   const summariesRun = useRef<Promise<void> | null>(null);
@@ -613,6 +707,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       connectionStageRef.current = next;
       setConnectionStage(next);
       setConnectionAttempt(attempt);
+      for (const listener of foregroundListenersRef.current.stage) listener(next, attempt);
       // Counting starts when the phone starts trying; connected, stopped or held on the Mac, it is not trying.
       if (next === "connected" || next === "idle" || next === "disconnected-on-mac") setConnectionSince(null);
       else setConnectionSince((since) => since ?? Date.now());
@@ -628,12 +723,14 @@ export function AppProvider({ children }: PropsWithChildren) {
     });
     let summariesTimer: ReturnType<typeof setTimeout> | undefined;
     const event = connection.onEvent((message) => {
+      for (const listener of foregroundListenersRef.current.event) listener(message);
       if (message.method === "notifications.event" && activeHostRef.current) void handleNotificationEvent(activeHostRef.current.id, message.params);
       if (message.method === "sessions.changed") {
         summariesTimer ??= setTimeout(() => { summariesTimer = undefined; void refreshSessions(); }, 200);
       }
     });
     const resumed = connection.onConnected((kind) => {
+      for (const listener of foregroundListenersRef.current.connected) listener(kind);
       // A retained socket has no new connected stage on return from the background.
       if (kind === "resumed") catchUp();
       // The transport has saved lastConnectedAt and any learned endpoints.
@@ -648,9 +745,11 @@ export function AppProvider({ children }: PropsWithChildren) {
       // to the same Mac and session. "inactive" (the app switcher, a system sheet) is not leaving.
       if (state === "background") {
         void connectionLogStore.flush();
+        hostPool.background();
         return connection.background();
       }
       if (state !== "active") return;
+      hostPool.foreground();
       // The reading may have gone stale while the app was away (PRO-603).
       refreshNetwork();
       if (session && !signingOutRef.current) {
@@ -672,7 +771,27 @@ export function AppProvider({ children }: PropsWithChildren) {
       if (!connection.foreground() && connectionStage !== "connected") connection.restart("the app became active");
     });
     return () => subscription.remove();
-  }, [connection, connectionStage, refreshCloudSession, refreshNetwork, session]);
+  }, [connection, connectionStage, hostPool, refreshCloudSession, refreshNetwork, session]);
+
+  // Synchronize HostConnectionPool with paired hosts & dashboard mode (PRO-637).
+  // Secondary lightweight connections are only kept warm while in "all" mode so
+  // single-machine launches remain strictly one-connection and battery-friendly.
+  useEffect(() => {
+    const fgId = activeHost?.id ?? null;
+    const pooledHosts = dashboardMode === "all" ? hosts : activeHost ? [activeHost] : [];
+    hostPool.syncHosts({
+      hosts: pooledHosts,
+      accountHosts,
+      foregroundHostId: fgId,
+    });
+    hostPool.setIdle(dashboardMode !== "all");
+  }, [accountHosts, activeHost, dashboardMode, hostPool, hosts]);
+
+  // Keep the foreground host's sessions and stage mirrored inside the pool without duplicate RPCs.
+  useEffect(() => {
+    if (!activeHost) return;
+    hostPool.updateForegroundSessions(activeHost.id, sessions, connectionStage);
+  }, [activeHost, connectionStage, hostPool, sessions]);
 
   useEffect(() => {
     if (!session) return;
@@ -754,7 +873,8 @@ export function AppProvider({ children }: PropsWithChildren) {
     if (!network) return;
     setOnline(network.online);
     connection.networkChanged(network);
-  }), [connection]);
+    hostPool.networkChanged(network);
+  }), [connection, hostPool]);
 
   const retryConnection = useCallback(() => {
     if (connectionStageRef.current !== "connected" && connectionStageRef.current !== "disconnected-on-mac") setConnectionSince(Date.now());
@@ -814,6 +934,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       void clearAllLiveActivities();
       activeHostRef.current = null;
       setActiveHost(null);
+      setDashboardMode("host");
       forgetConversationState("");
       connectionLogStore.reset();
       await AsyncStorage.removeItem(LOG_KEY).catch(() => undefined);
@@ -829,11 +950,12 @@ export function AppProvider({ children }: PropsWithChildren) {
       setSession(null);
       setAccountHosts([]);
       setSessions([]);
+      hostPool.syncHosts({ hosts: [], accountHosts: [], foregroundHostId: null });
       await loadHosts();
     } finally {
       signingOutRef.current = false;
     }
-  }, [api, connection, loadHosts, session, setAccountHosts, setSession, setSessions]);
+  }, [api, connection, hostPool, loadHosts, session, setAccountHosts, setSession, setSessions]);
   const signOut = useCallback(() => endSession(true), [endSession]);
   const forgetDeletedAccount = useCallback(() => endSession(false), [endSession]);
 
@@ -969,17 +1091,17 @@ export function AppProvider({ children }: PropsWithChildren) {
   }), [connectionStage, connectionAttempt, connectionEpoch, connectionSince, connectionWaiting, online]);
 
   const actions = useMemo<AppActions>(() => ({
-    connection, api, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError,
-  }), [connection, api, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError]);
+    connection, api, hostPool, setDashboardMode, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError,
+  }), [connection, api, hostPool, refreshNetwork, retryConnection, signIn, redeemAccessCode, cancelAccessCode, finishAccessCode, signOut, reauthenticate, forgetDeletedAccount, refreshMachines, pairAvailable, pairCode, retryPairing, connectHost, disconnectHost, forgetHost, renameHost, reconnectHost, renameAccountMachine, hideAccountMachine, refreshSessions, clearError]);
 
   const value = useMemo<AppContextValue>(() => ({
-    ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost,
+    ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode,
     ...connectionState,
     sessions, loadingSessions, loadingMachines, error,
     get logs() { return connectionLogStore.getSnapshot(); },
     ...actions,
     signingIn, accessCode, pairingProgress,
-  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, connectionState, sessions, loadingSessions, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
+  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode, connectionState, sessions, loadingSessions, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
 
   return (
     <AppActionsContext.Provider value={actions}>

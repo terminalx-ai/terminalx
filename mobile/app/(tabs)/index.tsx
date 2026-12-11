@@ -20,6 +20,8 @@ import { useTheme, type Palette } from "@mobile/ui/theme";
 import { PairingScanner } from "@mobile/ui/PairingScanner";
 import { DeviceOptionsButton, MachineGlyph, useDeviceMenu } from "@mobile/ui/DeviceMenu";
 import { takePairingRequest } from "@mobile/state/pairing-request";
+import { SshFleetSection } from "@mobile/components/fleet/SshFleetSection";
+import { TransferWorkspaceSheet } from "@mobile/components/fleet/TransferWorkspaceSheet";
 
 /**
  * Machines (#987): one list of every machine this phone knows, paired ones
@@ -32,6 +34,11 @@ function MachinesScreen() {
   const router = useRouter();
   const [pairing, setPairing] = useState<"general" | "server" | null>(null);
   const [showHidden, setShowHidden] = useState(false);
+  const [canDrive, setCanDrive] = useState(false);
+  const [transferSheet, setTransferSheet] = useState<{ visible: boolean; targetId: string | null }>({
+    visible: false,
+    targetId: null,
+  });
   const { session, refreshMachines, clearError } = app;
   const pairingOpen = pairing !== null;
   const openPairing = () => { app.clearError(); setPairing("general"); };
@@ -41,12 +48,33 @@ function MachinesScreen() {
   const connect = async (machine: PairedMachine) => {
     // Sessions is a sibling tab. dismissTo emits a stack POP_TO action, which
     // the tab navigator cannot handle when Machines is already at the root.
-    if (await app.connectHost(machine.host)) router.navigate("/(tabs)/sessions");
+    if (await app.connectHost(machine.host)) {
+      app.setDashboardMode?.("host");
+      router.navigate("/(tabs)/sessions");
+    }
   };
   const menu = useDeviceMenu({ onPairAgain: openPairing, onScanServer: openServerPairing, onConnect: (machine) => void connect(machine) });
   const state = useConnectionState(app);
   const pull = usePullRefresh(app.refreshMachines);
   const { paired, available, hidden } = menu.machines;
+
+  useEffect(() => {
+    const hostApi = app.api;
+    if (!hostApi || typeof hostApi.canDrive !== "function") {
+      setCanDrive(false);
+      return;
+    }
+    let cancelled = false;
+    const probe = () => {
+      void hostApi.canDrive().then((ok) => { if (!cancelled) setCanDrive(ok); }).catch(() => { if (!cancelled) setCanDrive(false); });
+    };
+    probe();
+    const unsub = typeof hostApi.onFeaturesChanged === "function" ? hostApi.onFeaturesChanged(probe) : undefined;
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [app.api, app.activeHost?.id, app.connectionStage]);
 
   // Read the account again each time the list comes into view: whether a machine is online must not be stale.
   useFocusEffect(useCallback(() => { if (session) void refreshMachines(); }, [refreshMachines, session]));
@@ -91,9 +119,32 @@ function MachinesScreen() {
       {!session ? <Card style={styles.stateCard}><Text style={[styles.rowTitle, { color: palette.ink }]}>See every machine on your account</Text><Text style={[styles.detail, { color: palette.muted }]}>Sign in with the account you use in TerminalX on your computer.</Text><Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} kind="secondary" onPress={() => void app.signIn()} /></Card> : null}
 
       {paired.length ? <Text style={[styles.note, { color: palette.muted }]}>The phone talks to one machine at a time. Tap another one to switch.</Text> : null}
+
+      {/* PRO-637 SSH Fleet & Workspace Transfer section (capability-gated on multiMachineTransfer: 1) */}
+      {app.activeHost ? (
+        <SshFleetSection
+          api={app.api}
+          hostName={menu.nameOf(app.activeHost)}
+          canDrive={canDrive}
+          onOpenTransfer={(targetId) => setTransferSheet({ visible: true, targetId: targetId ?? null })}
+          onPairDiscoveredHost={() => openServerPairing()}
+        />
+      ) : null}
     </Screen>
     {menu.element}
     {sheet}
+    <TransferWorkspaceSheet
+      visible={transferSheet.visible}
+      api={app.api}
+      sourceHostName={app.activeHost ? menu.nameOf(app.activeHost) : "This computer"}
+      sessions={app.sessions}
+      initialTargetId={transferSheet.targetId}
+      onClose={() => setTransferSheet({ visible: false, targetId: null })}
+      onOpenTransferredHost={(targetId) => {
+        const target = paired.find((m) => m.id === targetId);
+        if (target) void connect(target);
+      }}
+    />
   </>;
 }
 
