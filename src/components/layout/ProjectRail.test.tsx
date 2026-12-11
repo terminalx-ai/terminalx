@@ -18,7 +18,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("keeps streamlined default destinations (New session, Automations, Customizations) and hides Overview, Issues, and Bots", () => {
+it("keeps streamlined default destinations (New session, Automations, Plugins) and hides Overview, Issues, and Bots", () => {
   const onOpenSkills = vi.fn();
   render(
     <AppDestinations
@@ -33,7 +33,7 @@ it("keeps streamlined default destinations (New session, Automations, Customizat
   );
   const buttons = screen.getAllByRole("button");
   const labels = buttons.map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["New session", "Automations", "Customizations"]);
+  expect(labels).toEqual(["New session", "Automations", "Plugins"]);
   // Default top nav hides noisy boxed keycaps while keeping aria-keyshortcuts intact.
   expect(buttons.every((button) => button.querySelector("kbd") === null)).toBe(true);
   expect(screen.getByRole("button", { name: "New session" }).className).toContain("border-border");
@@ -41,7 +41,7 @@ it("keeps streamlined default destinations (New session, Automations, Customizat
   expect(screen.queryByRole("button", { name: /^Issues/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Bots/ })).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "Customizations" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
   expect(onOpenSkills).toHaveBeenCalledOnce();
 });
 
@@ -106,7 +106,7 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   expect(document.activeElement).toBe(buttons[2]);
 });
 
-it("highlights active Automations and Customizations destinations cleanly with inset focus rings", () => {
+it("highlights active Automations and Plugins destinations cleanly with inset focus rings", () => {
   sessionView = "automations";
   const { rerender } = render(
     <AppDestinations
@@ -138,9 +138,9 @@ it("highlights active Automations and Customizations destinations cleanly with i
       onOpenSkills={vi.fn()}
     />,
   );
-  const customizations = screen.getByRole("button", { name: "Customizations" });
-  expect(customizations.getAttribute("aria-pressed")).toBe("true");
-  expect(customizations.className).toContain("bg-selected");
-  expect(customizations.className).toContain("font-medium");
+  const plugins = screen.getByRole("button", { name: "Plugins" });
+  expect(plugins.getAttribute("aria-pressed")).toBe("true");
+  expect(plugins.className).toContain("bg-selected");
+  expect(plugins.className).toContain("font-medium");
   expect(screen.getByRole("button", { name: "Automations" }).getAttribute("aria-pressed")).toBe("false");
 });

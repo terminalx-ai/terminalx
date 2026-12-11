@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState, type KeyboardEvent, type RefObject } from
 import { Bookmark, FileText, SlashSquare } from "@/icons";
 import { files as filesApi, type FileHit } from "@/lib/api";
 import { localCommands } from "@/lib/localCommands";
+import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, matchSnippets, useSnippets } from "@/lib/snippets";
 import type { ComposerCommandList, ComposerFiles } from "@/lib/cloudComposer";
 import { CaretPopover } from "@/components/chat/CaretPopover";
 import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
+import { PluginGlyph } from "@/components/skills/PluginLogo";
 
 const NO_COMMANDS: ComposerCommandList = { commands: [], note: null };
 const SNIPPET_PREFIX = "snippet:";
@@ -133,6 +135,8 @@ export function useNewSessionPicker({
     };
   }, [mentionOpen, fileSourceKey, cwd, remoteFiles, mentionQuery, key]);
 
+  const marketplacePlugins = useMarketplacePlugins();
+  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
   const commands = commandList?.commands ?? [];
   const open =
     enabled &&
@@ -142,7 +146,7 @@ export function useNewSessionPicker({
       ? canMentionFiles
       : tokenKind === "snippet"
         ? snippets.length > 0
-        : tokenKind === "slash" && (commands.length > 0 || snippets.length > 0 || !!commandList?.note));
+        : tokenKind === "slash" && (commands.length > 0 || pluginCommands.length > 0 || snippets.length > 0 || !!commandList?.note));
 
   const hits = mentionOpen && fileSourceKey ? (cachedFileHits(fileSourceKey, mentionQuery!) ?? fileResult?.hits ?? []) : [];
   const loadingFiles = mentionOpen && !!fileSourceKey && !cachedFileHits(fileSourceKey, mentionQuery!) && fileResult?.key !== key;
@@ -169,6 +173,17 @@ export function useNewSessionPicker({
     }
     if (token.kind === "slash") {
       const q = token.query.toLowerCase();
+      const pluginItems: PickerItem[] = pluginCommands
+        .filter((cmd) => cmd.name.toLowerCase().includes(q) || cmd.pluginTitle.toLowerCase().includes(q))
+        .map((cmd) => ({
+          id: cmd.name,
+          label: `/${cmd.name}`,
+          detail: cmd.description,
+          hint: cmd.pluginTitle,
+          group: "Plugins",
+          icon: <PluginGlyph name={cmd.pluginName} icon={cmd.icon} tint={cmd.tint} className="size-3.5" />,
+        }));
+      const pluginNames = new Set(pluginItems.map((item) => item.id.toLowerCase()));
       const saved = snippets
         .filter((snippet) => snippet.keyword.includes(q) || snippet.name.toLowerCase().includes(q))
         .map((snippet) => ({
@@ -179,7 +194,7 @@ export function useNewSessionPicker({
           icon: <Bookmark className="size-3.5" />,
         }));
       const cmds = commands
-        .filter((c) => c.name.toLowerCase().includes(q))
+        .filter((c) => !pluginNames.has(c.name.toLowerCase()) && c.name.toLowerCase().includes(q))
         .slice(0, 30)
         .map((c) => ({
           id: c.name,
@@ -188,10 +203,10 @@ export function useNewSessionPicker({
           hint: c.argumentHint ?? (c.source !== "builtin" ? c.source : undefined),
           icon: <SlashSquare className="size-3.5" />,
         }));
-      return [...saved, ...cmds];
+      return [...pluginItems, ...saved, ...cmds];
     }
     return [];
-  }, [open, token, hits, snippets, commands]);
+  }, [open, token, hits, snippets, commands, pluginCommands]);
 
   const highlighted = selection.key === key ? Math.min(selection.row, Math.max(items.length - 1, 0)) : 0;
   const highlight = (row: number) => setSelection({ key: key ?? "", row });
