@@ -110,3 +110,31 @@ it("shows a fallback indicator inside a thread hex when its tasks have no active
   // Should not be a blank void inside the hex: renders a compact owner/status indicator
   expect(group.querySelector('[data-testid="swarm-honeycomb-cell-empty-badge"]')).toBeTruthy();
 });
+
+it("caps visible sprites at 5 per hex with a +N overflow badge so 11 workers never spill outside the hex", () => {
+  const manyWorkers = [
+    worker("coordinator"),
+    ...Array.from({ length: 11 }, (_, i) => worker(`w-${i + 1}`)),
+  ];
+  render(
+    <SwarmHoneycombGraph
+      workers={manyWorkers}
+      overview={{
+        goal: { title: "Many Workers" },
+        tasks: manyWorkers.slice(1).map((w, i) => ({
+          id: `t${i}`,
+          title: `Task ${i}`,
+          state: i === 0 ? ("done" as const) : ("active" as const),
+          owners: [w.name],
+        })),
+        threads: [
+          { id: "workers", title: "Workers", tasks: manyWorkers.slice(1).map((_, i) => `t${i}`) },
+        ],
+      }}
+    />,
+  );
+  const group = screen.getByTestId("swarm-honeycomb-group-workers");
+  const renderedBees = group.querySelectorAll('[data-testid^="swarm-honeycomb-cell-w-"]');
+  expect(renderedBees.length).toBe(5);
+  expect(group.querySelector('[data-testid="swarm-honeycomb-overflow"]')?.textContent).toBe("+6");
+});

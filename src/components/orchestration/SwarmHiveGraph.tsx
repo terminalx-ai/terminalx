@@ -344,11 +344,12 @@ function shortHandle(handle: string, maxLen = 14): string {
   return handle.length > maxLen ? `${handle.slice(0, maxLen - 1)}…` : handle;
 }
 
-/** Compute vertices for a flat-top hexagon centered at `(cx, cy)` with circumradius `r`. */
+/** Compute vertices for a flat-top hexagon centered at `(cx, cy)` with circumradius `r`,
+ * starting at the top-left vertex (-120°) so perimeter progress sweeps clockwise across the top edge first. */
 function flatHexVertices(cx: number, cy: number, r: number): Array<[number, number]> {
   const pts: Array<[number, number]> = [];
   for (let i = 0; i < 6; i++) {
-    const angle = (Math.PI / 3) * i;
+    const angle = (-2 * Math.PI) / 3 + (Math.PI / 3) * i;
     pts.push([cx + r * Math.cos(angle), cy + r * Math.sin(angle)]);
   }
   return pts;
@@ -672,21 +673,22 @@ export function SwarmHoneycombGraph({
       const visibleWorkers = cell.workers.slice(0, maxVisible);
       const overflow = Math.max(0, cell.workers.length - maxVisible);
       const count = visibleWorkers.length;
-      const cols = cell.isHub ? 1 : count <= 2 ? Math.max(1, count) : 3;
-      const beeSize = cell.isHub ? 32 : count > 2 ? 17 : 20;
-      const gapX = count > 2 ? 14 : 18;
-      const gapY = 12;
+      const totalSlots = count + (overflow > 0 ? 1 : 0);
+      const cols = cell.isHub ? 1 : totalSlots <= 2 ? Math.max(1, totalSlots) : 3;
+      const beeSize = cell.isHub ? 32 : totalSlots > 2 ? 16 : 20;
+      const gapX = totalSlots > 2 ? 12 : 18;
+      const gapY = totalSlots > 2 ? 10 : 12;
 
       const slots = visibleWorkers.map((w, idx) => {
         const row = Math.floor(idx / cols);
         const col = idx % cols;
-        const rowCount = Math.min(cols, count - row * cols);
+        const rowCount = Math.min(cols, totalSlots - row * cols);
         const bx = cell.isHub
           ? cell.x - beeSize / 2
           : cell.x + (col - (rowCount - 1) / 2) * (beeSize + gapX) - beeSize / 2;
         const by = cell.isHub
           ? cell.y - 22
-          : cell.y - 2 + row * (beeSize + gapY);
+          : cell.y - 6 + row * (beeSize + gapY);
         centers.set(normalizeHandle(w.name), { x: bx + beeSize / 2, y: by + beeSize / 2 });
         return { worker: w, bx, by, beeSize };
       });
@@ -935,11 +937,12 @@ export function SwarmHoneycombGraph({
                       })}
                       {slotInfo.overflow > 0 && (
                         <text
+                          data-testid="swarm-honeycomb-overflow"
                           x={cell.x + 28}
-                          y={cell.y + 38}
+                          y={cell.y + 32}
                           textAnchor="middle"
-                          fontSize={8.5}
-                          className="fill-muted-foreground font-medium"
+                          fontSize={9}
+                          className="fill-muted-foreground font-semibold"
                         >
                           +{slotInfo.overflow}
                         </text>
