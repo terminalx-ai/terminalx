@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import {
   ArrowLeft,
   Camera,
@@ -26,6 +26,7 @@ import {
   watchSimulatorStream,
   type FloatingSimulatorTarget,
 } from "@/lib/simulator";
+import { SimulatorWheelController } from "./simulatorWheel";
 
 const DRAG_THRESHOLD_PX = 8;
 
@@ -73,8 +74,6 @@ export function SimulatorScreen({
     ny: number;
     startedAt: number;
   } | null>(null);
-  const wheelTimer = useRef<number | null>(null);
-  const wheelDelta = useRef({ dx: 0, dy: 0 });
 
   useEffect(() => {
     setHasFrame(Boolean(lastSimulatorFrame(key)));
@@ -174,27 +173,40 @@ export function SimulatorScreen({
     }
   };
 
-  const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
-    wheelDelta.current.dx += e.deltaX;
-    wheelDelta.current.dy += e.deltaY;
-    if (wheelTimer.current !== null) return;
-    wheelTimer.current = window.setTimeout(() => {
-      wheelTimer.current = null;
-      const { dx, dy } = wheelDelta.current;
-      wheelDelta.current = { dx: 0, dy: 0 };
-      const magY = Math.max(-0.35, Math.min(0.35, -dy / 600));
-      const magX = Math.max(-0.35, Math.min(0.35, -dx / 600));
-      if (Math.abs(magY) < 0.02 && Math.abs(magX) < 0.02) return;
-      void sendSimulatorInput(target.platform, target.deviceId, {
-        kind: "swipe",
-        x1: 0.5,
-        y1: 0.5,
-        x2: Math.max(0.08, Math.min(0.92, 0.5 + magX)),
-        y2: Math.max(0.08, Math.min(0.92, 0.5 + magY)),
-        durationMs: 220,
-      }).catch(() => {});
-    }, 140);
-  };
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const controller = new SimulatorWheelController({
+      onSwipe: (swipe) =>
+        sendSimulatorInput(target.platform, target.deviceId, {
+          kind: "swipe",
+          x1: swipe.x1,
+          y1: swipe.y1,
+          x2: swipe.x2,
+          y2: swipe.y2,
+          durationMs: swipe.durationMs,
+        }).catch(() => {}),
+    });
+    const onWheel = (e: globalThis.WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = surface.getBoundingClientRect();
+      const anchorX = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0.5;
+      const anchorY = rect.height > 0 ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) : 0.5;
+      controller.onWheel({
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        deltaMode: e.deltaMode,
+        anchorX,
+        anchorY,
+      });
+    };
+    surface.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      surface.removeEventListener("wheel", onWheel);
+      controller.dispose();
+    };
+  }, [target.platform, target.deviceId]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -251,26 +263,22 @@ export function SimulatorScreen({
 
   const isConnecting = !hasFrame && streamState?.state !== "error";
 
-  return (
+  const bezel = (
     <div
-      data-testid={`simulator-screen-${target.deviceId}`}
-      onMouseDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
+      data-testid={`simulator-bezel-${target.deviceId}`}
       className={cn(
-        "group/sim relative flex flex-col items-center select-none",
-        className,
+        "relative flex flex-col overflow-hidden bg-black",
+        variant === "floating"
+          ? "w-full rounded-[26px] border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
+          : "rounded-[24px] border border-hairline shadow-lg",
       )}
+      style={
+        variant === "panel"
+          ? { aspectRatio: String(aspect), width: `min(100cqw, calc(100cqh * ${aspect}))` }
+          : { aspectRatio: String(aspect) }
+      }
     >
-      <div
-        className={cn(
-          "relative flex w-full flex-col overflow-hidden bg-black",
-          variant === "floating"
-            ? "rounded-[26px] border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.65)]"
-            : "rounded-[24px] border border-hairline shadow-lg",
-        )}
-        style={{ aspectRatio: String(aspect) }}
-      >
-      {/* Interactive screen surface */}
+      {/* Interactive screen surface (100% unobstructed from top to bottom) */}
       <div
         ref={surfaceRef}
         tabIndex={0}
@@ -287,7 +295,6 @@ export function SimulatorScreen({
           pointerDown.current = null;
         }}
         onClick={(e) => e.stopPropagation()}
-        onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         className="relative h-full w-full cursor-pointer overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
       >
@@ -325,86 +332,6 @@ export function SimulatorScreen({
         )}
       </div>
 
-      {/* Hover-only top overlay bar (keeps phone bezel 100% clean at rest and never blocks touches) */}
-      <div
-        className={cn(
-          "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-1 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-2.5 pt-2 pb-3 text-2xs text-white transition-opacity duration-150",
-          urlOpen ? "opacity-100" : "opacity-0 group-hover/sim:opacity-100",
-        )}
-      >
-        <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5">
-          <span
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              streamState?.state === "live"
-                ? streamState.idle
-                  ? "bg-add/60"
-                  : "bg-add"
-                : streamState?.state === "error"
-                  ? "bg-destructive"
-                  : "bg-warning animate-pulse",
-            )}
-            title={
-              streamState?.state === "live"
-                ? streamState.idle
-                  ? "Idle (low-CPU standby)"
-                  : "Live"
-                : streamState?.state ?? "Connecting"
-            }
-          />
-          <span className="truncate font-medium text-white/95" title={target.name}>
-            {target.name}
-          </span>
-        </div>
-
-        <div className="pointer-events-auto flex shrink-0 items-center gap-0.5">
-          {variant === "floating" && onDock && (
-            <button
-              type="button"
-              onClick={onDock}
-              title="Open in Right Panel"
-              aria-label="Open in Right Panel"
-              className="grid size-6 place-items-center rounded-md text-white/80 hover:bg-white/15 hover:text-white"
-            >
-              <PanelRight className="size-3.5" />
-            </button>
-          )}
-          {variant === "panel" && onFloat && (
-            <button
-              type="button"
-              onClick={onFloat}
-              title="Float bottom-right"
-              aria-label="Float bottom-right"
-              className="grid size-6 place-items-center rounded-md text-white/80 hover:bg-white/15 hover:text-white"
-            >
-              <PictureInPicture2 className="size-3.5" />
-            </button>
-          )}
-          {onPowerOff && (
-            <button
-              type="button"
-              onClick={onPowerOff}
-              title="Power off simulator"
-              aria-label="Power off simulator"
-              className="grid size-6 place-items-center rounded-md text-white/80 hover:bg-destructive/80 hover:text-white"
-            >
-              <Power className="size-3.5" />
-            </button>
-          )}
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              title="Hide simulator"
-              aria-label="Hide simulator"
-              className="grid size-6 place-items-center rounded-md text-white/80 hover:bg-white/15 hover:text-white"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
       {/* Inline URL / deep-link launcher */}
       {urlOpen && (
         <form
@@ -412,7 +339,7 @@ export function SimulatorScreen({
             e.preventDefault();
             handleOpenUrl();
           }}
-          className="absolute inset-x-2 top-10 z-30 flex items-center gap-1 rounded-lg border border-white/15 bg-black/92 p-1.5 shadow-xl backdrop-blur-md"
+          className="absolute inset-x-2 top-2 z-30 flex items-center gap-1 rounded-lg border border-white/15 bg-black/92 p-1.5 shadow-xl backdrop-blur-md"
         >
           <input
             type="text"
@@ -450,13 +377,119 @@ export function SimulatorScreen({
           {inputError ?? notice}
         </div>
       )}
+    </div>
+  );
+
+  return (
+    <div
+      data-testid={`simulator-screen-${target.deviceId}`}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className={cn(
+        "group/sim relative flex flex-col items-center select-none",
+        className,
+      )}
+    >
+      {/* Top chrome bar positioned ABOVE the phone bezel on the y-axis so it
+          never overlays or blocks touches on the top of the interactive screen */}
+      <div
+        data-testid={`simulator-top-bar-${target.deviceId}`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        className="mb-1.5 flex w-full shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/85 px-2.5 py-0.5 text-2xs text-white shadow-lg backdrop-blur-md"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span
+            className={cn(
+              "size-1.5 shrink-0 rounded-full",
+              streamState?.state === "live"
+                ? streamState.idle
+                  ? "bg-add/60"
+                  : "bg-add"
+                : streamState?.state === "error"
+                  ? "bg-destructive"
+                  : "bg-warning animate-pulse",
+            )}
+            title={
+              streamState?.state === "live"
+                ? streamState.idle
+                  ? "Idle (low-CPU standby)"
+                  : "Live"
+                : streamState?.state ?? "Connecting"
+            }
+          />
+          <span className="truncate font-medium text-white/95" title={target.name}>
+            {target.name}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {variant === "floating" && onDock && (
+            <button
+              type="button"
+              onClick={onDock}
+              title="Open in Right Panel"
+              aria-label="Open in Right Panel"
+              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+            >
+              <PanelRight className="size-3.5" />
+            </button>
+          )}
+          {variant === "panel" && onFloat && (
+            <button
+              type="button"
+              onClick={onFloat}
+              title="Float bottom-right"
+              aria-label="Float bottom-right"
+              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+            >
+              <PictureInPicture2 className="size-3.5" />
+            </button>
+          )}
+          {onPowerOff && (
+            <button
+              type="button"
+              onClick={onPowerOff}
+              title="Power off simulator"
+              aria-label="Power off simulator"
+              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-destructive/80 hover:text-white"
+            >
+              <Power className="size-3.5" />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="Hide simulator"
+              aria-label="Hide simulator"
+              className="grid size-6 place-items-center rounded-full text-white/80 hover:bg-white/15 hover:text-white"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
+        </div>
       </div>
+
+      {variant === "panel" ? (
+        <div
+          className="flex min-h-0 w-full flex-1 items-center justify-center"
+          style={{ containerType: "size" }}
+        >
+          {bezel}
+        </div>
+      ) : (
+        bezel
+      )}
 
       {/* Slim hover-only quick-controls pill BELOW the phone bezel so 100% of the
           screen (including iOS/Android bottom tab bars) stays unobstructed for touch */}
       <div
         className={cn(
-          "mt-1 flex items-center justify-center transition-opacity duration-150",
+          "mt-1.5 flex shrink-0 items-center justify-center transition-opacity duration-150",
           "opacity-0 group-hover/sim:opacity-100",
         )}
       >

@@ -118,4 +118,24 @@ describe("SimulatorFloatingDock & SimulatorPanel", () => {
     expect(await screen.findByTestId("simulator-floating-dock")).toBeTruthy();
     expect(screen.getByTestId("simulator-screen-UDID-IOS-1")).toBeTruthy();
   });
+
+  it("renders the top controls bar (power, dock, close) above the screen bezel rather than overlaid inside it", () => {
+    act(() => {
+      openFloatingSimulator({ platform: "ios", deviceId: "UDID-IOS-1", name: "iPhone 17 Pro Max" });
+    });
+
+    render(<SimulatorFloatingDock />);
+
+    const topBar = screen.getByTestId("simulator-top-bar-UDID-IOS-1");
+    const bezel = screen.getByTestId("simulator-bezel-UDID-IOS-1");
+    const powerBtn = screen.getByRole("button", { name: "Power off simulator" });
+
+    // Power button belongs to the top bar, NOT inside the interactive screen bezel.
+    expect(topBar.contains(powerBtn)).toBe(true);
+    expect(bezel.contains(topBar)).toBe(false);
+    expect(bezel.contains(powerBtn)).toBe(false);
+    // Top bar sits before the bezel in document/flex-column flow (y-axis top, not z-index overlay).
+    expect(topBar.compareDocumentPosition(bezel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(topBar.className).not.toContain("absolute");
+  });
 });

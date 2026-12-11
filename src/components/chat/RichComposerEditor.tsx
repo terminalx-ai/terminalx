@@ -306,7 +306,7 @@ export const RichComposerEditor = forwardRef<HTMLTextAreaElement | null, RichCom
         const max = view.state.doc.length;
         const anchor = Math.max(0, Math.min(start, max));
         const head = Math.max(0, Math.min(end, max));
-        view.dispatch({ selection: { anchor, head } });
+        view.dispatch({ selection: { anchor, head }, scrollIntoView: true });
       },
       addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
         if (type === "input") inputListeners.current.add(listener);

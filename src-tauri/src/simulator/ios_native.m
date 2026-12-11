@@ -51,8 +51,9 @@ static NSString *gDevDir = nil;
 static CIContext *gCIContext = nil;
 static CGColorSpaceRef gSRGB = NULL;
 
-// Per-UDID cached handles guarded by gCacheLock.
+// Per-UDID cached handles guarded by gCacheLock; gInputLock serializes multi-step HID touch gestures.
 static NSLock *gCacheLock = nil;
+static NSLock *gInputLock = nil;
 static NSMutableDictionary<NSString *, id> *gDeviceCache = nil;
 static NSMutableDictionary<NSString *, id> *gSurfaceDescCache = nil;
 static NSMutableDictionary<NSString *, id> *gHIDClientCache = nil;
@@ -75,6 +76,7 @@ static NSString *resolveDeveloperDir(void) {
 static void ensureInitialized(void) {
     dispatch_once(&gInitOnce, ^{
         gCacheLock = [[NSLock alloc] init];
+        gInputLock = [[NSLock alloc] init];
         gDeviceCache = [[NSMutableDictionary alloc] init];
         gSurfaceDescCache = [[NSMutableDictionary alloc] init];
         gHIDClientCache = [[NSMutableDictionary alloc] init];
@@ -362,22 +364,29 @@ int tx_sim_ios_tap(const char *udid, double nx, double ny) {
         ensureInitialized();
         if (!gFrameworksReady || !gMouseFn || !udid) return -1;
         NSString *key = [NSString stringWithUTF8String:udid];
-        id hid = lookupHIDClient(key);
-        if (!hid) return -1;
-
-        CGSize sz = CGSizeMake(1.0, 1.0);
-        CGPoint pt = CGPointMake(nx, ny);
-        BOOL ok1 = sendHIDMessage(hid, gMouseFn(&pt, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz));
-        if (!ok1) {
-            tx_sim_ios_invalidate(udid);
-            hid = lookupHIDClient(key);
+        [gInputLock lock];
+        int status = -1;
+        @try {
+            id hid = lookupHIDClient(key);
             if (!hid) return -1;
-            ok1 = sendHIDMessage(hid, gMouseFn(&pt, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz));
-            if (!ok1) return -1;
+
+            CGSize sz = CGSizeMake(1.0, 1.0);
+            CGPoint pt = CGPointMake(nx, ny);
+            BOOL ok1 = sendHIDMessage(hid, gMouseFn(&pt, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz));
+            if (!ok1) {
+                tx_sim_ios_invalidate(udid);
+                hid = lookupHIDClient(key);
+                if (!hid) return -1;
+                ok1 = sendHIDMessage(hid, gMouseFn(&pt, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz));
+                if (!ok1) return -1;
+            }
+            usleep(35000);
+            BOOL ok2 = sendHIDMessage(hid, gMouseFn(&pt, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseUp, 0, sz));
+            status = ok2 ? 0 : -1;
+        } @finally {
+            [gInputLock unlock];
         }
-        usleep(35000);
-        BOOL ok2 = sendHIDMessage(hid, gMouseFn(&pt, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseUp, 0, sz));
-        return ok2 ? 0 : -1;
+        return status;
     }
 }
 
@@ -393,42 +402,49 @@ int tx_sim_ios_swipe(
         ensureInitialized();
         if (!gFrameworksReady || !gMouseFn || !udid) return -1;
         NSString *key = [NSString stringWithUTF8String:udid];
-        id hid = lookupHIDClient(key);
-        if (!hid) return -1;
-
-        CGSize sz = CGSizeMake(1.0, 1.0);
-        CGPoint p = CGPointMake(nx1, ny1);
-        BOOL ok = sendHIDMessage(hid, gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz));
-        if (!ok) {
-            tx_sim_ios_invalidate(udid);
-            hid = lookupHIDClient(key);
+        [gInputLock lock];
+        int status = -1;
+        @try {
+            id hid = lookupHIDClient(key);
             if (!hid) return -1;
-            ok = sendHIDMessage(hid, gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz));
-            if (!ok) return -1;
-        }
 
-        uint32_t clampedMs = durationMs < 60 ? 60 : (durationMs > 1500 ? 1500 : durationMs);
-        int steps = (int)(clampedMs / 16);
-        if (steps < 4) steps = 4;
-        if (steps > 40) steps = 40;
-        useconds_t stepUs = (useconds_t)((clampedMs * 1000) / (uint32_t)steps);
-
-        for (int i = 1; i <= steps; i++) {
-            usleep(stepUs);
-            double t = (double)i / (double)steps;
-            p.x = nx1 + (nx2 - nx1) * t;
-            p.y = ny1 + (ny2 - ny1) * t;
-            void *dragMsg = gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDragged, 0, sz);
-            if (!dragMsg) {
-                dragMsg = gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz);
+            CGSize sz = CGSizeMake(1.0, 1.0);
+            CGPoint p = CGPointMake(nx1, ny1);
+            BOOL ok = sendHIDMessage(hid, gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz));
+            if (!ok) {
+                tx_sim_ios_invalidate(udid);
+                hid = lookupHIDClient(key);
+                if (!hid) return -1;
+                ok = sendHIDMessage(hid, gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz));
+                if (!ok) return -1;
             }
-            sendHIDMessage(hid, dragMsg);
+
+            uint32_t clampedMs = durationMs < 60 ? 60 : (durationMs > 1500 ? 1500 : durationMs);
+            int steps = (int)(clampedMs / 16);
+            if (steps < 4) steps = 4;
+            if (steps > 40) steps = 40;
+            useconds_t stepUs = (useconds_t)((clampedMs * 1000) / (uint32_t)steps);
+
+            for (int i = 1; i <= steps; i++) {
+                usleep(stepUs);
+                double t = (double)i / (double)steps;
+                p.x = nx1 + (nx2 - nx1) * t;
+                p.y = ny1 + (ny2 - ny1) * t;
+                void *dragMsg = gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDragged, 0, sz);
+                if (!dragMsg) {
+                    dragMsg = gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseDown, 0, sz);
+                }
+                sendHIDMessage(hid, dragMsg);
+            }
+            usleep(12000);
+            p.x = nx2;
+            p.y = ny2;
+            BOOL upOk = sendHIDMessage(hid, gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseUp, 0, sz));
+            status = upOk ? 0 : -1;
+        } @finally {
+            [gInputLock unlock];
         }
-        usleep(12000);
-        p.x = nx2;
-        p.y = ny2;
-        BOOL upOk = sendHIDMessage(hid, gMouseFn(&p, NULL, kIndigoTargetMainScreen, kNSEventLeftMouseUp, 0, sz));
-        return upOk ? 0 : -1;
+        return status;
     }
 }
 
