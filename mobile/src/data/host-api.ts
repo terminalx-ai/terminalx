@@ -211,9 +211,72 @@ import type {
   SwarmUnsubscribeParams,
   SwarmUnsubscribeResult,
 } from "./phase3-types";
+import type {
+  AccountsListParams,
+  AccountsListResult,
+  AccountsSetAutoSwitchParams,
+  AccountsSetAutoSwitchResult,
+  AccountsSetDefaultParams,
+  AccountsSetDefaultResult,
+  ActionsListParams,
+  ActionsListResult,
+  ActionsRunParams,
+  ActionsRunResult,
+  ActionsStatesParams,
+  ActionsStatesResult,
+  ArtifactContent,
+  ArtifactsGetParams,
+  ArtifactsListParams,
+  ArtifactsListResult,
+  CustomizationsListParams,
+  CustomizationsListResult,
+  CustomizationsSetEnabledParams,
+  CustomizationsSetEnabledResult,
+  DevicesListResult,
+  DevicesRevokeParams,
+  DevicesRevokeResult,
+  MacSettingsPatch,
+  McpProbeParams,
+  McpProbeResult,
+  PortsListParams,
+  PortsListResult,
+  SetupRerunParams,
+  SetupStatusParams,
+  SetupStatusResult,
+  StatsUsageParams,
+  StatsUsageResult,
+  StatusKillProcessParams,
+  StatusKillProcessResult,
+  StatusQuotasParams,
+  StatusQuotasResult,
+  StatusResourcesResult,
+  TeamArtifactContent,
+  TeamArtifactsGetParams,
+  TeamArtifactsListParams,
+  TeamArtifactsListResult,
+  UpdaterInstallParams,
+  UpdaterInstallResult,
+  UpdaterStatusParams,
+  UpdaterStatusResult,
+  VisualSnapshotParams,
+  VisualSnapshotResult,
+  VoiceInterruptParams,
+  VoiceInterruptResult,
+  VoiceSendAudioChunkParams,
+  VoiceSendAudioChunkResult,
+  VoiceStartParams,
+  VoiceStartResult,
+  VoiceStatusParams,
+  VoiceStatusResult,
+  VoiceStopParams,
+  VoiceStopResult,
+  VoiceTtsSynthesizeParams,
+  VoiceTtsSynthesizeResult,
+} from "./phase4-types";
 
 export * from "./phase2-types";
 export * from "./phase3-types";
+export * from "./phase4-types";
 
 
 /** A computer's answer to `host.describe`. */
@@ -352,6 +415,18 @@ export interface HostFeatures {
   swarmOrchestration?: number;
   /** PRO-640: Local standalone automations and Resident Personas (`automations.*`, `residents.*`). */
   automations?: number;
+  /** PRO-641: Local session artifacts and Team artifacts (`artifacts.*`, `teamArtifacts.*`). */
+  artifacts?: number;
+  /** PRO-641: Skills, Plugins & MCP servers listing, toggles, and probe (`customizations.*`, `mcp.probe`). */
+  customizations?: number;
+  /** PRO-641: Extended Mac settings, Run Actions, Setup rerun, Agent Accounts, Paired Devices, and Updater. */
+  hostAdmin?: number;
+  /** PRO-642: Full-duplex voice mode and Read Aloud TTS synthesis (`voice.*`). */
+  voiceDuplex?: number;
+  /** PRO-643: Usage statistics, quota windows, host process resources, and tracked-process kill. */
+  statsResources?: number;
+  /** PRO-643: Preview URLs / forwarded ports and read-only remote visual snapshots (`ports.list`, `visual.snapshot`). */
+  previewsSnapshots?: number;
 }
 /** A terminal observation: retained output first, then live output, and the pane's size when it changes; `error` when the Mac refused or ended it. */
 export interface TerminalPacket { type: string; chunk?: string; serialized?: string; cols?: number; rows?: number; message?: string }
@@ -730,8 +805,15 @@ export type RenameShellTerminalResult =
 export type NewSessionResult =
   | { created: true; sessionId: string; tabId: string; title: string; native: boolean; queued?: boolean; sendError?: string }
   | { created: false; message: string };
-/** This Mac's settings a phone shows and may change. */
-export interface MacSettings { nativeCodex: boolean }
+/** This Mac's settings a phone shows and may change (extended with hostAdmin fields in PRO-641). */
+export interface MacSettings {
+  nativeCodex: boolean;
+  defaultAgent?: string | null;
+  defaultModel?: string | null;
+  defaultEffort?: string | null;
+  dataPrivacyMode?: boolean;
+  dataPrivacyManaged?: boolean;
+}
 
 export class HostApi {
   private readonly clientId = `mobile-${Crypto.randomUUID()}`;
@@ -1402,7 +1484,18 @@ export class HostApi {
   async pauseAllBots(): Promise<void> { await this.bots("bots.pauseAll"); }
 
   async setNativeCodex(on: boolean): Promise<MacSettings> {
-    const result = await this.connection.request<unknown>("mac.setSettings", { nativeCodex: on });
+    return this.setMacSettings({ nativeCodex: on });
+  }
+
+  /** Updates one or more host settings (`mac.setSettings`, extended in PRO-641 with `hostAdmin: 1`). */
+  async setMacSettings(patch: MacSettingsPatch): Promise<MacSettings> {
+    const result = await this.connection.request<unknown>("mac.setSettings", compactParams({
+      nativeCodex: patch.nativeCodex,
+      defaultAgent: patch.defaultAgent,
+      defaultModel: patch.defaultModel,
+      defaultEffort: patch.defaultEffort,
+      dataPrivacyMode: patch.dataPrivacyMode,
+    }));
     if (!result.ok) throw new Error(result.refusal.message);
     if (!isMacSettings(result.value)) throw new Error("The computer returned settings this phone cannot read.");
     return result.value;
@@ -2924,6 +3017,305 @@ export class HostApi {
     return this.phase2Mutate<ResidentsMutationResult>("residents.setEnabled", {
       id: params.id,
       enabled: params.enabled,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 4 Capability Queries (PRO-641, PRO-642, PRO-643)
+  // -------------------------------------------------------------------------
+
+  /** Whether this computer supports PRO-641 Local & Team Artifacts (`artifacts: 1`). */
+  async hasArtifacts(): Promise<boolean> {
+    return (await this.features()).artifacts === 1;
+  }
+
+  /** Whether this computer supports PRO-641 Skills, Plugins & MCP Customizations (`customizations: 1`). */
+  async hasCustomizations(): Promise<boolean> {
+    return (await this.features()).customizations === 1;
+  }
+
+  /** Whether this computer supports PRO-641 Host & Project Admin RPCs (`hostAdmin: 1`). */
+  async hasHostAdmin(): Promise<boolean> {
+    return (await this.features()).hostAdmin === 1;
+  }
+
+  /** Whether this computer supports PRO-642 Full-Duplex Voice & Read Aloud TTS (`voiceDuplex: 1`). */
+  async hasVoiceDuplex(): Promise<boolean> {
+    return (await this.features()).voiceDuplex === 1;
+  }
+
+  /** Whether this computer supports PRO-643 Usage Stats, Quotas & Host Resources (`statsResources: 1`). */
+  async hasStatsResources(): Promise<boolean> {
+    return (await this.features()).statsResources === 1;
+  }
+
+  /** Whether this computer supports PRO-643 Forwarded Ports & Visual Snapshots (`previewsSnapshots: 1`). */
+  async hasPreviewsSnapshots(): Promise<boolean> {
+    return (await this.features()).previewsSnapshots === 1;
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-641 — Artifacts (`artifacts: 1`)
+  // -------------------------------------------------------------------------
+
+  artifactsList(params: ArtifactsListParams): Promise<ArtifactsListResult> {
+    return this.phase2Read<ArtifactsListResult>("artifacts.list", {
+      sessionId: params.sessionId,
+    });
+  }
+
+  artifactsGet(params: ArtifactsGetParams): Promise<ArtifactContent> {
+    return this.phase2Read<ArtifactContent>("artifacts.get", {
+      sessionId: params.sessionId,
+      slug: params.slug,
+      version: params.version,
+    });
+  }
+
+  teamArtifactsList(params: TeamArtifactsListParams = {}): Promise<TeamArtifactsListResult> {
+    return this.phase2Read<TeamArtifactsListResult>("teamArtifacts.list", {
+      orgId: params.orgId,
+      includeTemplates: params.includeTemplates,
+    });
+  }
+
+  teamArtifactsGet(params: TeamArtifactsGetParams): Promise<TeamArtifactContent> {
+    return this.phase2Read<TeamArtifactContent>("teamArtifacts.get", {
+      orgId: params.orgId,
+      artifactId: params.artifactId,
+      version: params.version,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-641 — Customizations (`customizations: 1`)
+  // -------------------------------------------------------------------------
+
+  customizationsList(params: CustomizationsListParams = {}): Promise<CustomizationsListResult> {
+    return this.phase2Read<CustomizationsListResult>("customizations.list", {
+      sessionId: params.sessionId,
+      projectId: params.projectId,
+      refresh: params.refresh,
+    });
+  }
+
+  customizationsSetEnabled(
+    params: CustomizationsSetEnabledParams,
+  ): Promise<RpcMutationResult<CustomizationsSetEnabledResult>> {
+    return this.phase2Mutate<CustomizationsSetEnabledResult>("customizations.setEnabled", {
+      kind: params.kind,
+      id: params.id,
+      enabled: params.enabled,
+    });
+  }
+
+  mcpProbe(params: McpProbeParams = {}): Promise<RpcMutationResult<McpProbeResult>> {
+    return this.phase2Mutate<McpProbeResult>("mcp.probe", {
+      id: params.id,
+      sessionId: params.sessionId,
+      harness: params.harness,
+      forceRefresh: params.forceRefresh,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-641 — Host & Project Admin (`hostAdmin: 1`)
+  // -------------------------------------------------------------------------
+
+  actionsList(params: ActionsListParams = {}): Promise<ActionsListResult> {
+    return this.phase2Read<ActionsListResult>("actions.list", {
+      sessionId: params.sessionId,
+      projectId: params.projectId,
+    });
+  }
+
+  actionsStates(params: ActionsStatesParams): Promise<ActionsStatesResult> {
+    return this.phase2Read<ActionsStatesResult>("actions.states", {
+      sessionId: params.sessionId,
+    });
+  }
+
+  actionsRun(params: ActionsRunParams): Promise<RpcMutationResult<ActionsRunResult>> {
+    return this.phase2Mutate<ActionsRunResult>("actions.run", {
+      sessionId: params.sessionId,
+      actionId: params.actionId,
+      restart: params.restart,
+    });
+  }
+
+  setupStatus(params: SetupStatusParams): Promise<SetupStatusResult> {
+    return this.phase2Read<SetupStatusResult>("setup.status", {
+      sessionId: params.sessionId,
+    });
+  }
+
+  setupRerun(params: SetupRerunParams): Promise<RpcMutationResult<SetupStatusResult>> {
+    return this.phase2Mutate<SetupStatusResult>("setup.rerun", {
+      sessionId: params.sessionId,
+    });
+  }
+
+  accountsList(params: AccountsListParams = {}): Promise<AccountsListResult> {
+    return this.phase2Read<AccountsListResult>("accounts.list", {
+      provider: params.provider,
+    });
+  }
+
+  accountsSetDefault(
+    params: AccountsSetDefaultParams,
+  ): Promise<RpcMutationResult<AccountsSetDefaultResult>> {
+    return this.phase2Mutate<AccountsSetDefaultResult>("accounts.setDefault", {
+      provider: params.provider,
+      accountId: params.accountId,
+      projectId: params.projectId,
+    });
+  }
+
+  accountsSetAutoSwitch(
+    params: AccountsSetAutoSwitchParams,
+  ): Promise<RpcMutationResult<AccountsSetAutoSwitchResult>> {
+    return this.phase2Mutate<AccountsSetAutoSwitchResult>("accounts.setAutoSwitch", {
+      provider: params.provider,
+      enabled: params.enabled,
+      threshold: params.threshold,
+      order: params.order,
+      notifySwitch: params.notifySwitch,
+      notifyNoneLeft: params.notifyNoneLeft,
+      accountIds: params.accountIds,
+    });
+  }
+
+  devicesList(): Promise<DevicesListResult> {
+    return this.phase2Read<DevicesListResult>("devices.list", {});
+  }
+
+  devicesRevoke(params: DevicesRevokeParams): Promise<RpcMutationResult<DevicesRevokeResult>> {
+    return this.phase2Mutate<DevicesRevokeResult>("devices.revoke", {
+      deviceId: params.deviceId,
+    });
+  }
+
+  updaterStatus(params: UpdaterStatusParams = {}): Promise<UpdaterStatusResult> {
+    return this.phase2Read<UpdaterStatusResult>("updater.status", {
+      checkNow: params.checkNow,
+      channel: params.channel,
+    });
+  }
+
+  updaterInstall(params: UpdaterInstallParams = {}): Promise<RpcMutationResult<UpdaterInstallResult>> {
+    return this.phase2Mutate<UpdaterInstallResult>("updater.install", {
+      updateId: params.updateId,
+      channel: params.channel,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-642 — Full-Duplex Voice Mode & Read Aloud TTS (`voiceDuplex: 1`)
+  // -------------------------------------------------------------------------
+
+  voiceStatus(params: VoiceStatusParams = {}): Promise<VoiceStatusResult> {
+    return this.phase2Read<VoiceStatusResult>("voice.status", {
+      sessionId: params.sessionId,
+    });
+  }
+
+  voiceStart(params: VoiceStartParams): Promise<RpcMutationResult<VoiceStartResult>> {
+    return this.phase2Mutate<VoiceStartResult>("voice.start", {
+      sessionId: params.sessionId,
+      tabId: params.tabId,
+      sampleRateHz: params.sampleRateHz,
+      bargeInEnabled: params.bargeInEnabled,
+      vadMode: params.vadMode,
+    });
+  }
+
+  voiceStop(params: VoiceStopParams = {}): Promise<RpcMutationResult<VoiceStopResult>> {
+    return this.phase2Mutate<VoiceStopResult>("voice.stop", {
+      voiceSessionId: params.voiceSessionId,
+      sessionId: params.sessionId,
+      flush: params.flush,
+    });
+  }
+
+  voiceInterrupt(params: VoiceInterruptParams = {}): Promise<RpcMutationResult<VoiceInterruptResult>> {
+    return this.phase2Mutate<VoiceInterruptResult>("voice.interrupt", {
+      voiceSessionId: params.voiceSessionId,
+      sessionId: params.sessionId,
+      reason: params.reason,
+    });
+  }
+
+  voiceSendAudioChunk(
+    params: VoiceSendAudioChunkParams,
+  ): Promise<RpcMutationResult<VoiceSendAudioChunkResult>> {
+    return this.phase2Mutate<VoiceSendAudioChunkResult>("voice.sendAudioChunk", {
+      voiceSessionId: params.voiceSessionId,
+      seq: params.seq,
+      pcm16Base64: params.pcm16Base64,
+      sampleRateHz: params.sampleRateHz,
+      isFinal: params.isFinal,
+      agentSpeaking: params.agentSpeaking,
+    });
+  }
+
+  voiceTtsSynthesize(
+    params: VoiceTtsSynthesizeParams,
+  ): Promise<RpcMutationResult<VoiceTtsSynthesizeResult>> {
+    return this.phase2Mutate<VoiceTtsSynthesizeResult>("voice.ttsSynthesize", {
+      text: params.text,
+      voiceId: params.voiceId,
+      rate: params.rate,
+      maxChunkChars: params.maxChunkChars,
+      preferAudio: params.preferAudio,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-643 — Stats & Host Resources (`statsResources: 1`)
+  // -------------------------------------------------------------------------
+
+  statsUsage(params: StatsUsageParams = {}): Promise<StatsUsageResult> {
+    return this.phase2Read<StatsUsageResult>("stats.usage", {
+      days: params.days,
+      refresh: params.refresh,
+    });
+  }
+
+  statusQuotas(params: StatusQuotasParams = {}): Promise<StatusQuotasResult> {
+    return this.phase2Read<StatusQuotasResult>("status.quotas", {
+      refresh: params.refresh,
+    });
+  }
+
+  statusResources(): Promise<StatusResourcesResult> {
+    return this.phase2Read<StatusResourcesResult>("status.resources", {});
+  }
+
+  statusKillProcess(
+    params: StatusKillProcessParams,
+  ): Promise<RpcMutationResult<StatusKillProcessResult>> {
+    return this.phase2Mutate<StatusKillProcessResult>("status.killProcess", {
+      processId: params.processId,
+      confirmed: params.confirmed,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // PRO-643 — Previews & Visual Snapshots (`previewsSnapshots: 1`)
+  // -------------------------------------------------------------------------
+
+  portsList(params: PortsListParams = {}): Promise<PortsListResult> {
+    return this.phase2Read<PortsListResult>("ports.list", {
+      sessionId: params.sessionId,
+    });
+  }
+
+  visualSnapshot(params: VisualSnapshotParams = {}): Promise<VisualSnapshotResult> {
+    return this.phase2Read<VisualSnapshotResult>("visual.snapshot", {
+      source: params.source,
+      targetId: params.targetId,
+      sessionId: params.sessionId,
+      maxWidth: params.maxWidth,
     });
   }
 }

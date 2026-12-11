@@ -3,6 +3,11 @@ import { ORGANIZATION_DELETION_REFUSALS, organizationDeletionBlockers } from "@t
 import { accountDeletionAttemptSchema, accountDeletionReadSchema, type AccountDeletionAttempt, type AccountDeletionRead } from "../account/deletion";
 import { isPhoneMode, type PhoneMode } from "./agent-settings";
 import type { CheckpointEnvelope, CommandEnvelope } from "./crypto";
+import {
+  buildProviderConnectPayload,
+  isValidDisconnectDisposition,
+  type CloudDisconnectDisposition,
+} from "./provider-fields";
 
 /**
  * The account service's cloud workspace API as the phone uses it
@@ -50,6 +55,19 @@ export const WORKSPACE_SNAPSHOTS_CAPABILITY = "cloud.workspaces.snapshots.mobile
  */
 export const ORG_SCHEDULES_CAPABILITY = "cloud.automations.organization.v1";
 export const ORG_SCHEDULES_MOBILE_CAPABILITY = "cloud.schedules.mobile.v1";
+/**
+ * Capability flags for mobile organization member management and ownership transfer (PRO-643).
+ * Older servers omit these flags so mobile degrades gracefully without offering unsupported actions.
+ */
+export const ORG_MEMBERS_MANAGE_CAPABILITY = "organizations.members.manage.mobile.v1";
+export const ORG_MEMBERS_MOBILE_CAPABILITY = "organizations.members.mobile.v1";
+export const ORG_OWNERSHIP_TRANSFER_CAPABILITY = "organizations.ownership.transfer.mobile.v1";
+export const ORG_OWNERSHIP_TRANSFER_ALT_CAPABILITY = "organizations.transferOwnership.mobile.v1";
+/** Valid organization membership roles and roles assignable via invite / role change. */
+export const ORG_MEMBER_ROLES = ["owner", "admin", "member"] as const;
+export type CloudOrgMemberRole = (typeof ORG_MEMBER_ROLES)[number];
+export const ORG_ASSIGNABLE_ROLES = ["admin", "member"] as const;
+export type CloudOrgAssignableRole = (typeof ORG_ASSIGNABLE_ROLES)[number];
 /** Maximum archive retention days accepted by the server (`cloud_workspaces.rs::MAX_ARCHIVE_RETENTION_DAYS`). */
 export const MAX_ARCHIVE_RETENTION_DAYS = 365;
 /** Organization schedule validation bounds matching `src-tauri/src/cloud_workspaces.rs`. */
@@ -244,6 +262,14 @@ const REFUSALS: Readonly<Record<string, CloudRefusal>> = {
   cloud_schedule_prompt_shell_command: "invalid-request",
   cloud_schedule_prompt_slash_command: "invalid-request",
   cloud_schedule_prompt_file_mention: "invalid-request",
+  organization_owner_required: "admin-required",
+  organization_member_not_found: "not-found",
+  organization_member_already_exists: "invalid-request",
+  organization_invite_not_found: "not-found",
+  organization_cannot_remove_owner: "policy-denied",
+  organization_cannot_demote_sole_owner: "policy-denied",
+  organization_ownership_transfer_invalid_target: "invalid-request",
+  organization_personal_immutable: "policy-denied",
 };
 
 const ROLE = z.enum(["manager", "driver", "viewer", "none"]);
@@ -362,6 +388,31 @@ export type CloudShares = z.infer<typeof sharesSchema>;
 
 const memberSchema = z.object({ userId: z.string().min(1), email: z.string(), displayName: z.string().nullish(), role: z.string() }).passthrough();
 export type CloudMember = z.infer<typeof memberSchema>;
+
+const orgMemberSchema = memberSchema.extend({
+  joinedAt: z.number().nullish(),
+  status: z.string().nullish(),
+});
+export type CloudOrgMember = z.infer<typeof orgMemberSchema>;
+
+const orgMemberInviteSchema = z.object({
+  id: z.string().min(1).optional(),
+  email: z.string().min(1),
+  role: z.string().min(1),
+  status: z.string().default("pending"),
+  invitedAt: z.number().nullish(),
+  expiresAt: z.number().nullish(),
+  member: orgMemberSchema.nullish(),
+}).passthrough();
+export type CloudOrgMemberInvite = z.infer<typeof orgMemberInviteSchema>;
+
+const orgOwnershipTransferSchema = z.object({
+  organizationId: z.string().min(1),
+  previousOwnerUserId: z.string().min(1).nullish(),
+  newOwnerUserId: z.string().min(1),
+  transferred: z.boolean(),
+}).passthrough();
+export type CloudOrgOwnershipTransfer = z.infer<typeof orgOwnershipTransferSchema>;
 
 // ── Cloud setup: compute providers, agent logins, launching a workspace ──
 //
@@ -931,6 +982,12 @@ export class CloudApi {
   /** Whether the server exposes mobile organization schedules / automations routes, from the last capabilities read. */
   private phoneOrgSchedules = false;
 
+  /** Whether the server exposes mobile organization member management routes (PRO-643). */
+  private phoneOrgMembers = false;
+
+  /** Whether the server exposes mobile organization ownership transfer routes (PRO-643). */
+  private phoneOrgOwnershipTransfer = false;
+
   constructor(private readonly options: CloudApiOptions) {
     this.fetcher = options.fetch ?? fetch;
     // An answer in a shape this app does not know is one thing to every caller: `cloud_workspace_invalid_response`.
@@ -964,6 +1021,12 @@ export class CloudApi {
     this.phoneOrgSchedules =
       parsed.capabilities?.flags[ORG_SCHEDULES_CAPABILITY] === true ||
       parsed.capabilities?.flags[ORG_SCHEDULES_MOBILE_CAPABILITY] === true;
+    this.phoneOrgMembers =
+      parsed.capabilities?.flags[ORG_MEMBERS_MANAGE_CAPABILITY] === true ||
+      parsed.capabilities?.flags[ORG_MEMBERS_MOBILE_CAPABILITY] === true;
+    this.phoneOrgOwnershipTransfer =
+      parsed.capabilities?.flags[ORG_OWNERSHIP_TRANSFER_CAPABILITY] === true ||
+      parsed.capabilities?.flags[ORG_OWNERSHIP_TRANSFER_ALT_CAPABILITY] === true;
     return parsed.organizations;
   }
 
@@ -1053,6 +1116,16 @@ export class CloudApi {
   /** Whether this server supports managing organization cloud schedules / automations from mobile, as of the last organizations read. */
   managesOrgSchedules(): boolean {
     return this.phoneOrgSchedules;
+  }
+
+  /** Whether this server supports inviting, changing roles, and removing organization members from mobile (PRO-643). */
+  managesOrgMembers(): boolean {
+    return this.phoneOrgMembers;
+  }
+
+  /** Whether this server supports transferring organization ownership from mobile (PRO-643). */
+  transfersOrgOwnership(): boolean {
+    return this.phoneOrgOwnershipTransfer;
   }
 
   /**
@@ -1158,6 +1231,109 @@ export class CloudApi {
     return z.object({ members: z.array(memberSchema) }).passthrough().parse(await this.request("GET", `/v1/desktop/orgs/${id(orgId)}/members`)).members;
   }
 
+  // ── Organization Member & Ownership Administration (PRO-643) ──
+
+  /** Lists an organization's members with role and membership status metadata. */
+  async listOrgMembers(orgId: string): Promise<CloudOrgMember[]> {
+    const cleanOrgId = orgId.trim();
+    if (!cleanOrgId) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    return read(
+      z.object({ members: z.array(orgMemberSchema) }).passthrough(),
+      await this.request("GET", `/v1/desktop/orgs/${id(cleanOrgId)}/members`),
+    ).members;
+  }
+
+  /**
+   * Invites a new member to an organization by email with an assignable role (`admin` or `member`).
+   * Gate UI on `managesOrgMembers()` so older servers degrade cleanly.
+   */
+  async inviteOrgMember(
+    orgId: string,
+    input: { email: string; role: CloudOrgAssignableRole },
+  ): Promise<CloudOrgMemberInvite> {
+    const cleanOrgId = orgId.trim();
+    const email = input.email.trim().toLowerCase();
+    if (!cleanOrgId || !isValidOrgInviteEmail(email) || !isAssignableOrgRole(input.role)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const raw = await this.request("POST", `/v1/desktop/orgs/${id(cleanOrgId)}/members/invitations`, {
+      email,
+      role: input.role,
+    });
+    const unwrapped = raw && typeof raw === "object" && "invitation" in raw
+      ? (raw as { invitation: unknown }).invitation
+      : raw;
+    return read(orgMemberInviteSchema, unwrapped);
+  }
+
+  /**
+   * Updates an organization member's role (`admin` or `member`).
+   * Ownership changes must use `transferOrgOwnership()`.
+   */
+  async updateOrgMemberRole(
+    orgId: string,
+    userId: string,
+    role: CloudOrgAssignableRole,
+  ): Promise<CloudOrgMember> {
+    const cleanOrgId = orgId.trim();
+    const cleanUserId = userId.trim();
+    if (!cleanOrgId || !cleanUserId || !isAssignableOrgRole(role)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const raw = await this.request(
+      "PATCH",
+      `/v1/desktop/orgs/${id(cleanOrgId)}/members/${id(cleanUserId)}`,
+      { role },
+    );
+    const unwrapped = raw && typeof raw === "object" && "member" in raw
+      ? (raw as { member: unknown }).member
+      : raw;
+    const member = read(orgMemberSchema, unwrapped);
+    if (member.userId !== cleanUserId) throw invalidResponse();
+    return member;
+  }
+
+  /** Removes a member from an organization. Gate UI on `managesOrgMembers()`. */
+  async removeOrgMember(orgId: string, userId: string): Promise<void> {
+    const cleanOrgId = orgId.trim();
+    const cleanUserId = userId.trim();
+    if (!cleanOrgId || !cleanUserId) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    await this.request("DELETE", `/v1/desktop/orgs/${id(cleanOrgId)}/members/${id(cleanUserId)}`);
+  }
+
+  /**
+   * Transfers organization ownership to an existing member (`targetUserId`).
+   * Requires the exact organization name as confirmation. Gate UI on `transfersOrgOwnership()`.
+   */
+  async transferOrgOwnership(
+    orgId: string,
+    input: { targetUserId: string; confirmationName: string },
+  ): Promise<CloudOrgOwnershipTransfer> {
+    const cleanOrgId = orgId.trim();
+    const targetUserId = input.targetUserId.trim();
+    const confirmationName = input.confirmationName.trim();
+    if (!cleanOrgId || !targetUserId || !confirmationName) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const answer = read(
+      orgOwnershipTransferSchema,
+      await this.request("POST", `/v1/desktop/orgs/${id(cleanOrgId)}/transfer-ownership`, {
+        targetUserId,
+        confirmationName,
+      }),
+    );
+    if (
+      answer.organizationId !== cleanOrgId ||
+      answer.newOwnerUserId !== targetUserId ||
+      answer.transferred !== true
+    ) {
+      throw invalidResponse();
+    }
+    return answer;
+  }
+
   shares(orgId: string, workspaceId: string): Promise<CloudShares> {
     return this.request("GET", `${base(orgId)}/cloud-workspaces/${id(workspaceId)}/shares`).then((body) => sharesSchema.parse(body));
   }
@@ -1199,13 +1375,55 @@ export class CloudApi {
     return connectionFor(providerId, await this.request("POST", `${base(orgId)}/cloud-providers/${id(providerId)}/connect`, body, {}, [credential]));
   }
 
+  /** Reads a single provider's detailed connection state, including active managed resources for guided disconnect (PRO-643). */
+  async providerConnection(orgId: string, providerId: string): Promise<CloudProviderConnection> {
+    return connectionFor(providerId, await this.request("GET", `${base(orgId)}/cloud-providers/${id(providerId)}`));
+  }
+
   /**
-   * Disconnect a provider. While it still holds machines the server refuses
-   * (`provider-has-machines`): what happens to them is decided on the
-   * desktop or the web console, not here.
+   * Connect a single- or multi-field compute provider against its descriptor's
+   * `credentialFields` schema (PRO-643). Single-field `"credential"` providers
+   * use `{ credential }`, while multi-field providers send `{ credentials }`.
+   * All secret values are registered with the error echo filter and never retained.
    */
-  async disconnectProvider(orgId: string, providerId: string): Promise<CloudProviderConnection> {
-    return connectionFor(providerId, await this.request("POST", `${base(orgId)}/cloud-providers/${id(providerId)}/disconnect`, {}));
+  async connectProviderFields(
+    orgId: string,
+    providerId: string,
+    fields: readonly CloudProviderCredentialField[],
+    values: Readonly<Record<string, string | undefined>>,
+    accepted: { providerBilling: true; organizationUse: true },
+  ): Promise<CloudProviderConnection> {
+    const payload = buildProviderConnectPayload(fields, values);
+    if (!payload) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    const disclosure = {
+      version: PROVIDER_DISCLOSURE_VERSION,
+      providerBillingAccepted: accepted.providerBilling,
+      organizationUseAccepted: accepted.organizationUse,
+    };
+    const body = payload.mode === "single"
+      ? { credential: payload.credential, disclosure }
+      : { credentials: payload.credentials, disclosure };
+    return connectionFor(
+      providerId,
+      await this.request("POST", `${base(orgId)}/cloud-providers/${id(providerId)}/connect`, body, {}, payload.secrets),
+    );
+  }
+
+  /**
+   * Disconnect a provider. When the provider still holds machines, callers can
+   * pass a guided `disposition` (`"retain"`, `"archive"`, or `"destroy"`, PRO-643).
+   * Calling without options preserves the `{}` request body for older flows.
+   */
+  async disconnectProvider(
+    orgId: string,
+    providerId: string,
+    options?: { disposition?: CloudDisconnectDisposition },
+  ): Promise<CloudProviderConnection> {
+    if (options?.disposition !== undefined && !isValidDisconnectDisposition(options.disposition)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const body = options?.disposition ? { disposition: options.disposition } : {};
+    return connectionFor(providerId, await this.request("POST", `${base(orgId)}/cloud-providers/${id(providerId)}/disconnect`, body));
   }
 
   // ── Launching a workspace ──
@@ -1687,6 +1905,19 @@ function credentialFor(provider: CloudCredentialProvider, body: unknown): CloudC
 function firstRun(setup: CloudFirstRunSetup) {
   const repositories = (setup.repositories ?? []).map((repository) => ({ sourceProvider: "github" as const, cloneUrl: repository.cloneUrl, ...(repository.ref ? { ref: repository.ref } : {}) }));
   return { version: 1 as const, credentialIds: [...setup.credentialIds], ...(repositories.length ? { repositories } : {}) };
+}
+
+function isAssignableOrgRole(role: unknown): role is CloudOrgAssignableRole {
+  return typeof role === "string" && (ORG_ASSIGNABLE_ROLES as readonly string[]).includes(role);
+}
+
+function isValidOrgInviteEmail(email: string): boolean {
+  return (
+    email.length >= 3 &&
+    email.length <= 254 &&
+    !/[\s\x00-\x1f\x7f]/.test(email) &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+  );
 }
 
 function isValidOrgScheduleMode(mode: unknown): mode is CloudOrgScheduleMode {
