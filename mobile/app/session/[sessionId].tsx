@@ -60,6 +60,7 @@ import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/
 import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
 import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
 import { LinkedIssueChip } from "@mobile/components/issues/LinkedIssueChip";
+import { SessionSwarmRunPills } from "@mobile/components/swarm/SessionSwarmRunPills";
 import { SessionNotificationsSheet, useSessionOverride } from "@mobile/ui/notifications/SessionNotifications";
 import { LinkedText } from "@mobile/ui/LinkedText";
 import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow, TranscriptToolsContext } from "@mobile/ui/transcript";
@@ -156,6 +157,7 @@ export default function SessionScreen() {
   const hasTranscriptTools = features?.transcriptTools === 1 && typeof app.api?.hasTranscriptTools === "function";
   const hasShellTerminals = features?.shellTerminals === 1 && typeof app.api?.hasShellTerminals === "function";
   const hasIssuesPipeline = features?.issuesPipeline === 1 && typeof app.api?.hasIssuesPipeline === "function";
+  const hasSwarmOrchestration = features?.swarmOrchestration === 1 && typeof app.api?.hasSwarmOrchestration === "function";
   // Whether this Mac takes an answer to an agent's question from a phone (#979): null until it has said.
   const answersQuestions = features ? features.questions === 1 : null;
   const [adding, setAdding] = useState(false);
@@ -327,6 +329,25 @@ export default function SessionScreen() {
     <Stack.Screen options={{ title: label, headerShown: false }} />
     {params.botId && params.item && Number.isSafeInteger(Number(params.item)) ? <BotQuestionOver botId={params.botId} number={Number(params.item)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
     <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={!activeShellTab && terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />
+    {hasSwarmOrchestration ? (
+      <SessionSwarmRunPills
+        api={app.api}
+        sessionId={sessionId}
+        enabled={linked && hasSwarmOrchestration}
+        onOpenSwarm={(swarmId) => {
+          router.push({
+            pathname: "/swarm/[sessionId]",
+            params: { sessionId, swarmId, hostId },
+          });
+        }}
+        onOpenRun={(runId) => {
+          router.push({
+            pathname: "/run/[runId]",
+            params: { runId, sessionId, hostId },
+          });
+        }}
+      />
+    ) : null}
     {hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline) ? (
       <>
         <LinkedIssueChip

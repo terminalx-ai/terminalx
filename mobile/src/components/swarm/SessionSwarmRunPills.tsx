@@ -1,0 +1,188 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ChevronRight, GitFork, Hexagon } from "lucide-react-native";
+import type { HostApi, SanitizedRun, SanitizedSwarmOverview } from "@mobile/data/host-api";
+import { useTheme } from "@mobile/ui/theme";
+import { runStateMeta, selectPrimarySessionRun, shortRunLabel, toneColors } from "./swarm-format";
+
+export interface SessionSwarmRunPillsProps {
+  api: HostApi;
+  sessionId: string;
+  enabled: boolean;
+  onOpenSwarm(swarmId: string): void;
+  onOpenRun(runId: string): void;
+}
+
+/**
+ * Compact header pills inside `mobile/app/session/[sessionId].tsx` (Superdesign 39.01):
+ * renders only when `hasSwarmOrchestration` is enabled and the session has an active
+ * Swarm and/or Orchestrator Run. Stays live via coalesced `swarm.changed` and `runs.changed`.
+ */
+export function SessionSwarmRunPills({
+  api,
+  sessionId,
+  enabled,
+  onOpenSwarm,
+  onOpenRun,
+}: SessionSwarmRunPillsProps) {
+  const { palette } = useTheme();
+  const [swarm, setSwarm] = useState<SanitizedSwarmOverview | null>(null);
+  const [runs, setRuns] = useState<SanitizedRun[]>([]);
+  const genRef = useRef(0);
+
+  const load = useCallback(async () => {
+    const gen = ++genRef.current;
+    if (!enabled) return;
+    try {
+      const supported = await api.hasSwarmOrchestration();
+      if (!supported || gen !== genRef.current) {
+        if (gen === genRef.current) {
+          setSwarm(null);
+          setRuns([]);
+        }
+        return;
+      }
+      const [swarmRes, runsRes] = await Promise.all([
+        api.swarmOverview({ sessionId }).catch(() => ({ swarm: null })),
+        api.runsList({ sessionId }).catch(() => ({ runs: [] })),
+      ]);
+      if (gen !== genRef.current) return;
+      setSwarm(swarmRes.swarm ?? null);
+      setRuns(runsRes.runs ?? []);
+    } catch {
+      // Quiet failure on header pill: session chat stays unaffected.
+    }
+  }, [api, sessionId, enabled]);
+
+  useEffect(() => {
+    if (!enabled) {
+      setSwarm(null);
+      setRuns([]);
+      return;
+    }
+    void load();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void load();
+      }, 0);
+    };
+    const offSwarm = typeof api.onSwarmChanged === "function" ? api.onSwarmChanged(schedule) : () => {};
+    const offRuns = typeof api.onRunsChanged === "function" ? api.onRunsChanged(schedule) : () => {};
+    const offFeatures = typeof api.onFeaturesChanged === "function" ? api.onFeaturesChanged(schedule) : () => {};
+    return () => {
+      offSwarm();
+      offRuns();
+      offFeatures();
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [api, enabled, load]);
+
+  const primaryRun = useMemo(() => selectPrimarySessionRun(runs), [runs]);
+
+  if (!enabled || (!swarm && !primaryRun)) return null;
+
+  const swarmLiveCount = swarm ? swarm.memberCounts.live || swarm.memberCounts.total : 0;
+  const swarmNeedsAttention = swarm ? swarm.memberCounts.blocked > 0 || swarm.memberCounts.waiting > 0 : false;
+  const swarmTone = toneColors(palette, swarmNeedsAttention ? "warning" : "accent");
+  const swarmDotColor = swarmNeedsAttention ? palette.warning : palette.success;
+
+  const runMeta = primaryRun ? runStateMeta(primaryRun.state) : null;
+  const runTone = runMeta ? toneColors(palette, runMeta.tone) : null;
+  const runNeedsYouCount = primaryRun
+    ? primaryRun.pieces.filter((p) => p.state === "blocked" || p.state === "stalled").length
+    : 0;
+  const runSummaryText = primaryRun && runMeta
+    ? primaryRun.state === "awaitingApproval"
+      ? `${shortRunLabel(primaryRun.id)} · Plan gate`
+      : primaryRun.state === "needsYou" || runNeedsYouCount > 0
+        ? `${shortRunLabel(primaryRun.id)} · ${runNeedsYouCount || 1} needs you`
+        : `${shortRunLabel(primaryRun.id)} · ${runMeta.shortLabel}`
+    : "";
+
+  return (
+    <View style={styles.container} testID="session-swarm-run-pills">
+      {swarm ? (
+        <Pressable
+          testID="session-swarm-pill"
+          accessibilityRole="button"
+          accessibilityLabel={`Open Swarm ${swarm.title}, ${swarmLiveCount} live${swarmNeedsAttention ? ", attention needed" : ""}`}
+          onPress={() => onOpenSwarm(swarm.swarmId)}
+          style={({ pressed }) => [
+            styles.pill,
+            {
+              backgroundColor: swarmTone.bg,
+              borderColor: swarmTone.border,
+              opacity: pressed ? 0.76 : 1,
+            },
+          ]}
+        >
+          <View style={[styles.dot, { backgroundColor: swarmDotColor }]} />
+          <Hexagon size={13} color={swarmTone.fg} strokeWidth={2.1} />
+          <Text style={[styles.pillText, { color: swarmTone.fg }]} numberOfLines={1}>
+            Swarm · {swarmLiveCount} live
+          </Text>
+          <ChevronRight size={13} color={swarmTone.fg} strokeWidth={2.2} />
+        </Pressable>
+      ) : null}
+
+      {primaryRun && runTone ? (
+        <Pressable
+          testID="session-run-pill"
+          accessibilityRole="button"
+          accessibilityLabel={`Open Orchestrator ${runSummaryText}`}
+          onPress={() => onOpenRun(primaryRun.id)}
+          style={({ pressed }) => [
+            styles.pill,
+            {
+              backgroundColor: runTone.bg,
+              borderColor: runTone.border,
+              opacity: pressed ? 0.76 : 1,
+            },
+          ]}
+        >
+          <GitFork size={13} color={runTone.fg} strokeWidth={2.1} />
+          <Text style={[styles.pillText, { color: runTone.fg }]} numberOfLines={1}>
+            {runSummaryText}
+          </Text>
+          <ChevronRight size={13} color={runTone.fg} strokeWidth={2.2} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+  },
+  pill: {
+    minHeight: 34,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    maxWidth: "100%",
+  },
+  dot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  pillText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+    flexShrink: 1,
+  },
+});
