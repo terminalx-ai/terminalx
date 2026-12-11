@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { APP_SLASH_COMMANDS, buildSlashPickerItems } from "./slashCommands";
+import { getActivePluginSlashCommands } from "@/lib/marketplacePlugins";
 import type { SlashCommand } from "@/lib/api";
 import type { PromptSnippet } from "@/lib/prefs";
 
@@ -60,6 +61,40 @@ describe("buildSlashPickerItems", () => {
     });
 
     expect(items.map((item) => item.id)).toEqual(["clear", "restart", "plan", "compact"]);
+  });
+
+  it("includes slash commands for added enabled Marketplace plugins (/gdocs, /gsheets, /gmail, etc.) and hides disabled ones", () => {
+    const active = getActivePluginSlashCommands({
+      added: ["google-docs", "google-sheets", "google-slides", "google-drive", "google-calendar", "gmail"],
+      disabled: ["google-slides"],
+    });
+    expect(active.map((cmd) => cmd.name)).toEqual(["gdocs", "gsheets", "gdrive", "gcalendar", "gmail"]);
+
+    const allItems = buildSlashPickerItems({
+      harness: "claude",
+      query: "",
+      commands: remoteCommands,
+      snippets,
+      pluginCommands: active,
+    });
+    const pluginItems = allItems.filter((item) => item.group === "Plugins");
+    expect(pluginItems.map((item) => item.label)).toEqual([
+      "/gdocs",
+      "/gsheets",
+      "/gdrive",
+      "/gcalendar",
+      "/gmail",
+    ]);
+
+    const filtered = buildSlashPickerItems({
+      harness: "claude",
+      query: "gdocs",
+      commands: remoteCommands,
+      snippets,
+      pluginCommands: active,
+    });
+    expect(filtered.map((item) => item.label)).toEqual(["/gdocs"]);
+    expect(filtered[0].hint).toBe("Google Docs");
   });
 });
 

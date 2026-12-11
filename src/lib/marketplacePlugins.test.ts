@@ -1,0 +1,68 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const invokeMock = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+
+describe("marketplacePlugins Rust persistence", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    invokeMock.mockReset();
+    vi.resetModules();
+  });
+
+  it("hydrates added/disabled plugins from Rust config and persists subsequent mutations", async () => {
+    invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "marketplace_plugins_get") {
+        return { added: ["google-docs", "gmail"], disabled: ["gmail"] };
+      }
+      if (cmd === "marketplace_plugins_set") {
+        return args;
+      }
+      return undefined;
+    });
+
+    const mod = await import("./marketplacePlugins");
+    await mod.hydrateMarketplacePlugins();
+
+    expect(mod.getMarketplacePluginState()).toEqual({
+      added: ["google-docs", "gmail"],
+      disabled: ["gmail"],
+    });
+
+    mod.setMarketplacePluginDisabled("gmail", false);
+    await Promise.resolve();
+    expect(invokeMock).toHaveBeenCalledWith("marketplace_plugins_set", {
+      added: ["google-docs", "gmail"],
+      disabled: [],
+    });
+
+    mod.removeMarketplacePlugin("google-docs");
+    await Promise.resolve();
+    expect(invokeMock).toHaveBeenCalledWith("marketplace_plugins_set", {
+      added: ["gmail"],
+      disabled: [],
+    });
+  });
+
+  it("migrates existing localStorage state into Rust config when Rust store is empty", async () => {
+    window.localStorage.setItem(
+      "terminalx.plugins.marketplaceState",
+      JSON.stringify({ added: ["google-sheets"], disabled: [] }),
+    );
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "marketplace_plugins_get") {
+        return { added: [], disabled: [] };
+      }
+      return { added: ["google-sheets"], disabled: [] };
+    });
+
+    const mod = await import("./marketplacePlugins");
+    await mod.hydrateMarketplacePlugins();
+    await Promise.resolve();
+
+    expect(invokeMock).toHaveBeenCalledWith("marketplace_plugins_set", {
+      added: ["google-sheets"],
+      disabled: [],
+    });
+  });
+});

@@ -240,7 +240,7 @@ export function AppDestinations({
     count: automationStatus.failures || undefined,
   };
   const customizations = onOpenSkills
-    ? ({ id: "skills", label: "Customizations", shortcut: "app.skills", icon: <Sliders />, onOpen: onOpenSkills } satisfies Destination)
+    ? ({ id: "skills", label: "Plugins", shortcut: "app.skills", icon: <Sliders />, onOpen: onOpenSkills } satisfies Destination)
     : null;
   // Bots (PRO-467) remain gated behind Settings → Experimental → Bots and sidebar visibility.
   const botsOn = useExperimentalSettings()?.bots === true;

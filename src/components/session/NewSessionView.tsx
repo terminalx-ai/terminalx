@@ -65,6 +65,7 @@ import { CaretPopover } from "@/components/chat/CaretPopover";
 import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName, type SlashIconSource } from "@/components/chat/slashCommands";
 import { useCommandChip } from "@/components/chat/CommandChip";
+import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { useNewSessionPicker } from "./useNewSessionPicker";
 import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
@@ -334,6 +335,8 @@ function useNewSessionSlashPicker({
     };
   }, [commandSource]);
 
+  const marketplacePlugins = useMarketplacePlugins();
+  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
   const commands = commandList?.commands ?? [];
   const open = enabled && isSlash && key !== null && key !== dismissed;
 
@@ -344,11 +347,12 @@ function useNewSessionSlashPicker({
       query: token.query,
       commands,
       snippets,
+      pluginCommands,
       includeAppCommands: availableAppCommands.length > 0,
       availableAppCommands,
       includeSwarmCommand: !remote,
     });
-  }, [open, token, harness, commands, snippets, availableAppCommands, remote]);
+  }, [open, token, harness, commands, snippets, pluginCommands, availableAppCommands, remote]);
 
   const highlighted = selection.key === key ? Math.min(selection.row, Math.max(items.length - 1, 0)) : 0;
   const highlight = (row: number) => setSelection({ key: key ?? "", row });

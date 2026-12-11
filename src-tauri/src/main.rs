@@ -29,6 +29,9 @@ fn main() {
     if let Some(code) = raccoon_lib::mcp_server::run_mcp_cli() {
         std::process::exit(code);
     }
+    if let Some(code) = raccoon_lib::google_workspace_mcp::run_google_mcp_cli() {
+        std::process::exit(code);
+    }
     if let Some(code) = raccoon_lib::cli::run_cli() {
         std::process::exit(code);
     }

@@ -44,7 +44,9 @@ import {
   Webhook,
   Zap,
 } from "@/icons";
+import { PluginGlyph } from "@/components/skills/PluginLogo";
 import type { SlashCommand } from "@/lib/api";
+import type { ActivePluginSlashCommand } from "@/lib/marketplacePlugins";
 import type { PromptSnippet } from "@/lib/prefs";
 import type { PickerItem } from "./PickerMenu";
 import { SwarmBeeIcon } from "./SwarmBeeIcon";
@@ -242,6 +244,7 @@ export function buildSlashPickerItems({
   query,
   commands,
   snippets,
+  pluginCommands = [],
   fastEnabled = false,
   includeAppCommands = true,
   availableAppCommands,
@@ -251,6 +254,8 @@ export function buildSlashPickerItems({
   query: string;
   commands: readonly SlashCommand[];
   snippets: readonly (PromptSnippet | SlashSnippetLike)[];
+  /** Active slash commands provided by enabled Marketplace plugins (e.g. `/gdocs`, `/gsheets`, `/gmail`). */
+  pluginCommands?: readonly ActivePluginSlashCommand[];
   fastEnabled?: boolean;
   includeAppCommands?: boolean;
   /** Restrict TerminalX app commands to a supported subset without duplicating `APP_SLASH_COMMANDS`. */
@@ -314,6 +319,29 @@ export function buildSlashPickerItems({
       };
     });
 
+  const pluginItems: PickerItem[] = [];
+  const shownPluginNames = new Set<string>();
+  for (const cmd of pluginCommands) {
+    const key = cmd.name.toLowerCase();
+    if (shownAppNames.has(key) || shownPluginNames.has(key)) continue;
+    if (includeSwarmCommand && key === SWARM_SLASH_COMMAND.name) continue;
+    if (!matches(cmd.name, cmd.description) && !matches(cmd.pluginTitle, cmd.description)) continue;
+    shownPluginNames.add(key);
+    pluginItems.push({
+      id: cmd.name,
+      label: `/${cmd.name}`,
+      detail: cmd.description,
+      hint: cmd.pluginTitle,
+      group: "Plugins",
+      icon: createElement(PluginGlyph, {
+        name: cmd.pluginName,
+        icon: cmd.icon,
+        tint: cmd.tint,
+        className: "size-3.5",
+      }),
+    });
+  }
+
   const agentCommands: PickerItem[] = [];
   const skillCommands: PickerItem[] = [];
   const agentLabel = agentGroupLabel(harness);
@@ -321,6 +349,7 @@ export function buildSlashPickerItems({
 
   for (const cmd of commands) {
     if (shownAppNames.has(cmd.name.toLowerCase())) continue;
+    if (shownPluginNames.has(cmd.name.toLowerCase())) continue;
     if (includeSwarmCommand && cmd.name.toLowerCase() === SWARM_SLASH_COMMAND.name) continue;
     if (!matches(cmd.name, cmd.description)) continue;
     if (cmd.source === "skill") {
@@ -349,6 +378,7 @@ export function buildSlashPickerItems({
 
   return [
     ...appItems,
+    ...pluginItems.slice(0, 30),
     ...snippetItems,
     ...agentCommands.slice(0, 30),
     ...skillCommands.slice(0, 30),

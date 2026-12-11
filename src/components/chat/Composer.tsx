@@ -58,6 +58,7 @@ import { useVoiceModeSession, VoiceModeTray } from "@/components/voice/VoiceMode
 import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { APP_SLASH_COMMANDS, buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName } from "./slashCommands";
 import { useCommandChip } from "./CommandChip";
+import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
@@ -690,6 +691,8 @@ export function Composer({
   useEffect(() => {
     void loadSnippets();
   }, []);
+  const marketplacePlugins = useMarketplacePlugins();
+  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
   const hasAppCommands = !!onAppSlashCommand && (!availableAppCommands || availableAppCommands.length > 0);
   const pickerOpen =
     !!token &&
@@ -699,7 +702,7 @@ export function Composer({
       ? (!!fileSource || !!mentionExtras || mentioning)
       : token.kind === "snippet"
         ? snippets.length > 0
-        : hasAppCommands || allowSwarm || !!onSwarmCreated || commands.length > 0 || snippets.length > 0 || !!commandList?.note);
+        : hasAppCommands || allowSwarm || !!onSwarmCreated || commands.length > 0 || pluginCommands.length > 0 || snippets.length > 0 || !!commandList?.note);
 
   // Reset terminal output drill-down when the `@` token closes or changes.
   useEffect(() => {
@@ -766,6 +769,7 @@ export function Composer({
         query: token.query,
         commands,
         snippets,
+        pluginCommands,
         includeAppCommands: !!onAppSlashCommand,
         availableAppCommands,
         includeSwarmCommand: swarmCommandShown,
@@ -793,7 +797,7 @@ export function Composer({
       stacked: true,
     }));
     return [...persons, ...baseMentions.map((entry) => (entry.group ? entry : { ...entry, section: "Files" }))];
-  }, [token, tab.harness, tab.fastMode, tab.id, commands, fileHits, fileSource, snippets, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
+  }, [token, tab.harness, tab.fastMode, tab.id, commands, pluginCommands, fileHits, fileSource, snippets, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, mentionExtras, subagents, terminalMenuExpanded, mentioning, peopleList, collab.participants]);
 
   // The highlighted row belongs to the list it was chosen in: another token, or a list of another
   // length, starts at its first row. That is read off while rendering, never reset in an effect. A

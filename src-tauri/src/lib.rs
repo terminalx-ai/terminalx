@@ -170,6 +170,9 @@ mod git;
 mod git_limiter;
 mod checkpoint_worker;
 mod github_pat;
+mod google_plugin_oauth;
+pub mod google_workspace_mcp;
+mod marketplace_plugins;
 mod linear_oauth;
 mod fork_allocation;
 #[cfg(feature = "desktop")]
@@ -996,6 +999,16 @@ pub fn run() {
             mcp_servers::commands::mcp_server_sign_out,
             mcp_servers::commands::mcp_import_scan,
             mcp_servers::commands::mcp_import,
+            google_plugin_oauth::google_plugin_accounts,
+            google_plugin_oauth::google_plugin_oauth_config,
+            google_plugin_oauth::google_plugin_save_oauth_config,
+            google_plugin_oauth::google_plugin_clear_oauth_config,
+            google_plugin_oauth::google_plugin_sign_in,
+            google_plugin_oauth::google_plugin_set_label,
+            google_plugin_oauth::google_plugin_sign_out,
+            google_workspace_mcp::google_plugin_sync_runtime,
+            marketplace_plugins::marketplace_plugins_get,
+            marketplace_plugins::marketplace_plugins_set,
             commands::nudge_send,
             nudge_overlay::nudge_overlay_show,
             commands::desktop_presence_put,

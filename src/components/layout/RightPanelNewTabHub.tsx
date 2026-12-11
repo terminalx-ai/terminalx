@@ -1637,7 +1637,7 @@ export function RightPanelPluginsTab({
             data-testid="hub-plugins-open-customizations"
             onClick={handleOpenCustomizations}
           >
-            Customizations
+            Plugins
           </Button>
         </div>
 
