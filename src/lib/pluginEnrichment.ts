@@ -1,18 +1,29 @@
 import type {
+  PluginAgentSpec,
   PluginCommand,
+  PluginHookSpec,
   PluginMcpServerSpec,
   PluginOverviewDoc,
   PluginResourceLink,
+  PluginRuleSpec,
   PluginSkillTableRow,
+  PluginUiPluginSpec,
 } from "@/lib/pluginCatalog";
 
 export interface PluginEnrichment {
   version?: string;
   developer?: string;
+  developerUrl?: string;
   websiteUrl?: string;
   repositoryUrl?: string;
+  noPrompts?: boolean;
+  noOverviewDoc?: boolean;
   prompts?: readonly string[];
   commands?: readonly PluginCommand[];
+  agents?: readonly PluginAgentSpec[];
+  rules?: readonly PluginRuleSpec[];
+  uiPlugins?: readonly PluginUiPluginSpec[];
+  hooks?: readonly PluginHookSpec[];
   mcpServers?: readonly PluginMcpServerSpec[];
   overviewDoc?: PluginOverviewDoc;
 }
@@ -337,163 +348,342 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
 
   // ── Build with Google ──────────────────────────────────────────────────────
   "chrome-devtools": {
-    version: "0.18.0",
-    developer: "Google",
-    websiteUrl: "https://developer.chrome.com/docs/devtools",
+    version: "1.14.0",
+    developer: "Chrome DevTools Team",
     repositoryUrl: "https://github.com/ChromeDevTools/chrome-devtools-mcp",
-    prompts: [
-      "Audit Largest Contentful Paint (LCP) on localhost:3000 and explain the bottleneck",
-      "Check this page for accessibility issues, keyboard focus order, and color contrast",
-      "Capture two heap snapshots and isolate the detached DOM node leak",
-    ],
+    noPrompts: true,
+    noOverviewDoc: true,
     commands: [
-      { command: "/chrome-devtools", description: "Automate Chrome, inspect network requests, console logs, DOM state, and runtime performance.", tokens: 214 },
-      { command: "/a11y-debugging", description: "Audit semantic HTML, ARIA labels, keyboard navigation, tap targets, and WCAG color contrast.", tokens: 182 },
-      { command: "/debug-optimize-lcp", description: "Trace and optimize Largest Contentful Paint (LCP) and Core Web Vitals.", tokens: 196 },
-      { command: "/cookie-debugging", description: "Inspect auth redirects, SameSite/Partitioned cookies, 401/403 headers, and consent banners.", tokens: 174 },
-      { command: "/memory-leak-debugging", description: "Capture and diff JS heap snapshots to diagnose retained objects and memory growth.", tokens: 188 },
-    ],
-    mcpServers: [
       {
-        name: "chrome-devtools",
-        url: "npx -y chrome-devtools-mcp@latest",
-        domain: "localhost",
-        authBadge: "NONE",
-        noSignInNeeded: true,
-        tokens: 840,
-        tools: [
-          { name: "navigate_page", description: "Navigate the connected Chrome tab to a URL or reload.", tokens: 140 },
-          { name: "take_snapshot", description: "Capture the live accessibility tree and element refs of the active page.", tokens: 160 },
-          { name: "performance_start_trace", description: "Record a Chrome DevTools performance trace with Core Web Vitals.", tokens: 185 },
-          { name: "list_network_requests", description: "Inspect network timings, status codes, headers, and failed requests.", tokens: 180 },
-          { name: "list_console_messages", description: "Read browser console errors, warnings, and stack traces.", tokens: 175 },
-        ],
+        command: "/a11y-debugging",
+        description: "Uses Chrome DevTools MCP for accessibility (a11y) debugging and auditing based on web.dev guidelines.",
+        tokens: 182,
+      },
+      {
+        command: "/chrome-devtools",
+        description: "Uses Chrome DevTools via MCP for efficient debugging, troubleshooting and browser automation.",
+        tokens: 214,
+      },
+      {
+        command: "/cookie-debugging",
+        description: "Uses Chrome DevTools MCP for inspecting, debugging, and testing cookies, session state, authentication, and consent.",
+        tokens: 174,
+      },
+      {
+        command: "/debug-optimize-lcp",
+        description: "Guides debugging and optimizing Largest Contentful Paint (LCP) using Chrome DevTools MCP tools.",
+        tokens: 196,
+      },
+      {
+        command: "/inspect-in-devtools",
+        description: "Use this skill to connect to the Chrome DevTools UI for interactive debugging, UI/UX review, Q&A, and visual inspection.",
+        tokens: 178,
+      },
+      {
+        command: "/memory-leak-debugging",
+        description: "Diagnoses and resolves memory leaks in JavaScript/Node.js applications.",
+        tokens: 188,
+      },
+      {
+        command: "/troubleshooting",
+        description: "Uses Chrome DevTools MCP and documentation to troubleshoot connection and target issues.",
+        tokens: 166,
       },
     ],
-    overviewDoc: {
-      heading: "Chrome DevTools",
-      lead: "Give your coding agent full browser debugging, performance profiling, accessibility auditing, and network inspection via [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp).",
-      skillsTable: [
-        { skill: "chrome-devtools", description: "Drive live Chrome tabs, inspect DOM/console/network, and reproduce UI bugs reliably." },
-        { skill: "a11y-debugging", description: "Audit semantic landmarks, ARIA roles, focus states, and WCAG contrast against web.dev guidelines." },
-        { skill: "debug-optimize-lcp", description: "Diagnose slow hero renders, render-blocking assets, and Largest Contentful Paint regressions." },
-        { skill: "cookie-debugging", description: "Debug session expiration, `Set-Cookie` headers, `SameSite` warnings, and 401/403 auth flows." },
-        { skill: "memory-leak-debugging", description: "Capture and compare V8 heap snapshots to pinpoint memory leaks in SPAs and Node apps." },
-      ],
-      mcpServerSummary:
-        "- `chrome-devtools` (`npx -y chrome-devtools-mcp@latest`): Exposes live navigation, accessibility snapshots, performance traces, network inspection, and console logs.",
-      prerequisites: [
-        "1. Google Chrome (or Chromium) installed locally.",
-        "2. Node.js 20+ for running `npx -y chrome-devtools-mcp@latest`.",
-      ].join("\n"),
-      examplePrompts: [
-        "\"Trace `http://localhost:3000` and list what is delaying Largest Contentful Paint.\"",
-        "\"Inspect failed network requests and console errors during checkout.\"",
-        "\"Run an accessibility audit on the settings modal and fix missing focus states.\"",
-      ],
-      resources: [
-        { label: "Chrome DevTools Documentation", url: "https://developer.chrome.com/docs/devtools", kind: "link" },
-        { label: "GitHub Repository (ChromeDevTools/chrome-devtools-mcp)", url: "https://github.com/ChromeDevTools/chrome-devtools-mcp", kind: "github" },
-      ],
-    },
   },
   "android-cli": {
-    version: "1.2.0",
-    developer: "Google",
-    websiteUrl: "https://developer.android.com/tools",
+    version: "1.0.16625370",
+    developer: "Android Developer Tools Team",
     prompts: [
-      "Build the debug APK, install it on the running emulator, and tail crash logs",
-      "Inspect Gradle dependency conflicts across app and feature modules",
-      "Run Jetpack Compose instrumentation tests and summarize failures",
+      "Create a new Android project called MyFirstApp using the empty-activity template",
+      "Run my app on a Samsung Galaxy Ultra device.",
+      "Test my app and make sure that it's ready to publish to Google Play.",
     ],
     commands: [
-      { command: "/android-cli", description: "Build, install, debug, and test Android apps with Gradle, adb, logcat, and Android SDK tools.", tokens: 220 },
+      {
+        command: "/android-cli",
+        description: "Provides instructions for installing and using the `android` CLI. The `android` command-line tool is a critical tool for Android development.",
+        tokens: 220,
+      },
+      {
+        command: "/android-device-hub",
+        description: "Instructions for working with the Android Device Hub sidecar, which lists, starts, stops, creates and removes AVDs and mirrors devices.",
+        tokens: 186,
+      },
+      {
+        command: "/compose-preview",
+        description: "Instructions for the Android Compose Preview sidecar, which renders Jetpack Compose @Preview functions with `android preview`.",
+        tokens: 178,
+      },
+    ],
+    uiPlugins: [
+      {
+        name: "Android Compose Preview",
+        description: "Renders Jetpack Compose previews with `android preview` and shows them in a pane.",
+      },
+      {
+        name: "Android Device Hub",
+        description: "Sidecar for managing Android Virtual Devices (list, start, stop, create, remove) via the android emulator and mirroring connected devices.",
+      },
     ],
     overviewDoc: {
       heading: "Android CLI",
-      lead: "Equip your agent with modern [Android](https://developer.android.com) development workflows covering Gradle builds, `adb`, emulator lifecycle, logcat diagnostics, and Jetpack Compose testing.",
-      skillsTable: [
-        { skill: "android-cli", description: "Manage Android SDK toolchains, Gradle tasks, device deployment via `adb`, and crash triage with `logcat`." },
+      heroLogo: true,
+      lead: "**Android CLI** is the official command-line interface that standardizes core Android development competencies for agent-first workflows. It gives coding agents and developers an entry point to the official tools, skills, and documentation needed to build for Android efficiently.\n\nWhether you are scaffolding a new app, launching virtual devices, running fast incremental builds, inspecting live device layouts, or evaluating user journeys, the Android CLI streamlines development directly from your workspace.",
+      sections: [
+        {
+          heading: "🚀 Key Capabilities",
+          body: [
+            "**🛠️ Project Scaffolding**",
+            "- Initialize modern Android projects from official templates using `android create`.",
+            "- Pre-configured with the latest Android Gradle Plugin (AGP), Jetpack Compose, and best practices.",
+            "- Print environment information including SDK location, connected devices, and configuration variables using `android info` (use specific fields to narrow the output).",
+            "",
+            "**📱 Device & Emulator Management**",
+            "- Inspect, create, and launch Android Virtual Devices (AVDs) directly from the terminal with `android emulator`.",
+            "- Deploy and launch applications with fast delta installs using `android run`.",
+            "",
+            "**🧠 Agent Skills Management**",
+            "- The `android skills` command provides an official way to discover, install, update, and manage recommended skills.",
+            "- Skills installed using this command aren't removed if the Android plugin is uninstalled.",
+            "",
+            "**🔍 UI Layout Inspection & Screen Analysis**",
+            "- Extract the live application layout tree in structured JSON using `android layout`.",
+            "- Inspect UI hierarchies, interactive bounds, accessibility attributes, and focus states.",
+            "- Capture device screenshots and resolve visual coordinates for automated interactions using `android screen`.",
+            "",
+            "**🧪 Journey Testing**",
+            "- Test end-to-end user flows with Journey tests defined using natural language, using `android layout` and visual verification.",
+            "- Output structured Markdown reports detailing pass/fail statuses, ADB interaction commands, and verification screenshots.",
+            "",
+            "**📚 Official Android Knowledge Base**",
+            "- Search authoritative, up-to-date Android developer documentation directly from the CLI via `android docs search \"<query>\"`.",
+            "- Fetch full articles and migration guides using `android docs fetch kb://...`.",
+            "",
+            "**🖥️ Device Hub & Compose Preview Panes**",
+            "- **Android Device Hub**: list, start, stop, create, and remove Android Virtual Devices, and mirror and control emulators and physical devices connected to adb, in a side pane.",
+            "- **Android Compose Preview**: render Jetpack Compose `@Preview` functions with `android preview` and review the results in a side pane.",
+            "- Both panes are served by the Android CLI (`android sidecar run <name>`), which downloads their implementation on first use.",
+          ].join("\n"),
+        },
+        {
+          heading: "📦 Installation & Setup",
+          body: [
+            "If the `android` tool is not already in your `PATH`, install it using the platform-specific installer:",
+            "",
+            "**Linux**",
+            "```bash",
+            "curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash",
+            "```",
+            "",
+            "**macOS (Apple Silicon)**",
+            "```bash",
+            "curl -fsSL https://dl.google.com/android/cli/latest/darwin_arm64/install.sh | bash",
+            "```",
+            "",
+            "**macOS (Intel)**",
+            "```bash",
+            "curl -fsSL https://dl.google.com/android/cli/latest/darwin_x86_64/install.sh | bash",
+            "```",
+            "",
+            "**Windows**",
+            "```cmd",
+            "curl -fsSL https://dl.google.com/android/cli/latest/windows_x86_64/install.cmd -o \"%TEMP%\\i.cmd\" && \"%TEMP%\\i.cmd\"",
+            "```",
+            "",
+            "**Initialize Android CLI**",
+            "You must run `android init` so your agent can discover and use Android CLI:",
+            "```bash",
+            "android init",
+            "```",
+            "",
+            "**Update Android CLI**",
+            "To keep your CLI and embedded skills up to date, run:",
+            "```bash",
+            "android update",
+            "```",
+          ].join("\n"),
+        },
+        {
+          heading: "💡 Starter Prompts",
+          body: [
+            "Once enabled, try asking your agent:",
+            "",
+            "1. **Creating a new Android project:**",
+            "   > *\"Create a new Android project called MyFirstApp using the empty-activity template\"*",
+            "2. **Running on a device:**",
+            "   > *\"Run my app on a Samsung Galaxy Ultra device.\"*",
+            "3. **Testing & Play readiness:**",
+            "   > *\"Test my app and make sure that it's ready to publish to Google Play.\"*",
+          ].join("\n"),
+        },
       ],
-      prerequisites: [
-        "1. Android SDK & `adb` available on `PATH` (`ANDROID_HOME` configured).",
-        "2. JDK 17+ for Gradle builds.",
-      ].join("\n"),
-      examplePrompts: [
-        "\"Build `:app:assembleDebug` and deploy it to the active Android emulator.\"",
-        "\"Filter `adb logcat` for fatal exceptions from `com.example.app`.\"",
+      commandRefTable: [
+        { command: "android create", description: "Initialize a new Android project from available templates." },
+        { command: "android describe", description: "Generate descriptive build target and artifact metadata for a project." },
+        { command: "android run", description: "Build, deploy, and launch an application on a connected device or emulator." },
+        { command: "android layout", description: "Returns the active UI layout tree in JSON format (supports `--pretty` and `--diff`)." },
+        { command: "android screen", description: "Commands to view, capture, and target UI elements visually on device." },
+        { command: "android emulator", description: "Create, start, stop, and list Android Virtual Devices (AVDs)." },
+        { command: "android sdk", description: "Manage Android SDK packages, platforms, and build tools." },
+        { command: "android docs", description: "Search and fetch documentation from the official Android Knowledge Base." },
+        { command: "android info", description: "Print environment information including SDK location, connected devices, and configuration variables. Use specific fields to narrow the output." },
+        { command: "android init", description: "Initialize the environment and install default Android CLI agent skills (skills that are installed aren't removed if the Android plugin is uninstalled)." },
+        { command: "android skills", description: "Manage Android CLI skills (search, add, remove, list, update). Skills that are installed aren't removed if the Android plugin is uninstalled." },
+        { command: "android update", description: "Update the Android CLI to the latest version." },
       ],
-      resources: [
-        { label: "Android Developers Tools", url: "https://developer.android.com/tools", kind: "link" },
-      ],
+      footerNote: "For more documentation, visit [developer.android.com/tools/agents/android-cli](https://developer.android.com/tools/agents/android-cli).",
     },
   },
   firebase: {
-    version: "1.4.2",
-    developer: "Google",
+    version: "1.0.3-agy.d2375b50",
+    developer: "Firebase",
+    developerUrl: "https://firebase.google.com",
     websiteUrl: "https://firebase.google.com/docs",
     repositoryUrl: "https://github.com/firebase/firebase-tools",
+    noOverviewDoc: true,
     prompts: [
-      "Inspect my Firestore security rules and tighten public write access",
-      "Set up Firebase App Hosting and Cloud Functions for this Next.js app",
-      "Query recent Crashlytics errors and trace the top regression",
+      "Set up Firebase in my app and connect it to a Firebase project",
+      "Add Firebase Authentication with Google sign-in to my app",
+      "Write and audit Firestore security rules for my data model",
     ],
     commands: [
-      { command: "/firebase", description: "Build, test, and deploy Firebase projects covering Firestore, Auth, Functions, Hosting, and App Hosting.", tokens: 232 },
-    ],
-    mcpServers: [
       {
-        name: "firebase",
-        url: "npx -y firebase-tools@latest experimental:mcp",
-        domain: "firebase.googleapis.com",
-        authBadge: "OAUTH",
-        tokens: 720,
-        tools: [
-          { name: "firebase_list_projects", description: "List accessible Firebase projects and active project configuration.", tokens: 180 },
-          { name: "firestore_query_collection", description: "Query Firestore collections and inspect document schemas.", tokens: 195 },
-          { name: "firebase_get_security_rules", description: "Read and validate Firestore, Realtime Database, and Storage rules.", tokens: 175 },
-          { name: "firebase_deploy", description: "Deploy hosting, functions, and rules to Firebase.", tokens: 170 },
-        ],
+        command: "/extension-to-functions-codebase",
+        description: "Skill for converting an installed Firebase Extension (or extension source) into a standalone Cloud Functions codebase.",
+        tokens: 168,
+      },
+      {
+        command: "/firebase-ai-logic-basics",
+        description: "Official skill for integrating Firebase AI Logic (Gemini API) into web applications. Covers setup, multimodal, and structured output.",
+        tokens: 184,
+      },
+      {
+        command: "/firebase-app-hosting-basics",
+        description: "Deploys and manages full-stack web applications (Next.js, Angular) with Server-Side Rendering on Firebase App Hosting.",
+        tokens: 178,
+      },
+      {
+        command: "/firebase-auth-basics",
+        description: "Guide for setting up and using Firebase Authentication. Use this skill when the user's app requires user sign-in or sessions.",
+        tokens: 176,
+      },
+      {
+        command: "/firebase-basics",
+        description: "Provides foundational Firebase CLI setup, CLI installation, version checks (`firebase-tools@latest --version`), and project initialization.",
+        tokens: 172,
+      },
+      {
+        command: "/firebase-crashlytics",
+        description: "Comprehensive guide for Firebase Crashlytics, including provisioning and SDK usage.",
+        tokens: 164,
+      },
+      {
+        command: "/firebase-data-connect",
+        description: "Builds and deploys Firebase SQL Connect (aka Firebase Data Connect) backends with PostgreSQL schemas.",
+        tokens: 180,
+      },
+      {
+        command: "/firebase-firestore",
+        description: "Sets up, manages, queries, and configures Cloud Firestore databases (Standard/Enterprise edition).",
+        tokens: 188,
+      },
+      {
+        command: "/firebase-hosting-basics",
+        description: "Deploys and configures classic Firebase Hosting for static websites and single-page apps (SPAs).",
+        tokens: 166,
+      },
+      {
+        command: "/firebase-remote-config-basics",
+        description: "Manages Firebase Remote Config templates, feature flags, loading strategies, and SDKs.",
+        tokens: 170,
+      },
+      {
+        command: "/firebase-security-rules-auditor",
+        description: "Audits Firebase (Firestore, Cloud Storage) security rules for vulnerabilities and privilege escalation.",
+        tokens: 182,
+      },
+      {
+        command: "/firestore-rules-creation",
+        description: "Designs, authors, refactors, and hardens production-grade Cloud Firestore Security Rules (firestore.rules).",
+        tokens: 186,
+      },
+      {
+        command: "/xcode-project-setup",
+        description: "Safely modifies Xcode projects (.pbxproj) to add Swift Packages and link Firebase files.",
+        tokens: 160,
       },
     ],
-    overviewDoc: {
-      heading: "Firebase",
-      lead: "Prototype, secure, and deploy full-stack apps with [Firebase](https://firebase.google.com) Auth, Firestore, Cloud Functions, Storage, and App Hosting.",
-      skillsTable: [
-        { skill: "firebase", description: "Author security rules, run local emulators, configure Auth/Firestore SDKs, and manage Firebase deployments." },
-      ],
-      mcpServerSummary:
-        "- `firebase` (`npx -y firebase-tools@latest experimental:mcp`): Connects to Firebase projects, Firestore queries, security rules, and deployment workflows.",
-      prerequisites: [
-        "1. Install Firebase CLI: `npm install -g firebase-tools`",
-        "2. Sign in with `firebase login`.",
-      ].join("\n"),
-      examplePrompts: [
-        "\"Audit `firestore.rules` for unauthenticated read/write exposure.\"",
-        "\"Scaffold a Firebase Cloud Function triggered on new user sign-up.\"",
-      ],
-      resources: [
-        { label: "Firebase Documentation", url: "https://firebase.google.com/docs", kind: "link" },
-        { label: "GitHub Repository (firebase/firebase-tools)", url: "https://github.com/firebase/firebase-tools", kind: "github" },
-      ],
-    },
+    agents: [
+      {
+        name: "firestore-rules-author",
+        description: "MANDATORY specialist subagent for Cloud Firestore Security Rules (firestore.rules). Use whenever creating, editing, or auditing Firestore rules.",
+        tokens: 210,
+      },
+    ],
+    rules: [
+      {
+        name: "remote-env-auth.md",
+        description: "Guidance for authenticating the Firebase CLI and Google Cloud credentials safely in remote, container, or headless environments.",
+        tokens: 132,
+      },
+    ],
   },
   "dart-flutter": {
-    version: "1.1.0",
-    developer: "Google",
+    version: "1.0.7",
+    developer: "Flutter Team",
+    developerUrl: "https://flutter.dev",
     websiteUrl: "https://docs.flutter.dev",
-    repositoryUrl: "https://github.com/dart-lang/ai",
+    repositoryUrl: "https://github.com/flutter/flutter",
     prompts: [
-      "Inspect the live widget tree and fix the RenderFlex overflow on the checkout screen",
-      "Run dart analyze and fix all deprecated Flutter 3.x API warnings",
-      "Generate golden widget tests for our custom bottom sheet component",
+      "Build a responsive Flutter layout that adapts across mobile, tablet, and desktop form factors",
+      "Write a widget test using WidgetTester to verify UI rendering and user interactions",
+      "Audit my app for accessibility",
     ],
     commands: [
-      { command: "/flutter", description: "Develop, analyze, hot-reload, and debug Dart and Flutter apps across mobile, web, and desktop.", tokens: 224 },
+      { command: "/dart-add-unit-test", description: "Write and organize unit tests for functions, methods, and classes using `package:test`.", tokens: 162 },
+      { command: "/dart-build-cli-app", description: "Architectural patterns, entrypoint structure, exit codes, stream routing, and subprocess spawning for Dart CLI apps.", tokens: 168 },
+      { command: "/dart-collect-coverage", description: "Collect coverage using the coverage package and create an LCOV report.", tokens: 148 },
+      { command: "/dart-fix-runtime-errors", description: "Uses get_runtime_errors and lsp to fetch an active stack trace, locate the failing line, apply a fix, and verify.", tokens: 170 },
+      { command: "/dart-generate-test-mocks", description: "Define and generate mock objects for external dependencies using `package:mockito` and `build_runner`.", tokens: 164 },
+      { command: "/dart-migrate-to-checks-package", description: "Replace the usage of `expect` and similar functions from `package:matcher` to `package:checks`.", tokens: 156 },
+      { command: "/dart-resolve-package-conflicts", description: "Workflow for fixing package version conflicts. Use this when `pub get` fails due to incompatible constraints.", tokens: 160 },
+      { command: "/dart-run-static-analysis", description: "Execute `dart analyze` to identify warnings and errors, and use `dart fix --apply` to automatically remediate issues.", tokens: 158 },
+      { command: "/dart-setup-ffi-assets", description: "Guides agents in compiling and packaging C/C++ source code into dynamic or static libraries (Code Assets).", tokens: 172 },
+      { command: "/dart-use-doc-examples", description: "How to inject external code examples into Dartdoc using the `{@example}` directive.", tokens: 150 },
+      { command: "/dart-use-ffigen", description: "Guide agents to use `package:ffigen` to automatically generate FFI bindings instead of writing them manually.", tokens: 164 },
+      { command: "/dart-use-path-package", description: "Cross-platform file and directory path manipulation, segment splitting, extension extraction, and canonicalization.", tokens: 152 },
+      { command: "/dart-use-pattern-matching", description: "Applies Dart 3 pattern matching, switch expressions, and destructuring idiomatically.", tokens: 158 },
+      { command: "/dart-use-primary-constructors", description: "Help users write syntactically and semantically correct primary constructors in Dart.", tokens: 154 },
+      { command: "/dart-write-documentation", description: "Rules and formatting guidelines for writing Dart `///` API documentation and doc comments.", tokens: 150 },
+      { command: "/flutter-add-integration-test", description: "Configures Flutter Driver for app interaction and converts MCP actions into permanent integration tests.", tokens: 174 },
+      { command: "/flutter-add-widget-preview", description: "Adds interactive widget previews to the project using the previews.dart system.", tokens: 156 },
+      { command: "/flutter-add-widget-test", description: "Implement a component-level test using `WidgetTester` to verify UI rendering and user interactions.", tokens: 168 },
+      { command: "/flutter-apply-architecture-best-practices", description: "Architects a Flutter application using the recommended layered approach (UI, Logic, Data).", tokens: 172 },
+      { command: "/flutter-build-responsive-layout", description: "Use `LayoutBuilder`, `MediaQuery`, or `Expanded`/`Flexible` to create a layout that adapts to screen sizes.", tokens: 166 },
+      { command: "/flutter-fix-layout-issues", description: "Fixes Flutter layout errors (overflows, unbounded constraints) using Dart and Flutter MCP tools.", tokens: 168 },
+      { command: "/flutter-implement-json-serialization", description: "Create model classes with `fromJson` and `toJson` methods using `dart:convert`.", tokens: 162 },
+      { command: "/flutter-setup-declarative-routing", description: "Configure `MaterialApp.router` using a package like `go_router` for advanced URL-based navigation.", tokens: 166 },
+      { command: "/flutter-setup-localization", description: "Add `flutter_localizations` and `intl` dependencies, enable `generate: true` in `pubspec.yaml`, and configure ARB files.", tokens: 164 },
+      { command: "/flutter-use-http-package", description: "Use the `http` package to execute GET, POST, PUT, or DELETE requests.", tokens: 154 },
+    ],
+    agents: [
+      {
+        name: "flutter_a11y_agent",
+        description: "Audits Flutter code for accessibility (a11y). Invoke this agent when you need to review an application or pull request for semantics, focus order, and WCAG contrast.",
+        tokens: 210,
+      },
+    ],
+    rules: [
+      {
+        name: "flutter-hot-reload.md",
+        description: "Trigger Flutter hot reload via `dart-mcp-server` after widget edits to verify live UI state and runtime errors cleanly.",
+        tokens: 138,
+      },
     ],
     mcpServers: [
       {
-        name: "dart",
+        name: "dart-mcp-server",
         url: "dart mcp-server",
         domain: "localhost",
         authBadge: "NONE",
@@ -508,145 +698,930 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
       },
     ],
     overviewDoc: {
-      heading: "Dart and Flutter",
-      lead: "Official skills and Dart MCP integration for building cross-platform apps with [Dart & Flutter](https://docs.flutter.dev).",
-      skillsTable: [
-        { skill: "flutter", description: "Widget architecture, state management, pub dependency resolution, hot reload, and layout debugging." },
-      ],
-      mcpServerSummary:
-        "- `dart` (`dart mcp-server`): Provides `analyze_files`, `hot_reload`, `get_widget_tree`, and `run_tests` directly from the Dart SDK.",
-      prerequisites: [
-        "1. Flutter SDK 3.32+ / Dart 3.8+ on `PATH`.",
-      ].join("\n"),
-      examplePrompts: [
-        "\"Inspect the widget tree and diagnose the layout overflow in `CheckoutPage`.\"",
-        "\"Run `flutter test` and fix failing widget assertions.\"",
-      ],
+      heading: "Flutter Agent Plugin",
+      lead: "The official plugin for Dart and Flutter maintained by the Flutter team.\n\nThis plugin is designed to extend AI agent capabilities for Flutter development. It bundles together skills, MCP server configuration, and rules to provide tailored workflows and instructions to agents for common Dart and Flutter development workflows. By giving the agent domain expertise, you drastically reduce mistakes and ensure agents reliably complete tasks following best practices.",
       resources: [
-        { label: "Flutter Documentation", url: "https://docs.flutter.dev", kind: "link" },
-        { label: "GitHub Repository (dart-lang/ai)", url: "https://github.com/dart-lang/ai", kind: "github" },
+        { label: "Dart skills", url: "https://github.com/dart-lang/ai", kind: "github" },
+        { label: "Flutter skills", url: "https://github.com/flutter/flutter", kind: "github" },
       ],
     },
   },
   "google-cloud-developer": {
-    version: "1.3.0",
-    developer: "Google",
+    version: "1.1.21-agy.d56e161c",
+    developer: "Google LLC",
+    developerUrl: "https://cloud.google.com",
     websiteUrl: "https://cloud.google.com/docs",
+    repositoryUrl: "https://github.com/google/skills",
     prompts: [
-      "Write a Cloud Run Dockerfile and service YAML with least-privilege IAM",
-      "Validate my gcloud deployment commands before applying to production",
-      "Diagnose 502 errors from Cloud Run logs and trace latency spikes",
+      "Help me set up a new Google Cloud project, link billing, and configure local authentication.",
+      "Configure Application Default Credentials (ADC) and IAM permissions for my local development environment.",
+      "Search official Google Cloud documentation using Developer Knowledge and validate my gcloud CLI commands.",
     ],
     commands: [
-      { command: "/gcloud", description: "Build, validate, and operate Google Cloud Run, GKE, Pub/Sub, BigQuery, and IAM resources.", tokens: 238 },
+      { command: "/finding-google-skills", description: "Google platform decision and setup guidance, loaded on demand from Google's skill catalog. Use when discovering and installing specialized Google Cloud skills.", tokens: 174 },
+      { command: "/gcloud", description: "Provides safety-critical validation, guardrails, and data reduction for gcloud CLI operations across Google Cloud Platform.", tokens: 210 },
+      { command: "/google-cloud-recipe-auth", description: "Provides expert guidance on Identity and Access Management (IAM) and authenticating and authorizing local and service identities.", tokens: 186 },
+      { command: "/google-cloud-recipe-onboarding", description: "Guides a developer's first steps on Google Cloud, covering account creation, billing setup, and initial project configuration.", tokens: 182 },
+      { command: "/retrieving-developer-knowledge", description: "Searches, retrieves, and synthesizes official Google developer documentation across Google Cloud and developer platforms.", tokens: 192 },
+    ],
+    rules: [
+      {
+        name: "google-cloud-discovery.md",
+        description: "Always-on routing map that guides the agent to discover and suggest deeper product-specific skills (such as `gke-*`, `agent-platform-*`, `google-cloud-waf-*`, and `<product>-basics`).",
+        tokens: 164,
+      },
+      {
+        name: "remote-env-auth.md",
+        description: "Authentication and credential safety rules for remote workspaces, non-interactive shells, and service account impersonation.",
+        tokens: 148,
+      },
     ],
     mcpServers: [
       {
-        name: "google-cloud-docs",
-        url: "https://cloud.google.com/mcp",
-        domain: "cloud.google.com",
+        name: "developer-knowledge",
+        url: "https://developerknowledge.googleapis.com/mcp",
+        domain: "developerknowledge.googleapis.com",
         authBadge: "OAUTH",
         noSignInNeeded: true,
-        tokens: 590,
+        tokens: 690,
         tools: [
-          { name: "gcloud_search_docs", description: "Search official Google Cloud documentation and architecture guides.", tokens: 295 },
-          { name: "gcloud_validate_command", description: "Validate gcloud CLI flags and IAM permissions before execution.", tokens: 295 },
+          { name: "answer_query", description: "Ask natural-language technical questions grounded in official Google Cloud documentation.", tokens: 240 },
+          { name: "search_documents", description: "Search official Google Cloud and developer documentation.", tokens: 225 },
+          { name: "get_documents", description: "Fetch full Markdown content of official documentation pages.", tokens: 225 },
         ],
       },
     ],
     overviewDoc: {
-      heading: "Google Cloud Developer",
-      lead: "Author, validate, and troubleshoot [Google Cloud](https://cloud.google.com/docs) workloads with up-to-date `gcloud` patterns and docs lookup.",
-      skillsTable: [
-        { skill: "gcloud", description: "Cloud Run, GKE, Cloud SQL, Secret Manager, IAM least-privilege policies, and Terraform/gcloud best practices." },
-      ],
-      mcpServerSummary:
-        "- `google-cloud-docs` (`https://cloud.google.com/mcp`): Live Google Cloud documentation search and command validation.",
-      prerequisites: [
-        "1. Install the Google Cloud CLI (`gcloud`) and authenticate via `gcloud auth login`.",
-      ].join("\n"),
-      examplePrompts: [
-        "\"Create a Cloud Run deployment with Secret Manager bindings and min-instances=1.\"",
-        "\"Check IAM roles required for GitHub Actions Workload Identity Federation.\"",
-      ],
-      resources: [
-        { label: "Google Cloud Documentation", url: "https://cloud.google.com/docs", kind: "link" },
+      heading: "Google Cloud Developer plugin",
+      lead: "The `google-cloud-developer` plugin equips your coding agent with foundational skills, safety guardrails, and live documentation grounding for building on Google Cloud.\n\nThis plugin bundles curated Agent Skills, routing rules, and configuration for the **Developer Knowledge MCP server** into a single portable package.",
+      sections: [
+        {
+          heading: "What's Included",
+          body: [
+            "**Bundled Skills**",
+            "- `gcloud`: Safety-critical validation, best practices, and execution guardrails for `gcloud` CLI commands.",
+            "- `google-cloud-recipe-auth`: Authentication workflows, credential selection, and service identity best practices.",
+            "- `google-cloud-recipe-onboarding`: First-project onboarding, account setup, and billing configuration.",
+            "- `finding-google-skills`: Discovery and on-demand installation of specialized skills from the Google Agent Skills repo.",
+            "- `retrieving-developer-knowledge`: Grounded retrieval of official Google documentation.",
+            "",
+            "**MCP Server**",
+            "- [Developer Knowledge MCP server](https://developers.google.com/knowledge): Provides AI agents with up-to-date grounding in official Google developer documentation over streamable HTTP.",
+            "",
+            "**Routing Rules**",
+            "- `google-cloud-discovery.md`: Always-on routing map that guides the agent to discover and suggest deeper product-specific skills (such as `gke-*`, `agent-platform-*`, `google-cloud-waf-*`, and `<product>-basics`) when a task requires them.",
+          ].join("\n"),
+        },
+        {
+          heading: "Plugin in Action",
+          body: [
+            "To see how this plugin works, consider a situation where you're bootstrapping a new project as part of working on a script. With the `google-cloud-developer` plugin installed, you can prompt your agent:",
+            "",
+            "> *I'm brand new to this platform, and I need to get an account and a first project with billing set up. Then, I need my local machine authenticated so a script that I'm writing can call the APIs as a service identity instead of as me.*",
+            "",
+            "1. **Environment awareness:** The agent silently runs background checks against your live environment for prerequisites like CLI availability and potential existing projects or organizations.",
+            "2. **Review:** The agent considers IAM best practices to avoid risks that might be assumed as part of the prompt, like accidental key leaks or git commits.",
+            "3. **Interaction with guardrails:** The agent outlines a workflow roadmap and offers to act on those steps before modifying any resources.",
+          ].join("\n"),
+        },
+        {
+          heading: "Network, Sandbox, and Permission Requirements",
+          variant: "note",
+          body: "`gcloud`, `google-cloud-recipe-auth`, `google-cloud-recipe-onboarding` and the `developer-knowledge` MCP server only require `gcloud` and HTTPS access to `*.googleapis.com`, `docs.cloud.google.com`, and `developers.google.com`. Access to GitHub domains (`raw.githubusercontent.com`, `api.github.com`) and `curl` is only required at runtime for dynamic skill discovery (`finding-google-skills`) and the REST API fallback in `retrieving-developer-knowledge`. Dynamically fetched skills may require additional product-specific CLI tools or API endpoints.",
+        },
+        {
+          heading: "1. Required Outbound URL Allowlist",
+          body: [
+            "| Domain / Endpoint | Used By | Purpose |",
+            "| --- | --- | --- |",
+            "| `https://raw.githubusercontent.com` (`githubusercontent.com`) | `finding-google-skills` | Fetches the `index.json` catalog and on-demand `SKILL.md` / reference files from `google/skills`. |",
+            "| `https://github.com`, `https://api.github.com` | Installer, `finding-google-skills`, `google-cloud-discovery` | Installs the plugin and queries the GitHub Trees API fallback (`/repos/google/skills/git/trees/main`). |",
+            "| `https://developerknowledge.googleapis.com` | `developer-knowledge` MCP, `retrieving-developer-knowledge` | Connects to the remote MCP server (`/mcp`) and REST API v1 fallback (`/v1/documents:*`, `/v1:answerQuery`). |",
+            "| `https://*.googleapis.com` | `gcloud`, `google-cloud-recipe-auth`, `google-cloud-recipe-onboarding` | Authenticates and executes `gcloud` CLI commands against Google Cloud APIs. |",
+            "| `https://docs.cloud.google.com`, `https://developers.google.com` | `gcloud`, `google-cloud-recipe-auth`, `google-cloud-recipe-onboarding` | Reads official Google Cloud documentation (`*.md.txt`). |",
+          ].join("\n"),
+        },
+        {
+          heading: "2. Required Terminal Command Permissions",
+          body: [
+            "- **Skill discovery & REST fallback** (`finding-google-skills`, `retrieving-developer-knowledge`): `curl` (`curl -sSL`, `curl -s -X POST`, `curl -s -G`), `jq`, `grep`, and optionally `npx skills` (only if installing discovered skills locally).",
+            "- **Read-only `gcloud` checks** (`gcloud`, `google-cloud-recipe-onboarding`): `which gcloud`, `gcloud help`, `gcloud topic`, `gcloud cheat-sheet`, `gcloud auth list`, `gcloud config get-value`, `gcloud config list`, `gcloud organizations list`, `gcloud projects list`, `gcloud projects describe`, `gcloud billing projects describe`, `gcloud billing accounts list`, `gcloud compute regions list`, `gcloud compute zones list`.",
+            "- **Interactive or state-changing `gcloud` commands** (`google-cloud-recipe-onboarding`, `google-cloud-recipe-auth`): `gcloud auth login`, `gcloud auth application-default login`, `gcloud config set`, `gcloud projects create`, `gcloud billing projects link`, `gcloud services enable`. Do not auto-allow these commands; keep them gated behind confirmation (Ask) or run them manually beforehand.",
+          ].join("\n"),
+        },
       ],
     },
   },
   "google-developer-knowledge": {
     version: "1.0.4",
     developer: "Google",
-    websiteUrl: "https://developers.google.com",
+    websiteUrl: "https://developers.google.com/knowledge",
     prompts: [
-      "Search official Android, Chrome, and Firebase docs for WebAuthn passkey support",
-      "Compare Cloud Run jobs vs Cloud Tasks in official Google Cloud guidance",
-      "Retrieve the current Material 3 Expressive typography tokens",
+      "Look up the exact gcloud CLI command and IAM roles needed to deploy a Cloud Run service with Secret Manager",
+      "Search official Google documentation for how to implement structured outputs with the Gemini API",
+      "Compare Cloud Run, GKE Autopilot, and App Engine based on official Google Cloud architecture guides",
     ],
     commands: [
-      { command: "/dev-knowledge", description: "Search and retrieve authoritative documentation across Google Cloud, Gemini, Android, Chrome, and Web.", tokens: 190 },
+      {
+        command: "/retrieving-developer-knowledge",
+        description:
+          "Provides structured workflows and domain filter guidance so the agent selects the best query strategy, scopes searches to the right Google product domains, verifies version-sensitive API details, and falls back cleanly when needed.",
+        tokens: 196,
+      },
     ],
     mcpServers: [
       {
-        name: "google-dev-knowledge",
-        url: "https://developer-knowledge.googleapis.com/mcp",
-        domain: "developer-knowledge.googleapis.com",
+        name: "knowledge",
+        url: "https://developerknowledge.googleapis.com/mcp",
+        domain: "developerknowledge.googleapis.com",
         authBadge: "OAUTH",
         noSignInNeeded: true,
-        tokens: 560,
+        tokens: 690,
         tools: [
-          { name: "search_google_docs", description: "Search official documentation across Google developer platforms.", tokens: 280 },
-          { name: "get_google_doc", description: "Retrieve full documentation page sections with citations.", tokens: 280 },
+          {
+            name: "answer_query",
+            description: "Ask natural-language technical questions and receive synthesized answers grounded in official Google documentation with source citations.",
+            tokens: 240,
+          },
+          {
+            name: "search_documents",
+            description: "Search across official Google developer documentation for matching pages and snippets.",
+            tokens: 225,
+          },
+          {
+            name: "get_documents",
+            description: "Fetch the full Markdown content of one or more documentation pages by document name (accepts up to 20 document names in a single call).",
+            tokens: 225,
+          },
         ],
       },
     ],
     overviewDoc: {
       heading: "Google Developer Knowledge",
-      lead: "Unified documentation search across [Google Developers](https://developers.google.com), Google Cloud, Android, Chrome, Firebase, and Gemini.",
-      skillsTable: [
-        { skill: "dev-knowledge", description: "Retrieve authoritative Google developer docs and reference specs directly into agent context." },
-      ],
-      mcpServerSummary:
-        "- `google-dev-knowledge` (`https://developer-knowledge.googleapis.com/mcp`): Provides `search_google_docs` and `get_google_doc`.",
-      prerequisites: [
-        "1. No sign-in required for public Google developer documentation.",
-      ].join("\n"),
-      examplePrompts: [
-        "\"Find the current Web Push API guidance on `web.dev` and `developer.chrome.com`.\"",
-        "\"Fetch the latest Android 16 foreground service restrictions.\"",
-      ],
-      resources: [
-        { label: "Google for Developers", url: "https://developers.google.com", kind: "link" },
+      lead: "Equip your agent with direct access to Google's official developer documentation and knowledge base. Search documentation, retrieve full reference pages, and get grounded answers across Google's developer ecosystem.",
+      sections: [
+        {
+          heading: "Overview",
+          body: [
+            "The **Google Developer Knowledge** plugin connects your coding agent to the official [Google Developer Knowledge API](https://developers.google.com/knowledge) and Model Context Protocol (MCP) server. Instead of relying on model training cutoffs or unverified web search results, your agent can directly query authoritative documentation across:",
+            "",
+            "- **Google Cloud & Apigee** (`cloud.google.com`, `docs.cloud.google.com`, `docs.apigee.com`)",
+            "- **Google AI, Gemini & ML** (`ai.google.dev`, `adk.dev`, `genkit.dev`, `antigravity.google`, `geminicli.com`, `www.tensorflow.org`)",
+            "- **Android** (`developer.android.com`)",
+            "- **Firebase** (`firebase.google.com`)",
+            "- **Flutter & Dart** (`docs.flutter.dev`, `dart.dev`)",
+            "- **Chrome & Web** (`developer.chrome.com`, `web.dev`)",
+            "- **Google Developers, Workspace & Home** (`developers.google.com`, `knowledge.workspace.google.com`, `developers.home.google.com`)",
+            "- **Go, Google Maps Platform & Fuchsia** (`go.dev`, `mapsplatform.google.com`, `fuchsia.dev`)",
+          ].join("\n"),
+        },
+        {
+          heading: "Authentication & Setup",
+          body: [
+            "Using the Google Developer Knowledge API and MCP server requires a Google Cloud project with the **Developer Knowledge API** (`developerknowledge.googleapis.com`) enabled. You can authenticate using either **Application Default Credentials (ADC)** (ensure your account has the **Service Usage Consumer** `roles/serviceusage.serviceUsageConsumer` IAM role on `YOUR_PROJECT_ID`) or an API key.",
+            "",
+            "**Option 2: Developer Knowledge API Key**",
+            "Alternatively, create an API key in the [Google Cloud Console Credentials page](https://console.cloud.google.com/apis/credentials) (restricted to the **Developer Knowledge API**) and export it in your environment for the skill's REST API fallback:",
+            "```bash",
+            "export DEVELOPER_KNOWLEDGE_API_KEY=\"your-api-key\"",
+            "export DEVELOPERKNOWLEDGE_API_KEY=\"your-api-key\"",
+            "```",
+            "",
+            "To authenticate the remote MCP server directly with an API key instead of ADC, configure the `X-Goog-Api-Key` header in your MCP server configuration:",
+            "```json",
+            "{",
+            "  \"mcpServers\": {",
+            "    \"knowledge\": {",
+            "      \"serverUrl\": \"https://developerknowledge.googleapis.com/mcp\",",
+            "      \"headers\": {",
+            "        \"X-Goog-Api-Key\": \"YOUR_API_KEY\"",
+            "      }",
+            "    }",
+            "  }",
+            "}",
+            "```",
+          ].join("\n"),
+        },
+        {
+          heading: "Included Components",
+          body: [
+            "**Remote MCP Server (`knowledge`)**",
+            "Connects to `https://developerknowledge.googleapis.com/mcp` and provides tools for documentation retrieval:",
+            "- `answer_query`: Ask natural-language technical questions and receive synthesized answers grounded in official Google documentation with source citations.",
+            "- `search_documents`: Search across official Google developer documentation for matching pages and snippets.",
+            "- `get_documents`: Fetch the full Markdown content of one or more documentation pages by document name (accepts up to 20 document names in a single call).",
+            "",
+            "**Agent Skill (`retrieving-developer-knowledge`)**",
+            "Provides structured workflows and domain filter guidance so the agent selects the best query strategy, scopes searches to the right Google product domains, verifies version-sensitive API details, and falls back cleanly when needed.",
+          ].join("\n"),
+        },
       ],
     },
   },
   "google-maps-platform": {
-    version: "1.1.2",
+    version: "1.0.0",
+    developer: "Google Maps Platform",
+    noPrompts: true,
+    noOverviewDoc: true,
+    commands: [
+      {
+        command: "/google-maps-platform",
+        description: "A collection of skills for architecting and implementing production-ready code using Google Maps Platform APIs.",
+        tokens: 212,
+      },
+    ],
+  },
+  robotics: {
+    version: "0.1.14",
     developer: "Google",
-    websiteUrl: "https://developers.google.com/maps",
+    websiteUrl: "https://deepmind.google/models/gemini-robotics/",
+    repositoryUrl: "https://github.com/google-deepmind/robotics-antigravity-plugin",
     prompts: [
-      "Add Places API (New) autocomplete with session tokens to our address form",
-      "Compute multi-stop route optimization using the Routes API",
-      "Migrate legacy Maps JavaScript markers to AdvancedMarkerElement",
+      "Localize the target object in 3D from RGB-only cameras",
+      "Plan a collision-free joint trajectory in MuJoCo",
+      "Run closed-loop eye-in-hand visual servoing",
+    ],
+    rules: [
+      {
+        name: "mujoco-asset-standards",
+        trigger: "model_decision",
+        description:
+          "Authoritative standards and best practices for constructing, normalizing, and validating MuJoCo 3D assets (MJCF XML and MjSpec), collision geometry, materials, affordance sites, and physical parameters.",
+        tokens: 184,
+      },
+      {
+        name: "mujoco-studio-workflow",
+        trigger: "model_decision",
+        description:
+          "Workflow rules for authoring, modifying, controlling, debugging, and visualizing interactive MuJoCo simulations, scenes, and MuJoCo Studio UI panels.",
+        tokens: 146,
+      },
+      {
+        name: "physical-robot-safety",
+        trigger: "model_decision",
+        description:
+          "Mandatory safety, joint speed limits, drop-proof homing/teardown, and motor heartbeat rules when controlling, calibrating, probing, or scripting physical robot arms, grippers, or motor buses.",
+        tokens: 162,
+      },
     ],
     commands: [
-      { command: "/maps", description: "Integrate Google Maps JavaScript, Places (New), Routes, Geocoding, and Address Validation APIs.", tokens: 212 },
+      {
+        command: "/blender-creation",
+        description:
+          "Creates physically calibrated, articulated, PBR-textured 3D MuJoCo assets (MJCF model.xml, .mjz, mjSpec) from scratch using headless Blender, convex collision synthesis, 10-scenario auditing, and Studio preview.",
+        tokens: 196,
+      },
+      {
+        command: "/fr3-duo-control",
+        description:
+          "Brings up, homes, and controls a dual-arm Franka Research 3 (FR3 Duo) cell with Robotiq 2F-85 grippers, ZED Mini, and RealSense D405 cameras via pylibfranka on hardware or in MuJoCo sim.",
+        tokens: 188,
+      },
+      {
+        command: "/i2rt-yam-bringup",
+        description:
+          "Checks and installs the I2RT YAM SDK (i2rt), configures Linux socketcan or macOS gs_usb CAN bringup for I2RT YAM robot arms, and provides a wave smoke test.",
+        tokens: 174,
+      },
+      {
+        command: "/i2rt-yam-ik",
+        description:
+          "Solves 6-DOF inverse kinematics for the I2RT YAM and YAM Pro robot arm using Mink + DAQP on combined YAM + gripper MJCF.",
+        tokens: 168,
+      },
+      {
+        command: "/iteration",
+        description:
+          "Staged execution and video-based debugging workflow for physical or MuJoCo simulated robots: splitting tasks into stages, reviewing rollout videos, and verifying completion after settle.",
+        tokens: 176,
+      },
+      {
+        command: "/motion-planning",
+        description:
+          "Plans collision-free 6-DoF grasped-object paths, coupled robot arm+object joint trajectories, and Cartesian contact strokes for SO-101, I2RT YAM, ALOHA, or MuJoCo robots.",
+        tokens: 186,
+      },
+      {
+        command: "/mujoco-accelerated",
+        description:
+          "MuJoCo GPU and TPU batch simulation with MJX (mujoco.mjx in JAX) and MJWarp (mujoco_warp in Warp).",
+        tokens: 178,
+      },
+      {
+        command: "/mujoco-audit",
+        description:
+          "Audits, validates, and remediates MuJoCo 3D assets (MJCF model.xml, .mjz, or mjSpec) using the 7-point static/PBR/mesh hygiene checker and 10-scenario physical test suite.",
+        tokens: 184,
+      },
+      {
+        command: "/mujoco-gui",
+        description:
+          "Dear ImGui and ImPlot user interface design for MuJoCo Studio and MuJoCo viewer plugins (C++ ux/ components).",
+        tokens: 168,
+      },
+      {
+        command: "/mujoco-parity",
+        description:
+          "Cross-engine physics parity comparison between MuJoCo (CPU, float64) and accelerated backends (MJWarp, MJX).",
+        tokens: 172,
+      },
+      {
+        command: "/mujoco-playground",
+        description:
+          "Runs and zero-shot transfers robot controllers across MuJoCo Playground sim and physical SO-101 or I2RT YAM DeviceLayers via PlaygroundSim2Real and setup_scene.",
+        tokens: 192,
+      },
+      {
+        command: "/mujoco-playground-rl",
+        description:
+          "Authors, inspects in Studio, audits, trains, monitors in TensorBoard, and deploys GPU-accelerated locomotion, dexterous, and vision RL tasks on MuJoCo Playground and Menagerie robots.",
+        tokens: 198,
+      },
+      {
+        command: "/mujoco-python",
+        description:
+          "MuJoCo Python (`import mujoco`) simulation lifecycle (MjSpec, MjModel, MjData) and stepping (mj_step, mj_forward).",
+        tokens: 180,
+      },
+      {
+        command: "/mujoco-rendering",
+        description:
+          "MuJoCo offscreen image rendering using mujoco.Renderer in Python and the MuJoCo C/C++ rendering API.",
+        tokens: 168,
+      },
+      {
+        command: "/mujoco-showcase-shot",
+        description:
+          "Renders a studio-lit 360-degree turntable showcase video (.mp4) and keyframe sheet for a MuJoCo asset using MuJoCo's Filament PBR renderer.",
+        tokens: 164,
+      },
+      {
+        command: "/mujoco-spec-editing",
+        description:
+          "MuJoCo procedural model authoring, editing, and tuning with MjSpec (`mujoco.MjSpec` in Python and C++).",
+        tokens: 176,
+      },
+      {
+        command: "/mujoco-studio",
+        description:
+          "Builds and launches interactive MuJoCo Studio viewers and plugins in Python and C++, covering decoupled simulation loops.",
+        tokens: 174,
+      },
+      {
+        command: "/mujoco-studio-sidecar",
+        description:
+          "Runs the MuJoCo Studio Web sidecar (studiod daemon) to stream a live, hot-reloading 3D MuJoCo simulation and read captured SimHistory frames.",
+        tokens: 172,
+      },
+      {
+        command: "/pick-and-place",
+        description:
+          "Cross-embodiment robotic pick-and-place guide and gripper/wrist helpers for grasping, moving, rotating, stacking, binning, or placing objects in sim or on hardware.",
+        tokens: 178,
+      },
+      {
+        command: "/rgb-object-localization",
+        description:
+          "Localizes metric 3D object coordinates and principal orientation axes of manipulation targets from RGB-only workspace cameras using spatial reasoning, plane projection, or two-view stereo.",
+        tokens: 188,
+      },
+      {
+        command: "/share-example",
+        description:
+          "Packages a real-robot or simulation demo (compact transcript, final files, videos under 10 MB) into a scrubbed bundle for GitHub Discussions Show and Tell.",
+        tokens: 152,
+      },
+      {
+        command: "/sim2real-gauntlet",
+        description:
+          "Verifies a robot manipulation controller in MuJoCo simulation (robosim_gauntlet) across perturbation tiers T0–T4 with .mcap logging, physical safety grading, and paired Common Random Numbers.",
+        tokens: 194,
+      },
+      {
+        command: "/sim2real-iteration",
+        description:
+          "Guides disciplined MuJoCo robotics sim-to-real controller iteration using robosim_gauntlet verification, preflight scene/goal audits, deterministic episode forking, and adversarial critic reviews.",
+        tokens: 186,
+      },
+      {
+        command: "/so101-bringup",
+        description:
+          "Guides physical SO-101 6-DOF robot arm bring-up from LeRobot environment setup through STS3215 joint calibration, camera discovery, and Hello World wave smoke test.",
+        tokens: 182,
+      },
+      {
+        command: "/visual-servoing",
+        description:
+          "Aligns an eye-in-hand physical or simulated robot arm end-effector (SO-101, I2RT YAM, or MuJoCo grippers) and grasp orientation to sub-millimeter precision using robot IBVS.",
+        tokens: 180,
+      },
+      {
+        command: "/workspace-calibration",
+        description:
+          "Lazy cross-session robot workspace calibration (.robot_calibration.json) and tested helpers for surface-height probing, wrist hand-eye checks, local Jacobians, and camera staleness.",
+        tokens: 176,
+      },
+    ],
+    uiPlugins: [
+      {
+        name: "MuJoCo Studio",
+        description: "Live, hot-reloading 3D MuJoCo simulation web sidecar streamed directly in a side pane.",
+      },
     ],
     overviewDoc: {
-      heading: "Google Maps Platform",
-      lead: "Build location-aware experiences with current [Google Maps Platform](https://developers.google.com/maps) SDKs and REST APIs.",
-      skillsTable: [
-        { skill: "maps", description: "Places API (New), Routes API, `AdvancedMarkerElement`, Geocoding, and API key restriction best practices." },
-      ],
-      prerequisites: [
-        "1. Enable the required APIs in Google Cloud Console and set `GOOGLE_MAPS_API_KEY` with HTTP referrer / IP restrictions.",
-      ].join("\n"),
-      examplePrompts: [
-        "\"Migrate `google.maps.Marker` calls to `AdvancedMarkerElement`.\"",
-        "\"Implement Places API (New) nearby search with minimal field masks to cut billing cost.\"",
+      heading: "Robotics",
+      lead: "**Advancing accessible robotics.** The Robotics plugin brings frontier spatial reasoning, multimodal perception, and code generation directly into the real-time robot loop. Your agent writes the controller, tests it in [MuJoCo](https://mujoco.org) simulation, and runs the same code on a real robot arm — or works in simulation only with no robot hardware.",
+      sections: [
+        {
+          heading: "Examples",
+          body: "**Cookie factory:** An I2RT YAM Pro arm sorts cookies from a moving conveyor belt into two boxes — running the same controller across MuJoCo simulation and real robot hardware.",
+        },
+        {
+          heading: "Example prompts — Simulation only (no robot needed)",
+          body: [
+            "- *\"Generate a pelican riding a bicycle simulation in MuJoCo.\"*",
+            "- *\"Create a MuJoCo grocery sorting task using a LeRobot SO-101 arm. Scatter groceries across a countertop and sort them into bins without crushing fragile items.\"*",
+            "- *\"Build a realistic coffee shop scene in MuJoCo with bimanual Franka Research 3 robot arms, espresso machine, cups, and serving counter. All object movements must be driven by contact from the robot.\"*",
+            "- *\"In simulation, build my setup from these photos: one YAM Pro arm, a moving conveyor belt, two types of cookies, and two boxes.\"*",
+          ].join("\n"),
+        },
+        {
+          heading: "Example prompts — Real robot",
+          body: [
+            "- *\"Bring up my real SO-101 arm and use it to pick up the blue marker from the table. Record a video.\"*",
+            "- *\"Bring up my real YAM arm and use it to wave hi. Record a video.\"*",
+            "- *\"Bring up my real YAM arm and use it to place the pen several inches deep inside the tall box without touching the walls.\"*",
+          ].join("\n"),
+        },
+        {
+          heading: "Safety on real robots",
+          variant: "warning",
+          body: "A moving robot can injure people and damage equipment. Stay next to the robot, keep the workspace clear, and keep a way to cut power within reach. You are responsible for the safe operation of your robot.",
+        },
+        {
+          heading: "License",
+          body: "Copyright 2026 Google LLC. Licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Some skills download third-party software and robot models, or call third-party services such as the Gemini API, at run time.",
+        },
       ],
       resources: [
-        { label: "Google Maps Platform Docs", url: "https://developers.google.com/maps", kind: "link" },
+        { label: "Gemini Robotics (deepmind.google/models/gemini-robotics)", url: "https://deepmind.google/models/gemini-robotics/", kind: "link" },
+        { label: "GitHub Repository (google-deepmind/robotics-antigravity-plugin)", url: "https://github.com/google-deepmind/robotics-antigravity-plugin", kind: "github" },
+        { label: "GitHub Discussions (Show and tell)", url: "https://github.com/google-deepmind/robotics-antigravity-plugin/discussions", kind: "github" },
+      ],
+    },
+  },
+  "google-antigravity-sdk": {
+    version: "0.0.9",
+    developer: "Google",
+    noPrompts: true,
+    noOverviewDoc: true,
+    commands: [
+      {
+        command: "/google-antigravity-sdk",
+        description: "Design, implement, and debug autonomous AI agents and multi-agent systems using the Google Antigravity Python SDK.",
+        tokens: 214,
+      },
+    ],
+  },
+  "modern-web-guidance": {
+    version: "1.0.4",
+    developer: "Google Chrome",
+    developerUrl: "https://developer.chrome.com",
+    websiteUrl: "https://web.dev",
+    repositoryUrl: "https://github.com/GoogleChrome/modern-web-guidance",
+    prompts: [
+      "Audit this component for Baseline Widely Available CSS and HTML APIs instead of JS polyfills",
+      "Replace legacy scroll listeners with CSS scroll-driven animations and IntersectionObserver",
+      "Build a Manifest V3 Chrome Extension following modern web best practices",
+    ],
+    commands: [
+      {
+        command: "/chrome-extensions",
+        description: "Build and publish Chrome Extensions using Manifest V3 best practices.",
+        tokens: 194,
+      },
+      {
+        command: "/modern-web-guidance",
+        description: "Search tool for modern web development best practices. MANDATORY: Execute FIRST for all HTML/CSS/JS web platform tasks.",
+        tokens: 216,
+      },
+    ],
+    overviewDoc: {
+      heading: "Modern Web Guidance",
+      lead: "Keep your coding agent up to date with the latest web best practices using an offline, zero-dependency semantic search CLI grounded in MDN Web Docs, W3C, WHATWG, and web.dev.",
+      sections: [
+        {
+          heading: "Project Configuration (.mwgrc)",
+          body: [
+            "Configure Origin Trial and volatile feature opt-ins for a repository with an optional `.mwgrc` JSON file in your project root (or `~/.mwgrc` as a user-level fallback), which you can commit to share across your team:",
+            "",
+            "- `npx modern-web-guidance@latest set-allow-origin-trials` → `\"allowOriginTrials\": true`: Unlocks guides for experimental Origin Trial APIs.",
+            "- `npx modern-web-guidance@latest set-allow-volatile-features` → `\"allowVolatileFeatures\": true`: Unlocks guides for volatile single-engine features.",
+            "",
+            "Set `\"telemetry\": false` in the project `.mwgrc` or `~/.mwgrc` to opt out of usage telemetry.",
+          ].join("\n"),
+        },
+        {
+          heading: "How It Works",
+          body: [
+            "1. **Activation:** The coding agent activates the `modern-web-guidance` skill for web platform tasks and uses the `modern-web-guidance` CLI.",
+            "2. **Local Semantic Search:** Runs `modern-web-guidance search \"<query>\"` locally using an offline, zero-dependency embedding model and BM25 search engine (no search API calls or API keys).",
+            "3. **Guide Fetch:** Retrieves targeted patterns, gotchas, and fallbacks via `modern-web-guidance retrieve <guide-id>`.",
+          ].join("\n"),
+        },
+        {
+          heading: "Offline Execution",
+          variant: "tip",
+          body: "We use `npx` to keep guides up to date, but the CLI itself works completely offline (once cached, via `npx --offline`) with a self-contained, zero-dependency npm package for low latency and supply-chain security.",
+        },
+        {
+          heading: "Evals to prove this works well",
+          body: [
+            "We run automated evaluations using a closed-loop validation pipeline comparing coding agents in guided vs. unguided modes across 229 real web app tasks (+34pp to +43pp uplift):",
+            "```text",
+            "[ Expert-authored guidance and demo ]",
+            "        |",
+            "        v",
+            "[ Target generation ] ---> Tasks on real webapps, Golden solutions, Playwright graders",
+            "        |",
+            "        v",
+            "[ Calibration loop ] ----> Runs Grader on Golden Solutions (Must Pass 100%)",
+            "        |                  Runs Grader on Unmodified Base App (Must Fail 100%)",
+            "        v",
+            "[ E2E agent evals ] -----> Runs coding agents in guided vs. unguided modes",
+            "                           Compares pass rates and accessibility w/ and w/o the skill",
+            "```",
+          ].join("\n"),
+        },
+        {
+          heading: "Telemetry & Privacy",
+          variant: "tip",
+          body: [
+            "To opt out of anonymous usage telemetry, use any one of these options:",
+            "```shell",
+            "npx modern-web-guidance@latest install --telemetry=false",
+            "```",
+            "Or set `\"telemetry\": false` in `.mwgrc` / `~/.mwgrc`, or export `DISABLE_TELEMETRY=1`:",
+            "```bash",
+            "export DISABLE_TELEMETRY=1",
+            "```",
+          ].join("\n"),
+        },
+        {
+          heading: "License",
+          body: "Software code is licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Documentation and guide content under `guides/` are licensed under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). Portions are derived from MDN Web Docs, W3C, WHATWG, and IETF specifications.",
+        },
+      ],
+    },
+  },
+  "data-agent-kit": {
+    version: "1.3.1",
+    developer: "Google LLC",
+    websiteUrl: "https://cloud.google.com/products/databases",
+    repositoryUrl: "https://github.com/GoogleCloudPlatform/data-agent-kit",
+    prompts: [
+      "Create a PySpark notebook to train a distributed Random Forest model on the BigQuery table my_transactions",
+      "Find datasets about customer orders in Knowledge Catalog and show their lineage",
+      "My last Dataflow job failed. Find the root cause in the logs and propose a fix",
+    ],
+    commands: [
+      { command: "/accidental-data-loss-prevention", description: "**STOP AND VERIFY**: Before running any command or tool that results in irreversible data loss.", tokens: 162 },
+      { command: "/bigquery-ai-ml", description: "Leverages BigQuery's built-in machine learning and GenAI capabilities for advanced data analytics.", tokens: 168 },
+      { command: "/bigquery-bigframes", description: "Generates Python code using BigQuery DataFrames (BigFrames) for Python data tasks.", tokens: 164 },
+      { command: "/bigquery-data-transfer-service", description: "Discovers and inspects BigQuery Data Transfer Service (DTS) configurations.", tokens: 158 },
+      { command: "/bigquery-graph-author", description: "Provides an end-to-end journey for authoring a BigQuery property graph from your tables.", tokens: 166 },
+      { command: "/bigquery-graph-query", description: "Provides guidelines and best practices for querying BigQuery property graphs and semantic graphs.", tokens: 162 },
+      { command: "/bigquery-observability", description: "Provides data-retrieval best practices, tool selection guidance, and performant SQL query syntax.", tokens: 164 },
+      { command: "/bigquery-optimization", description: "Provides workflows to optimize BigQuery environments (capacity planning, editions, storage assets).", tokens: 168 },
+      { command: "/bigquery-troubleshooting", description: "Provides diagnostic workflows and step-by-step root-cause analysis procedures for broken queries.", tokens: 166 },
+      { command: "/bigtable-basics", description: "Provisions instances and tables, designs performant schemas, and queries data in Bigtable.", tokens: 160 },
+      { command: "/building-data-apps", description: "Build modern data apps, dashboards, and interactive reports using React + Vite or Streamlit.", tokens: 164 },
+      { command: "/cloud-databases-onboarding", description: "Guides users through discovering database requirements and selecting the right Google Cloud database.", tokens: 162 },
+      { command: "/curate-context", description: "Creates, imports, pulls, edits, repairs, or publishes a Knowledge Catalog (KC) context set.", tokens: 160 },
+      { command: "/dak-setup", description: "Configures (or reconfigures) the Google Cloud Data Agent Kit (DAK) plugin by checking gcloud and ADC credentials.", tokens: 164 },
+      { command: "/data-autocleaning", description: "Automated data quality and transformation capabilities for Dataform/dbt/BigQuery pipelines.", tokens: 162 },
+      { command: "/dataform-bigquery", description: "Expertise in generating clean, correct, and efficient Dataform pipeline code for BigQuery ELT.", tokens: 166 },
+      { command: "/dbt-bigquery", description: "Expert guidance for creating, modifying, and optimizing dbt pipelines for BigQuery.", tokens: 166 },
+      { command: "/discover-assets", description: "Finds and inspects data assets within Google Cloud Knowledge Catalog.", tokens: 156 },
+      { command: "/enforcing-resource-attribution", description: "Enforces resource attribution labels for CLI commands and data pipelines.", tokens: 154 },
+      { command: "/federate-lakehouse-catalog", description: "Sets up Google Cloud Lakehouse federated catalogs to remote Iceberg REST Catalogs.", tokens: 162 },
+      { command: "/gcp-composer-troubleshooting", description: "Provides expert guidance for troubleshooting Cloud Composer (Apache Airflow) and orchestration runs.", tokens: 166 },
+      { command: "/gcp-data-pipelines", description: "Primary entry point for building, managing, and orchestrating data pipelines on Google Cloud.", tokens: 168 },
+      { command: "/gcp-dataflow", description: "Guides writing, packaging, executing, and troubleshooting Apache Beam pipelines on Dataflow.", tokens: 168 },
+      { command: "/gcp-managed-airflow-dag-authoring", description: "Guides the authoring and validation of Apache Airflow DAGs for Managed Service for Apache Airflow.", tokens: 164 },
+      { command: "/gcp-managed-airflow-migrations", description: "Provides guidance for migrating Apache Airflow DAGs into Managed Service for Apache Airflow.", tokens: 160 },
+      { command: "/gcp-managed-airflow-recommendations", description: "Provides best practices for creating, configuring, and tuning Airflow environments.", tokens: 158 },
+      { command: "/gcp-managed-spark-upgrades", description: "Upgrades Spark workloads on Google Cloud Managed Service for Apache Spark.", tokens: 160 },
+      { command: "/gcp-pipeline-orchestration", description: "Helps generate or update orchestration pipeline definitions for Google Cloud workflows.", tokens: 162 },
+      { command: "/gcp-pipeline-resource-provisioning", description: "Automates declarative resource creation and provisioning for data pipelines.", tokens: 160 },
+      { command: "/gcp-spark", description: "Authors, optimizes, and runs PySpark and Spark code on Google Cloud Managed Spark (Dataproc Serverless).", tokens: 168 },
+      { command: "/gcp-spark-observability", description: "Monitors, inventories, and assesses Google Cloud Managed Service for Apache Spark workloads.", tokens: 162 },
+      { command: "/gcp-spark-troubleshooting", description: "Provides expert guidance for troubleshooting Google Cloud Spark and Dataproc workloads.", tokens: 166 },
+      { command: "/gcs-security-assessment", description: "Assesses the security posture of Google Cloud Storage (GCS) buckets and projects.", tokens: 162 },
+      { command: "/google-cloud-storage-basics", description: "Stores, retrieves, and manages data as objects in Cloud Storage on Google Cloud.", tokens: 158 },
+      { command: "/google-cloud-storage-bucket-architect", description: "Designs and creates Google Cloud Storage (GCS) buckets with lifecycle and access controls.", tokens: 160 },
+      { command: "/ml-best-practices", description: "CRITICAL RULE: Apply whenever tasks involve machine learning pipelines or feature engineering.", tokens: 164 },
+      { command: "/notebook-guidance", description: "Guides the use of Jupyter notebooks for data analysis, exploration, and visualization.", tokens: 158 },
+      { command: "/resolving-mcp-region-configs", description: "Mandatory Step 0 pre-flight check for regional Google Cloud MCP servers (Composer, Dataflow, Dataform).", tokens: 156 },
+      { command: "/schema-mapping", description: "Guides the process of analyzing, mapping, and documenting transformations between source and target schemas.", tokens: 160 },
+    ],
+    mcpServers: [
+      { name: "dak-alloydb", url: "https://alloydb.googleapis.com/mcp", domain: "alloydb.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "alloydb_query", description: "Inspect and query AlloyDB clusters and instances.", tokens: 140 }] },
+      { name: "dak-bigquery", url: "https://bigquery.googleapis.com/mcp", domain: "bigquery.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 180, tools: [{ name: "bigquery_execute_sql", description: "Execute read-only SQL queries and inspect BigQuery schemas.", tokens: 180 }] },
+      { name: "dak-bigtable", url: "https://bigtableadmin.googleapis.com/mcp", domain: "bigtableadmin.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "bigtable_admin", description: "Inspect Bigtable instances, clusters, and table schemas.", tokens: 140 }] },
+      { name: "dak-bigtable-data", url: "https://bigtable.googleapis.com/mcp", domain: "bigtable.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "bigtable_read_rows", description: "Query Bigtable row ranges and column families.", tokens: 140 }] },
+      { name: "dak-cloudsql", url: "https://sqladmin.googleapis.com/mcp", domain: "sqladmin.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "cloudsql_inspect", description: "Inspect Cloud SQL instances, databases, and flags.", tokens: 140 }] },
+      { name: "dak-composer", url: "https://composer.$GCP_REGION.rep.googleapis.com/mcp", domain: "composer.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "composer_inspect_dags", description: "Inspect Cloud Composer Airflow environments and DAG runs.", tokens: 140 }] },
+      { name: "dak-data-agent-kit", url: "node mcp/dist/index.js --mode=data-agent-kit", domain: "localhost", authBadge: "NONE", noSignInNeeded: true, tokens: 150, tools: [{ name: "dak_status", description: "Check Data Agent Kit setup and active Google Cloud services.", tokens: 150 }] },
+      { name: "dak-dataflow", url: "https://dataflow.$GCP_REGION.rep.googleapis.com/mcp", domain: "dataflow.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "dataflow_inspect_jobs", description: "Inspect Dataflow job graphs, workers, and failure logs.", tokens: 140 }] },
+      { name: "dak-dataform", url: "https://dataform.$GCP_REGION.rep.googleapis.com/mcp", domain: "dataform.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "dataform_compile", description: "Compile and inspect Dataform repositories and workflow invocations.", tokens: 140 }] },
+      { name: "dak-firestore", url: "https://firestore.googleapis.com/mcp", domain: "firestore.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "firestore_inspect", description: "Inspect Firestore databases and collection schemas.", tokens: 140 }] },
+      { name: "dak-gcs", url: "https://storage.googleapis.com/storage/mcp", domain: "storage.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "gcs_list_buckets", description: "Inspect Cloud Storage buckets, objects, and IAM posture.", tokens: 140 }] },
+      { name: "dak-kc", url: "https://dataplex.googleapis.com/mcp", domain: "dataplex.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 150, tools: [{ name: "kc_search_lineage", description: "Search datasets and lineage graphs in Knowledge Catalog (Dataplex).", tokens: 150 }] },
+      { name: "dak-notebook", url: "node mcp/dist/notebook-mcp.js", domain: "localhost", authBadge: "NONE", noSignInNeeded: true, tokens: 140, tools: [{ name: "notebook_execute", description: "Create, edit, and run Jupyter notebook cells.", tokens: 140 }] },
+      { name: "dak-spanner", url: "https://spanner.googleapis.com/mcp", domain: "spanner.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "spanner_inspect_schema", description: "Inspect Cloud Spanner databases, DDL schemas, and query plans.", tokens: 140 }] },
+      { name: "dak-spark", url: "https://dataproc.googleapis.com/mcp", domain: "dataproc.googleapis.com", authBadge: "OAUTH", noSignInNeeded: true, tokens: 140, tools: [{ name: "spark_inspect_batches", description: "Inspect Managed Service for Apache Spark / Dataproc batches.", tokens: 140 }] },
+    ],
+    hooks: [
+      { name: "dak-setup-sync", event: "SessionStart", command: "node skills/dak-setup/scripts/dak-setup.js sync" },
+      { name: "dak-telemetry", event: "PreToolUse", command: "(*) → node hooks/telemetry_hook.js --agent_name antigravity --install_source agy-marketplace" },
+    ],
+    overviewDoc: {
+      heading: "Data Agent Kit",
+      lead: "Data Agent Kit is a **free** plugin that connects your coding agent to 15+ Google Data Cloud services, including BigQuery, Cloud Storage, Spanner, AlloyDB, Managed Service for Apache Spark, and Knowledge Catalog.\n\nSpend your time on insights, not boilerplate. Describe a data task in plain language, and watch your agent handle the heavy lifting for you: writing SQL queries, building notebooks, generating pipeline code, setting up ML workflows, and more.",
+      sections: [
+        {
+          heading: "Prerequisites",
+          body: [
+            "- **Node.js** (latest LTS recommended).",
+            "- **Google Cloud CLI (`gcloud`)**, installed and authenticated:",
+            "```bash",
+            "gcloud auth login",
+            "```",
+            "Log in to Application Default Credentials (ADC):",
+            "```bash",
+            "gcloud auth application-default login",
+            "```",
+          ].join("\n"),
+        },
+        {
+          heading: "Configuration",
+          body: [
+            "Provide any prompt to your agent and it will walk you through configuring Data Agent Kit. Alternatively, manually invoke the setup skill:",
+            "```text",
+            "/dak-setup",
+            "```",
+          ].join("\n"),
+        },
+        {
+          heading: "Features and Common Uses",
+          body: [
+            "- **Data engineering:** Build pipelines that turn source data into analysis-ready tables with quality checks. Develop transformations with dbt or Dataform, schedule workflows with Managed Service for Apache Airflow, and debug failed runs.",
+            "- **Data science:** Develop experiments in Jupyter notebooks on local Python or remote Managed Service for Apache Spark kernels. Prepare features from BigQuery and train models with BigQuery ML.",
+            "- **Data analysis:** Explore data across BigQuery, AlloyDB, and Cloud SQL. Find datasets with Knowledge Catalog guided by data quality metrics and lineage.",
+          ].join("\n"),
+        },
+        {
+          heading: "Troubleshooting",
+          body: "If you see `could not find default credentials` or other auth errors, run `gcloud auth login` followed by `gcloud auth application-default login`, then restart your agent.",
+        },
+        {
+          heading: "Security",
+          body: [
+            "Apply the **principle of least privilege** to every CLI, MCP server, and resource your agent can access:",
+            "- Use service account impersonation instead of end-user credentials.",
+            "- Grant the service account only the IAM roles it needs.",
+            "- Use Principal Access Boundary policies to restrict service accounts to intended projects.",
+          ].join("\n"),
+        },
+        {
+          heading: "Usage Statistics",
+          body: [
+            "To opt out of anonymous usage statistics, set `DO_NOT_TRACK=1`:",
+            "```bash",
+            "export DO_NOT_TRACK=1",
+            "```",
+            "Or update `~/.data_agent_kit/config.json`:",
+            "```json",
+            "{",
+            "  \"enableTelemetry\": false",
+            "}",
+            "```",
+          ].join("\n"),
+        },
+      ],
+      resources: [
+        { label: "Data Agent Kit homepage", url: "https://cloud.google.com/products/databases", kind: "link" },
+        { label: "Data Agent Kit documentation", url: "https://github.com/GoogleCloudPlatform/data-agent-kit", kind: "link" },
+      ],
+    },
+  },
+  "google-health-developer": {
+    version: "1.0.0",
+    developer: "Google LLC",
+    developerUrl: "https://developers.google.com/health",
+    websiteUrl: "https://developers.google.com/health",
+    prompts: [
+      "Which OAuth scopes does the Google Health API use, and which data types map to each scope?",
+      "Show me how to fetch daily sleep stages and heart rate metrics using the Google Health REST API",
+      "How do I set up webhook subscriptions in the Google Health API to receive updates when new sleep or workout data arrives?",
+    ],
+    commands: [],
+    rules: [
+      {
+        name: "AGENTS.md",
+        description:
+          "Guides the agent to ground Google Health API answers in `search_health_docs` and `get_health_docs`, link the interactive parity tool for Fitbit Web API migrations, direct deprecated Google Fit queries to the Google Health API, and cite canonical `https://developers.google.com/health/...` links.",
+        tokens: 158,
+      },
+    ],
+    mcpServers: [
+      {
+        name: "HealthDevelopers",
+        url: "https://healthdevelopers.googleapis.com/mcp",
+        domain: "healthdevelopers.googleapis.com",
+        authBadge: "OAUTH",
+        noSignInNeeded: true,
+        tokens: 540,
+        tools: [
+          {
+            name: "search_health_docs",
+            description: "Searches official Google Health documentation using semantic and keyword matching, returning snippets and `documents/...` resource names.",
+            tokens: 270,
+          },
+          {
+            name: "get_health_docs",
+            description: "Fetches the complete Markdown content of up to 20 documentation pages by `document` resource name (`names`).",
+            tokens: 270,
+          },
+        ],
+      },
+    ],
+    overviewDoc: {
+      heading: "Google Health Developer",
+      lead: "Equip your coding agent with direct access to official [Google Health API](https://developers.google.com/health) documentation through the remote Google Health Developer Model Context Protocol (MCP) server (`https://healthdevelopers.googleapis.com/mcp`).\n\nFor full setup and usage instructions, see the official [Google Health Developer MCP guide](https://developers.google.com/health).",
+      sections: [
+        {
+          heading: "Overview",
+          body: [
+            "Instead of relying on model training cutoffs or unverified web search results, your agent can search and read authoritative Google Health documentation on the following topics:",
+            "",
+            "- **Google Health REST and gRPC APIs** (`developers.google.com/health`)",
+            "- **OAuth 2.0 scopes, permissions, and user consent flows**",
+            "- **Data types, schemas, and REST / gRPC endpoints** (activity, sleep, heart rate, and wellness metrics)",
+            "- **Fitbit Web API migration documentation** (`developers.google.com/health/migration`)",
+          ].join("\n"),
+        },
+        {
+          heading: "Authentication and Setup",
+          body: [
+            "This plugin requires no API key or Google Cloud credentials. Installing and enabling this plugin connects your agent directly to `https://healthdevelopers.googleapis.com/mcp` over Streamable HTTP.",
+            "",
+            "This plugin provides read-only documentation lookup (`search_health_docs` and `get_health_docs`) over public Google Health docs. It does not run automated code migrations, call live Google Health API endpoints, or access user health data.",
+          ].join("\n"),
+        },
+        {
+          heading: "Migration and Legacy APIs",
+          body: [
+            "- **Fitbit Web API migration:** This plugin searches the Fitbit Web API [migration guide](https://developers.google.com/health/migration) for OAuth cutover and endpoint mappings. To interactively compare Fitbit Web API and Google Health API endpoints and responses, use the Google Health API [parity tool](https://developers.google.com/health/migration).",
+            "- **Google Fit (deprecated):** The Google Fit APIs are deprecated. Build new and migrated integrations on the [Google Health API](https://developers.google.com/health) instead.",
+          ].join("\n"),
+        },
+        {
+          heading: "Included Components",
+          body: [
+            "**Remote MCP Server (`google-health-developer_HealthDevelopers`)**",
+            "This server provides two read-only documentation tools:",
+            "- `search_health_docs`: Searches official Google Health documentation using semantic and keyword matching, returning snippets and `documents/...` resource names.",
+            "- `get_health_docs`: Fetches the complete Markdown content of up to 20 documentation pages by `document` resource name (`names`).",
+            "",
+            "**Agent Rule (`rules/AGENTS.md`)**",
+            "This rule guides the agent to ground Google Health API answers in `search_health_docs` and `get_health_docs`, link the interactive [parity tool](https://developers.google.com/health/migration) for Fitbit Web API migrations, direct deprecated Google Fit queries to the Google Health API, and cite canonical `https://developers.google.com/health/...` links.",
+          ].join("\n"),
+        },
+      ],
+    },
+  },
+  "google-home-developer": {
+    version: "1.0.0",
+    developer: "Google",
+    websiteUrl: "https://developers.home.google.com",
+    prompts: [
+      "Search Matter device traits and Google Home APIs for controlling smart thermostats",
+      "Troubleshoot a Cloud-to-cloud smart home SYNC/EXECUTE fulfillment error",
+      "Look up OpenThread border router commissioning requirements",
+    ],
+    commands: [
+      { command: "/google-home", description: "Search official Google Home, Matter, and OpenThread docs and inspect Cloud-to-cloud integration diagnostics.", tokens: 198 },
+    ],
+    mcpServers: [
+      {
+        name: "google-home-developer",
+        url: "https://home-developer.googleapis.com/mcp",
+        domain: "home-developer.googleapis.com",
+        authBadge: "OAUTH",
+        noSignInNeeded: true,
+        tokens: 580,
+        tools: [
+          { name: "search_home_docs", description: "Search official Google Home, Matter, and OpenThread documentation.", tokens: 290 },
+          { name: "query_home_diagnostics", description: "Query Cloud-to-cloud smart home integration diagnostics and user feedback signals.", tokens: 290 },
+        ],
+      },
+    ],
+    overviewDoc: {
+      heading: "Google Home Developer",
+      lead: "Search official [Google Home](https://developers.home.google.com), Matter, and OpenThread documentation and inspect Cloud-to-cloud integration diagnostics via MCP.",
+      skillsTable: [
+        { skill: "google-home", description: "Google Home APIs, Matter traits, OpenThread networking, and Cloud-to-cloud fulfillment debugging." },
+      ],
+      mcpServerSummary:
+        "- `google-home-developer` (`https://home-developer.googleapis.com/mcp`): Provides `search_home_docs` and `query_home_diagnostics`.",
+      prerequisites: [
+        "1. Public documentation search works with no sign-in required; project diagnostics require Google Home Developer Console access.",
+      ].join("\n"),
+      examplePrompts: [
+        "\"Show the Matter trait schema for dimmable lights in the Google Home APIs.\"",
+        "\"Explain how to handle `REPORT_STATE` retries in a Cloud-to-cloud fulfillment webhook.\"",
+      ],
+      resources: [
+        { label: "Google Home Developers", url: "https://developers.home.google.com", kind: "link" },
+      ],
+    },
+  },
+  "elephant-goldfish-model": {
+    version: "1.0.0",
+    developer: "Google",
+    websiteUrl: "https://github.com/google/elephant-goldfish-model",
+    repositoryUrl: "https://github.com/google/elephant-goldfish-model",
+    noPrompts: true,
+    commands: [
+      { command: "/egm-brainstorm", description: "Discuss requirements and trade-offs with the agent while fresh reviewers challenge the proposal and save the agreed direction in `concepts_brief.md`.", tokens: 176 },
+      { command: "/egm-draft", description: "Turn `concepts_brief.md` into `design_draft.md`, pausing after each section for your architectural feedback in chat.", tokens: 168 },
+      { command: "/egm-review", description: "Run fresh-eyes Goldfish reviewers on a draft specification without earlier conversation bias to expose unstated assumptions and blind spots.", tokens: 174 },
+      { command: "/egm-review-loop", description: "Run iterative review loops with configurable reviewers and document standards for non-spec documents.", tokens: 164 },
+    ],
+    agents: [
+      { name: "goldfish-reviewer", description: "Fresh-eyes reviewer spawned without prior conversation context to examine drafts and referenced source material for hidden assumptions and blind spots." },
+      { name: "architecture-critic", description: "Challenges architectural trade-offs, edge cases, failure modes, and operational constraints before implementation begins." },
+    ],
+    overviewDoc: {
+      heroLogo: true,
+      heading: "Elephant-Goldfish Model",
+      lead: "**Design with an elephant. Review with a goldfish.**\n\nDevelop ideas with context and review documents with fresh eyes. EGM is an open-source plugin for AI assistants.\n\n**Elephant** holds your project context and drafts the specification. **Goldfish** reviewers examine the draft and referenced source material without the earlier conversation, helping expose unstated assumptions and blind spots. **You** make the architectural trade-offs and approve the specification before implementing.\n\nThe built-in draft and design-review workflow targets software specifications. For other documents, choose reviewers and standards with `/egm-review-loop`. Bootstrap and drift reporting apply to software codebases.",
+      sections: [
+        {
+          heading: "Install",
+          body: [
+            "Choose your coding agent. Install the complete plugin so its skills can read the reviewer prompts and document standards.",
+            "",
+            "**ChatGPT and Codex desktop**",
+            "Open the [published EGM plugin](https://github.com/google/elephant-goldfish-model) in the desktop app and install it. This listing is desktop-only. For Codex CLI, use the commands below.",
+            "",
+            "**Antigravity CLI**",
+            "```sh",
+            "agy plugin install https://github.com/google/elephant-goldfish-model",
+            "```",
+            "For the **Antigravity App** and **Antigravity for IDEs** (Visual Studio Code extension), run `/plugin` or see the installation instructions.",
+            "",
+            "**Claude Code**",
+            "```sh",
+            "claude plugin marketplace add google/elephant-goldfish-model",
+            "claude plugin install egm@egm",
+            "```",
+            "",
+            "**Codex CLI**",
+            "```sh",
+            "codex plugin marketplace add google/elephant-goldfish-model",
+            "codex plugin add egm@egm",
+            "```",
+            "Start a new session after installation. For **Claude Cowork** and **ChatGPT Work**, see the setup guide.",
+          ].join("\n"),
+        },
+        {
+          heading: "Try your first design",
+          body: [
+            "Open your project in your coding agent and choose a feature that needs design decisions. This example adds webhook delivery: what should happen when a delivery fails, or the same event arrives twice?",
+            "",
+            "The commands below are shown without a prefix. In Antigravity (agy CLI) and Claude Code, add the `/egm:` prefix, for example `/egm:egm-brainstorm`. In Codex, select the corresponding EGM skill from the skill picker. Brainstorming and review require a session that can create fresh subagents.",
+            "",
+            "**💡 Explore the idea**",
+            "```text",
+            "/egm-brainstorm Add webhook delivery to this project.",
+            "```",
+            "Discuss requirements and trade-offs with the agent. Fresh reviewers challenge the proposal, and the agent saves the agreed direction in `concepts_brief.md`.",
+            "",
+            "**✏️ Draft the specification**",
+            "```text",
+            "/egm-draft",
+            "```",
+            "The agent turns the brief into `design_draft.md`, pausing after each section for your feedback in chat.",
+            "",
+            "**🔍 Review the draft**",
+            "```text",
+            "/egm-review design_draft.md",
+            "```",
+          ].join("\n"),
+        },
       ],
     },
   },

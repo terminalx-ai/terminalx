@@ -2,9 +2,9 @@ import { type RecommendedServer } from "@/lib/mcpServers";
 import { buildDefaultOverviewDoc, PLUGIN_ENRICHMENT } from "@/lib/pluginEnrichment";
 
 /**
- * Marketplace catalog for the Plugins page. Currently scoped to Google Workspace
- * for the initial production release; other shelves remain commented out below
- * until their integrations are ready to enable.
+ * Marketplace catalog for the Plugins page. Currently enabled for Google Workspace
+ * and Build with Google; other shelves remain commented out below until their
+ * integrations are ready to enable.
  */
 
 /*
@@ -18,6 +18,36 @@ export interface PluginCommand {
   command: string;
   description: string;
   tokens: number;
+}
+
+export interface PluginRuleSpec {
+  name: string;
+  trigger?: string;
+  description: string;
+  tokens: number;
+}
+
+export interface PluginAgentSpec {
+  name: string;
+  description: string;
+  tokens?: number;
+}
+
+export interface PluginUiPluginSpec {
+  name: string;
+  description: string;
+}
+
+export interface PluginHookSpec {
+  name: string;
+  event: string;
+  command: string;
+}
+
+export interface PluginDocSection {
+  heading: string;
+  body: string;
+  variant?: "default" | "warning" | "tip" | "note";
 }
 
 export interface PluginMcpTool {
@@ -50,11 +80,15 @@ export interface PluginResourceLink {
 export interface PluginOverviewDoc {
   heading: string;
   lead: string;
+  heroLogo?: boolean;
+  sections?: readonly PluginDocSection[];
   skillsTable?: readonly PluginSkillTableRow[];
+  commandRefTable?: readonly { command: string; description: string }[];
   mcpServerSummary?: string;
   prerequisites?: string;
   examplePrompts?: readonly string[];
   resources?: readonly PluginResourceLink[];
+  footerNote?: string;
 }
 
 export interface PluginAuthConfig {
@@ -91,6 +125,18 @@ export interface CatalogItem {
   prompts?: readonly string[];
   /** Slash commands / skills provided by this plugin. */
   commands?: readonly PluginCommand[];
+  /** Specialist subagents bundled with this plugin. */
+  agents?: readonly PluginAgentSpec[];
+  /** Always-on or model-decided rules bundled with this plugin. */
+  rules?: readonly PluginRuleSpec[];
+  /** Sidecar / UI panel plugins bundled with this plugin. */
+  uiPlugins?: readonly PluginUiPluginSpec[];
+  /** Lifecycle hooks bundled with this plugin (e.g. SessionStart, PreToolUse). */
+  hooks?: readonly PluginHookSpec[];
+  /** Omit example prompt card when the upstream plugin defines no suggested prompts. */
+  noPrompts?: boolean;
+  /** Omit Overview README body above Commands/Agents/Rules when the upstream plugin has none. */
+  noOverviewDoc?: boolean;
   /** MCP server descriptors & tool breakdowns shown on Overview, Accounts, and MCP tabs. */
   mcpServers?: readonly PluginMcpServerSpec[];
   /** Permissions shown in the Permissions sub-tab. */
@@ -100,6 +146,8 @@ export interface CatalogItem {
   version?: string;
   /** Developer / publisher name shown in the detail footer. */
   developer?: string;
+  /** Optional external link for the developer name (e.g. Firebase ↗). */
+  developerUrl?: string;
   websiteUrl?: string;
   repositoryUrl?: string;
   icon: string;
@@ -132,12 +180,18 @@ export interface ResolvedPluginDetail {
   overviewDoc: PluginOverviewDoc | null;
   prompts: readonly string[];
   commands: readonly PluginCommand[];
+  agents: readonly PluginAgentSpec[];
+  rules: readonly PluginRuleSpec[];
+  uiPlugins: readonly PluginUiPluginSpec[];
+  hooks: readonly PluginHookSpec[];
   mcpServers: readonly PluginMcpServerSpec[];
   skillTokens: number;
+  ruleTokens: number;
   mcpTokens: number;
   totalTokens: number;
   version: string;
   developer: string | null;
+  developerUrl: string | null;
   websiteUrl: string | null;
   repositoryUrl: string | null;
   permissions: readonly string[];
@@ -160,11 +214,14 @@ export function resolvePluginDetail(item: CatalogItem): ResolvedPluginDetail {
   const extra = PLUGIN_ENRICHMENT[item.name];
   const slug = item.slug ?? item.name;
   const overview = item.overview ?? `${item.description} Connect ${item.title} directly to your coding agent to inspect context, run workflows, and automate routine tasks.`;
-  const prompts = item.prompts ?? extra?.prompts ?? [
-    `Inspect recent activity and open items in ${item.title}`,
-    `Summarize the latest updates from ${item.title} for this project`,
-    `Use ${item.title} to draft and organize next steps`,
-  ];
+  const noPrompts = item.noPrompts ?? extra?.noPrompts ?? false;
+  const prompts = noPrompts
+    ? []
+    : (item.prompts ?? extra?.prompts ?? [
+        `Inspect recent activity and open items in ${item.title}`,
+        `Summarize the latest updates from ${item.title} for this project`,
+        `Use ${item.title} to draft and organize next steps`,
+      ]);
   const commands: readonly PluginCommand[] = item.commands ?? extra?.commands ?? [
     {
       command: `/${slug}`,
@@ -172,6 +229,10 @@ export function resolvePluginDetail(item: CatalogItem): ResolvedPluginDetail {
       tokens: 180,
     },
   ];
+  const agents: readonly PluginAgentSpec[] = item.agents ?? extra?.agents ?? [];
+  const rules: readonly PluginRuleSpec[] = item.rules ?? extra?.rules ?? [];
+  const uiPlugins: readonly PluginUiPluginSpec[] = item.uiPlugins ?? extra?.uiPlugins ?? [];
+  const hooks: readonly PluginHookSpec[] = item.hooks ?? extra?.hooks ?? [];
   const mcpServers: readonly PluginMcpServerSpec[] = item.mcpServers ?? extra?.mcpServers ?? (item.mcp
     ? [
         {
@@ -186,33 +247,43 @@ export function resolvePluginDetail(item: CatalogItem): ResolvedPluginDetail {
       ]
     : []);
   const skillTokens = commands.reduce((sum, entry) => sum + entry.tokens, 0);
+  const ruleTokens = rules.reduce((sum, entry) => sum + entry.tokens, 0);
   const mcpTokens = mcpServers.reduce((sum, entry) => sum + entry.tokens, 0);
-  const totalTokens = skillTokens + mcpTokens;
+  const totalTokens = skillTokens + ruleTokens + mcpTokens;
   const permissions = item.permissions ?? [];
   const websiteUrl = item.websiteUrl ?? extra?.websiteUrl ?? null;
   const repositoryUrl = item.repositoryUrl ?? extra?.repositoryUrl ?? null;
-  const overviewDoc = item.overviewDoc ?? extra?.overviewDoc ?? buildDefaultOverviewDoc({
-    title: item.title,
-    description: item.description,
-    overview,
-    commands,
-    mcpServers,
-    prompts,
-    websiteUrl,
-    repositoryUrl,
-  });
+  const noOverviewDoc = item.noOverviewDoc ?? extra?.noOverviewDoc ?? false;
+  const overviewDoc = noOverviewDoc
+    ? null
+    : (item.overviewDoc ?? extra?.overviewDoc ?? buildDefaultOverviewDoc({
+        title: item.title,
+        description: item.description,
+        overview,
+        commands,
+        mcpServers,
+        prompts,
+        websiteUrl,
+        repositoryUrl,
+      }));
   return {
     slug,
     overview,
     overviewDoc,
     prompts,
     commands,
+    agents,
+    rules,
+    uiPlugins,
+    hooks,
     mcpServers,
     skillTokens,
+    ruleTokens,
     mcpTokens,
     totalTokens,
     version: item.version ?? extra?.version ?? "1.0.0",
     developer: item.developer ?? extra?.developer ?? item.provider,
+    developerUrl: item.developerUrl ?? extra?.developerUrl ?? null,
     websiteUrl,
     repositoryUrl,
     permissions,
@@ -524,7 +595,6 @@ export const CATALOG: readonly CatalogCategory[] = [
       },
     ],
   },
-  /* Other Marketplace shelves temporarily commented out for the Google Workspace production rollout.
   {
     id: "build-with-google",
     title: "Build with Google",
@@ -641,15 +711,6 @@ export const CATALOG: readonly CatalogCategory[] = [
             tokens: 192,
           },
         ],
-        mcp: {
-          name: "gemini-api-docs",
-          title: "Gemini API Docs",
-          description: "Search and retrieve up-to-date Google Gemini API and SDK documentation.",
-          target: "https://gemini-api-docs-mcp.dev",
-          auth: "none",
-          icon: "Sparkles",
-          tint: "text-[#4285f4]",
-        },
         mcpServers: [
           {
             name: "gemini-api-docs",
@@ -687,74 +748,152 @@ export const CATALOG: readonly CatalogCategory[] = [
         name: "chrome-devtools",
         slug: "chrome-devtools",
         title: "Chrome DevTools",
-        description: "Reliable automation, in-depth debugging, and performance insights.",
+        description: "Reliable automation, in-depth debugging, and performance analysis in Chrome using Chrome DevTools and Puppeteer",
         icon: "Monitor",
         tint: "text-[#4285f4]",
-        provider: "Google",
-        capabilities: ["MCP server", "Browser", "Debugging"],
+        provider: "Chrome DevTools Team",
+        capabilities: ["Skills", "Browser", "Debugging"],
       },
       {
         name: "android-cli",
-        slug: "android-cli",
+        slug: "Android CLI",
         title: "Android CLI",
         description: "Core tools and knowledge required to develop for Android.",
         icon: "Smartphone",
         tint: "text-[#3ddc84]",
-        provider: "Google",
-        capabilities: ["Skills", "CLI", "Mobile"],
+        provider: "Android Developer Tools Team",
+        capabilities: ["Skills", "UI Plugins", "CLI", "Mobile"],
       },
       {
         name: "firebase",
-        slug: "firebase",
+        slug: "Firebase",
         title: "Firebase",
-        description: "Prototype, build & run modern apps that users love.",
+        description: "Prototype, build & run modern apps that users love with Firebase's backend, AI, and operational infrastructure.",
         icon: "Flame",
         tint: "text-[#ffca28]",
-        provider: "Google",
-        capabilities: ["Skills", "MCP server", "Backend"],
+        provider: "Firebase",
+        capabilities: ["Skills", "Agents", "Rules", "Backend"],
       },
       {
-        name: "dart-flutter",
-        slug: "flutter",
-        title: "Dart and Flutter",
-        description: "Official plugin for Dart and Flutter with skills, rules, and Dart MCP server.",
-        icon: "Layers",
-        tint: "text-[#42a5f5]",
-        provider: "Google",
-        capabilities: ["Skills", "MCP server", "Cross-platform"],
-      },
-      {
-        name: "google-cloud-developer",
-        slug: "gcloud",
-        title: "Google Cloud Developer",
-        description: "Google Cloud guidance for coding agents, gcloud validation, and docs MCP.",
-        icon: "Cloud",
+        name: "robotics",
+        slug: "robotics",
+        title: "Robotics",
+        description:
+          "Robotics skills for any robot: 3D perception, collision-free motion planning, visual servoing, robot bring-up, sim2real, agent iteration, MuJoCo simulation, SimReady 3D asset authoring and physics auditing, and a live MuJoCo Studio 3D web sidecar.",
+        icon: "Boxes",
         tint: "text-[#4285f4]",
         provider: "Google",
-        capabilities: ["Skills", "MCP server", "Cloud"],
+        capabilities: ["Skills", "Rules", "UI Plugins", "MuJoCo", "Sim2Real"],
+      },
+      {
+        name: "google-antigravity-sdk",
+        slug: "Google Antigravity SDK",
+        title: "Google Antigravity SDK",
+        description: "Using the Google Antigravity Python SDK to build AI agents",
+        icon: "Sparkles",
+        tint: "text-[#4285f4]",
+        provider: "Google",
+        capabilities: ["Skills", "Python SDK", "Agents"],
       },
       {
         name: "google-developer-knowledge",
-        slug: "dev-knowledge",
+        slug: "Google Developer Knowledge",
         title: "Google Developer Knowledge",
-        description: "Search and retrieve official docs across Google Cloud, Gemini, Android, and Web.",
+        description:
+          "Search and retrieve official documentation across Google Cloud, Gemini, Android, Firebase, Flutter, and Web. Requires Google Cloud credentials (ADC) or an API key.",
         icon: "BookOpen",
         tint: "text-[#34a853]",
         provider: "Google",
-        capabilities: ["MCP server", "Documentation"],
+        capabilities: ["Skills", "MCP server", "Documentation"],
+      },
+      {
+        name: "modern-web-guidance",
+        slug: "Modern Web Guidance",
+        title: "Modern Web Guidance",
+        description: "Keep your coding agent up to date with the latest web best practices.",
+        icon: "Globe",
+        tint: "text-[#4285f4]",
+        provider: "Google Chrome",
+        capabilities: ["Skills", "Web", "Baseline"],
       },
       {
         name: "google-maps-platform",
-        slug: "maps",
+        slug: "Google Maps Platform",
         title: "Google Maps Platform",
-        description: "Integration skills and tools for Google Maps Platform APIs.",
+        description: "Integration skill and tools for Google Maps Platform APIs",
         icon: "MapPin",
         tint: "text-[#ea4335]",
+        provider: "Google Maps Platform",
+        capabilities: ["Skills", "Location"],
+      },
+      {
+        name: "dart-flutter",
+        slug: "Dart and Flutter",
+        title: "Dart and Flutter",
+        description:
+          "Official plugin for Dart and Flutter that installs Flutter/Dart Skills, Rules, Custom Agents, and Dart MCP server for building natively compiled, visually stunning applications for mobile, web, desktop, and embedded devices from a single codebase",
+        icon: "Layers",
+        tint: "text-[#42a5f5]",
+        provider: "Flutter Team",
+        capabilities: ["Skills", "MCP server", "Agents", "Rules", "Cross-platform"],
+      },
+      {
+        name: "data-agent-kit",
+        slug: "Data Agent Kit",
+        title: "Data Agent Kit",
+        description:
+          "This plugin provides a specialized suite of skills for data engineers and database practitioners working on Google Cloud. It acts as an expert assistant, allowing you to use natural language prompts in your preferred coding agent to architect complex data pipelines, transform data with dbt, write Spark and BigQuery SQL notebooks, and orchestrate end-to-end workflows across GCP's data ecosystem.",
+        icon: "Database",
+        tint: "text-[#4285f4]",
+        provider: "Google LLC",
+        capabilities: ["Skills", "MCP server", "Hooks", "Data Engineering", "Google Cloud"],
+      },
+      {
+        name: "google-cloud-developer",
+        slug: "Google Cloud Developer",
+        title: "Google Cloud Developer",
+        description:
+          "Google Cloud guidance for coding agents: first-project onboarding, authentication and credential selection, and safety-critical validation for gcloud CLI commands. Includes the Google Developer Knowledge MCP server for grounded, up-to-date Google Cloud documentation.",
+        icon: "Cloud",
+        tint: "text-[#4285f4]",
+        provider: "Google LLC",
+        capabilities: ["Skills", "MCP server", "Rules", "Cloud"],
+      },
+      {
+        name: "google-health-developer",
+        slug: "Google Health Developer",
+        title: "Google Health Developer",
+        description:
+          "Search and retrieve official Google Health API documentation on developers.google.com/health through the Google Health Developer MCP server.",
+        icon: "Activity",
+        tint: "text-[#34a853]",
+        provider: "Google LLC",
+        capabilities: ["MCP server", "Rules", "Health"],
+      },
+      {
+        name: "google-home-developer",
+        slug: "Google Home Developer",
+        title: "Google Home Developer",
+        description:
+          "Search official Google Home, Matter, and OpenThread documentation and query Cloud-to-cloud user feedback integration diagnostics through the Google Home Developer MCP server.",
+        icon: "Blocks",
+        tint: "text-[#4285f4]",
         provider: "Google",
-        capabilities: ["Skills", "APIs", "Location"],
+        capabilities: ["Skills", "MCP server", "Smart Home"],
+      },
+      {
+        name: "elephant-goldfish-model",
+        slug: "Elephant-Goldfish Model",
+        title: "Elephant-Goldfish Model",
+        description: "Develop ideas with context and review documents with fresh eyes.",
+        icon: "BookOpen",
+        tint: "text-[#4285f4]",
+        provider: "Google",
+        capabilities: ["Skills", "Agents", "Writing", "Review"],
       },
     ],
   },
+  /* Other Marketplace shelves remain commented out until their integrations are ready to enable.
   {
     id: "design-creative-media",
     title: "Design, Creative & Media",
@@ -1380,3 +1519,8 @@ export const ALL_CATALOG_ITEMS: readonly CatalogItem[] = [
   ...(FEATURED ? [FEATURED] : []),
   ...CATALOG.flatMap((category) => category.items),
 ];
+
+/** Plugin names belonging to the Build with Google shelf (synced locally via Rust). */
+export const BUILD_WITH_GOOGLE_PLUGIN_NAMES: ReadonlySet<string> = new Set(
+  CATALOG.find((category) => category.id === "build-with-google")?.items.map((item) => item.name) ?? [],
+);
