@@ -956,6 +956,7 @@ describe("an empty chat", () => {
       expect(failure.getAttribute("role")).toBe("alert");
       expect(failure.textContent).toContain("Couldn't load this conversation.");
       expect(failure.textContent).toContain("Your messages are still saved. Try again in a moment.");
+      expect(within(failure).getByTestId("chat-load-error-detail").textContent).toBe("database is locked");
       expect(within(failure).getByTestId("chat-load-error-icon").className).toContain("text-warning");
       expect(screen.queryByTestId("empty-chat-state")).toBeNull();
       expect(screen.queryByText("Loading the conversation…")).toBeNull();

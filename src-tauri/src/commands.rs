@@ -3745,15 +3745,21 @@ pub async fn fork_tab(app: AppHandle, session_id: String, tab_id: String) -> Cmd
 /// Fork a tab's conversation as it stood at the end of the turn `end_seq`
 /// (PRO-236, PRO-379): later turns stay with the source only.
 #[tauri::command]
-pub async fn fork_turn(app: AppHandle, session_id: String, tab_id: String, end_seq: u64, into: ForkInto) -> CmdResult<ForkedTurn> {
-    github_work(move || match into {
-        ForkInto::Session => fork_into_session(&app, &session_id, &tab_id, Some(end_seq))
-            .map(|(session, note)| {
-                let new_tab_id = session.active_tab.clone().unwrap_or_default();
-                let turn = session.tab(&new_tab_id).and_then(|t| t.unknown.get("forkedFromTurn")).and_then(|v| v.as_u64()).map(|n| n as usize);
-                ForkedTurn { tab_id: new_tab_id, session, note, turn }
-            }),
-        ForkInto::Tab => fork_into_tab(&app, &session_id, &tab_id, end_seq),
+pub async fn fork_turn(app: AppHandle, state: State<'_, AppState>, session_id: String, tab_id: String, end_seq: u64, into: ForkInto) -> CmdResult<ForkedTurn> {
+    let sessions = state.sessions().ok();
+    github_work(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        match into {
+            ForkInto::Session => fork_into_session(&app, &session_id, &tab_id, Some(end_seq))
+                .map(|(session, note)| {
+                    let new_tab_id = session.active_tab.clone().unwrap_or_default();
+                    let turn = session.tab(&new_tab_id).and_then(|t| t.unknown.get("forkedFromTurn")).and_then(|v| v.as_u64()).map(|n| n as usize);
+                    ForkedTurn { tab_id: new_tab_id, session, note, turn }
+                }),
+            ForkInto::Tab => fork_into_tab(&app, &session_id, &tab_id, end_seq),
+        }
     })
     .await
     .map_err(err)?
@@ -4089,9 +4095,29 @@ pub async fn change_held_queue(state: State<'_, AppState>, session_id: String, t
 }
 
 #[tauri::command]
-pub async fn reset_chat(state: State<'_, AppState>, session_id: String, tab_id: String, end_seq: Option<u64>, reset_files: bool, confirm: Option<String>) -> CmdResult<Option<String>> {
+pub async fn preview_reset_chat(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    end_seq: u64,
+    boundary: Option<crate::checkpoints::ResetBoundary>,
+) -> CmdResult<crate::session::ResetChatPreview> {
     let m = state.sessions().map_err(err)?;
-    tauri::async_runtime::spawn_blocking(move || m.reset_chat(&session_id, &tab_id, end_seq, reset_files, confirm.as_deref()).map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || m.preview_reset_chat(&session_id, &tab_id, end_seq, boundary).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn reset_chat(
+    state: State<'_, AppState>,
+    session_id: String,
+    tab_id: String,
+    end_seq: Option<u64>,
+    reset_files: bool,
+    confirm: Option<String>,
+    boundary: Option<crate::checkpoints::ResetBoundary>,
+) -> CmdResult<Option<String>> {
+    let m = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || m.reset_chat(&session_id, &tab_id, end_seq, reset_files, confirm.as_deref(), boundary).map_err(err)).await.map_err(err)?
 }
 
 /// Send a message the CLI holds behind its running turn now: interrupt, then type it.
@@ -9776,23 +9802,47 @@ pub async fn review_comments(workspace: String, action: crate::store::review_com
 }
 
 #[tauri::command]
-pub async fn turn_checkpoint(session_id: String, tab_id: String, seq: u64) -> CmdResult<Option<crate::checkpoints::Checkpoint>> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoints::get(&session_id, &tab_id, seq).map_err(err)).await.map_err(err)?
+pub async fn turn_checkpoint(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64) -> CmdResult<Option<crate::checkpoints::Checkpoint>> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        crate::checkpoints::get(&session_id, &tab_id, seq).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub async fn keep_turn(session_id: String, tab_id: String, seq: u64) -> CmdResult<()> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoints::keep(&session_id, &tab_id, seq).map_err(err)).await.map_err(err)?
+pub async fn keep_turn(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64) -> CmdResult<()> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        crate::checkpoints::keep(&session_id, &tab_id, seq).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub async fn undo_turn(session_id: String, tab_id: String, seq: u64, confirmed: Option<String>) -> CmdResult<crate::checkpoints::UndoResult> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoints::undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)).await.map_err(err)?
+pub async fn undo_turn(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64, confirmed: Option<String>) -> CmdResult<crate::checkpoints::UndoResult> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        crate::checkpoints::undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub async fn restore_undo(session_id: String, tab_id: String, seq: u64, confirmed: Option<String>) -> CmdResult<crate::checkpoints::UndoResult> {
-    tauri::async_runtime::spawn_blocking(move || crate::checkpoints::restore_undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)).await.map_err(err)?
+pub async fn restore_undo(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64, confirmed: Option<String>) -> CmdResult<crate::checkpoints::UndoResult> {
+    let sessions = state.sessions().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(m) = sessions {
+            let _ = m.flush_checkpoints();
+        }
+        crate::checkpoints::restore_undo(&session_id, &tab_id, seq, confirmed.as_deref()).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[cfg(test)]

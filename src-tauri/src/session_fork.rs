@@ -75,7 +75,7 @@ pub(crate) fn forked_tab(tab: &TabEntry, now: &str) -> TabEntry {
     // Claude can fork a conversation; Codex starts a new thread over the copied log.
     new_tab.fork_from = if tab.harness == "claude" { tab.provider_session_id.clone() } else { None };
     new_tab.provider_session_id = None;
-    for key in ["resetLogId", "resetBackupId", "resetSeq", "resetTurn", "resetFilesRestored", "forkedFromTitle", "forkedFromTurn", "forkedFromTabId"] {
+    for key in ["resetLogId", "resetBackupId", "resetSeq", "resetTurn", "resetFilesRestored", "rewindContext", "forkedFromTitle", "forkedFromTurn", "forkedFromTabId"] {
         new_tab.unknown.remove(key);
     }
     // On the agent account the source tab ran on (#980), asked for, so

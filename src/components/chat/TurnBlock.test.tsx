@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
@@ -741,6 +741,46 @@ describe("the turn's menu (PRO-379)", () => {
     openMenu(screen.getByRole("button", { name: "Turn actions" }));
     expect(screen.queryByRole("menuitem", { name: /Fork|Reset/ })).toBeNull();
     expect(screen.getByRole("menuitem", { name: /Copy answer as Markdown/ })).toBeDefined();
+  });
+
+  it("opens inline edit inside the user bubble preserving images and files and submits on Save & Send", async () => {
+    const onEditMessage = vi.fn(async () => true);
+    const images = [{ url: "/tmp/shot.png", name: "shot.png" }];
+    const files = [{ name: "spec.md", path: "/repo/spec.md", size: 42 }];
+    const withAttachments = {
+      ...answered(),
+      prompt: { seq: 1, text: "Original question", images, files },
+    } as unknown as Turn;
+    render(
+      <TurnBlock
+        turn={withAttachments}
+        turnIndex={0}
+        sessionId="s"
+        stream={[]}
+        working={false}
+        onEditMessage={onEditMessage}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("prompt-edit-resend"));
+    const bubble = screen.getByTestId("inline-edit-bubble");
+    expect(bubble.textContent).toContain("shot.png");
+    expect(bubble.textContent).toContain("spec.md");
+
+    const textarea = screen.getByTestId("inline-edit-textarea") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Original question");
+    fireEvent.change(textarea, { target: { value: "Edited question" } });
+    fireEvent.click(screen.getByTestId("inline-edit-save"));
+
+    await waitFor(() => expect(onEditMessage).toHaveBeenCalledOnce());
+    expect(onEditMessage).toHaveBeenCalledWith({
+      seq: 1,
+      turnIndex: 0,
+      text: "Edited question",
+      images,
+      files,
+    });
+    await waitFor(() => expect(screen.queryByTestId("inline-edit-bubble")).toBeNull());
   });
 });
 

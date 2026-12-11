@@ -211,12 +211,14 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     );
 
     expect(screen.getAllByTestId("prompt-relative-time")[0].textContent).toBe("just now");
-    const undoBtn = screen.getByTestId("prompt-undo");
+    const undoBtns = screen.getAllByTestId("prompt-undo");
+    expect(undoBtns).toHaveLength(2);
+    const undoBtn = undoBtns[0];
     expect(undoBtn.getAttribute("aria-label")).toBe("Undo to this point");
     expect(undoBtn.hasAttribute("title")).toBe(false);
     expect(screen.queryByTestId("prompt-undo-tooltip")).toBeNull();
 
-    // Hovering mid-viewport renders the portaled tooltip above the button.
+    // Hovering mid-viewport renders the portaled tooltip above the button and dims this turn's reply + later turns.
     vi.spyOn(undoBtn, "getBoundingClientRect").mockReturnValue(new DOMRect(400, 300, 24, 24));
     fireEvent.mouseEnter(undoBtn);
     const undoTooltip = screen.getByTestId("prompt-undo-tooltip");
@@ -224,6 +226,9 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     expect(undoTooltip.textContent).toBe("Undo to this point");
     expect(undoBtn.getAttribute("aria-describedby")).toBe(undoTooltip.id);
     expect(undoTooltip.getAttribute("data-placement")).toBe("top");
+    const replies = screen.getAllByTestId("turn-reply-content");
+    expect(replies[0].className).toContain("opacity-55");
+    expect(document.querySelectorAll('[data-undo-preview="after"]').length).toBe(1);
 
     // Pressing Escape dismisses the tooltip without leaving it open.
     fireEvent.keyDown(undoBtn, { key: "Escape" });
@@ -237,13 +242,72 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     expect(Number.parseFloat(flippedTooltip.style.top)).toBeGreaterThanOrEqual(36);
     fireEvent.blur(undoBtn);
     expect(screen.queryByTestId("prompt-undo-tooltip")).toBeNull();
+    expect(document.querySelectorAll('[data-undo-preview="after"]').length).toBe(0);
 
     fireEvent.click(screen.getAllByRole("button", { name: "Copy prompt" })[0]);
     await waitFor(() => expect(copyMock).toHaveBeenCalledWith("First prompt"));
 
     fireEvent.click(undoBtn);
     expect(onReset).toHaveBeenCalledTimes(1);
-    expect(onReset).toHaveBeenCalledWith(4, expect.objectContaining({ turn: 1, removed: [2] }));
+    expect(onReset).toHaveBeenCalledWith(1, expect.objectContaining({ turn: 1, boundary: "beforeTurn", removed: [1, 2] }));
+
+    // Last turn also offers Undo to this point (`beforeTurn` using its own prompt seq).
+    fireEvent.click(undoBtns[1]);
+    expect(onReset).toHaveBeenCalledWith(5, expect.objectContaining({ turn: 2, boundary: "beforeTurn", removed: [2] }));
+  });
+
+  it("shows hover actions on image/file-only prompts and updates 'just now' live as time passes", () => {
+    vi.useFakeTimers();
+    const baseTime = new Date("2026-12-11T12:00:00Z");
+    vi.setSystemTime(baseTime);
+    const onReset = vi.fn();
+    const onEditMessage = vi.fn();
+    const nowIso = baseTime.toISOString();
+    const events: AgentEvent[] = [
+      {
+        ...at(1, {
+          type: "user_message",
+          text: "",
+          images: [{ url: "/tmp/screenshot.png", name: "screenshot.png" }],
+          queued: false,
+        }),
+        ts: nowIso,
+        messageTs: nowIso,
+      },
+      at(2, { type: "turn_started" }),
+      at(3, { type: "turn_completed", status: "aborted" }),
+    ];
+
+    try {
+      render(
+        <Chat
+          sessionId="s1"
+          tabId="t1"
+          transcript={buildTranscript(events, false)}
+          stream={[]}
+          live={false}
+          onAnswerPermission={() => {}}
+          onAnswerQuestions={() => {}}
+          answering={false}
+          onReset={onReset}
+          onEditMessage={onEditMessage}
+          footer={null}
+        />,
+      );
+
+      expect(screen.getByTestId("prompt-hover-actions")).toBeTruthy();
+      expect(screen.getByTestId("prompt-relative-time").textContent).toBe("just now");
+      expect(screen.queryByRole("button", { name: "Copy prompt" })).toBeNull();
+      expect(screen.getByTestId("prompt-undo")).toBeTruthy();
+      expect(screen.getByTestId("prompt-edit-resend")).toBeTruthy();
+
+      act(() => {
+        vi.advanceTimersByTime(65_000);
+      });
+      expect(screen.getByTestId("prompt-relative-time").textContent).toBe("1m ago");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("encodes/parses turn anchor hashes and supports Copy link to turn + Edit & resend", async () => {

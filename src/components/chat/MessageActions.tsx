@@ -63,6 +63,25 @@ export function formatRelativePromptTime(ts?: string, now = Date.now()): string 
   return time.short;
 }
 
+/** Keeps recent relative prompt timestamps (`just now`, `1m ago`, …) advancing live without ticking old messages. */
+function useRelativePromptTime(ts?: string): string | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const time = messageTime(ts);
+    if (!time) return;
+    const at = Date.parse(time.iso);
+    if (!Number.isFinite(at)) return;
+    if (Date.now() - at >= 60 * 60 * 1000) return;
+    const id = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current - at >= 60 * 60 * 1000) window.clearInterval(id);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [ts]);
+  return formatRelativePromptTime(ts, now);
+}
+
 /** Hash fragment pointing to a specific turn in the current chat (`#turn=<key>`). */
 export function turnAnchorHash(turnKey: string): string {
   return `#turn=${encodeURIComponent(turnKey)}`;
@@ -99,26 +118,32 @@ export function buildTurnLink(turnKey: string, href?: string): string {
 
 /**
  * Hover actions for a user's prompt bubble (PRO-232, screen 03.06): quiet relative
- * timestamp, Copy exact markdown, Copy link to turn, Edit & resend in composer,
+ * timestamp, Copy exact markdown, Copy link to turn, Edit message,
  * Undo to this point (checkpoint rewind), Read aloud, and Save as snippet.
  */
 export function PromptHoverActions({
   text,
+  hasAttachments = false,
   ts,
   turnKey,
   speechKey,
   onEditPrompt,
+  editLabel = "Edit & resend",
   onUndo,
+  onUndoHoverChange,
   undoLabel = "Undo to this point",
   onSaveSnippet,
   align = "end",
 }: {
   text: string;
+  hasAttachments?: boolean;
   ts?: string;
   turnKey?: string;
   speechKey?: string;
   onEditPrompt?: (text: string) => void;
+  editLabel?: string;
   onUndo?: () => void;
+  onUndoHoverChange?: (hovering: boolean) => void;
   undoLabel?: string;
   onSaveSnippet?: (text: string) => void;
   align?: "start" | "end";
@@ -126,6 +151,7 @@ export function PromptHoverActions({
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const status = useReadingAloudStatus(speechKey ?? "");
+  const relativeTime = useRelativePromptTime(ts);
   useEffect(() => {
     if (!copied) return;
     const id = window.setTimeout(() => setCopied(false), 1500);
@@ -137,8 +163,8 @@ export function PromptHoverActions({
     return () => window.clearTimeout(id);
   }, [linkCopied]);
 
-  if (!text.trim()) return null;
-  const relativeTime = formatRelativePromptTime(ts);
+  const hasText = text.trim().length > 0;
+  if (!hasText && !hasAttachments) return null;
   const active = copied || linkCopied || status !== "idle";
   const btn = "flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
 
@@ -156,15 +182,17 @@ export function PromptHoverActions({
           {relativeTime}
         </span>
       )}
-      <button
-        type="button"
-        aria-label="Copy prompt"
-        title={copied ? "Copied" : "Copy"}
-        onClick={() => void copyText(text).then(() => setCopied(true))}
-        className={btn}
-      >
-        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-      </button>
+      {hasText && (
+        <button
+          type="button"
+          aria-label="Copy prompt"
+          title={copied ? "Copied" : "Copy"}
+          onClick={() => void copyText(text).then(() => setCopied(true))}
+          className={btn}
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        </button>
+      )}
       {turnKey && (
         <button
           type="button"
@@ -180,8 +208,8 @@ export function PromptHoverActions({
       {onEditPrompt && (
         <button
           type="button"
-          aria-label="Edit & resend"
-          title="Edit & resend"
+          aria-label={editLabel}
+          title={editLabel}
           data-testid="prompt-edit-resend"
           onClick={() => onEditPrompt(text)}
           className={btn}
@@ -190,10 +218,16 @@ export function PromptHoverActions({
         </button>
       )}
       {onUndo && (
-        <UndoActionButton label={undoLabel} onClick={onUndo} align={align} className={btn} />
+        <UndoActionButton
+          label={undoLabel}
+          onClick={onUndo}
+          onHoverChange={onUndoHoverChange}
+          align={align}
+          className={btn}
+        />
       )}
-      {speechKey && <ReadAloudButton speechKey={speechKey} text={text} className={btn} subject="prompt" />}
-      {onSaveSnippet && (
+      {hasText && speechKey && <ReadAloudButton speechKey={speechKey} text={text} className={btn} subject="prompt" />}
+      {hasText && onSaveSnippet && (
         <button
           type="button"
           aria-label="Save as snippet"
@@ -217,11 +251,13 @@ export function PromptHoverActions({
 function UndoActionButton({
   label,
   onClick,
+  onHoverChange,
   align,
   className,
 }: {
   label: string;
   onClick: () => void;
+  onHoverChange?: (hovering: boolean) => void;
   align: "start" | "end";
   className: string;
 }) {
@@ -229,7 +265,16 @@ function UndoActionButton({
   const [pos, setPos] = useState<{ top: number; left: number; placement: "top" | "bottom" } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const tooltipRef = useRef<HTMLSpanElement>(null);
+  const onHoverChangeRef = useRef(onHoverChange);
+  onHoverChangeRef.current = onHoverChange;
   const tooltipId = useId();
+
+  useEffect(() => {
+    onHoverChangeRef.current?.(open);
+    return () => {
+      if (open) onHoverChangeRef.current?.(false);
+    };
+  }, [open]);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -275,7 +320,10 @@ function UndoActionButton({
         aria-label={label}
         aria-describedby={open ? tooltipId : undefined}
         data-testid="prompt-undo"
-        onClick={onClick}
+        onClick={() => {
+          setOpen(false);
+          onClick();
+        }}
         onMouseEnter={() => setOpen(true)}
         onMouseLeave={() => setOpen(false)}
         onFocus={() => setOpen(true)}

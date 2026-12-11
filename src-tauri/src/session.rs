@@ -79,6 +79,7 @@ pub(crate) mod row_status;
 pub mod held;
 #[path = "session_reset.rs"]
 mod reset;
+pub use reset::ResetChatPreview;
 pub(crate) use reset::{destination as fork_conversation_destination, fork_conversation, write_forked_conversation};
 #[path = "session_unsent.rs"]
 mod unsent;
@@ -5943,9 +5944,20 @@ impl SessionManager {
         let revert_send = crate::checkpoints::send_lock(session_id, tab_id);
         let _revert_send = revert_send.lock().unwrap();
         let notes = if tui::is_slash_command(&prompt.agent) { Vec::new() } else { crate::checkpoints::pending(session_id, tab_id)? };
+        let rewind_context = if tui::is_slash_command(&prompt.agent) {
+            None
+        } else {
+            index::get(session_id)
+                .ok()
+                .and_then(|s| s.tab(tab_id).and_then(|t| t.unknown.get(reset::REWIND_CONTEXT_KEY).and_then(Value::as_str).map(String::from)))
+                .filter(|ctx| !ctx.is_empty())
+        };
         // The agent is handed the attached files' paths after what was typed,
         // and before any context the app adds (PRO-290).
         prompt.agent = crate::attachments::with_block(&prompt.agent, &prompt.files);
+        if let Some(ctx) = rewind_context.as_deref() {
+            prompt.append_agent_context(ctx);
+        }
         prompt.append_agent_context(&crate::checkpoints::context(&notes));
         // What the send found, before it changed anything.
         let found = self.runtime(session_id, tab_id).ok().map(|rt| { let rt = rt.lock().unwrap(); (rt.turn_open, rt.pending.len()) });
@@ -5957,6 +5969,16 @@ impl SessionManager {
         if let Some(event) = outcome.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. })) {
             if let Err(error) = crate::checkpoints::acknowledge_sent(session_id, tab_id, event.seq, &notes) {
                 log::warn!("acknowledge revert context: {error:#}");
+            }
+            if rewind_context.is_some() {
+                if let Err(error) = index::update_session(session_id, |session| {
+                    if let Some(tab) = session.tab_mut(tab_id) {
+                        tab.unknown.remove(reset::REWIND_CONTEXT_KEY);
+                    }
+                    Ok(())
+                }) {
+                    log::warn!("clear rewind context after delivery: {error:#}");
+                }
             }
             self.observer.answered(session_id, tab_id);
         }
@@ -11435,18 +11457,44 @@ impl SessionManager {
                     // A composer send already carries the note and owns this lock until admitted.
                     let send_lock = crate::checkpoints::send_lock(&frame.session, &frame.tab);
                     if let Ok(_sending) = send_lock.try_lock() {
-                        match crate::checkpoints::pending(&frame.session, &frame.tab) {
-                            Ok(notes) if !notes.is_empty() => {
-                                reply.output = Some(serde_json::json!({ "hookSpecificOutput": {
-                                    "hookEventName": "UserPromptSubmit",
-                                    "additionalContext": crate::checkpoints::context(&notes),
-                                }}));
+                        let mut parts = Vec::new();
+                        let rewind_ctx = index::get(&frame.session)
+                            .ok()
+                            .and_then(|s| s.tab(&frame.tab).and_then(|t| t.unknown.get(reset::REWIND_CONTEXT_KEY).and_then(Value::as_str).map(String::from)))
+                            .filter(|ctx| !ctx.is_empty());
+                        if let Some(ctx) = rewind_ctx.as_ref() {
+                            parts.push(ctx.clone());
+                        }
+                        let notes = match crate::checkpoints::pending(&frame.session, &frame.tab) {
+                            Ok(notes) => notes,
+                            Err(error) => {
+                                log::warn!("read CLI revert context: {error:#}");
+                                Vec::new()
+                            }
+                        };
+                        if !notes.is_empty() {
+                            parts.push(crate::checkpoints::context(&notes));
+                        }
+                        if !parts.is_empty() {
+                            reply.output = Some(serde_json::json!({ "hookSpecificOutput": {
+                                "hookEventName": "UserPromptSubmit",
+                                "additionalContext": parts.join("\n\n"),
+                            }}));
+                            if !notes.is_empty() {
                                 if let Err(error) = crate::checkpoints::acknowledge(&frame.session, &frame.tab, &notes) {
                                     log::warn!("acknowledge CLI revert context: {error:#}");
                                 }
                             }
-                            Err(error) => log::warn!("read CLI revert context: {error:#}"),
-                            _ => {}
+                            if rewind_ctx.is_some() {
+                                if let Err(error) = index::update_session(&frame.session, |session| {
+                                    if let Some(tab) = session.tab_mut(&frame.tab) {
+                                        tab.unknown.remove(reset::REWIND_CONTEXT_KEY);
+                                    }
+                                    Ok(())
+                                }) {
+                                    log::warn!("clear CLI rewind context: {error:#}");
+                                }
+                            }
                         }
                     };
                 }

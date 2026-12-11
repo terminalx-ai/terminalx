@@ -239,3 +239,67 @@ fn turns_an_earlier_reset_cut_off_are_not_this_chats_own() {
     assert!(load(&session.id, tab).unwrap().turns.iter().all(|turn| !turn.abandoned || turn.seq == 10));
 }
 
+#[test]
+fn before_turn_reverts_turn_one_and_later_turns_with_exact_preview_diff() {
+    let _home = store::temp_home();
+    let (repo, session) = fixture();
+    let tab = &session.tabs[0].id;
+    // Turn 1 edits a.txt (1 line -> 3 lines) and creates created.txt.
+    observe_in(&session, 1, prompt(false));
+    std::fs::write(repo.path().join("a.txt"), "initial\nline2\nline3\n").unwrap();
+    std::fs::write(repo.path().join("created.txt"), "brand new\n").unwrap();
+    observe_in(&session, 2, done());
+    // Turn 2 creates second.txt and modifies a.txt again.
+    observe_in(&session, 3, prompt(false));
+    std::fs::write(repo.path().join("a.txt"), "rewritten\n").unwrap();
+    std::fs::write(repo.path().join("second.txt"), "turn two\n").unwrap();
+    observe_in(&session, 4, done());
+
+    // BeforeTurn on Turn 1 targets turn 1's start snapshot (initial checkout).
+    let plan = plan_reset_with_boundary(&session.id, tab, 1, ResetBoundary::BeforeTurn).unwrap();
+    assert!(plan.overlap.is_empty(), "all edits belong to turns >= 1: {:?}", plan.overlap);
+    let created = plan.files.iter().find(|f| f.path == "created.txt").expect("created.txt listed");
+    assert_eq!(created.status, git::ChangeStatus::Deleted);
+    assert_eq!(created.deletions, 1);
+    let second = plan.files.iter().find(|f| f.path == "second.txt").expect("second.txt listed");
+    assert_eq!(second.status, git::ChangeStatus::Deleted);
+    let edited = plan.files.iter().find(|f| f.path == "a.txt").expect("a.txt listed");
+    assert_eq!(edited.status, git::ChangeStatus::Modified);
+    assert_eq!((edited.additions, edited.deletions), (1, 1));
+
+    let generation = "66666666-6666-4666-8666-666666666666";
+    apply_reset(&session.id, tab, &plan, generation).unwrap();
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("initial\n"));
+    assert_eq!(read(&repo, "created.txt"), None);
+    assert_eq!(read(&repo, "second.txt"), None);
+
+    // Undo-reset brings both turns' files back.
+    let undo_plan = plan_reset_undo(&session.id, tab, generation).unwrap().unwrap();
+    assert!(undo_plan.overlap.is_empty());
+    apply_reset(&session.id, tab, &undo_plan, "unused").unwrap();
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("rewritten\n"));
+    assert_eq!(read(&repo, "created.txt").as_deref(), Some("brand new\n"));
+    assert_eq!(read(&repo, "second.txt").as_deref(), Some("turn two\n"));
+}
+
+#[test]
+fn before_turn_reports_empty_files_when_no_changes_and_tolerates_running_turn_preview() {
+    let _home = store::temp_home();
+    let (repo, session) = fixture();
+    let tab = &session.tabs[0].id;
+    observe_in(&session, 1, prompt(false));
+    observe_in(&session, 2, done());
+    let empty_plan = plan_reset_with_boundary(&session.id, tab, 1, ResetBoundary::BeforeTurn).unwrap();
+    assert!(empty_plan.files.is_empty());
+    assert!(empty_plan.overlap.is_empty());
+
+    // Turn 2 is still running (no done() yet) and created live.txt.
+    observe_in(&session, 3, prompt(false));
+    std::fs::write(repo.path().join("live.txt"), "in progress\n").unwrap();
+    let preview_plan = plan_reset_for_preview(&session.id, tab, 3, ResetBoundary::BeforeTurn).unwrap();
+    assert!(preview_plan.overlap.is_empty(), "live turn edits should not be flagged as overlap: {:?}", preview_plan.overlap);
+    assert_eq!(preview_plan.files.len(), 1);
+    assert_eq!(preview_plan.files[0].path, "live.txt");
+    assert_eq!(preview_plan.files[0].status, git::ChangeStatus::Deleted);
+}
+

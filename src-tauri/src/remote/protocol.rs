@@ -252,6 +252,7 @@ pub const METHODS: &[Method] = &[
     method("session.keepTurn", "checkpoints/1", Manage, true, Served),
     method("session.undoTurn", "checkpoints/1", Manage, true, Served),
     method("session.restoreUndo", "checkpoints/1", Manage, true, Served),
+    method("session.previewReset", "checkpoints/1", Manage, false, Served),
     method("session.reset", "checkpoints/1", Manage, true, Served),
     method("session.fork", "checkpoints/1", Manage, true, Served),
     // #1327: a handoff adds a tab, as `session.addTab` does, so it is a
@@ -503,7 +504,7 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         "composer/2" => &["session.files"],
         "composer/3" => &["session.attach"],
         "composer/5" => &["session.prs", "session.prContext"],
-        CHECKPOINTS => &["session.turnCheckpoint", "session.keepTurn", "session.undoTurn", "session.restoreUndo", "session.reset", "session.fork"],
+        CHECKPOINTS => &["session.turnCheckpoint", "session.keepTurn", "session.undoTurn", "session.restoreUndo", "session.previewReset", "session.reset", "session.fork"],
         HANDOFF => &["session.handoff", "session.handoffContext"],
         // `composer/4` adds no method: `session.attach` takes `kind: "file"`
         // and `session.send` names `files` (PRO-407).

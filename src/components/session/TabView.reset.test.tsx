@@ -69,6 +69,7 @@ it("words the notice for one file and for a reset saved by an older version", ()
   const tab = { id: "t", harness: "claude", status: "idle", created: "", modified: "" } as TabEntry;
   expect(resetNotice({ ...tab, resetTurn: 4, resetFilesRestored: 1 } as TabEntry)).toBe("Reset to turn 4 · 1 file restored");
   expect(resetNotice({ ...tab, resetTurn: 4, resetFilesRestored: 0 } as TabEntry)).toBe("Reset to turn 4 · 0 files restored");
+  expect(resetNotice({ ...tab, resetTurn: 0 } as TabEntry)).toBe("Chat reset");
   expect(resetNotice(tab)).toBe("Chat reset");
 });
 
@@ -84,8 +85,211 @@ it("a remote session's Undo reset goes to its runtime, not this computer (#1326)
   render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active backend={backend} /></TooltipProvider>);
   fireEvent.click(within((await screen.findByText("Reset to turn 2")).parentElement!).getByRole("button", { name: "Undo reset" }));
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Undo reset" }));
-  await waitFor(() => expect(reset).toHaveBeenCalledWith(session.tabs[0].id, null, false, null));
+  await waitFor(() => expect(reset).toHaveBeenCalledWith(session.tabs[0].id, null, false, null, undefined));
   expect(mocks.invoke).not.toHaveBeenCalledWith("reset_chat", expect.anything());
+});
+
+it("unlocks undo/reset for ACP, Pi, and structured_stdio tabs and dispatches workspace-files-changed on reset", async () => {
+  const filesChanged = vi.fn();
+  window.addEventListener("workspace-files-changed", filesChanged);
+  try {
+    open({ harness: "pi", transport: "structured_stdio", resetTurn: 2, resetFilesRestored: 1 });
+    const notice = await screen.findByText("Reset to turn 2 · 1 file restored");
+    fireEvent.click(within(notice.parentElement!).getByRole("button", { name: "Undo reset" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Undo reset" }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("reset_chat", {
+      sessionId: session.id,
+      tabId: session.tabs[0].id,
+      endSeq: null,
+      resetFiles: false,
+      confirm: null,
+    }));
+    expect(filesChanged).toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("workspace-files-changed", filesChanged);
+  }
+});
+
+it("inline edit with 0 changed files rewinds beforeTurn directly and sends edited text without modal", async () => {
+  const id = `edit-${Math.random().toString(36).slice(2)}`;
+  const tabId = `${id}-tab`;
+  session = {
+    id,
+    projectPath: "/workspace",
+    cwd: "/workspace",
+    title: "Edit test",
+    created: "",
+    modified: "",
+    archived: false,
+    pinned: false,
+    worktreeRemoved: false,
+    tabs: [{ id: tabId, harness: "claude", model: "default", permissionMode: "default", status: "idle", created: "", modified: "" } as TabEntry],
+  };
+  upsertSession(session);
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "load_tab_events") {
+      return [
+        { id: "e1", sessionId: id, tabId, harness: "claude", seq: 1, ts: "2026-12-11T10:00:00Z", payload: { type: "user_message", text: "Old prompt", queued: false } },
+        { id: "e2", sessionId: id, tabId, harness: "claude", seq: 2, ts: "2026-12-11T10:00:01Z", payload: { type: "turn_started" } },
+        { id: "e3", sessionId: id, tabId, harness: "claude", seq: 3, ts: "2026-12-11T10:00:02Z", payload: { type: "assistant_text", text: "Old reply" } },
+        { id: "e4", sessionId: id, tabId, harness: "claude", seq: 4, ts: "2026-12-11T10:00:03Z", payload: { type: "turn_completed", status: "ok", finalText: "Old reply" } },
+      ];
+    }
+    if (command === "preview_reset_chat") {
+      return { canRevertFiles: true, unavailableReason: null, files: [], overlap: [], overlapToken: null, isRunning: false, rewindStrategy: "nativeJsonl" };
+    }
+    if (command === "send_message") {
+      return { queued: false, events: [] };
+    }
+    return command.startsWith("list_") ? [] : null;
+  });
+
+  render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+  const editBtn = await screen.findByTestId("prompt-edit-resend");
+  fireEvent.click(editBtn);
+  const textarea = screen.getByTestId("inline-edit-textarea") as HTMLTextAreaElement;
+  fireEvent.change(textarea, { target: { value: "Updated prompt" } });
+  fireEvent.click(screen.getByTestId("inline-edit-save"));
+
+  await waitFor(() =>
+    expect(mocks.invoke).toHaveBeenCalledWith("reset_chat", {
+      sessionId: id,
+      tabId,
+      endSeq: 1,
+      resetFiles: false,
+      confirm: null,
+      boundary: "beforeTurn",
+    }),
+  );
+  await waitFor(() =>
+    expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({
+      sessionId: id,
+      tabId,
+      text: "Updated prompt",
+    })),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("inline edit with file changes opens Confirm Edit & Rewind modal, then rewinds and sends on confirm", async () => {
+  const id = `edit-files-${Math.random().toString(36).slice(2)}`;
+  const tabId = `${id}-tab`;
+  session = {
+    id,
+    projectPath: "/workspace",
+    cwd: "/workspace",
+    title: "Edit files test",
+    created: "",
+    modified: "",
+    archived: false,
+    pinned: false,
+    worktreeRemoved: false,
+    tabs: [{ id: tabId, harness: "claude", model: "default", permissionMode: "default", status: "idle", created: "", modified: "" } as TabEntry],
+  };
+  upsertSession(session);
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "load_tab_events") {
+      return [
+        { id: "e1", sessionId: id, tabId, harness: "claude", seq: 1, ts: "2026-12-11T10:00:00Z", payload: { type: "user_message", text: "Change plan", queued: false } },
+        { id: "e2", sessionId: id, tabId, harness: "claude", seq: 2, ts: "2026-12-11T10:00:01Z", payload: { type: "turn_started" } },
+        { id: "e3", sessionId: id, tabId, harness: "claude", seq: 3, ts: "2026-12-11T10:00:02Z", payload: { type: "turn_completed", status: "ok", finalText: "Changed." } },
+      ];
+    }
+    if (command === "preview_reset_chat") {
+      return {
+        canRevertFiles: true,
+        unavailableReason: null,
+        files: [{ path: "plan.json", status: "modified", additions: 5, deletions: 2 }],
+        overlap: [],
+        overlapToken: null,
+        isRunning: false,
+        rewindStrategy: "nativeJsonl",
+      };
+    }
+    if (command === "send_message") {
+      return { queued: false, events: [] };
+    }
+    return command.startsWith("list_") ? [] : null;
+  });
+
+  render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+  fireEvent.click(await screen.findByTestId("prompt-edit-resend"));
+  fireEvent.change(screen.getByTestId("inline-edit-textarea"), { target: { value: "Revised plan" } });
+  fireEvent.click(screen.getByTestId("inline-edit-save"));
+
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain("Confirm Edit & Rewind");
+  expect(dialog.textContent).toContain("plan.json");
+  fireEvent.click(within(dialog).getByTestId("reset-confirm-button"));
+
+  await waitFor(() =>
+    expect(mocks.invoke).toHaveBeenCalledWith("reset_chat", {
+      sessionId: id,
+      tabId,
+      endSeq: 1,
+      resetFiles: true,
+      confirm: null,
+      boundary: "beforeTurn",
+    }),
+  );
+  await waitFor(() =>
+    expect(mocks.invoke).toHaveBeenCalledWith("send_message", expect.objectContaining({
+      sessionId: id,
+      tabId,
+      text: "Revised plan",
+    })),
+  );
+});
+
+it("Confirm Undo (beforeTurn) restores Turn N's prompt text into an empty composer draft", async () => {
+  const id = `undo-restore-${Math.random().toString(36).slice(2)}`;
+  const tabId = `${id}-tab`;
+  session = {
+    id,
+    projectPath: "/workspace",
+    cwd: "/workspace",
+    title: "Undo restore test",
+    created: "",
+    modified: "",
+    archived: false,
+    pinned: false,
+    worktreeRemoved: false,
+    tabs: [{ id: tabId, harness: "claude", model: "default", permissionMode: "default", status: "idle", created: "", modified: "" } as TabEntry],
+  };
+  upsertSession(session);
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "load_tab_events") {
+      return [
+        { id: "e1", sessionId: id, tabId, harness: "claude", seq: 1, ts: "2026-12-11T10:00:00Z", payload: { type: "user_message", text: "Restore me into composer", queued: false } },
+        { id: "e2", sessionId: id, tabId, harness: "claude", seq: 2, ts: "2026-12-11T10:00:01Z", payload: { type: "turn_started" } },
+        { id: "e3", sessionId: id, tabId, harness: "claude", seq: 3, ts: "2026-12-11T10:00:02Z", payload: { type: "turn_completed", status: "ok", finalText: "Done." } },
+      ];
+    }
+    if (command === "preview_reset_chat") {
+      return { canRevertFiles: true, unavailableReason: null, files: [], overlap: [], overlapToken: null, isRunning: false, rewindStrategy: "nativeJsonl" };
+    }
+    return command.startsWith("list_") ? [] : null;
+  });
+
+  render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
+  fireEvent.click(await screen.findByTestId("prompt-undo"));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(dialog.textContent).toContain("This undo action will not make any code changes."));
+  fireEvent.click(within(dialog).getByTestId("reset-confirm-button"));
+
+  await waitFor(() =>
+    expect(mocks.invoke).toHaveBeenCalledWith("reset_chat", {
+      sessionId: id,
+      tabId,
+      endSeq: 1,
+      resetFiles: true,
+      confirm: null,
+      boundary: "beforeTurn",
+    }),
+  );
+  await waitFor(() =>
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Restore me into composer"),
+  );
 });
 
 it("a remote session that cannot reset shows no Undo (#1326)", async () => {

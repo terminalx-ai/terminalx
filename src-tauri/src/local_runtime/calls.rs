@@ -238,12 +238,34 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "refreshUsage" => return Ok(serde_json::to_value(manager.refresh_usage(params["manual"].as_bool().context("manual must be a boolean")?))?),
         "resetCodexUsage" => return Ok(serde_json::to_value(manager.reset_codex_usage()?)?),
         "activity" => return Ok(serde_json::to_value(crate::store::activity::summary()?)?),
+        "flushCheckpoints" => { manager.flush_checkpoints(); return Ok(Value::Null); }
         _ => {}
     }
     let session = string(&params, "sessionId")?;
     let tab = string(&params, "tabId")?;
     let value = match method {
-        "resetChat" => serde_json::to_value(manager.reset_chat(session, tab, serde_json::from_value(params.get("endSeq").context("endSeq is required (null for Undo)")?.clone())?, params["resetFiles"].as_bool().context("resetFiles is required")?, params["confirm"].as_str())?)?,
+        "previewResetChat" => {
+            let end_seq = params["endSeq"].as_u64().context("endSeq is required")?;
+            let boundary: crate::checkpoints::ResetBoundary = match params.get("boundary") {
+                None | Some(Value::Null) => crate::checkpoints::ResetBoundary::AfterTurn,
+                Some(v) => serde_json::from_value(v.clone()).context("invalid boundary")?,
+            };
+            serde_json::to_value(manager.preview_reset_chat(session, tab, end_seq, boundary)?)?
+        }
+        "resetChat" => {
+            let boundary: crate::checkpoints::ResetBoundary = match params.get("boundary") {
+                None | Some(Value::Null) => crate::checkpoints::ResetBoundary::AfterTurn,
+                Some(v) => serde_json::from_value(v.clone()).context("invalid boundary")?,
+            };
+            serde_json::to_value(manager.reset_chat_with_boundary(
+                session,
+                tab,
+                serde_json::from_value(params.get("endSeq").context("endSeq is required (null for Undo)")?.clone())?,
+                boundary,
+                params["resetFiles"].as_bool().context("resetFiles is required")?,
+                params["confirm"].as_str(),
+            )?)?
+        }
         "saveTerminalSelection" => json!(save_terminal_selection(session, tab, string(&params, "text")?)?),
         "dumpTerminalOutput" => serde_json::to_value(manager.dump_terminal_output(
             session,

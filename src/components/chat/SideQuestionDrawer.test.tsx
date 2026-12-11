@@ -136,6 +136,66 @@ describe("SideQuestionDrawer (PRO-611)", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  it("does not steal focus from the main composer when streaming turns tick while open", () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    const externalInput = document.createElement("textarea");
+    document.body.appendChild(externalInput);
+    try {
+      const { rerender } = render(
+        <SideQuestionDrawer
+          sessionId="sess-focus-guard"
+          open
+          onClose={vi.fn()}
+          turns={sampleTurns}
+          onAsk={vi.fn(async () => "ok")}
+          mainTurnBusy
+        />,
+      );
+      // Initial open schedules one focus rAF.
+      expect(rafCallbacks).toHaveLength(1);
+      act(() => rafCallbacks.shift()?.(0));
+      expect(document.activeElement).toBe(screen.getByTestId("side-question-input"));
+
+      // User moves focus back to the main composer.
+      externalInput.focus();
+      expect(document.activeElement).toBe(externalInput);
+
+      // Streaming turns update arrives: must NOT schedule another focus grab.
+      const nextTurns: Turn[] = [
+        ...sampleTurns,
+        {
+          key: "turn-2",
+          seq: 5,
+          ts: "2026-12-03T00:01:00Z",
+          prompt: { text: "Streaming follow-up", ts: "2026-12-03T00:01:00Z", seq: 5 },
+          work: [{ kind: "text", key: "t-2", text: "Streaming chunk...", seq: 6 }],
+          toolCount: 0,
+          editedFiles: 0,
+          live: true,
+        },
+      ];
+      rerender(
+        <SideQuestionDrawer
+          sessionId="sess-focus-guard"
+          open
+          onClose={vi.fn()}
+          turns={nextTurns}
+          onAsk={vi.fn(async () => "ok")}
+          mainTurnBusy
+        />,
+      );
+      expect(rafCallbacks).toHaveLength(0);
+      expect(document.activeElement).toBe(externalInput);
+    } finally {
+      externalInput.remove();
+      rafSpy.mockRestore();
+    }
+  });
 });
 
 describe("Composer PRO-611 end-to-end integration", () => {
