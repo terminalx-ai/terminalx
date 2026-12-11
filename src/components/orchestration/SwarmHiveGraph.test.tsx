@@ -138,3 +138,52 @@ it("caps visible sprites at 5 per hex with a +N overflow badge so 11 workers nev
   expect(renderedBees.length).toBe(5);
   expect(group.querySelector('[data-testid="swarm-honeycomb-overflow"]')?.textContent).toBe("+6");
 });
+
+it("highlights a clicked hex cell, opens its thread detail view with tasks and events, and keeps worker clicks independent", () => {
+  const clickedWorkers: string[] = [];
+  const workers: SwarmWorker[] = [
+    worker("coordinator"),
+    { ...worker("env"), state: "stopped" },
+    { ...worker("leftovers"), state: "working" },
+  ];
+  render(
+    <SwarmHoneycombGraph
+      workers={workers}
+      onSelectWorker={(w) => clickedWorkers.push(w.name)}
+      messages={[
+        { seq: 1, sender: "env", text: "@coordinator clippy failed on windows", timestamp: "2026-12-11T10:00:00Z" },
+      ]}
+      overview={{
+        goal: { title: "Swarm" },
+        tasks: [
+          { id: "t1", title: "Fix clippy warnings", state: "failed", owners: ["env"] },
+          { id: "t2", title: "Add command chip scene", state: "active", owners: ["leftovers"] },
+        ],
+        threads: [
+          { id: "t-build", title: "Build and leftovers", tasks: ["t1", "t2"] },
+        ],
+      }}
+    />,
+  );
+
+  // Clicking the hex highlights it and opens the detail drawer with tasks + recent messages
+  const hex = screen.getByTestId("swarm-honeycomb-group-t-build");
+  fireEvent.click(hex);
+  expect(hex.getAttribute("data-selected")).toBe("true");
+  const detail = screen.getByTestId("swarm-honeycomb-detail");
+  expect(detail.textContent).toContain("Build and leftovers");
+  expect(detail.textContent).toContain("Fix clippy warnings");
+  expect(detail.textContent).toContain("clippy failed on windows");
+
+  // Worker with failed task / stopped state shows destructive status dot
+  expect(hex.querySelector('[data-testid="swarm-honeycomb-dot-error-env"]')).toBeTruthy();
+
+  // Clicking a worker inside the hex calls onSelectWorker without closing the hex
+  fireEvent.click(screen.getByTestId("swarm-honeycomb-cell-env"));
+  expect(clickedWorkers).toEqual(["env"]);
+  expect(screen.getByTestId("swarm-honeycomb-detail")).toBeTruthy();
+
+  // Clicking close dismisses the detail panel
+  fireEvent.click(screen.getByRole("button", { name: "Close thread details" }));
+  expect(screen.queryByTestId("swarm-honeycomb-detail")).toBeNull();
+});

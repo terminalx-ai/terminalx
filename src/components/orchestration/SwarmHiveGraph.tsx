@@ -640,7 +640,18 @@ export function SwarmHoneycombGraph({
 }: SwarmHoneycombGraphProps) {
   const [zoom, setZoom] = useState(1);
   const [hoveredHandle, setHoveredHandle] = useState<string | null>(null);
+  const [selectedCellId, setSelectedCellId] = useState<string | null>(null);
   const activeHandle = hoveredHandle ?? (selectedWorker ? normalizeHandle(selectedWorker) : null);
+
+  const failedHandles = useMemo(() => {
+    const failed = new Set<string>();
+    for (const t of overview?.tasks ?? []) {
+      if (t.state === "failed") {
+        for (const o of t.owners) failed.add(normalizeHandle(o));
+      }
+    }
+    return failed;
+  }, [overview?.tasks]);
 
   const { cells, viewBox } = useMemo(
     () => buildHiveClusterCells(workers, threads, tasks, overview),
@@ -783,18 +794,41 @@ export function SwarmHoneycombGraph({
               const hasSelectedWorker = cell.workers.some(
                 (w) => normalizeHandle(w.name) === activeHandle,
               );
+              const isCellSelected = selectedCellId === cell.id;
               const slotInfo = beeLayout.cellSlots.get(cell.id) ?? { visible: [], overflow: 0 };
 
               return (
-                <g key={cell.id} data-testid={`swarm-honeycomb-group-${cell.id}`}>
+                <g
+                  key={cell.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${cell.title}, ${cell.subtitle}`}
+                  aria-pressed={isCellSelected}
+                  data-testid={`swarm-honeycomb-group-${cell.id}`}
+                  data-selected={isCellSelected ? "true" : "false"}
+                  className="cursor-pointer outline-none"
+                  onClick={() => setSelectedCellId((prev) => (prev === cell.id ? null : cell.id))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedCellId((prev) => (prev === cell.id ? null : cell.id));
+                    } else if (e.key === "Escape" && isCellSelected) {
+                      setSelectedCellId(null);
+                    }
+                  }}
+                >
                   {/* Hex base polygon */}
                   <polygon
                     points={pointsToString(pts)}
                     className={cn(
-                      cell.progressRatio >= 1 ? "fill-add/10" : "fill-card/90",
-                      hasSelectedWorker ? "stroke-accent" : "stroke-hairline-strong",
+                      isCellSelected
+                        ? "fill-accent/12 stroke-accent"
+                        : cell.progressRatio >= 1
+                          ? "fill-add/10 stroke-hairline-strong"
+                          : "fill-card/90 stroke-hairline-strong",
+                      !isCellSelected && hasSelectedWorker && "stroke-accent",
                     )}
-                    strokeWidth={hasSelectedWorker ? 1.8 : 1.25}
+                    strokeWidth={isCellSelected ? 2.2 : hasSelectedWorker ? 1.8 : 1.25}
                   />
 
                   {/* Green completion progress perimeter */}
@@ -868,7 +902,8 @@ export function SwarmHoneycombGraph({
                         const isSelected = activeHandle === handle;
                         const model = getWorkerEffectiveModel(w);
                         const isBeamSource = latestBeam?.from === handle;
-                        const isRetired = w.state === "killed" || w.state === "stopped";
+                        const isRetired = w.state === "killed";
+                        const hasError = w.state === "stopped" || failedHandles.has(handle);
 
                         return (
                           <g
@@ -879,7 +914,10 @@ export function SwarmHoneycombGraph({
                             opacity={isRetired ? 0.45 : 1}
                             onMouseEnter={() => setHoveredHandle(handle)}
                             onMouseLeave={() => setHoveredHandle(null)}
-                            onClick={() => onSelectWorker?.(w)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectWorker?.(w);
+                            }}
                           >
                             <title>
                               @{w.name} ({w.state}
@@ -903,7 +941,16 @@ export function SwarmHoneycombGraph({
                               size={beeSize}
                               sleeping={w.state === "waiting" || isRetired}
                             />
-                            {w.state === "working" && (
+                            {hasError ? (
+                              <circle
+                                data-testid={`swarm-honeycomb-dot-error-${handle}`}
+                                cx={bx + beeSize}
+                                cy={by + 2}
+                                r={2.8}
+                                className="fill-destructive stroke-card"
+                                strokeWidth={1}
+                              />
+                            ) : w.state === "working" ? (
                               <circle
                                 cx={bx + beeSize}
                                 cy={by + 2}
@@ -911,8 +958,7 @@ export function SwarmHoneycombGraph({
                                 className="fill-add stroke-card"
                                 strokeWidth={1}
                               />
-                            )}
-                            {w.state === "blocked" && (
+                            ) : w.state === "blocked" ? (
                               <circle
                                 cx={bx + beeSize}
                                 cy={by + 2}
@@ -920,7 +966,7 @@ export function SwarmHoneycombGraph({
                                 className="fill-warning stroke-card"
                                 strokeWidth={1}
                               />
-                            )}
+                            ) : null}
                             {!cell.isHub && (
                               <text
                                 x={bx + beeSize / 2}
@@ -1016,6 +1062,103 @@ export function SwarmHoneycombGraph({
           </g>
         </svg>
       </div>
+
+      {/* Selected hex thread detail panel (tasks, members, recent events) */}
+      {(() => {
+        const selectedCell = selectedCellId ? cells.find((c) => c.id === selectedCellId) : null;
+        if (!selectedCell) return null;
+        const memberHandles = new Set(selectedCell.workers.map((w) => normalizeHandle(w.name)));
+        const ovThread = overview?.threads?.find((th) => th.id === selectedCell.id);
+        const cellTasks = ovThread
+          ? ovThread.tasks
+              .map((id) => overview?.tasks?.find((t) => t.id === id))
+              .filter((t): t is NonNullable<typeof t> => Boolean(t))
+          : selectedCell.isHub
+            ? (overview?.tasks ?? [])
+            : [];
+        const recentEvents = messages
+          .filter((m) => {
+            const sender = normalizeHandle(m.sender);
+            if (selectedCell.isHub) return true;
+            if (memberHandles.has(sender)) return true;
+            return getMessageMentions(m).some((h) => memberHandles.has(h));
+          })
+          .slice(-3)
+          .reverse();
+
+        return (
+          <section
+            data-testid="swarm-honeycomb-detail"
+            className="rounded-xl border border-accent/40 bg-card/85 px-3 py-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-semibold text-foreground">{selectedCell.title}</span>
+                <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                  {selectedCell.subtitle}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Close thread details"
+                onClick={() => setSelectedCellId(null)}
+                className="inline-flex h-5 shrink-0 items-center rounded px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+              >
+                Close
+              </button>
+            </div>
+
+            {selectedCell.workers.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {selectedCell.workers.map((w) => (
+                  <button
+                    key={`detail-w-${w.id}`}
+                    type="button"
+                    onClick={() => onSelectWorker?.(w)}
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/70 px-1.5 py-0.5 text-2xs text-foreground transition-colors hover:border-accent/60 hover:bg-well"
+                  >
+                    <span className="font-mono">@{w.name}</span>
+                    <span className="text-muted-foreground">· {w.state}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {cellTasks.length > 0 && (
+              <ul className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
+                {cellTasks.map((t) => (
+                  <li key={t.id} className="flex items-center justify-between gap-2 text-2xs">
+                    <span className="min-w-0 truncate text-foreground">{t.title}</span>
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1.5 py-0.5 font-medium",
+                        t.state === "done"
+                          ? "bg-add/15 text-add"
+                          : t.state === "failed" || t.state === "blocked"
+                            ? "bg-destructive/15 text-destructive"
+                            : "bg-well text-muted-foreground",
+                      )}
+                    >
+                      {t.state}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {recentEvents.length > 0 && (
+              <div className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
+                {recentEvents.map((m) => (
+                  <p key={m.seq} className="truncate text-2xs text-muted-foreground">
+                    <span className="font-mono text-foreground">@{m.sender}</span>{" "}
+                    <span>{m.text}</span>
+                  </p>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Quiet bottom legend matching reference */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-2xs text-muted-foreground">
