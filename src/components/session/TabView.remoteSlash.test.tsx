@@ -36,7 +36,7 @@ vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null 
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: () => null,
-  useDictationInto: () => ({ dictating: false, toggle: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
+  useDictationInto: () => ({ dictating: false, toggle: vi.fn(), finish: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: () => null }));

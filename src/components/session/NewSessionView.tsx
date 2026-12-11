@@ -129,7 +129,7 @@ const HOME_GLOW_STYLE = {
   background: "var(--home-glow, radial-gradient(62% 48% at 50% 0%, color-mix(in oklab, var(--accent) 11%, transparent) 0%, transparent 100%))",
 } as const;
 
-/** Quiet monochrome TerminalX geometric mark centered above the Home / New Session heading. */
+/** Solid monochrome TerminalX geometric mark centered above the Home / New Session heading. */
 function TerminalXEmblem({ className }: { className?: string }) {
   return (
     <svg
@@ -139,28 +139,22 @@ function TerminalXEmblem({ className }: { className?: string }) {
       data-testid="home-emblem"
       className={cn("size-16 text-foreground", className)}
     >
-      <defs>
-        <linearGradient id="tx-home-emblem-grad" x1="32" y1="8" x2="32" y2="56" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0.1" />
-        </linearGradient>
-      </defs>
       <path
         d="M12 19L27 32L12 45"
-        stroke="url(#tx-home-emblem-grad)"
+        stroke="currentColor"
         strokeWidth="5.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
       <path
         d="M36 21L52 37M52 21L36 37"
-        stroke="url(#tx-home-emblem-grad)"
+        stroke="currentColor"
         strokeWidth="5"
         strokeLinecap="round"
       />
       <path
         d="M36 45H52"
-        stroke="url(#tx-home-emblem-grad)"
+        stroke="currentColor"
         strokeWidth="4.5"
         strokeLinecap="round"
       />
@@ -2147,7 +2141,7 @@ export function NewSessionView({
                       <span className="truncate font-medium text-foreground/90" data-testid="agent-model">{modelText}</span>
                       {effortText && <span className="shrink-0 text-muted-foreground" data-testid="agent-effort">{effortText}</span>}
                       {menuSelection.account && <span className="min-w-0 max-w-[9rem] truncate text-xs text-muted-foreground" data-testid="agent-account">{menuSelection.account.label}</span>}
-                      <ChevronDown className="size-3 shrink-0 text-faint" />
+                      <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="min-w-[15rem]">

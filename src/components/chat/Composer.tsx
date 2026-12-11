@@ -1059,6 +1059,8 @@ export function Composer({
     const rawText = override ?? draft;
     const text = expandPasteChipsForSend(rawText, pasteChips).trim();
     if ((!text && !sendable.length) || disabled || heldReason || prMention.attaching || checkingMentions) return;
+    // Sending means the reader is done talking: the mic closes with it.
+    dictation.finish();
     if (!sendable.length && !pasteChips.length && onAppSlashCommand) {
       const appCommand = parseAppSlashCommand(text);
       if (appCommand && (!availableAppCommands || availableAppCommands.includes(appCommand.name))) {
@@ -1255,7 +1257,7 @@ export function Composer({
     // Learning belongs to this accepted send even if a newer draft is visible.
     learnOnSuccess();
     finishComposerSend(sendScope, operation);
-  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, dictation.prepareSend, people, mentioning, peopleList, checkingMentions]);
+  }, [draft, pasteChips, sendable, attach, disabled, heldReason, prMention.attaching, onSend, onSendWithTrack, busy, hasExplicitTurnTrack, activeTurnTrack, effectiveCanSteer, followUps, sentAfter, onDraftChange, recall.captureSend, sendScope, tab.id, tab.harness, tab.title, tab.model, cwd, commands, onOpenCodexTab, onAppSlashCommand, availableAppCommands, allowSwarm, onSwarmCreated, remote, dictation.prepareSend, dictation.finish, people, mentioning, peopleList, checkingMentions]);
 
   const voiceMode = useVoiceModeSession({
     disabled,
@@ -1977,7 +1979,7 @@ export function Composer({
                 {/* The effort is a setting of its own, a step quieter than the model. */}
                 {effortName ? <span className="min-w-0 truncate text-muted-foreground">{effortName}</span> : null}
                 {tab.harness === "claude" && <FastModeChip effective={tab.fastMode} requested={tab.requestedFastMode} />}
-                <ChevronDown className="size-3 text-faint" />
+                <ChevronDown className="-ml-1.5 size-3 shrink-0 text-faint" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent

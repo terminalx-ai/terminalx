@@ -40,6 +40,8 @@ function Field({ initial = "" }: { initial?: string }) {
       <button onClick={dictation.toggle}>mic</button>
       {/* What a composer does to its own draft once the message has gone. */}
       <button onClick={() => setDraft("")}>sent</button>
+      {/* What the chat composer's Send does: close the mic, then clear the draft. */}
+      <button onClick={() => { dictation.finish(); setDraft(""); }}>send</button>
       <DictationStatus dictation={dictation} />
     </>
   );
@@ -174,6 +176,36 @@ describe("dictating into a composer", () => {
  * draft it knew (the one from before the words, or one it wrote a moment
  * earlier) was taken for a late update and written over.
  */
+describe("sending while dictating", () => {
+  it("stops the mic and keeps late words out of the cleared draft", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await open();
+    await startDictating();
+    await send({ kind: "partial", text: "Fix the build" });
+    expect(box().value).toBe("Fix the build");
+    vi.mocked(invoke).mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "send" }));
+    });
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "dictation_stop")).toBe(true);
+    expect(box().value).toBe("");
+    // The recogniser settles the utterance after the mic was told to close.
+    await send({ kind: "final", text: "Fix the build now.", segment: 0 }, { kind: "stopped" });
+    expect(box().value).toBe("");
+    expect(screen.getByRole("button", { name: "mic" })).toBeTruthy();
+  });
+
+  it("does nothing to a composer that is not dictating", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await open("hello");
+    vi.mocked(invoke).mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "send" }));
+    });
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "dictation_stop")).toBe(false);
+  });
+});
+
 describe("the reader's own edits while dictating (#428)", () => {
   const DELETIONS = [
     ["Backspace", "deleteContentBackward"],
