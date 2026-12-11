@@ -3,6 +3,8 @@ import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from
 import { Check, CheckCheck } from "lucide-react-native";
 import { askAgentNote, COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
 import type { PendingAsk, QuestionChoices, Turn, WorkItem } from "@terminalx/portable/transcript";
+import type { TurnCheckpointSummary } from "../data/host-api";
+import type { MediaPreviewLoader } from "../data/use-transcript-tools";
 import { useConversationState } from "../state/conversation-state";
 import { useTranscriptReveal } from "./TranscriptList";
 import { Button, Card } from "./primitives";
@@ -13,6 +15,39 @@ import { deliveryNote, messageDelivery, turnRows, type MessageDelivery, type Tur
 import { WorkGroup } from "./WorkGroup";
 import { ShellBlock } from "./ShellBlock";
 import { PromptImages } from "./PromptImages";
+import { CheckpointBadge } from "./transcript-tools/CheckpointActionSheet";
+import { MediaPreviewRow } from "./transcript-tools/MediaPreviewRow";
+
+export interface TranscriptToolsContextValue {
+  /** Active in-chat search query (used for hit row highlighting). */
+  highlightQuery?: string;
+  /** Row key currently focused by ChatFind prev/next navigation. */
+  activeHitRowKey?: string | null;
+  /** Map of prompt event `seq` -> turn checkpoint summary (PRO-631). */
+  checkpointsBySeq?: ReadonlyMap<number, TurnCheckpointSummary>;
+  /** Invoked when the user taps a turn's checkpoint badge. */
+  onOpenCheckpoint?(checkpoint: TurnCheckpointSummary): void;
+  /** Lazy worktree-confined host media preview loader (PRO-631). */
+  mediaLoader?: MediaPreviewLoader | null;
+}
+
+export const TranscriptToolsContext = createContext<TranscriptToolsContextValue | null>(null);
+
+function parsePromptSeq(rowKey: string): number | null {
+  const match = /^prompt:(\d+):0$/.exec(rowKey);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function rowContainsQuery(row: TurnRow, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return false;
+  if (row.kind === "prompt") return row.text.toLowerCase().includes(needle);
+  if (row.kind === "markdown") return ("raw" in row.token && typeof row.token.raw === "string" ? row.token.raw : "").toLowerCase().includes(needle);
+  if (row.kind === "work" && "text" in row.item && typeof row.item.text === "string") return row.item.text.toLowerCase().includes(needle);
+  return false;
+}
 
 // How a conversation is drawn: the same cards for a session on a paired Mac
 // and for a tab of a cloud workspace.
@@ -178,14 +213,41 @@ export const TurnCard = memo(function TurnCard({ turn, deliveredTo = "mac" }: { 
 });
 
 export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow }) {
-  return <View style={row.startsTurn ? styles.turnStart : styles.row}>
-    {row.kind === "prompt" ? <ReaderBubble text={row.text} ts={row.ts} note={row.note} images={row.images} delivery={row.delivery} />
-      : <View style={styles.work}>{row.kind === "markdown" ? <View><MarkdownBlock token={row.token} /><MessageTime ts={row.ts} /></View> : row.kind === "calls" ? <WorkGroup calls={row.calls} /> : <WorkRow item={row.item} />}</View>}
+  const { palette } = useTheme();
+  const tools = useContext(TranscriptToolsContext);
+  const promptSeq = row.kind === "prompt" && row.startsTurn ? parsePromptSeq(row.key) : null;
+  const checkpoint = promptSeq !== null ? tools?.checkpointsBySeq?.get(promptSeq) ?? null : null;
+  const isActiveHit = Boolean(tools?.activeHitRowKey && tools.activeHitRowKey === row.key);
+  const isMatchedHit = !isActiveHit && Boolean(tools?.highlightQuery && rowContainsQuery(row, tools.highlightQuery));
+
+  return <View
+    testID={isActiveHit ? "transcript-active-hit" : isMatchedHit ? "transcript-search-hit" : undefined}
+    style={[
+      row.startsTurn ? styles.turnStart : styles.row,
+      isActiveHit && [styles.activeHitRow, { borderLeftColor: palette.accent, backgroundColor: `${palette.accent}18` }],
+      isMatchedHit && [styles.matchedHitRow, { backgroundColor: `${palette.accent}0c` }],
+    ]}
+  >
+    {row.kind === "prompt" ? (
+      <>
+        <ReaderBubble text={row.text} ts={row.ts} note={row.note} images={row.images} delivery={row.delivery} />
+        {checkpoint && tools?.onOpenCheckpoint ? (
+          <View style={styles.checkpointWrap}>
+            <CheckpointBadge checkpoint={checkpoint} onPress={tools.onOpenCheckpoint} />
+          </View>
+        ) : null}
+      </>
+    ) : (
+      <View style={styles.work}>
+        {row.kind === "markdown" ? <View><MarkdownBlock token={row.token} /><MessageTime ts={row.ts} /></View> : row.kind === "calls" ? <WorkGroup calls={row.calls} /> : <WorkRow item={row.item} />}
+      </View>
+    )}
   </View>;
 });
 
 function WorkRow({ item }: { item: WorkItem }) {
   const { palette } = useTheme();
+  const tools = useContext(TranscriptToolsContext);
   if (item.kind === "text") return <View><Markdown text={item.text} /><MessageTime ts={item.messageTs} /></View>;
   if (item.kind === "reasoning") return <View style={[styles.thought, { borderLeftColor: palette.border }]}><LinkedText style={[styles.thoughtText, { color: palette.muted }]}>{item.text}</LinkedText></View>;
   // `turnRows` folds calls into runs before they get here; a call drawn on its own is a run of one.
@@ -201,8 +263,11 @@ function WorkRow({ item }: { item: WorkItem }) {
   // Running, it has no row: the conversation's `CompactingLine` says so (#644).
   if (item.kind === "compaction") { const status = compactionStatus(item); return status === null ? null : <Text style={[styles.reasoning, { color: palette.muted }]}>{status}</Text>; }
   if (item.kind === "retry") return <Text style={[styles.reasoning, { color: palette.warning }]}>Retrying · {item.attempt}/{item.maxRetries}</Text>;
-  // The files are on the computer the agent ran on, not this phone: named, not drawn.
-  if (item.kind === "media") return <Text style={[styles.reasoning, { color: palette.muted }]}>{`Made ${item.paths.map((path) => path.split(/[\\/]/).pop() || path).join(", ")}`}</Text>;
+  // Inline host media previews when `transcriptTools` is supported; otherwise name the files only.
+  if (item.kind === "media") {
+    if (tools?.mediaLoader?.supported) return <MediaPreviewRow paths={item.paths} loader={tools.mediaLoader} />;
+    return <Text style={[styles.reasoning, { color: palette.muted }]}>{`Made ${item.paths.map((path) => path.split(/[\\/]/).pop() || path).join(", ")}`}</Text>;
+  }
   return <LinkedText style={[styles.reasoning, { color: palette.muted }]}>{item.text}</LinkedText>;
 }
 
@@ -257,4 +322,7 @@ const styles = StyleSheet.create({
   answerField: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
   questionAction: { minHeight: 44, flexGrow: 1 },
   monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 11, lineHeight: 16 },
+  activeHitRow: { borderLeftWidth: 3, borderRadius: 10, paddingLeft: 8, paddingRight: 4, paddingBottom: 4 },
+  matchedHitRow: { borderRadius: 8, paddingHorizontal: 4, paddingBottom: 2 },
+  checkpointWrap: { alignItems: "flex-end" },
 });

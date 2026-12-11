@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Star, Zap } from "lucide-react-native";
 import { BYPASS_MODE, PERMISSION_MODES, bypassEffect, effortChoices, EFFORT_LABEL, modelForTab, type ModelInfo } from "@terminalx/portable/agentSettings";
 import type { ContextMode } from "@terminalx/portable/continuation";
 import type { AgentEvent } from "@terminalx/portable/events";
-import type { NewTabSettings, TabControls } from "../data/host-api";
+import type { DeviceScope, ModelLoadoutSlot, NewTabSettings, TabControls } from "../data/host-api";
 import { continueHere, continueInNewTab, oneAtATime, recoveryState, resendLast, resumeLogDetail, retrySafely, settingsView, type ResumeFailure, type ResumeResult } from "../data/session-controls";
+import { findMatchingLoadoutSlot, useFastModeAndLoadouts } from "../data/use-composer-extras";
 import { cacheEpoch, readSaved, writeSaved } from "../data/transcript-cache";
 import { useApp } from "../state/AppProvider";
 import { useHostFeatures } from "../state/host-features";
@@ -41,6 +43,9 @@ function sameTabControls(left: TabControls | null, right: TabControls | null): b
     && (left.requestedModel ?? null) === (right.requestedModel ?? null)
     && (left.requestedEffort ?? null) === (right.requestedEffort ?? null)
     && (left.requestedPermissionMode ?? null) === (right.requestedPermissionMode ?? null)
+    && (left.fastMode ?? null) === (right.fastMode ?? null)
+    && (left.requestedFastMode ?? null) === (right.requestedFastMode ?? null)
+    && (left.fastModeNotice ?? null) === (right.fastModeNotice ?? null)
     && left.status === right.status
     && left.transport === right.transport;
 }
@@ -58,11 +63,19 @@ interface Choice { key: string; label: string; hint?: string; current?: boolean;
  * its bar, `panel` (recovery, notes, sheets) above it, and Interrupt on its
  * send button while the agent works.
  */
+export interface FastModeSetting {
+  enabled: boolean;
+  pending: boolean;
+  disabled: boolean;
+  notice?: string | null;
+  toggle(): void;
+}
+
 export interface SessionControlParts {
   chips: ReactNode;
   /** The pickers one by one, for a composer that draws them its own way: what each shows, and how it opens. */
   /** `bypass`: whether the mode in force lets the agent act without asking. */
-  settings: { model: Setting; effort: Setting | null; mode: Setting & { bypass: boolean } };
+  settings: { model: Setting; effort: Setting | null; mode: Setting & { bypass: boolean }; fastMode?: FastModeSetting | null };
   panel: ReactNode;
   busy: boolean;
   working: boolean;
@@ -76,13 +89,15 @@ export interface Setting { label: string; disabled: boolean; open(): void }
  * pickers, and Continue in new session: what the desktop offers for a tab,
  * for a Mac that takes them (`sessionControls`).
  */
-export function SessionControls({ sessionId, tabId, events, asks, connected, onOpenTab, children }: {
+export function SessionControls({ sessionId, tabId, events, asks, connected, deviceScope, onOpenTab, children }: {
   sessionId: string;
   tabId: string;
   events: AgentEvent[];
   /** Requests waiting for an answer; their cards are drawn by the transcript. */
   asks: number;
   connected: boolean;
+  /** Optional paired device scope (`driver` / `viewer`); omitted preserves legacy callers. */
+  deviceScope?: DeviceScope | null;
   onOpenTab(tabId: string): void;
   /** Given, it lays the controls out; `null` when the Mac offers none. Without it they are drawn stacked. */
   children?: (parts: SessionControlParts | null) => ReactNode;
@@ -91,7 +106,14 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, onO
   const { palette } = useTheme();
   const host = app.activeHost?.id;
   // Named by the Mac only while its runtime serves them (#730).
-  const supported = useHostFeatures(app.api, host)?.sessionControls === 1;
+  const hostFeatures = useHostFeatures(app.api, host);
+  const supported = hostFeatures?.sessionControls === 1;
+  const composerExtras = hostFeatures?.composerExtras === 1 && typeof app.api?.hasComposerExtras === "function";
+  const effectiveScope: DeviceScope | null | undefined = deviceScope !== undefined ? deviceScope : undefined;
+  const extras = useFastModeAndLoadouts(composerExtras ? app.api : null, {
+    deviceScope: effectiveScope,
+    autoLoad: composerExtras && connected,
+  });
   const [tab, setTab] = useState<TabControls | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   // Until the Mac answers, the tab's model and mode as they were last time: the row stays in place,
@@ -109,7 +131,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, onO
   const [gate] = useState(oneAtATime);
   /** `tone`: an error, news, or a resume that may still be under way on the Mac. `reconnect`: offer to connect again. */
   const [feedback, setFeedback] = useState<{ tone: "error" | "success" | "pending"; text: string; reconnect?: boolean } | null>(null);
-  const [picker, setPicker] = useState<{ title: string; choices: Choice[] } | null>(null);
+  const [picker, setPicker] = useState<{ title: string; choices: Choice[]; header?: ReactNode } | null>(null);
   const [continuing, setContinuing] = useState(false);
 
   const refreshInFlight = useRef<Promise<void> | null>(null);
@@ -241,14 +263,152 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, onO
 
   const interrupt = () => void act(async () => done(await app.api.interrupt(sessionId, tabId)));
   const stop = () => void act(async () => done(await app.api.stop(sessionId, tabId)));
+
+  const isClaudeTab = tab.harness.toLowerCase() === "claude";
+  const canMutateExtras = composerExtras && (deviceScope !== undefined ? deviceScope === "driver" : extras.canDrive);
+  const fastEnabled = (tab.requestedFastMode ?? tab.fastMode) === true;
+  const fastPending = tab.requestedFastMode !== undefined && tab.requestedFastMode !== null && tab.requestedFastMode !== tab.fastMode;
+
+  const toggleFastMode = () => {
+    if (!canMutateExtras) return;
+    void act(async () => {
+      const res = await extras.setFastMode(sessionId, tabId, !fastEnabled);
+      return res.done ? null : res.message;
+    });
+  };
+
+  const applyLoadoutSlot = (slot: ModelLoadoutSlot) => {
+    if (!canMutateExtras) return;
+    setPicker(null);
+    void act(async () => {
+      const res = await extras.applyLoadout(sessionId, tabId, slot, { currentHarness: tab.harness });
+      return res.done ? null : res.message;
+    }, `Switched to loadout #${slot.slot}`);
+  };
+
+  const activeLoadout = composerExtras
+    ? findMatchingLoadoutSlot(extras.slots, {
+      agent: tab.harness,
+      model: tab.requestedModel ?? tab.model,
+      effort: tab.requestedEffort ?? tab.effort ?? null,
+      fast: fastEnabled,
+    })
+    : null;
+
+  const fastModeSetting: FastModeSetting | null = composerExtras && isClaudeTab
+    ? {
+      enabled: fastEnabled,
+      pending: fastPending,
+      disabled: locked || !canMutateExtras || extras.busy,
+      notice: tab.fastModeNotice,
+      toggle: toggleFastMode,
+    }
+    : null;
+
+  const buildModelSheetHeader = (): ReactNode => {
+    if (!composerExtras) return null;
+    const hasLoadouts = extras.filledSlots.length > 0;
+    if (!isClaudeTab && !hasLoadouts) return null;
+    return (
+      <View style={styles.extrasSection}>
+        {isClaudeTab ? (
+          <View style={[styles.fastRow, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+            <View style={styles.fastLabelGroup}>
+              <Zap size={16} color={fastEnabled ? palette.accent : palette.muted} />
+              <View style={styles.flex}>
+                <Text style={[styles.fastTitle, { color: palette.ink }]}>Claude Fast Mode</Text>
+                <Text style={[styles.message, { color: palette.muted }]}>
+                  {tab.fastModeNotice ?? (fastPending ? "Switching after current turn…" : fastEnabled ? "Fast responses enabled" : "Standard response speed")}
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityLabel="Claude Fast Mode"
+              accessibilityState={{ checked: fastEnabled, disabled: locked || !canMutateExtras || extras.busy }}
+              disabled={locked || !canMutateExtras || extras.busy}
+              onPress={() => { setPicker(null); toggleFastMode(); }}
+              style={[
+                styles.fastToggle,
+                {
+                  backgroundColor: fastEnabled ? palette.accent : palette.selected,
+                  borderColor: fastEnabled ? palette.accent : palette.border,
+                  opacity: (locked || !canMutateExtras || extras.busy) ? 0.45 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.fastToggleText, { color: fastEnabled ? palette.accentInk : palette.ink }]}>
+                {fastEnabled ? "On" : "Off"}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {hasLoadouts ? (
+          <View style={styles.loadoutsWrap}>
+            <View style={styles.loadoutsHeader}>
+              <View style={styles.loadoutsTitleRow}>
+                <Star size={13} color={palette.accent} />
+                <Text style={[styles.loadoutsTitle, { color: palette.muted }]}>FAVOURITE LOADOUTS</Text>
+              </View>
+              <Text style={[styles.message, { color: palette.faint }]}>{extras.filledSlots.length} pinned</Text>
+            </View>
+            <View style={styles.loadoutGrid}>
+              {extras.slots.map((slot, idx) => {
+                if (!slot) return null;
+                const sameHarness = slot.agent.toLowerCase() === tab.harness.toLowerCase();
+                const isActive = activeLoadout?.slot === slot.slot;
+                const slotDisabled = locked || !canMutateExtras || !sameHarness || extras.busy;
+                return (
+                  <Pressable
+                    key={`loadout-${idx + 1}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Loadout ${slot.slot}: ${slot.model}${slot.effort ? ` ${slot.effort}` : ""}${slot.fast ? " fast" : ""}`}
+                    accessibilityState={{ selected: isActive, disabled: slotDisabled }}
+                    disabled={slotDisabled}
+                    onPress={() => applyLoadoutSlot(slot)}
+                    style={[
+                      styles.loadoutChip,
+                      {
+                        backgroundColor: isActive ? palette.selected : palette.raised,
+                        borderColor: isActive ? palette.accent : palette.border,
+                        opacity: slotDisabled ? 0.45 : 1,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.loadoutSlotNum, { color: isActive ? palette.accent : palette.faint }]}>#{slot.slot}</Text>
+                    <View style={styles.flex}>
+                      <Text numberOfLines={1} style={[styles.loadoutModel, { color: palette.ink }]}>{slot.model}</Text>
+                      <Text numberOfLines={1} style={[styles.loadoutMeta, { color: palette.muted }]}>
+                        {[slot.agent, slot.effort, slot.fast ? "Fast" : null].filter(Boolean).join(" · ")}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+      </View>
+    );
+  };
+
   const settings = {
-    model: { label: view.modelName, disabled: locked, open: () => { freshModels(); setPicker({ title: "Model", choices: modelChoices((model) => void act(async () => done(await app.api.setModel(sessionId, tabId, model.id)))) }); } },
+    model: { label: view.modelName, disabled: locked, open: () => { freshModels(); if (composerExtras) void extras.refreshLoadouts(); setPicker({ title: "Model", header: buildModelSheetHeader(), choices: modelChoices((model) => void act(async () => done(await app.api.setModel(sessionId, tabId, model.id)))) }); } },
     effort: view.efforts.length ? { label: view.effortName ?? "Effort", disabled: locked, open: () => setPicker({ title: "Effort", choices: view.efforts.map((effort) => ({ key: effort.id, label: effort.label, current: effort.id === tab.effort, pending: effort.pending, onSelect: () => void act(async () => done(await app.api.setEffort(sessionId, tabId, effort.id))) })) }) } : null,
     mode: { label: view.modeName, bypass: (tab.requestedPermissionMode ?? tab.permissionMode) === BYPASS_MODE, disabled: locked, open: () => setPicker({ title: "Permission mode", choices: view.modes.map((mode) => ({ key: mode.id, label: mode.label, hint: mode.hint, current: mode.current, pending: mode.pending, onSelect: () => chooseMode(mode.id) })) }) },
+    fastMode: fastModeSetting,
   };
   const chips = <>
     <Chip label={settings.model.label} disabled={locked} onPress={settings.model.open} />
     {settings.effort ? <Chip label={settings.effort.label} disabled={locked} onPress={settings.effort.open} /> : null}
+    {fastModeSetting ? (
+      <Chip
+        label={fastModeSetting.enabled ? "Fast: On" : "Fast"}
+        disabled={fastModeSetting.disabled}
+        onPress={fastModeSetting.toggle}
+      />
+    ) : null}
     <Chip label={settings.mode.label} disabled={locked} onPress={settings.mode.open} />
   </>;
   const panel = <>
@@ -306,7 +466,7 @@ function Chip({ label, disabled, onPress }: { label: string; disabled?: boolean;
   </Pressable>;
 }
 
-function ChoiceSheet({ picker, onClose }: { picker: { title: string; choices: Choice[] } | null; onClose(): void }) {
+function ChoiceSheet({ picker, onClose }: { picker: { title: string; choices: Choice[]; header?: ReactNode } | null; onClose(): void }) {
   const { palette } = useTheme();
   // The sheet’s foot clears the home indicator, and on Android the navigation bar drawn over the app.
   const insets = useSafeAreaInsets();
@@ -315,6 +475,7 @@ function ChoiceSheet({ picker, onClose }: { picker: { title: string; choices: Ch
     <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
       <Text style={[styles.title, { color: palette.ink }]}>{picker?.title}</Text>
       <ScrollView style={styles.list}>
+        {picker?.header}
         {picker?.choices.map((choice) => <Pressable key={choice.key} accessibilityRole="button" accessibilityLabel={choice.label} accessibilityState={{ selected: !!choice.current }} onPress={() => { onClose(); choice.onSelect(); }} style={[styles.choice, choice.current && { backgroundColor: palette.selected }]}>
           <Text style={{ color: palette.ink, fontWeight: choice.current ? "600" : "400" }}>{choice.label}{choice.pending ? "  · switching…" : ""}</Text>
           {choice.hint ? <Text style={[styles.message, { color: palette.muted }]}>{choice.hint}</Text> : null}
@@ -375,4 +536,19 @@ const styles = StyleSheet.create({
   list: { flexGrow: 0 },
   choice: { minHeight: 44, justifyContent: "center", paddingVertical: 10, paddingHorizontal: 8, borderRadius: 8 },
   field: { gap: 4, marginBottom: 8 },
+  extrasSection: { gap: 10, marginBottom: 10 },
+  fastRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 10 },
+  fastLabelGroup: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
+  fastTitle: { fontSize: 14, fontWeight: "600" },
+  fastToggle: { minWidth: 50, minHeight: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
+  fastToggleText: { fontSize: 12, fontWeight: "700" },
+  loadoutsWrap: { gap: 6 },
+  loadoutsHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  loadoutsTitleRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+  loadoutsTitle: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  loadoutGrid: { gap: 6 },
+  loadoutChip: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7 },
+  loadoutSlotNum: { fontSize: 12, fontWeight: "700", minWidth: 22 },
+  loadoutModel: { fontSize: 13, fontWeight: "600" },
+  loadoutMeta: { fontSize: 11 },
 });
