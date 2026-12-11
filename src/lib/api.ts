@@ -4312,6 +4312,8 @@ export interface ExperimentalSettings {
   computerUseOwnApp?: boolean;
   /** Fetch and branch new worktrees from the latest remote default branch (such as origin/main). Default ON. */
   worktreeFromRemoteMain?: boolean;
+  /** Show Claude and GPT usage limits reported by Antigravity. Default OFF. */
+  antigravityClaudeGptLimits?: boolean;
 }
 
 /** An ACP agent the person added in Settings → Agents (`settings.agents.custom`). */
@@ -4374,6 +4376,8 @@ export const experimental = {
     invoke<ExperimentalSettings>("set_experimental_settings", { computerUseOwnApp }),
   setWorktreeFromRemoteMain: (worktreeFromRemoteMain: boolean) =>
     invoke<ExperimentalSettings>("set_experimental_settings", { worktreeFromRemoteMain }),
+  setAntigravityClaudeGptLimits: (antigravityClaudeGptLimits: boolean) =>
+    invoke<ExperimentalSettings>("set_experimental_settings", { antigravityClaudeGptLimits }),
   /** Whether a new `agent` tab in a cloud workspace should ask its runtime for native Codex: never when the setting cannot be read. */
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;

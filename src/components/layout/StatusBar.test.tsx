@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { statusBar } from "@/lib/api";
 import type { ResourceSnapshot, UsageSnapshot } from "@/lib/api";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const { openStats, refreshUsage, resetCodexUsage, sessionState, statusState } = vi.hoisted(() => ({
@@ -751,27 +752,14 @@ describe("status bar usage", () => {
       { agent: "antigravity", key: "claude-gpt-weekly", label: "Claude & GPT · Weekly", usedPercent: 12, resetsAt: now + (5 * 24 + 1) * 60 * 60_000, windowMinutes: 10_080, updatedAt: now, stale: false, source: "agy_cli" },
     ];
 
-    it("gives each Antigravity limit its own reset and marks an unused limit Not used yet", () => {
-      const now = Date.now();
-      sessionState.harnesses = [
-        { id: "claude", available: true },
-        { id: "codex", available: true },
-        { id: "antigravity", available: true },
-      ];
-      statusState.usage.windows.push(...antigravityWindows(now));
-      render(<StatusBar />);
-      fireEvent.click(screen.getByRole("button", { name: /Antigravity Gemini · 5h 34% used, resets 3h 20m/ }));
-
-      const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
-      const agyRow = within(popover).getByRole("button", { name: "Antigravity, Next reset in 3h 20m" });
-      const cell = (key: string) => agyRow.querySelector(`[data-usage-row-reset="${key}"]`)?.textContent;
-      expect(cell("gemini-5h")).toBe("3h 20m");
-      expect(cell("gemini-weekly")).toBe("4d 8h");
-      expect(cell("claude-gpt-5h")).toBe("Not used yet");
-      expect(cell("claude-gpt-weekly")).toBe("5d 1h");
+    beforeEach(() => {
+      resetExperimentalSettingsForTests();
+    });
+    afterEach(() => {
+      resetExperimentalSettingsForTests();
     });
 
-    it("renders Antigravity windows alongside Claude and Codex in the bar, popover, and detail panel", () => {
+    it("hides Claude & GPT limits by default and shows Gemini 5h and 7-day reset countdowns like Claude and Codex", () => {
       const now = Date.now();
       sessionState.harnesses = [
         { id: "claude", available: true },
@@ -785,15 +773,68 @@ describe("status bar usage", () => {
       expect(agyBar).not.toBeNull();
       expect(agyBar.querySelector('[data-agent-id="antigravity"]')).not.toBeNull();
       expect(agyBar.querySelector('[data-usage-meter="gemini-weekly"] i')?.className).toContain("bg-warning");
-      expect(agyBar.textContent).toBe("34% usedGemini · 5h·65% usedGemini · Weekly·0% usedClaude & GPT · 5h·12% usedClaude & GPT · Weekly");
+      expect(agyBar.textContent).toBe("34% used3h 20m·65% used4d 8h");
+      expect(agyBar.textContent).not.toContain("Claude & GPT");
 
       fireEvent.click(screen.getByRole("button", { name: /Antigravity Gemini · 5h 34% used, resets 3h 20m/ }));
       const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
       const agyRow = within(popover).getByRole("button", { name: "Antigravity, Next reset in 3h 20m" });
+      const cell = (key: string) => agyRow.querySelector(`[data-usage-row-reset="${key}"]`)?.textContent;
+      expect(within(agyRow).getByText("Gemini · 5h")).toBeTruthy();
+      expect(within(agyRow).getByText("Gemini · Weekly")).toBeTruthy();
+      expect(within(agyRow).queryByText(/Claude & GPT/)).toBeNull();
+      expect(cell("gemini-5h")).toBe("3h 20m");
+      expect(cell("gemini-weekly")).toBe("4d 8h");
+
+      fireEvent.click(agyRow);
+      const detail = document.querySelector('[data-usage-detail="antigravity"]') as HTMLElement;
+      expect(detail).not.toBeNull();
+      expect(within(detail).getByText("Gemini · Weekly").parentElement?.textContent).toContain("Resets in 4d 8h");
+      expect(within(detail).queryByText(/Claude & GPT/)).toBeNull();
+    });
+
+    it("shows Antigravity 7-day reset remaining time in compact mode when weekly is tightest", () => {
+      const now = Date.now();
+      statusState.settings.usageMode = "compact";
+      sessionState.harnesses = [
+        { id: "claude", available: false },
+        { id: "codex", available: false },
+        { id: "antigravity", available: true },
+      ];
+      statusState.usage = { windows: antigravityWindows(now) };
+
+      const { container } = render(<StatusBar />);
+      const agyBar = container.querySelector('[data-usage-agent="antigravity"]') as HTMLElement;
+      expect(agyBar.textContent).toBe("65% used4d 8h");
+    });
+
+    it("shows Claude & GPT limits alongside Gemini when experimental.antigravityClaudeGptLimits is enabled", () => {
+      noteExperimentalSettings({ nativeCodex: false, antigravityClaudeGptLimits: true });
+      const now = Date.now();
+      sessionState.harnesses = [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+        { id: "antigravity", available: true },
+      ];
+      statusState.usage.windows.push(...antigravityWindows(now));
+
+      const { container } = render(<StatusBar />);
+      const agyBar = container.querySelector('[data-usage-agent="antigravity"]') as HTMLElement;
+      expect(agyBar).not.toBeNull();
+      expect(agyBar.textContent).toBe("34% usedGemini · 5h 3h 20m·65% usedGemini · Weekly 4d 8h·0% usedClaude & GPT · 5h·12% usedClaude & GPT · Weekly 5d 1h");
+
+      fireEvent.click(screen.getByRole("button", { name: /Antigravity Gemini · 5h 34% used, resets 3h 20m/ }));
+      const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+      const agyRow = within(popover).getByRole("button", { name: "Antigravity, Next reset in 3h 20m" });
+      const cell = (key: string) => agyRow.querySelector(`[data-usage-row-reset="${key}"]`)?.textContent;
       expect(within(agyRow).getByText("Gemini · 5h")).toBeTruthy();
       expect(within(agyRow).getByText("Gemini · Weekly")).toBeTruthy();
       expect(within(agyRow).getByText("Claude & GPT · 5h")).toBeTruthy();
       expect(within(agyRow).getByText("Claude & GPT · Weekly")).toBeTruthy();
+      expect(cell("gemini-5h")).toBe("3h 20m");
+      expect(cell("gemini-weekly")).toBe("4d 8h");
+      expect(cell("claude-gpt-5h")).toBe("Not used yet");
+      expect(cell("claude-gpt-weekly")).toBe("5d 1h");
 
       fireEvent.click(agyRow);
       const detail = document.querySelector('[data-usage-detail="antigravity"]') as HTMLElement;
@@ -818,18 +859,18 @@ describe("status bar usage", () => {
       statusState.usage = {
         windows: [
           { agent: "antigravity", key: "gemini-5h", label: "Gemini · 5h", usedPercent: 0, resetsAt: null, windowMinutes: 300, updatedAt: now, stale: false, source: "agy_cli" },
-          { agent: "antigravity", key: "claude-gpt-5h", label: "Claude & GPT · 5h", usedPercent: 0, resetsAt: null, windowMinutes: 300, updatedAt: now, stale: false, source: "agy_cli" },
+          { agent: "antigravity", key: "3p-5h", label: "Claude & GPT · 5h", usedPercent: 0, resetsAt: null, windowMinutes: 300, updatedAt: now, stale: false, source: "agy_cli" },
         ],
       };
 
       const { container } = render(<StatusBar />);
       const agyBar = container.querySelector('[data-usage-agent="antigravity"]') as HTMLElement;
       expect(agyBar).not.toBeNull();
-      expect(agyBar.textContent).toBe("0% usedGemini · 5h·0% usedClaude & GPT · 5h");
+      expect(agyBar.textContent).toBe("0% usedGemini · 5h");
       expect(agyBar.textContent).not.toContain("expired");
       expect(agyBar.textContent).not.toContain("stale");
 
-      const trigger = screen.getByRole("button", { name: "Antigravity Gemini · 5h 0% used; Antigravity Claude & GPT · 5h 0% used" });
+      const trigger = screen.getByRole("button", { name: "Antigravity Gemini · 5h 0% used" });
       fireEvent.click(trigger);
       const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
       const agyRow = within(popover).getByRole("button", { name: "Antigravity" });

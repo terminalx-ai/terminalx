@@ -1553,10 +1553,9 @@ function ProjectGroup({
     }
     return [...byBranch.values()];
   }, [group, nested.top, workspaces]);
-  // A removed workspace's conversations are kept, read and resumed from here, but set apart from the live ones
-  // under a fold of their own (#696): left in the list, they sat beside live work for good.
+  // Conversations whose workspace was removed stay out of the project's live list (#696)
+  // and are hidden from the project sidebar.
   const live = branches.filter((entry) => !entry.key.startsWith("removed:"));
-  const removed = branches.filter((entry) => entry.key.startsWith("removed:"));
   const projectKey = canon(group.path);
   const [showAllRows, setShowAllRows] = useState(() => expandedProjectRows.has(projectKey));
   const expandAllRows = () => {
@@ -1809,17 +1808,8 @@ function ProjectGroup({
             </button>
           </li>
         )}
-        {branches.length === 0 && (
+        {live.length === 0 && (
           <li className="flex h-8 items-center pr-2 pl-[calc(0.5rem+var(--indent,0px))] text-sm text-faint">{hasSections ? "No chats in the main list" : "No chats yet"}</li>
-        )}
-        {removed.length > 0 && (
-          <RemovedWorkspaces
-            id={canon(group.path)}
-            count={removed.length}
-            opened={filtered || removed.some((entry) => entry.sessions.some((session) => session.id === selectedId))}
-          >
-            <SidebarSortList items={removed.map(sortBranch)}>{removed.map(row)}</SidebarSortList>
-          </RemovedWorkspaces>
         )}
       </ul>
       </RunFamiliesContext.Provider>

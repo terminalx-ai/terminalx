@@ -7986,6 +7986,7 @@ pub async fn set_experimental_settings(
     experimental_legacy_pty_agent: Option<bool>,
     computer_use_own_app: Option<bool>,
     worktree_from_remote_main: Option<bool>,
+    antigravity_claude_gpt_limits: Option<bool>,
 ) -> CmdResult<crate::store::settings::ExperimentalSettings> {
     require_main_window(&window)?;
     let unsupported = experimental_unsupported_here();
@@ -8047,6 +8048,9 @@ pub async fn set_experimental_settings(
     }
     if let Some(on) = worktree_from_remote_main {
         settings.experimental.worktree_from_remote_main = on;
+    }
+    if let Some(on) = antigravity_claude_gpt_limits {
+        settings.experimental.antigravity_claude_gpt_limits = on;
     }
     store::settings::save(&settings).map_err(err)?;
     // Bots switched off: the runtime stops the bots' running chats. Switched
