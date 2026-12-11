@@ -2717,19 +2717,11 @@ function PluginDetailPage({
           </div>
         )}
 
-        {/* Footer: Developer, Version, and external Links */}
+        {/* Footer: Version and external Links */}
         <footer className="mt-7 flex flex-wrap items-start justify-between gap-6 border-t border-hairline pt-4">
-          <div className="flex flex-wrap items-start gap-8">
-            {detail.developer && (
-              <div>
-                <p className="text-2xs text-muted-foreground">Developer</p>
-                <p className="mt-0.5 text-xs font-semibold text-foreground">{detail.developer}</p>
-              </div>
-            )}
-            <div>
-              <p className="text-2xs text-muted-foreground">Version</p>
-              <p className="mt-0.5 text-xs font-semibold tabular-nums text-foreground">{detail.version}</p>
-            </div>
+          <div>
+            <p className="text-2xs text-muted-foreground">Version</p>
+            <p className="mt-0.5 text-xs font-semibold tabular-nums text-foreground">{detail.version}</p>
           </div>
 
           {(detail.websiteUrl || detail.repositoryUrl) && (
