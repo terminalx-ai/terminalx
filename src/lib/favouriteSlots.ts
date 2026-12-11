@@ -4,6 +4,7 @@
  * PRO-219 lands, slots are filled from the current model or by equipping a
  * teammate's set, which replaces all five after a confirmation.
  */
+import { isFavouriteAgent, type FavouriteModelSlot } from "@/lib/favouriteModels";
 import { getPrefs, setPrefs, type FavouriteSlot } from "@/lib/prefs";
 import { modelLabel } from "@/lib/models";
 
@@ -36,21 +37,33 @@ export function currentModelSlot(): FavouriteSlot | null {
   return { agent, model, effort: prefs.lastEffort[agent] ?? null, mode: prefs.lastMode || null, fast: false };
 }
 
+function toModelSlots(slots: readonly (FavouriteSlot | null)[]): (FavouriteModelSlot | null)[] {
+  return padSlots(slots).map((slot) =>
+    slot && isFavouriteAgent(slot.agent)
+      ? { agent: slot.agent, model: slot.model, effort: slot.effort ?? null, fast: slot.agent === "claude" && slot.fast === true }
+      : null,
+  );
+}
+
 /** Slot 1 is what new chats start with: its agent, model, effort and mode. */
 function applyDefault(slot: FavouriteSlot | null) {
   if (!slot) return;
   const prefs = getPrefs();
+  const nextEffort = { ...prefs.lastEffort };
+  if (slot.effort) nextEffort[slot.agent] = slot.effort;
+  else delete nextEffort[slot.agent];
   setPrefs({
     lastAgent: slot.agent,
     lastAgentChosen: true,
     lastModel: { ...prefs.lastModel, [slot.agent]: slot.model },
-    lastEffort: slot.effort ? { ...prefs.lastEffort, [slot.agent]: slot.effort } : prefs.lastEffort,
+    lastEffort: nextEffort,
     ...(slot.mode ? { lastMode: slot.mode } : {}),
   });
 }
 
 export interface EquipUndo {
   slots: (FavouriteSlot | null)[];
+  favouriteModelSlots: (FavouriteModelSlot | null)[];
   lastAgent: string;
   lastAgentChosen: boolean;
   lastModel: Record<string, string>;
@@ -63,6 +76,7 @@ export function equipSlots(slots: readonly (FavouriteSlot | null)[]): EquipUndo 
   const prefs = getPrefs();
   const undo: EquipUndo = {
     slots: mySlots(),
+    favouriteModelSlots: [...prefs.favouriteModelSlots],
     lastAgent: prefs.lastAgent,
     lastAgentChosen: prefs.lastAgentChosen,
     lastModel: prefs.lastModel,
@@ -70,7 +84,7 @@ export function equipSlots(slots: readonly (FavouriteSlot | null)[]): EquipUndo 
     lastMode: prefs.lastMode,
   };
   const next = padSlots(slots);
-  setPrefs({ favouriteSlots: next });
+  setPrefs({ favouriteSlots: next, favouriteModelSlots: toModelSlots(next) });
   applyDefault(next[0] ?? null);
   return undo;
 }
@@ -78,6 +92,7 @@ export function equipSlots(slots: readonly (FavouriteSlot | null)[]): EquipUndo 
 export function undoEquip(undo: EquipUndo) {
   setPrefs({
     favouriteSlots: undo.slots,
+    favouriteModelSlots: undo.favouriteModelSlots,
     lastAgent: undo.lastAgent,
     lastAgentChosen: undo.lastAgentChosen,
     lastModel: undo.lastModel,
@@ -87,9 +102,14 @@ export function undoEquip(undo: EquipUndo) {
 }
 
 export function setSlot(index: number, slot: FavouriteSlot | null) {
+  if (index < 0 || index >= SLOT_COUNT) return;
   const next = mySlots();
   next[index] = slot;
-  setPrefs({ favouriteSlots: next });
+  const modelSlots = [...getPrefs().favouriteModelSlots];
+  modelSlots[index] = slot && isFavouriteAgent(slot.agent)
+    ? { agent: slot.agent, model: slot.model, effort: slot.effort ?? null, fast: slot.agent === "claude" && slot.fast === true }
+    : null;
+  setPrefs({ favouriteSlots: next, favouriteModelSlots: modelSlots });
   if (index === 0) applyDefault(slot);
 }
 

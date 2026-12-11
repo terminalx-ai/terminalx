@@ -30,6 +30,8 @@ import { tabAccount, type ModelInfo } from "@/lib/api";
 import { LOCAL_ACCOUNT, showsAccounts, type AgentAccount } from "@/lib/agentAccounts";
 import { defaultLaunchForAgent, useAgentAccounts } from "@/lib/useSessionAgent";
 import type { FavouriteModelSlot } from "@/lib/favouriteModels";
+import { useModelLoadoutSlots } from "@/lib/modelLoadouts";
+import type { FavouriteSlot } from "@/lib/prefs";
 
 /** How old a tab mark's accounts may be before a newly drawn mark reads them again. */
 const TAB_ACCOUNTS_MAX_AGE_MS = 30_000;
@@ -268,7 +270,7 @@ export function cloudTabModel(
   models: readonly ModelInfo[],
   foreign: boolean,
   harness: string,
-  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[] },
+  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[]; favouriteSlots?: (FavouriteSlot | null)[] },
 ): { model?: string; effort?: string } {
   const defaults = defaultLaunchForAgent(harness, prefs);
   const model = models.find((candidate) => candidate.harness === harness && candidate.id === defaults.model);
@@ -279,7 +281,7 @@ export function cloudTabModel(
 export function newChatStartsWith(
   models: readonly ModelInfo[] | null | undefined,
   harness: string,
-  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[] },
+  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[]; favouriteSlots?: (FavouriteSlot | null)[] },
 ): string | null {
   const own = (models ?? []).filter((model) => model.harness === harness);
   const defaults = defaultLaunchForAgent(harness, prefs);
@@ -299,6 +301,8 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
   const models = useModels();
   const keys = useShortcutKeycaps();
   const prefs = usePrefs();
+  // Subscribe to Quick Slots so Slot 1 edits refresh `newChatStartsWith`.
+  useModelLoadoutSlots();
   const where = session.worktreeName ? "Same worktree" : "Same folder";
   const add = (harness: string) => {
     const prefs = getPrefs();

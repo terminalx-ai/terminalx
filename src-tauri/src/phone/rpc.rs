@@ -2734,10 +2734,12 @@ fn new_session_options(
         "defaultMode": index::FIRST_RUN_PERMISSION_MODE,
         "nativeCodex": store::settings::load().experimental.native_codex,
     });
-    if let Some((agent, model, effort)) = default_session_slot(&models_loadouts()) {
+    if let Some((agent, model, effort)) = default_session_launch() {
         let obj = response.as_object_mut().expect("an object");
         obj.insert("defaultAgent".into(), json!(agent));
-        obj.insert("defaultModel".into(), json!(model));
+        if let Some(model) = model {
+            obj.insert("defaultModel".into(), json!(model));
+        }
         if let Some(effort) = effort {
             obj.insert("defaultEffort".into(), json!(effort));
         }
@@ -4110,12 +4112,40 @@ fn models_loadouts_from_raw(raw_slots: Option<&[Value]>) -> Value {
     json!({ "slots": slots })
 }
 
-fn default_session_slot(loadouts: &Value) -> Option<(String, String, Option<String>)> {
+fn default_session_slot(loadouts: &Value) -> Option<(String, Option<String>, Option<String>)> {
     let slot = loadouts.get("slots")?.as_array()?.first()?.as_object()?;
-    let agent = slot.get("agent")?.as_str()?.to_string();
-    let model = slot.get("model")?.as_str()?.to_string();
-    let effort = slot.get("effort").and_then(Value::as_str).map(str::to_string);
-    Some((agent, model, effort))
+    let agent = slot.get("agent")?.as_str()?.trim();
+    let model = slot.get("model")?.as_str()?.trim();
+    if agent.is_empty() || model.is_empty() {
+        return None;
+    }
+    let effort = slot.get("effort").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    Some((agent.to_string(), Some(model.to_string()), effort))
+}
+
+fn default_session_launch() -> Option<(String, Option<String>, Option<String>)> {
+    if let Ok(root) = store::root() {
+        if let Ok(Some(doc)) = store::read_json::<Value>(&root.join("model-loadouts.json")) {
+            let raw_slots = doc
+                .as_array()
+                .cloned()
+                .or_else(|| doc.get("slots").and_then(Value::as_array).cloned())
+                .or_else(|| doc.get("favouriteModelSlots").and_then(Value::as_array).cloned());
+            if let Some(slot) = default_session_slot(&models_loadouts_from_raw(raw_slots.as_deref())) {
+                return Some(slot);
+            }
+            if let Some(launch) = doc.get("defaultLaunch").and_then(Value::as_object) {
+                let agent = launch.get("agent").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                if let Some(agent) = agent {
+                    let model = launch.get("model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    let effort = launch.get("effort").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    return Some((agent.to_string(), model, effort));
+                }
+            }
+            return None;
+        }
+    }
+    default_session_slot(&models_loadouts())
 }
 
 fn models_loadouts() -> Value {
@@ -6965,6 +6995,24 @@ mod tests {
         assert_eq!(session_opts["defaultAgent"], "claude");
         assert_eq!(session_opts["defaultModel"], "claude-sonnet-4-6");
         assert_eq!(session_opts["defaultEffort"], "high");
+        // When Slot 1 is empty, `sessions.options` falls back to desktop's `defaultLaunch`.
+        store::write_json(&home_root.join("model-loadouts.json"), &json!({
+            "slots": [null, null, null, null, null],
+            "defaultLaunch": { "agent": "codex", "model": "gpt-5.4", "effort": "medium" }
+        })).unwrap();
+        let fallback_opts = dispatch_req(&host, &conn_v, &viewer, "sessions.options", json!({})).unwrap();
+        assert_eq!(fallback_opts["defaultAgent"], "codex");
+        assert_eq!(fallback_opts["defaultModel"], "gpt-5.4");
+        assert_eq!(fallback_opts["defaultEffort"], "medium");
+        // Agent-only `defaultLaunch` (no pinned model) still advertises `defaultAgent`.
+        store::write_json(&home_root.join("model-loadouts.json"), &json!({
+            "slots": [null, null, null, null, null],
+            "defaultLaunch": { "agent": "codex", "model": null, "effort": null }
+        })).unwrap();
+        let agent_only_opts = dispatch_req(&host, &conn_v, &viewer, "sessions.options", json!({})).unwrap();
+        assert_eq!(agent_only_opts["defaultAgent"], "codex");
+        assert!(agent_only_opts.get("defaultModel").is_none());
+        assert!(agent_only_opts.get("defaultEffort").is_none());
         assert!(slots[1].is_null());
         assert_eq!(slots[2], json!({ "slot": 3, "agent": "codex", "model": "gpt-5.4", "effort": "medium", "fast": false }));
         assert!(slots[3].is_null());
