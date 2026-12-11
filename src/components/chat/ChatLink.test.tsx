@@ -3,14 +3,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { fs, type LocalPathInfo } from "@/lib/api";
-import { openBrowserTab } from "@/lib/browser";
-import { openFile } from "@/lib/editors";
+import { focusBrowserPage, openBrowserPage, openBrowserTab } from "@/lib/browser";
+import { hasFileTabs, openFile, openPanelFile } from "@/lib/editors";
+import { showPanelFile, showPanelTab } from "@/lib/panelTab";
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { ChatLink } from "./ChatLink";
 
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
-vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
-vi.mock("@/lib/editors", () => ({ fileKind: () => "text", openFile: vi.fn() }));
+vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn(), openBrowserPage: vi.fn(), focusBrowserPage: vi.fn() }));
+vi.mock("@/lib/editors", () => ({ fileKind: () => "text", openFile: vi.fn(), openPanelFile: vi.fn(), hasFileTabs: vi.fn() }));
+vi.mock("@/lib/panelTab", () => ({ showPanelFile: vi.fn(), showPanelTab: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn(), revealItemInDir: vi.fn() }));
 
 const context = { sessionId: "session", cwd: "/workspace" };
@@ -18,6 +20,10 @@ const local = (path: string): LocalPathInfo => ({ path, root: "/tmp", rel: path.
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(hasFileTabs).mockReturnValue(true);
+  vi.mocked(openPanelFile).mockReturnValue("panel-file");
+  vi.mocked(openBrowserPage).mockResolvedValue("panel-page");
+  vi.mocked(focusBrowserPage).mockResolvedValue(undefined);
   setPrefs({ linkBrowser: "ask", linkBrowserChosen: false, linkActions: true });
 });
 afterEach(cleanup);
@@ -30,9 +36,9 @@ describe("chat link actions", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     if (linkBrowser === "system") {
       expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.test");
-      expect(openBrowserTab).not.toHaveBeenCalled();
+      expect(openBrowserPage).not.toHaveBeenCalled();
     } else {
-      expect(openBrowserTab).toHaveBeenCalledExactlyOnceWith("session", "/workspace", "https://example.test");
+      expect(openBrowserPage).toHaveBeenCalledExactlyOnceWith("/workspace", "https://example.test", { showInPanel: true });
       expect(openUrl).not.toHaveBeenCalled();
     }
   });
@@ -45,22 +51,22 @@ describe("chat link actions", () => {
     fireEvent.click(link);
     expect(await screen.findByRole("dialog", { name: "Open website link" })).toBeTruthy();
     expect(openUrl).not.toHaveBeenCalled();
-    expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
     expect((screen.getByRole("checkbox", { name: "Remember my choice" }) as HTMLInputElement).checked).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: browser === "system" ? "Open in system browser" : "Open in TerminalX browser" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     if (browser === "system") {
       expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.test");
-      expect(openBrowserTab).not.toHaveBeenCalled();
+      expect(openBrowserPage).not.toHaveBeenCalled();
     } else {
-      expect(openBrowserTab).toHaveBeenCalledExactlyOnceWith("session", "/workspace", "https://example.test");
+      expect(openBrowserPage).toHaveBeenCalledExactlyOnceWith("/workspace", "https://example.test", { showInPanel: true });
       expect(openUrl).not.toHaveBeenCalled();
     }
     expect(getPrefs().linkBrowser).toBe("ask");
     fireEvent.click(link);
     expect(await screen.findByRole("dialog")).toBeTruthy();
-    expect(vi.mocked(openUrl).mock.calls.length + vi.mocked(openBrowserTab).mock.calls.length).toBe(1);
+    expect(vi.mocked(openUrl).mock.calls.length + vi.mocked(openBrowserPage).mock.calls.length).toBe(1);
   });
 
   it.each(["system", "terminalx"] as const)("remembers %s for already-rendered links and lets Settings re-enable the chooser", async (browser) => {
@@ -73,7 +79,7 @@ describe("chat link actions", () => {
     // Ticking alone must neither remember a browser nor open anything.
     expect(getPrefs().linkBrowser).toBe("ask");
     expect(openUrl).not.toHaveBeenCalled();
-    expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: browser === "system" ? "Open in system browser" : "Open in TerminalX browser" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(getPrefs()).toMatchObject({ linkBrowser: browser, linkBrowserChosen: true });
@@ -81,8 +87,8 @@ describe("chat link actions", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "second" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(browser === "system" ? openUrl : openBrowserTab).toHaveBeenCalledTimes(2);
-    expect(browser === "system" ? openBrowserTab : openUrl).not.toHaveBeenCalled();
+    expect(browser === "system" ? openUrl : openBrowserPage).toHaveBeenCalledTimes(2);
+    expect(browser === "system" ? openBrowserPage : openUrl).not.toHaveBeenCalled();
     expect(screen.getByRole("link", { name: "second" }).title).toContain(browser === "system" ? "TerminalX Browser" : "System Browser");
 
     act(() => setPrefs({ linkBrowser: "ask" }));
@@ -106,7 +112,7 @@ describe("chat link actions", () => {
     await waitFor(() => expect(document.activeElement).toBe(link));
     expect(getPrefs().linkBrowser).toBe("ask");
     expect(openUrl).not.toHaveBeenCalled();
-    expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
 
     fireEvent.click(link);
     expect((await screen.findByRole("checkbox", { name: "Remember my choice" }) as HTMLInputElement).checked).toBe(false);
@@ -122,7 +128,7 @@ describe("chat link actions", () => {
     fireEvent.click(document.body);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(openUrl).not.toHaveBeenCalled();
-    expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
   });
 
   it.each(["ask", "system", "terminalx"] as const)("preserves modifier-click and the context menu in %s mode", async (linkBrowser) => {
@@ -132,8 +138,8 @@ describe("chat link actions", () => {
     for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
       fireEvent.click(link, { shiftKey: true, ...modifier });
     }
-    expect(linkBrowser === "terminalx" ? openUrl : openBrowserTab).toHaveBeenCalledTimes(2);
-    expect(linkBrowser === "terminalx" ? openBrowserTab : openUrl).not.toHaveBeenCalled();
+    expect(linkBrowser === "terminalx" ? openUrl : openBrowserPage).toHaveBeenCalledTimes(2);
+    expect(linkBrowser === "terminalx" ? openBrowserPage : openUrl).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.contextMenu(link);
@@ -152,7 +158,7 @@ describe("chat link actions", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(openUrl).not.toHaveBeenCalled();
-    expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
   });
 
   it("closes a chooser when the rendered destination changes", async () => {
@@ -173,7 +179,7 @@ describe("chat link actions", () => {
     fireEvent.click(screen.getByRole("link", { name: "contact" }));
     expect(openUrl).toHaveBeenCalledExactlyOnceWith(href);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
   });
 
   it("leaves file and anchor links unaffected in ask mode", async () => {
@@ -183,11 +189,13 @@ describe("chat link actions", () => {
       <ChatLink href="#missing-anchor" context={context}>anchor</ChatLink>
     </>);
     fireEvent.click(screen.getByRole("link", { name: "file" }));
-    await waitFor(() => expect(openFile).toHaveBeenCalledWith("session", "/tmp", "file.txt", undefined, "/workspace"));
+    await waitFor(() => expect(openPanelFile).toHaveBeenCalledWith("session", "/tmp", "file.txt", undefined, "/workspace"));
+    expect(showPanelFile).toHaveBeenCalledWith("panel-file");
+    expect(openFile).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("link", { name: "anchor" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(openUrl).not.toHaveBeenCalled();
-    expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
   });
 
   it("reports a browser failure from the chooser", async () => {
@@ -196,7 +204,7 @@ describe("chat link actions", () => {
     fireEvent.click(screen.getByRole("link", { name: "website" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open in system browser" }));
     expect((await screen.findByRole("alert")).textContent).toContain("No registered browser");
-    expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
   });
 
   describe("saved browser choices", () => {
@@ -210,13 +218,13 @@ describe("chat link actions", () => {
       fireEvent(link, click);
       expect(click.defaultPrevented).toBe(true);
       await waitFor(() => expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.test"));
-      expect(openBrowserTab).not.toHaveBeenCalled();
+      expect(openBrowserPage).not.toHaveBeenCalled();
     });
 
     it.each([{ metaKey: true }, { ctrlKey: true }])("opens the TerminalX alternate on Shift-modifier click (%j)", async (modifier) => {
       render(<ChatLink href="https://example.test" context={context}>website</ChatLink>);
       fireEvent.click(screen.getByRole("link", { name: "website" }), { shiftKey: true, ...modifier });
-      await waitFor(() => expect(openBrowserTab).toHaveBeenCalledExactlyOnceWith("session", "/workspace", "https://example.test"));
+      await waitFor(() => expect(openBrowserPage).toHaveBeenCalledExactlyOnceWith("/workspace", "https://example.test", { showInPanel: true }));
       expect(openUrl).not.toHaveBeenCalled();
       expect(getPrefs().linkBrowser).toBe("system");
     });
@@ -228,9 +236,9 @@ describe("chat link actions", () => {
         "Open in System Browser", "Open in TerminalX Browser", "Copy link",
       ]);
       expect(openUrl).not.toHaveBeenCalled();
-      expect(openBrowserTab).not.toHaveBeenCalled();
+      expect(openBrowserPage).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole("menuitem", { name: "Open in TerminalX Browser" }));
-      await waitFor(() => expect(openBrowserTab).toHaveBeenCalledExactlyOnceWith("session", "/workspace", "https://example.test"));
+      await waitFor(() => expect(openBrowserPage).toHaveBeenCalledExactlyOnceWith("/workspace", "https://example.test", { showInPanel: true }));
       expect(openUrl).not.toHaveBeenCalled();
       expect(getPrefs().linkBrowser).toBe("system");
     });
@@ -242,11 +250,11 @@ describe("chat link actions", () => {
       expect(link.title).toMatch(/^Open in TerminalX Browser; .+-click to open in System Browser$/);
 
       fireEvent.click(link);
-      await waitFor(() => expect(openBrowserTab).toHaveBeenCalledExactlyOnceWith("session", "/workspace", "https://example.test"));
+      await waitFor(() => expect(openBrowserPage).toHaveBeenCalledExactlyOnceWith("/workspace", "https://example.test", { showInPanel: true }));
       expect(openUrl).not.toHaveBeenCalled();
       fireEvent.click(link, { shiftKey: true, metaKey: true });
       await waitFor(() => expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.test"));
-      expect(openBrowserTab).toHaveBeenCalledTimes(1);
+      expect(openBrowserPage).toHaveBeenCalledTimes(1);
 
       fireEvent.contextMenu(link);
       expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
@@ -331,5 +339,51 @@ describe("chat link actions", () => {
     expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
     fireEvent.click(screen.getByRole("menuitem", { name: "Open in System Browser" }));
     expect((await screen.findByRole("alert")).textContent).toContain("No registered browser");
+  });
+});
+
+describe("chat links open beside the chat", () => {
+  it("opens a TerminalX browser link as a focused side panel page, not a session tab", async () => {
+    setPrefs({ linkBrowser: "terminalx" });
+    render(<ChatLink href="https://example.test" context={context}>website</ChatLink>);
+    fireEvent.click(screen.getByRole("link", { name: "website" }));
+    await waitFor(() => expect(showPanelTab).toHaveBeenCalledWith("browser"));
+    expect(openBrowserPage).toHaveBeenCalledExactlyOnceWith("/workspace", "https://example.test", { showInPanel: true });
+    expect(focusBrowserPage).toHaveBeenCalledWith("panel-page");
+    expect(openBrowserTab).not.toHaveBeenCalled();
+  });
+
+  it("keeps the session tab browser and editor pane for a checkout", async () => {
+    vi.mocked(hasFileTabs).mockReturnValue(false);
+    setPrefs({ linkBrowser: "terminalx" });
+    const checkout = { sessionId: "checkout:/workspace", cwd: "/workspace" };
+    render(<>
+      <ChatLink href="https://example.test" context={checkout}>website</ChatLink>
+      <ChatLink href="/tmp/file.txt" context={checkout}>file</ChatLink>
+    </>);
+    fireEvent.click(screen.getByRole("link", { name: "website" }));
+    await waitFor(() => expect(openBrowserTab).toHaveBeenCalledExactlyOnceWith("checkout:/workspace", "/workspace", "https://example.test"));
+    vi.mocked(fs.inspectPath).mockResolvedValue(local("/tmp/file.txt"));
+    fireEvent.click(screen.getByRole("link", { name: "file" }));
+    await waitFor(() => expect(openFile).toHaveBeenCalledWith("checkout:/workspace", "/tmp", "file.txt", undefined, "/workspace"));
+    expect(openPanelFile).not.toHaveBeenCalled();
+    expect(showPanelTab).not.toHaveBeenCalled();
+  });
+
+  it("opens a file from the context menu in the side panel too", async () => {
+    vi.mocked(fs.inspectPath).mockResolvedValue(local("/tmp/notes.txt"));
+    render(<ChatLink href="/tmp/notes.txt" context={context}>notes</ChatLink>);
+    fireEvent.contextMenu(screen.getByRole("link", { name: "notes" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open internally" }));
+    expect(openPanelFile).toHaveBeenCalledWith("session", "/tmp", "notes.txt", undefined, "/workspace");
+    expect(showPanelFile).toHaveBeenCalledWith("panel-file");
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("draws a handed-over file as a filled chip with no outline", () => {
+    render(<ChatLink href="/tmp/report.csv" context={context} file>report.csv</ChatLink>);
+    const chip = screen.getByRole("link", { name: "report.csv" });
+    expect([...chip.classList].filter((c) => /^(border|ring)(-|$)/.test(c))).toEqual([]);
+    expect(chip.className).toContain("bg-veil-raised");
   });
 });

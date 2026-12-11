@@ -40,7 +40,8 @@ function spinning(): boolean[] {
     ...screen.getAllByTestId("status-working").map((mark) => mark.querySelector("svg")!),
     screen.getByRole("img", { name: "Running" }).querySelector("svg")!,
     screen.getByTestId("lead-running").querySelector("svg")!,
-  ].map((svg) => svg.classList.contains("animate-spin"));
+    // A working mark moves either as a spinning icon or as the status pinwheel, which marks its own motion.
+  ].map((svg) => svg.classList.contains("animate-spin") || svg.getAttribute("data-motion") === "live");
 }
 
 const before = getPrefs().animations;

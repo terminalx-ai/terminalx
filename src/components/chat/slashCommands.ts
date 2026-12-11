@@ -1,8 +1,56 @@
-import { createElement } from "react";
-import { Bookmark, FolderPlus, RotateCw, Shield, SlashSquare, Sparkles, TerminalSquare, Users, Zap } from "@/icons";
+import { createElement, type ComponentType } from "react";
+import {
+  Activity,
+  Bookmark,
+  Bot,
+  Brain,
+  Bug,
+  CircleHelp,
+  Code,
+  Coins,
+  Cpu,
+  Download,
+  Eraser,
+  FilePlus,
+  FileSearch,
+  FoldVertical,
+  FolderPlus,
+  Gauge,
+  GitCompare,
+  History,
+  KeyRound,
+  Keyboard,
+  ListTodo,
+  LogIn,
+  LogOut,
+  MessageSquare,
+  Package,
+  Palette,
+  Plug,
+  Puzzle,
+  RotateCw,
+  Settings,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  SlashSquare,
+  Sparkles,
+  SquarePen,
+  Stethoscope,
+  Target,
+  TerminalSquare,
+  Undo2,
+  UserRound,
+  Webhook,
+  Zap,
+} from "@/icons";
+import { PluginGlyph } from "@/components/skills/PluginLogo";
 import type { SlashCommand } from "@/lib/api";
+import type { ActivePluginSlashCommand } from "@/lib/marketplacePlugins";
 import type { PromptSnippet } from "@/lib/prefs";
 import type { PickerItem } from "./PickerMenu";
+import { SwarmBeeIcon } from "./SwarmBeeIcon";
+import { AgentMark } from "@/components/AgentMark";
 
 /** A picker row that is a saved snippet, not an agent command: its id follows. */
 export const SNIPPET_PREFIX = "snippet:";
@@ -85,19 +133,94 @@ export function terminalViewSlashCommand(text: string): string | null {
   return parsed.name;
 }
 
-function appCommandIcon(name: AppSlashCommandName) {
-  switch (name) {
-    case "restart":
-      return createElement(RotateCw, { className: "size-3.5" });
-    case "plan":
-      return createElement(Shield, { className: "size-3.5" });
-    case "fast":
-      return createElement(Zap, { className: "size-3.5" });
-    case "add-dir":
-      return createElement(FolderPlus, { className: "size-3.5" });
-    default:
-      return createElement(SlashSquare, { className: "size-3.5" });
-  }
+type SlashIcon = ComponentType<{ className?: string }>;
+
+/** Where a `/` row comes from: an agent's own list (`SlashCommand["source"]`) or TerminalX itself. */
+export type SlashIconSource = SlashCommand["source"] | "app";
+
+/**
+ * One icon per well-known command, so the `/` menu and the composer chip read at a
+ * glance. Names not listed here fall back to an icon for where they come from.
+ */
+const SLASH_COMMAND_ICONS: Readonly<Record<string, SlashIcon>> = {
+  // TerminalX app commands and swarm.
+  clear: Eraser,
+  restart: RotateCw,
+  plan: Shield,
+  compact: FoldVertical,
+  fast: Zap,
+  "add-dir": FolderPlus,
+  swarm: SwarmBeeIcon,
+  // Common agent built-ins.
+  mcp: Plug,
+  agents: Bot,
+  hooks: Webhook,
+  memory: Brain,
+  permissions: KeyRound,
+  approvals: ShieldCheck,
+  plugins: Package,
+  plugin: Package,
+  model: Cpu,
+  review: FileSearch,
+  "security-review": ShieldAlert,
+  "pr-comments": MessageSquare,
+  init: FilePlus,
+  cost: Coins,
+  usage: Gauge,
+  context: Gauge,
+  status: Activity,
+  config: Settings,
+  settings: Settings,
+  help: CircleHelp,
+  resume: History,
+  rewind: Undo2,
+  undo: Undo2,
+  export: Download,
+  login: LogIn,
+  logout: LogOut,
+  exit: LogOut,
+  quit: LogOut,
+  doctor: Stethoscope,
+  bug: Bug,
+  vim: Keyboard,
+  ide: Code,
+  "terminal-setup": TerminalSquare,
+  todos: ListTodo,
+  theme: Palette,
+  "output-style": Palette,
+  goal: Target,
+  new: SquarePen,
+  diff: GitCompare,
+};
+
+const SOURCE_ICONS: Readonly<Record<SlashIconSource, SlashIcon>> = {
+  app: SlashSquare,
+  builtin: SlashSquare,
+  plugin: Puzzle,
+  user: UserRound,
+  skill: Sparkles,
+};
+
+/** The icon for a `/name` row or chip: a skill always shows as a skill; others by name, then by source. */
+export function slashCommandIcon(name: string, source: SlashIconSource = "builtin"): SlashIcon {
+  if (source === "skill") return Sparkles;
+  return SLASH_COMMAND_ICONS[name.toLowerCase()] ?? SOURCE_ICONS[source] ?? SlashSquare;
+}
+
+function iconElement(name: string, source: SlashIconSource) {
+  return createElement(slashCommandIcon(name, source), { className: "size-3.5" });
+}
+
+/**
+ * A known `/command ` (name, then a space) at the very start of a draft: the part
+ * the composer shows as a chip. `length` covers the slash, the name and the space.
+ */
+export function leadingCommandChip(text: string, known: ReadonlySet<string>): { name: string; length: number } | null {
+  const match = /^\/([^\s/]+) /.exec(text);
+  if (!match) return null;
+  const name = match[1];
+  if (!known.has(name) && !known.has(name.toLowerCase())) return null;
+  return { name, length: match[0].length };
 }
 
 /**
@@ -121,6 +244,7 @@ export function buildSlashPickerItems({
   query,
   commands,
   snippets,
+  pluginCommands = [],
   fastEnabled = false,
   includeAppCommands = true,
   availableAppCommands,
@@ -130,6 +254,8 @@ export function buildSlashPickerItems({
   query: string;
   commands: readonly SlashCommand[];
   snippets: readonly (PromptSnippet | SlashSnippetLike)[];
+  /** Active slash commands provided by enabled Marketplace plugins (e.g. `/gdocs`, `/gsheets`, `/gmail`). */
+  pluginCommands?: readonly ActivePluginSlashCommand[];
   fastEnabled?: boolean;
   includeAppCommands?: boolean;
   /** Restrict TerminalX app commands to a supported subset without duplicating `APP_SLASH_COMMANDS`. */
@@ -160,7 +286,7 @@ export function buildSlashPickerItems({
       detail: cmd.description,
       hint: cmd.argumentHint,
       group: "TerminalX",
-      icon: appCommandIcon(cmd.name),
+      icon: iconElement(cmd.name, "app"),
     }));
 
   if (includeSwarmCommand && matches(SWARM_SLASH_COMMAND.name, SWARM_SLASH_COMMAND.description)) {
@@ -170,7 +296,7 @@ export function buildSlashPickerItems({
       detail: SWARM_SLASH_COMMAND.description,
       hint: SWARM_SLASH_COMMAND.argumentHint,
       group: "TerminalX",
-      icon: createElement(Users, { className: "size-3.5" }),
+      icon: iconElement(SWARM_SLASH_COMMAND.name, "app"),
     });
   }
 
@@ -193,12 +319,37 @@ export function buildSlashPickerItems({
       };
     });
 
+  const pluginItems: PickerItem[] = [];
+  const shownPluginNames = new Set<string>();
+  for (const cmd of pluginCommands) {
+    const key = cmd.name.toLowerCase();
+    if (shownAppNames.has(key) || shownPluginNames.has(key)) continue;
+    if (includeSwarmCommand && key === SWARM_SLASH_COMMAND.name) continue;
+    if (!matches(cmd.name, cmd.description) && !matches(cmd.pluginTitle, cmd.description)) continue;
+    shownPluginNames.add(key);
+    pluginItems.push({
+      id: cmd.name,
+      label: `/${cmd.name}`,
+      detail: cmd.description,
+      hint: cmd.pluginTitle,
+      group: "Plugins",
+      icon: createElement(PluginGlyph, {
+        name: cmd.pluginName,
+        icon: cmd.icon,
+        tint: cmd.tint,
+        className: "size-3.5",
+      }),
+    });
+  }
+
   const agentCommands: PickerItem[] = [];
   const skillCommands: PickerItem[] = [];
   const agentLabel = agentGroupLabel(harness);
+  const agentLogo = createElement(AgentMark, { id: harness, decorative: true, className: "size-3" });
 
   for (const cmd of commands) {
     if (shownAppNames.has(cmd.name.toLowerCase())) continue;
+    if (shownPluginNames.has(cmd.name.toLowerCase())) continue;
     if (includeSwarmCommand && cmd.name.toLowerCase() === SWARM_SLASH_COMMAND.name) continue;
     if (!matches(cmd.name, cmd.description)) continue;
     if (cmd.source === "skill") {
@@ -208,7 +359,7 @@ export function buildSlashPickerItems({
         detail: cmd.description,
         hint: cmd.argumentHint,
         group: "Skills",
-        icon: createElement(Sparkles, { className: "size-3.5" }),
+        icon: iconElement(cmd.name, "skill"),
       });
     } else {
       const opensTerminal = TERMINAL_VIEW_SLASH_COMMANDS.has(cmd.name.toLowerCase());
@@ -219,13 +370,15 @@ export function buildSlashPickerItems({
         badge: opensTerminal ? "opens terminal view" : undefined,
         hint: cmd.argumentHint ?? (!opensTerminal && cmd.source !== "builtin" ? cmd.source : undefined),
         group: agentLabel,
-        icon: createElement(opensTerminal ? TerminalSquare : SlashSquare, { className: "size-3.5" }),
+        groupIcon: agentLogo,
+        icon: iconElement(cmd.name, cmd.source),
       });
     }
   }
 
   return [
     ...appItems,
+    ...pluginItems.slice(0, 30),
     ...snippetItems,
     ...agentCommands.slice(0, 30),
     ...skillCommands.slice(0, 30),

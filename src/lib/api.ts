@@ -21,6 +21,30 @@ import {
   type WorkspaceConnectionState,
   type WorkspaceTransport,
 } from "@terminalx/portable/workspace";
+
+/** Which edge of a turn a chat reset/undo targets (`beforeTurn` = undo Turn N and after; `afterTurn` = keep Turn N). */
+export type ResetBoundary = "beforeTurn" | "afterTurn";
+
+/** One file affected by a chat reset/undo preview (diff direction: current -> target). */
+export interface ResetPreviewFile {
+  path: string;
+  oldPath?: string | null;
+  status: "added" | "modified" | "deleted" | "renamed";
+  additions: number;
+  deletions: number;
+  binary?: boolean;
+}
+
+/** Dry-run preview of resetting/undoing a chat to `endSeq`. */
+export interface ResetChatPreview {
+  canRevertFiles: boolean;
+  unavailableReason: string | null;
+  files: ResetPreviewFile[];
+  overlap: string[];
+  overlapToken: string | null;
+  isRunning: boolean;
+  rewindStrategy: "nativeJsonl" | "freshSession" | "contextHandoff" | "none";
+}
 import type {
   BranchInfo,
   DetectedFavicon,
@@ -3157,9 +3181,24 @@ export const agent = {
   noteTyping: (sessionId: string, tabId: string) => invoke<void>("tab_note_typing", { sessionId, tabId }),
   /** The hard stop: ends the tab's agent process, keeping what it needs to resume. */
   stop: (sessionId: string, tabId: string) => invoke<void>("stop_tab", { sessionId, tabId }),
+  /** Dry-run preview of resetting or undoing a chat to `endSeq`. */
+  previewResetChat: (sessionId: string, tabId: string, endSeq: number, boundary?: ResetBoundary) =>
+    invoke<ResetChatPreview>("preview_reset_chat", {
+      sessionId,
+      tabId,
+      endSeq,
+      ...(boundary ? { boundary } : {}),
+    }),
   /** `confirm`: the token from an overlap refusal, to go ahead with exactly the plan that was shown. */
-  resetChat: (sessionId: string, tabId: string, endSeq: number | null, resetFiles: boolean, confirm?: string | null) =>
-    invoke<string | null>("reset_chat", { sessionId, tabId, endSeq, resetFiles, confirm: confirm ?? null }),
+  resetChat: (sessionId: string, tabId: string, endSeq: number | null, resetFiles: boolean, confirm?: string | null, boundary?: ResetBoundary) =>
+    invoke<string | null>("reset_chat", {
+      sessionId,
+      tabId,
+      endSeq,
+      resetFiles,
+      confirm: confirm ?? null,
+      ...(boundary ? { boundary } : {}),
+    }),
   cancelQueued: (sessionId: string, tabId: string, messageId: string) =>
     invoke<QueuedMessage | null>("cancel_queued", { sessionId, tabId, messageId }),
   /** Send a message the CLI holds behind its running turn now: the turn is interrupted and the message typed again. */

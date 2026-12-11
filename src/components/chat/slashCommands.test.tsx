@@ -120,3 +120,82 @@ describe("slashCommands grouping and ordering (PRO-211)", () => {
     expect(terminalViewSlashCommand("hello /mcp")).toBeNull();
   });
 });
+
+describe("PickerMenu match highlight", () => {
+  it("marks the typed query in the label and detail without changing their text", () => {
+    render(
+      <PickerMenu
+        items={[{ id: "review", label: "/review", detail: "Review a pull request" }]}
+        highlighted={0}
+        onPick={vi.fn()}
+        onHover={vi.fn()}
+        title="Commands"
+        empty="None"
+        highlight="rev"
+      />,
+    );
+    const option = screen.getByRole("option");
+    expect(option.textContent).toBe("/reviewReview a pull request");
+    const marks = option.querySelectorAll("mark[data-picker-match]");
+    expect(Array.from(marks).map((m) => m.textContent)).toEqual(["rev", "Rev"]);
+  });
+
+  it("marks nothing without a query", () => {
+    render(
+      <PickerMenu items={[{ id: "a", label: "/a", detail: "A" }]} highlighted={0} onPick={vi.fn()} onHover={vi.fn()} title="Commands" empty="None" highlight="" />,
+    );
+    expect(screen.getByRole("option").querySelector("mark")).toBeNull();
+  });
+});
+
+describe("slash picker icons", () => {
+  function renderPicker(harness: string) {
+    const items = buildSlashPickerItems({
+      harness,
+      query: "",
+      snippets: [],
+      includeSwarmCommand: true,
+      commands: [
+        { name: "model", description: "Pick a model", source: "builtin" },
+        { name: "ship-it", description: "Ship", source: "plugin" },
+        { name: "tdd", description: "Test first", source: "skill" },
+      ],
+    });
+    render(<PickerMenu items={items} highlighted={0} onPick={vi.fn()} onHover={vi.fn()} title="Commands" empty="None" />);
+  }
+
+  it("shows the swarm's coordinator bee on the /swarm row only", () => {
+    renderPicker("claude");
+    const swarm = screen.getByRole("option", { name: /\/swarm/ });
+    const bee = swarm.querySelector("[data-testid='slash-icon-swarm-bee']");
+    expect(bee).not.toBeNull();
+    expect(bee?.querySelector("svg")?.getAttribute("width")).toBe("14");
+    expect(bee?.querySelector("svg")?.getAttribute("height")).toBe("14");
+    expect(screen.getAllByTestId("slash-icon-swarm-bee")).toHaveLength(1);
+  });
+
+  it("shows the agent's logo before the agent group header and nothing on the others", () => {
+    renderPicker("codex");
+    const agent = document.querySelector("[data-picker-group='Codex']");
+    expect(agent?.textContent).toBe("Codex");
+    expect(agent?.querySelector("svg[data-agent-id='codex']")).not.toBeNull();
+    expect(document.querySelector("[data-picker-group='TerminalX'] svg")).toBeNull();
+    expect(document.querySelector("[data-picker-group='Skills'] svg")).toBeNull();
+  });
+
+  it("renders an optional group icon in a header", () => {
+    render(
+      <PickerMenu
+        items={[{ id: "a", label: "/a", group: "Group A", groupIcon: <svg data-testid="group-a-icon" /> }]}
+        highlighted={0}
+        onPick={vi.fn()}
+        onHover={vi.fn()}
+        title="Commands"
+        empty="None"
+      />,
+    );
+    const header = document.querySelector("[data-picker-group='Group A']");
+    expect(header?.querySelector("[data-testid='group-a-icon']")).not.toBeNull();
+    expect(header?.textContent).toBe("Group A");
+  });
+});

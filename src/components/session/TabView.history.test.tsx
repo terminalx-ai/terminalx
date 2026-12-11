@@ -32,8 +32,13 @@ vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null 
 // The transcript is not under test; the real composer in its footer is, and
 // the message it hands the chat to draw as sending (#727).
 vi.mock("@/components/chat/Chat", () => ({
-  Chat: ({ footer, sending }: { footer: React.ReactNode; sending?: { text: string } | null }) => (
-    <div>{sending && <div role="status" data-text={sending.text}>Sending…</div>}{footer}</div>
+  Chat: ({ footer, sending, loadError, onRetryLoad }: { footer: React.ReactNode; sending?: { text: string } | null; loadError?: string | null; onRetryLoad?: () => void }) => (
+    <div>
+      {sending && <div role="status" data-text={sending.text}>Sending…</div>}
+      {loadError != null && <div role="alert" data-testid="load-error">{loadError}</div>}
+      {onRetryLoad && <button type="button" onClick={onRetryLoad}>Retry load</button>}
+      {footer}
+    </div>
   ),
 }));
 vi.mock("@/components/chat/Dictation", () => ({ DictationStatus: () => null, MicButton: () => null, useDictationInto: () => ({ dictating: false, toggle: vi.fn(), finish: vi.fn(), prepareSend: vi.fn(() => vi.fn()) }), useDictationShortcuts: vi.fn() }));
@@ -463,5 +468,21 @@ describe("a mention's @ on an open cloud session (PRO-141)", () => {
     } finally {
       configureMentionMarks(null);
     }
+  });
+});
+
+describe("a saved conversation that cannot be read", () => {
+  it("hands the chat the error and a Retry that reads the conversation again", async () => {
+    let reads = 0;
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: { text?: string }) => {
+      if (command === "load_tab_events" && ++reads === 1) throw new Error("database is locked");
+      return base(command, args);
+    });
+    const view = render(<LocalTab />);
+    expect((await view.findByTestId("load-error")).textContent).toBe("database is locked");
+    fireEvent.click(view.getByRole("button", { name: "Retry load" }));
+    await waitFor(() => expect(view.queryByTestId("load-error")).toBeNull());
+    expect(reads).toBe(2);
   });
 });

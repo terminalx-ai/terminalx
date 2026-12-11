@@ -68,13 +68,17 @@ export function SideQuestionDrawer({
   const [question, setQuestion] = useState("");
   const [showSnapshot, setShowSnapshot] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
 
-  // Lazily fork the bounded snapshot when opened.
+  // Lazily fork the bounded snapshot when opened and focus the input once per open/session change
+  // so streaming `turns` ticks never steal focus from the main composer or transcript scroller.
   useEffect(() => {
     if (!open) return;
-    openSideQuestionThread(sessionId, turns);
-    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-  }, [open, sessionId, turns]);
+    openSideQuestionThread(sessionId, turnsRef.current);
+    const raf = requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(raf);
+  }, [open, sessionId]);
 
   if (!open) return null;
 

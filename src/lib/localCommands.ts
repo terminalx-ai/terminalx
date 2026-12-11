@@ -6,6 +6,12 @@ const harnessFallbackCache = new Map<string, ComposerCommandList>();
 
 const commandsAsked = new Map<string, Promise<ComposerCommandList>>();
 
+/** Clear cached CLI slash commands (e.g. after installing/removing Marketplace plugin skills). */
+export function invalidateLocalCommands(): void {
+  commandCache.clear();
+  harnessFallbackCache.clear();
+}
+
 /** A local tab's commands: asked of the harness once per directory, with SWR fallback across worktrees. */
 export function localCommands(cwd: string, harness: string): ComposerCommands {
   const key = `${cwd}|${harness}`;

@@ -1,4 +1,5 @@
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
+import { pinwheelForStatus, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
 import { thisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
@@ -13,6 +14,8 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { UpdateButton } from "./UpdateNotice";
+import { showPanelTab } from "@/lib/panelTab";
+import { ariaKeyShortcut, joinKeycaps, keycaps, useKeymap } from "@/lib/shortcuts";
 import { WithTooltip } from "@/components/ui/tooltip";
 import {
   AsyncContextMenu,
@@ -80,10 +83,9 @@ import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { showRunView, useRunsByLead } from "@/lib/orchestration";
 import { familyHolds, nestWorkers, workerTitle } from "@/lib/runFamily";
 import { rowMeta, StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { statusText, statusTooltip, type StatusDescription } from "@terminalx/portable/sessionStatus";
+import { statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { useSessionRowStatus } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
-import { SidebarUsageButton } from "./StatusBar";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { MachinesSection } from "@/components/machines/MachinesSection";
 import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
@@ -602,8 +604,6 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       ),
     [filter, store.sessions, store.selectedSessionId, reviewers, bots, visibility.showWorkerSessions, prefs],
   );
-  // Dedicated Archived Sub-View: when Show archived is active (and no live filter overrides it), swap the list cleanly.
-  const showArchived = store.showArchived && filter.filter === "all";
   const archivedList = useMemo(
     () =>
       archivedConversations(
@@ -657,6 +657,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden && !groups.some((group) => canon(group.path) === canon(project.path))), [projects, groups]);
   const showLocal = envFilter !== "remote";
   const showRemote = envFilter !== "local";
+  const isCloudProjectFilter = Boolean(prefs.sidebarProject?.startsWith("cloud:"));
+  // Dedicated Archived Sub-View: when Show archived is active on local/all views (and no live filter or cloud-only project filter overrides it), swap the list cleanly.
+  const showArchived = showLocal && !isCloudProjectFilter && store.showArchived && filter.filter === "all";
   const quickJumpSlots = useMemo(() => {
     const slots = new Map<string, number>();
     if (!showLocal) return slots;
@@ -773,8 +776,6 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
             chatsPath={chatsPath}
             workspaces={store.workspaces}
             selectedId={store.selectedSessionId}
-            showRemote={showRemote}
-            onOpenOrganizations={() => onOpenSettings("organizations")}
             onBack={() => setShowArchived(false)}
           />
         ) : (
@@ -878,6 +879,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         showAccountFooter={visibility.showAccountFooter}
         onOpenAccount={onOpenAccount}
         onOpenSettings={onOpenSettings}
+        onOpenIssues={onOpenIssues}
       />
     </div>
   );
@@ -916,9 +918,7 @@ export function ArchivedSidebarView({
   chatsPath,
   workspaces,
   selectedId,
-  showRemote,
   groupByStatus = false,
-  onOpenOrganizations,
   onBack,
 }: {
   sessions: SessionEntry[];
@@ -926,9 +926,7 @@ export function ArchivedSidebarView({
   chatsPath: string | null;
   workspaces: Record<string, Workspace[]>;
   selectedId: string | null;
-  showRemote: boolean;
   groupByStatus?: boolean;
-  onOpenOrganizations: () => void;
   onBack: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -1039,11 +1037,10 @@ export function ArchivedSidebarView({
           </Button>
           <span
             title={`Archived (${sessions.length})`}
-            className="ml-auto min-w-0 truncate text-xs font-medium tabular-nums text-muted-foreground"
+            className="ml-auto min-w-0 truncate pr-1 text-xs font-medium tabular-nums text-muted-foreground"
           >
             Archived ({sessions.length})
           </span>
-          <ViewMenu />
         </div>
         <div className="relative mt-1 min-w-0">
           <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
@@ -1167,25 +1164,28 @@ export function ArchivedSidebarView({
         </>
       )}
 
-      {showRemote && (
-        <>
-          <MachinesSection />
-          <CloudOrganizations onOpenOrganizations={onOpenOrganizations} />
-        </>
-      )}
     </div>
   );
 }
 
-/** Quiet bottom-left Settings footer with compact Usage popover trigger and account icon; the full account bar stays behind `showAccountFooter`. */
+/** Shared look of the footer's icon buttons: square, calm, inset focus ring; narrower only through the footer's container query. */
+const FOOTER_ICON =
+  "size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:size-6";
+
+/**
+ * The sidebar's footer: one quiet row of icons. Settings (with its key hint), Pull requests and Issues lead; Update and the account
+ * sit at the far end. The full account bar stays behind `showAccountFooter`.
+ */
 export function SidebarFooter({
   showAccountFooter,
   onOpenAccount,
   onOpenSettings,
+  onOpenIssues,
 }: {
   showAccountFooter: boolean;
   onOpenAccount: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
+  onOpenIssues: () => void;
 }) {
   if (showAccountFooter) {
     return (
@@ -1203,35 +1203,94 @@ export function SidebarFooter({
       </div>
     );
   }
+  return <SidebarIconFooter onOpenAccount={onOpenAccount} onOpenSettings={onOpenSettings} onOpenIssues={onOpenIssues} />;
+}
+
+/** Why Pull requests waits: the panel it opens belongs to a session. */
+const PRS_NEED_SESSION = "Open a session to see pull requests";
+
+function SidebarIconFooter({
+  onOpenAccount,
+  onOpenSettings,
+  onOpenIssues,
+}: {
+  onOpenAccount: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
+  onOpenIssues: () => void;
+}) {
+  const store = useSessionStore();
+  const hasSession = store.selectedSessionId != null && store.sessions.some((entry) => entry.id === store.selectedSessionId);
+  const prsReasonId = useId();
+  const settingsBinding = useKeymap()["app.settings"][0];
+  const settingsKeys = settingsBinding ? keycaps(settingsBinding) : [];
+  // A pointer click drops focus so the tooltip does not linger; the keyboard keeps it for the next Tab.
+  const run = (action: () => void) => (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (event.detail > 0) event.currentTarget.blur();
+    action();
+  };
   return (
+    // The frame is the container, so the row inside it can tighten its own padding and gap at narrow widths.
+    <div className="@container/sidebar-footer shrink-0 border-t border-hairline" data-sidebar-footer-frame>
     <div
-      className="@container/sidebar-footer flex shrink-0 items-center gap-1 overflow-hidden border-t border-hairline px-2 pb-2 pt-1.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5"
+      className="flex flex-nowrap items-center gap-1 overflow-hidden px-2 pb-2 pt-1.5 @max-[220px]/sidebar-footer:gap-0.5 @max-[220px]/sidebar-footer:px-1.5"
       data-testid="sidebar-footer"
     >
-      <WithTooltip label="Settings" shortcut="app.settings" side="top">
+      {/* Its key hint sits beside the icon, so the tooltip only names it. */}
+      <WithTooltip label="Settings" side="top">
         <Button
           variant="ghost"
-          className="mr-auto h-8 min-w-0 shrink justify-start gap-2 rounded-lg px-2.5 text-sm font-normal text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:gap-1.5 @max-[220px]/sidebar-footer:px-1.5"
+          size="sm"
+          // The row's icon look, widened to hold the hint: the same height and padding at rest, hover and focus.
+          className="h-7 shrink-0 gap-1.5 rounded-lg px-1.5 text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[220px]/sidebar-footer:h-6 @max-[220px]/sidebar-footer:gap-1 @max-[220px]/sidebar-footer:px-1"
           aria-label="Settings"
+          aria-keyshortcuts={settingsBinding ? ariaKeyShortcut(settingsBinding) : undefined}
           data-testid="sidebar-footer-settings"
-          onClick={(event) => {
-            if (event.detail > 0) event.currentTarget.blur();
-            onOpenSettings();
-          }}
+          onClick={run(() => onOpenSettings())}
         >
-          <Settings />
-          <span className="min-w-0 truncate">Settings</span>
+          <Settings aria-hidden />
+          {settingsKeys.length > 0 && (
+            // Never wraps; only at the narrowest width, where it cannot fit, does it give way to the icon alone.
+            <kbd
+              aria-hidden
+              className="whitespace-nowrap font-sans text-2xs font-medium text-faint @max-[168px]/sidebar-footer:hidden"
+              data-testid="sidebar-footer-settings-kbd"
+            >
+              {joinKeycaps(settingsKeys)}
+            </kbd>
+          )}
         </Button>
       </WithTooltip>
-      <SidebarUsageButton
-        onOpenAgentSettings={() => onOpenSettings("agents")}
-        onOpenUsageDetails={() => onOpenSettings("stats")}
-      />
-      <div className="contents @max-[220px]/sidebar-footer:[&_button]:min-w-0 @max-[220px]/sidebar-footer:[&_button]:gap-1 @max-[220px]/sidebar-footer:[&_button]:px-1.5">
-        <UpdateButton />
+      <WithTooltip label={hasSession ? "Pull requests" : PRS_NEED_SESSION} shortcut={hasSession ? "panel.repository" : undefined} side="top">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          // aria-disabled rather than disabled: it stays focusable, so its tooltip says why it waits.
+          className={cn(FOOTER_ICON, "aria-disabled:cursor-default aria-disabled:text-faint aria-disabled:hover:bg-transparent aria-disabled:hover:text-faint")}
+          aria-label="Pull requests"
+          aria-disabled={hasSession ? undefined : true}
+          aria-describedby={hasSession ? undefined : prsReasonId}
+          data-testid="sidebar-footer-prs"
+          onClick={run(() => {
+            if (hasSession) showPanelTab("branch");
+          })}
+        >
+          <GitPullRequest aria-hidden />
+        </Button>
+      </WithTooltip>
+      {!hasSession && <span id={prsReasonId} hidden>{PRS_NEED_SESSION}</span>}
+      <WithTooltip label="Issues" shortcut="app.issues" side="top">
+        <Button variant="ghost" size="icon-sm" className={FOOTER_ICON} aria-label="Issues" data-testid="sidebar-footer-issues" onClick={run(onOpenIssues)}>
+          <CircleDot aria-hidden />
+        </Button>
+      </WithTooltip>
+      <span aria-hidden className="min-w-0 flex-1" data-testid="sidebar-footer-spacer" />
+      <UpdateButton compact />
+      {/* The account menu (who is signed in, Log out), or Sign in, as one quiet icon at the far end. */}
+      {/* Its wrapper is a flex box, so no line box makes it taller than the icon and lifts it off the row's centre. */}
+      <div className="contents @max-[220px]/sidebar-footer:[&_button]:size-6 [&>div]:flex [&>div]:items-center">
+        <AccountSidebarEntry onOpenAccount={onOpenAccount} compact />
       </div>
-      {/* The account menu (who is signed in, Log out), or Sign in, kept to one quiet icon beside Settings. */}
-      <AccountSidebarEntry onOpenAccount={onOpenAccount} compact />
+    </div>
     </div>
   );
 }
@@ -2580,8 +2639,8 @@ export function ConversationRow({
             className="flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"
           >
             <span className="flex w-full min-w-0 items-center gap-2">
-              {/* Subtle live working/waiting/error dot on active rows by default; full status icons stay behind visibility.showStatusMarks. */}
-              {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : <LiveRowStatusDot status={rowStatus} />}
+              {/* Leading status icons stay behind visibility.showStatusMarks; by default a row's status is its one trailing mark, so titles line up. */}
+              {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
               <span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(session.manualStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground")}>{title}</span>
@@ -2603,14 +2662,10 @@ export function ConversationRow({
                   title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
                   data-testid="row-status-dot"
                   data-status-tone={calmMark.tone}
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    yieldsToRowActions,
-                    calmMark.tone === "waiting" && "bg-warning",
-                    calmMark.tone === "error" && "bg-destructive",
-                    calmMark.tone === "working" && "bg-info motion-safe:animate-pulse",
-                  )}
-                />
+                  className={cn("inline-flex shrink-0", yieldsToRowActions)}
+                >
+                  <StatusPinwheel state={pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone]} decorative />
+                </span>
               )}
               {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>removed</span>}
               {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>archived</span>}
@@ -2692,29 +2747,4 @@ export function ConversationRow({
 }
 const NO_PEERS: SessionEntry[] = [];
 
-function liveStatusTone(status: StatusDescription): "working" | "waiting" | "error" | null {
-  if (status.icon === "working") return "working";
-  if (status.icon === "approval" || status.icon === "attention") return "waiting";
-  if (status.icon === "failing") return "error";
-  return null;
-}
-
-/** Subtle 6px live indicator for working, waiting, or failing rows while keeping idle rows calm and uncluttered. */
-function LiveRowStatusDot({ status }: { status: StatusDescription }) {
-  const tone = liveStatusTone(status);
-  if (!tone) return null;
-  return (
-    <span
-      aria-hidden
-      title={statusTooltip(status)}
-      data-testid="live-row-status"
-      data-live-status={tone}
-      className={cn(
-        "size-1.5 shrink-0 rounded-full",
-        tone === "working" && "bg-info ring-2 ring-info/25 animate-pulse-soft",
-        tone === "waiting" && "bg-warning ring-2 ring-warning/25",
-        tone === "error" && "bg-destructive ring-2 ring-destructive/25",
-      )}
-    />
-  );
-}
+const TONE_PINWHEEL = { working: "working", waiting: "needs-you", error: "failed" } as const satisfies Record<string, PinwheelState>;

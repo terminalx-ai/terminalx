@@ -11,6 +11,37 @@ pub struct Anchor<'a> {
     pub message_id: Option<&'a str>,
 }
 
+/// Anchor information for tolerant conversation rewind: prefers the last
+/// retained assistant text, and can also cut right before the first dropped
+/// user prompt (covering tool-only or aborted turns).
+pub struct ResetAnchor<'a> {
+    pub assistant: Option<Anchor<'a>>,
+    pub next_user_text: Option<&'a str>,
+}
+
+pub fn anchor_for_retained<'a>(retained: &'a [AgentEvent], dropped: &'a [AgentEvent]) -> ResetAnchor<'a> {
+    let mut assistant = None;
+    for event in retained.iter().rev().filter(|e| e.subagent.is_none()) {
+        match &event.payload {
+            Payload::AssistantText { text, block } if !text.is_empty() => {
+                assistant = Some(Anchor {
+                    timestamp: event.message_ts.as_deref().unwrap_or(&event.ts),
+                    text,
+                    message_id: block.as_ref().map(|b| b.message_id.as_str()),
+                });
+                break;
+            }
+            Payload::TurnStarted { .. } | Payload::UserMessage { .. } => break,
+            _ => {}
+        }
+    }
+    let next_user_text = dropped.iter().filter(|e| e.subagent.is_none()).find_map(|event| match &event.payload {
+        Payload::UserMessage { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    });
+    ResetAnchor { assistant, next_user_text }
+}
+
 pub fn anchor(events: &[AgentEvent], end_seq: u64) -> Result<(usize, Anchor<'_>)> {
     let end = events.iter().position(|e| e.seq == end_seq && e.subagent.is_none()
         && matches!(e.payload, Payload::TurnCompleted { status: TurnStatus::Ok, .. }))
@@ -49,6 +80,35 @@ pub fn duplicate(harness: &str, source: &str, old_id: &str, new_id: &str, anchor
         _ => bail!("Reset supports Claude Code and Codex CLI conversations only."),
     };
     records.truncate(end);
+    serialize_rewritten(harness, records, old_id, new_id)
+}
+
+/// Tolerant prefix duplication for chat rewind across `Pty`, `StructuredStdio`,
+/// and `ExperimentalCodexStdio`: tolerates unknown future CLI record types and
+/// matches either the retained turn's answer or the boundary strictly before
+/// the first dropped user prompt (covering tool-only and aborted turns).
+pub fn duplicate_for_reset(
+    harness: &str,
+    source: &str,
+    old_id: &str,
+    new_id: &str,
+    anchor: Option<&ResetAnchor<'_>>,
+) -> Result<String> {
+    ensure!(uuid::Uuid::parse_str(old_id).is_ok() && uuid::Uuid::parse_str(new_id).is_ok(), "Invalid conversation id.");
+    let mut records: Vec<Value> = source.lines().filter(|l| !l.trim().is_empty())
+        .map(|line| serde_json::from_str(line).context("Invalid transcript JSON."))
+        .collect::<Result<_>>()?;
+    ensure!(!records.is_empty(), "The agent's transcript is empty.");
+    let end = match harness {
+        "claude" => claude_tolerant(&records, old_id, anchor)?,
+        "codex" => codex_tolerant(&records, old_id, anchor)?,
+        _ => bail!("Native transcript duplication supports Claude and Codex only."),
+    };
+    records.truncate(end);
+    serialize_rewritten(harness, records, old_id, new_id)
+}
+
+fn serialize_rewritten(harness: &str, records: Vec<Value>, old_id: &str, new_id: &str) -> Result<String> {
     let mut out = String::new();
     for mut record in records {
         if harness == "claude" {
@@ -72,6 +132,161 @@ pub fn duplicate(harness: &str, source: &str, old_id: &str, new_id: &str, anchor
         out.push('\n');
     }
     Ok(out)
+}
+
+fn claude_user_matches(v: &Value, expected: &str) -> bool {
+    let content = &v["message"]["content"];
+    if let Some(s) = content.as_str() {
+        return s.trim() == expected.trim();
+    }
+    if let Some(parts) = content.as_array() {
+        return parts.iter().any(|p| p["type"] == "text" && p["text"].as_str().is_some_and(|t| t.trim() == expected.trim()));
+    }
+    false
+}
+
+fn claude_tolerant(records: &[Value], id: &str, anchor: Option<&ResetAnchor<'_>>) -> Result<usize> {
+    let mut strict_matched = Vec::new();
+    let mut relaxed_matched = Vec::new();
+    let mut next_user_matched = Vec::new();
+    let mut messages = false;
+    for (i, v) in records.iter().enumerate() {
+        let Some(kind) = v["type"].as_str() else { continue };
+        ensure!(v.get("sessionId").is_none_or(|s| s == id), "Claude transcript contains another conversation.");
+        if matches!(kind, "user" | "assistant") {
+            messages = true;
+        }
+        if let Some(ra) = anchor {
+            if kind == "assistant" && v["isSidechain"] != true {
+                if let Some(a) = &ra.assistant {
+                    let has_text = v["message"]["content"]
+                        .as_array()
+                        .is_some_and(|parts| parts.iter().any(|p| p["type"] == "text" && p["text"] == a.text));
+                    if has_text {
+                        if same_time(v["timestamp"].as_str().unwrap_or(""), a.timestamp)
+                            && v["message"]["stop_reason"] == "end_turn"
+                        {
+                            strict_matched.push(i + 1);
+                        }
+                        relaxed_matched.push(i + 1);
+                    }
+                }
+            }
+            if kind == "user" && v["isSidechain"] != true {
+                if let Some(next_text) = ra.next_user_text {
+                    if claude_user_matches(v, next_text) && i > 0 {
+                        next_user_matched.push(i);
+                    }
+                }
+            }
+        }
+    }
+    ensure!(messages, "Claude transcript has no messages.");
+    let Some(_) = anchor else {
+        return Ok(records.len());
+    };
+    if strict_matched.len() == 1 {
+        return Ok(strict_matched[0]);
+    }
+    if relaxed_matched.len() == 1 {
+        return Ok(relaxed_matched[0]);
+    }
+    if next_user_matched.len() == 1 {
+        return Ok(next_user_matched[0]);
+    }
+    bail!("Cannot uniquely locate this turn boundary in the Claude transcript.")
+}
+
+fn codex_user_matches(v: &Value, expected: &str) -> bool {
+    let kind = v["type"].as_str().unwrap_or("");
+    let p = &v["payload"];
+    if kind == "event_msg" && p["type"] == "user_message" {
+        return p["message"].as_str().is_some_and(|s| s.trim() == expected.trim());
+    }
+    if kind == "response_item" && p["type"] == "message" && p["role"] == "user" {
+        if let Some(parts) = p["content"].as_array() {
+            return parts.iter().any(|part| part["text"].as_str().is_some_and(|t| t.trim() == expected.trim()));
+        }
+    }
+    false
+}
+
+fn codex_tolerant(records: &[Value], id: &str, anchor: Option<&ResetAnchor<'_>>) -> Result<usize> {
+    ensure!(records[0]["type"] == "session_meta" && records[0]["payload"]["id"] == id, "Invalid Codex rollout header.");
+    let Some(ra) = anchor else {
+        return Ok(records.len());
+    };
+    let mut strict_matches = Vec::new();
+    let mut relaxed_matches = Vec::new();
+    let mut next_user_cuts = Vec::new();
+    for (i, v) in records.iter().enumerate() {
+        let kind = v["type"].as_str().unwrap_or("");
+        let p = &v["payload"];
+        if let Some(a) = &ra.assistant {
+            if kind == "response_item"
+                && p["type"] == "message"
+                && p["role"] == "assistant"
+                && p["content"].as_array().is_some_and(|parts| parts.iter().any(|part| part["text"] == a.text))
+            {
+                let turn = p["internal_chat_message_metadata_passthrough"]["turn_id"].as_str();
+                let mut end = None;
+                let mut relaxed_end = i + 1;
+                for (j, later) in records.iter().enumerate().skip(i + 1) {
+                    let lkind = later["type"].as_str().unwrap_or("");
+                    let lpt = later["payload"]["type"].as_str().unwrap_or("");
+                    if lkind == "event_msg" && lpt == "task_complete" && turn.is_some_and(|t| later["payload"]["turn_id"] == t) {
+                        end = Some(j + 1);
+                        relaxed_end = j + 1;
+                        break;
+                    }
+                    if lkind == "event_msg" && matches!(lpt, "task_complete" | "turn_aborted") {
+                        relaxed_end = j + 1;
+                        break;
+                    }
+                    if lkind == "token_usage_record" || (lkind == "event_msg" && lpt == "token_count") {
+                        relaxed_end = j + 1;
+                    } else {
+                        break;
+                    }
+                }
+                if a.message_id.is_some_and(|mid| p["id"] == mid) {
+                    if let Some(end) = end {
+                        strict_matches.push(end);
+                    }
+                }
+                relaxed_matches.push(relaxed_end);
+            }
+        }
+        if let Some(next_text) = ra.next_user_text {
+            if codex_user_matches(v, next_text) && i > 1 {
+                // Step back over turn_context / task_started that immediately precede this user message.
+                let mut cut = i;
+                while cut > 1 {
+                    let prev = &records[cut - 1];
+                    let pkind = prev["type"].as_str().unwrap_or("");
+                    let ppt = prev["payload"]["type"].as_str().unwrap_or("");
+                    if pkind == "turn_context" || (pkind == "event_msg" && ppt == "task_started") {
+                        cut -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                if !next_user_cuts.contains(&cut) {
+                    next_user_cuts.push(cut);
+                }
+            }
+        }
+    }
+    if strict_matches.len() == 1 {
+        return Ok(strict_matches[0]);
+    }
+    if relaxed_matches.len() == 1 {
+        return Ok(relaxed_matches[0]);
+    }
+    if next_user_cuts.len() == 1 {
+        return Ok(next_user_cuts[0]);
+    }
+    bail!("Cannot uniquely locate this turn boundary in the Codex rollout.")
 }
 
 fn claude(records: &[Value], id: &str, anchor: Option<&Anchor<'_>>) -> Result<usize> {

@@ -1,7 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasEscapeOverlay, registerHotkey } from "@/lib/hotkeys";
-import { StarNagCard, StarReminder, type StarReminderView } from "./StarReminder";
+import { StarNagCard, StarReminder, StarReminderSlot, type StarReminderView } from "./StarReminder";
 
 const { invoke, callbacks } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -181,5 +181,96 @@ describe("backend connection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Star on GitHub" }));
     expect(screen.queryByRole("heading")).toBeNull();
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("where the card floats", () => {
+  /** The main area's inset card holding a conversation column `scroller` px wide, a notice slot, and the reminder. */
+  function sheet(width: number, scroller: number | null, maxWidth = "780px", slot = true) {
+    const view = render(
+      <div data-inset-sheet style={{ "--conversation-max-width": maxWidth } as React.CSSProperties}>
+        {slot && <StarReminderSlot />}
+        {scroller != null && <div data-chat-scroller />}
+        <StarReminder />
+      </div>,
+    );
+    const box = (left: number, w: number) => () => ({ left, right: left + w, width: w, top: 0, bottom: 800, height: 800, x: left, y: 0, toJSON: () => ({}) });
+    (view.container.querySelector("[data-inset-sheet]") as HTMLElement).getBoundingClientRect = box(0, width);
+    const chat = view.container.querySelector<HTMLElement>("[data-chat-scroller]");
+    if (chat) chat.getBoundingClientRect = box(0, scroller!);
+    return view;
+  }
+  const dock = () => document.querySelector<HTMLElement>("[data-star-reminder-dock]")!;
+  async function settle() {
+    await screen.findByRole("button", { name: "Star on GitHub" });
+    await act(async () => { globalThis.dispatchEvent(new Event("resize")); });
+  }
+
+  it("is a floating card, without the sidebar's borders", async () => {
+    sheet(1600, 1000);
+    await settle();
+    const card = document.querySelector<HTMLElement>("[data-star-reminder]")!;
+    expect(card.className).not.toContain("border-r");
+    expect(card.className).not.toContain("border-t ");
+    for (const token of ["bg-popover", "shadow-elevated", "rounded-panel", "border-hairline"]) expect(card.className).toContain(token);
+    expect(dock().className).toContain("z-(--z-notice)");
+    expect(dock().className).toContain("w-80");
+    expect(dock().className).toContain("max-w-[calc(100%-2*var(--card-gap,8px))]");
+  });
+
+  it("sits full size bottom right, above the status bar, when there is room beside the conversation", async () => {
+    sheet(1600, 1000);
+    await settle();
+    expect(dock().dataset.layout).toBe("full");
+    expect(dock().className).toContain("bottom-(--card-gap,8px)");
+    expect(dock().style.width).toBe("");
+    expect(dock().querySelector("[data-star-reminder]")).toBeTruthy();
+  });
+
+  it("shrinks to the room beside the conversation, down to 16rem, still bottom right", async () => {
+    // 1380 wide with a 780 column leaves 300px: under the 20rem card, over 16rem plus the gaps.
+    sheet(1380, 1380);
+    await settle();
+    expect(dock().dataset.layout).toBe("shrunk");
+    expect(dock().className).toContain("bottom-(--card-gap,8px)");
+    expect(dock().style.width).toBe("284px");
+    expect(dock().querySelector("[data-star-reminder]")).toBeTruthy();
+  });
+
+  it("becomes a slim notice in the page flow when even 16rem would cover the conversation", async () => {
+    const onDismiss = vi.fn();
+    invoke.mockImplementation(async (command: string) => { if (command === "star_nag_dismiss") onDismiss(); return command === "star_nag_ready" ? direct : { ...direct, revision: 2, visible: false }; });
+    sheet(1000, 1000);
+    await settle();
+    expect(dock().dataset.layout).toBe("inline");
+    expect(dock().querySelector("[data-star-reminder]")).toBeNull();
+    const slot = document.querySelector<HTMLElement>("[data-star-reminder-slot]")!;
+    const notice = slot.querySelector<HTMLElement>("[data-star-reminder]")!;
+    expect(notice.dataset.variant).toBe("notice");
+    expect(notice.className).not.toMatch(/\b(absolute|fixed)\b/);
+    expect(notice.textContent).toContain("TerminalX is open source, a star helps others find it");
+    expect(within(notice).getByRole("button", { name: "Star on GitHub" })).toBeTruthy();
+    expect(within(notice).getByRole("button", { name: "Later" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(onDismiss).toHaveBeenCalledOnce());
+    await waitFor(() => expect(slot.querySelector("[data-star-reminder]")).toBeNull());
+  });
+
+  it("measures the conversation's own column, and a full-width conversation leaves no room", async () => {
+    // A right panel narrows the conversation: the space right of it is the panel's, clear of the composer.
+    sheet(1400, 700);
+    await settle();
+    expect(dock().dataset.layout).toBe("full");
+    cleanup();
+    sheet(1600, 1600, "100%");
+    await settle();
+    expect(dock().dataset.layout).toBe("inline");
+  });
+
+  it("keeps the busy state and error in the notice", () => {
+    render(<StarNagCard variant="notice" view={{ ...direct, busy: true, error: "Couldn’t update the reminder. Please try again." }} onAction={vi.fn()} onDismiss={vi.fn()} />);
+    expect((screen.getByRole("button", { name: "Starring…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Later" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("status").textContent).toContain("Couldn’t update");
   });
 });

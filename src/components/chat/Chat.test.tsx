@@ -923,6 +923,47 @@ describe("an empty chat", () => {
     expect(container.querySelector("canvas")).toBeNull();
     expect(state.querySelector("svg")).toBeNull();
   });
+
+  describe("a load that takes long or fails", () => {
+    afterEach(() => { vi.useRealTimers(); });
+    const slow = (props: { loading?: boolean; loadError?: string | null; onRetryLoad?: () => void }) =>
+      render(<Chat sessionId="s" transcript={buildTranscript([], false)} stream={[]} live={false} answering={false} onAnswerPermission={() => {}} onAnswerQuestions={() => {}} footer={null} {...props} />);
+
+    it("keeps the plain label for 8 seconds, then counts the wait and offers Retry", () => {
+      vi.useFakeTimers();
+      const onRetryLoad = vi.fn();
+      slow({ loading: true, onRetryLoad });
+      act(() => { vi.advanceTimersByTime(7_900); });
+      expect(screen.getByRole("status").textContent).toBe("Loading the conversation…");
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      act(() => { vi.advanceTimersByTime(200); });
+      const status = screen.getByTestId("chat-load-slow");
+      expect(status.textContent).toContain("Still loading the conversation…");
+      expect(within(status).getByTestId("chat-load-elapsed").textContent).toBe("0:08");
+      expect(within(status).getByTestId("chat-load-elapsed").className).toContain("tabular-nums");
+      expect(status.textContent).toContain("This can take a while after the app or PC closed unexpectedly.");
+      act(() => { vi.advanceTimersByTime(65_000); });
+      expect(within(status).getByTestId("chat-load-elapsed").textContent).toBe("1:13");
+      fireEvent.click(within(status).getByRole("button", { name: "Retry" }));
+      expect(onRetryLoad).toHaveBeenCalledOnce();
+      expect(screen.queryByTestId("empty-chat-state")).toBeNull();
+    });
+
+    it("says the conversation could not be loaded, never that it is empty, and offers Retry", () => {
+      const onRetryLoad = vi.fn();
+      slow({ loading: false, loadError: "database is locked", onRetryLoad });
+      const failure = screen.getByTestId("chat-load-error");
+      expect(failure.getAttribute("role")).toBe("alert");
+      expect(failure.textContent).toContain("Couldn't load this conversation.");
+      expect(failure.textContent).toContain("Your messages are still saved. Try again in a moment.");
+      expect(within(failure).getByTestId("chat-load-error-detail").textContent).toBe("database is locked");
+      expect(within(failure).getByTestId("chat-load-error-icon").className).toContain("text-warning");
+      expect(screen.queryByTestId("empty-chat-state")).toBeNull();
+      expect(screen.queryByText("Loading the conversation…")).toBeNull();
+      fireEvent.click(within(failure).getByRole("button", { name: "Retry" }));
+      expect(onRetryLoad).toHaveBeenCalledOnce();
+    });
+  });
 });
 
 // PRO-378 review: a turn that failed with no recovery standing leaves the tab idle, not live; Retry is still offered.

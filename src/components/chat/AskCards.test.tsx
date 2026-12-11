@@ -776,3 +776,47 @@ it("does not submit or advance QuestionCard on Enter when typing in an external 
   expect(answer).not.toHaveBeenCalled();
   composer.remove();
 });
+
+it("keeps Answer and Enter from sending an empty answer, so Skip is the only empty path", () => {
+  const answer = vi.fn();
+  render(<QuestionCard ask={questionsAsk([{ question: "Ship it?", multiSelect: false, freeText: false, options: [{ label: "Yes" }, { label: "No" }] }])} onAnswer={answer} />);
+  const primary = screen.getByTestId("question-primary-action") as HTMLButtonElement;
+  expect(primary.textContent).toContain("Answer");
+  expect(primary.disabled).toBe(true);
+  expect(primary.getAttribute("title")).toBe("Choose an option or Skip");
+
+  fireEvent.keyDown(window, { key: "Enter" });
+  fireEvent.click(primary);
+  expect(answer).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(primary.disabled).toBe(false);
+  fireEvent.keyDown(window, { key: "Enter" });
+  expect(answer).toHaveBeenCalledWith({ "Ship it?": "Yes" });
+
+});
+
+it("still lets Skip send the empty answer set with nothing chosen", () => {
+  const answer = vi.fn();
+  render(<QuestionCard ask={questionsAsk([{ question: "Ship it?", multiSelect: false, freeText: false, options: [{ label: "Yes" }] }])} onAnswer={answer} />);
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  expect(answer).toHaveBeenCalledWith({});
+});
+
+// Chips in the chat keep their fill but draw no outline.
+const outlineClasses = (el: Element) => [...el.classList].filter((c) => /^(border|ring)(-|$)/.test(c));
+it("draws the approval pill, sub-agent badge and cloud browser tag without an outline", () => {
+  const { unmount } = render(<PermissionCard ask={{ ...threeWay, agentId: "sub-42", agentType: "code-reviewer" }} onAnswer={vi.fn()} />);
+  const pill = document.querySelector(".tx-status-pill")!;
+  expect(pill.classList.contains("tx-pill-flat")).toBe(true);
+  const badge = screen.getByTestId("permission-subagent-badge");
+  expect(outlineClasses(badge)).toEqual([]);
+  expect(badge.className).toContain("bg-veil-strong");
+  unmount();
+  render(<PermissionCard ask={{ requestId: "b", toolUseId: "", seq: 1, kind: "permission", toolName: "mcp__cloud_browser__open",
+    input: { url: "http://localhost:5173/", agent: "Claude Code" },
+    options: [{ id: "allow", label: "Allow", kind: "allow_once" }] }} onAnswer={vi.fn()} />);
+  const tag = screen.getAllByTestId("ask-meta").find((el) => el.textContent?.includes("Cloud browser"))!;
+  expect(outlineClasses(tag)).toEqual([]);
+  expect(tag.className).toContain("bg-veil-strong");
+});

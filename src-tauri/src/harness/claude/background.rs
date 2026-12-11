@@ -47,6 +47,9 @@ use serde_json::Value;
 /// How long after a wakeup was due it still counts: the CLI fires it only
 /// while its prompt is idle, and a turn it was waiting behind can run long.
 const WAKEUP_SLACK: Duration = Duration::minutes(5);
+/// Grace past a non-persistent Monitor's timeout before treating it as lapsed
+/// if its expiry notice was missed or formatted differently.
+const MONITOR_EXPIRY_SLACK: Duration = Duration::minutes(5);
 /// Claude Code's own bounds on `ScheduleWakeup`'s `delaySeconds`.
 const WAKEUP_RANGE: (i64, i64) = (60, 3600);
 /// Claude Code deletes a recurring job after seven days.
@@ -68,6 +71,19 @@ struct Task {
     what: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    /// For a non-persistent Monitor, when its configured timeout elapses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<DateTime<Utc>>,
+}
+
+impl Task {
+    fn is_monitor(&self) -> bool {
+        self.what == "a monitor"
+    }
+
+    fn active(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_none_or(|due| now < due + MONITOR_EXPIRY_SLACK)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,12 +189,12 @@ impl Ledger {
                 let id = record["message"]["id"].as_str();
                 if let Some(id) = id {
                     if !self.automation_notifications.is_empty()
-                        && self.automation_notifications.iter().any(|notice| notice.previous_message.as_deref().is_some_and(|old| old != id))
+                        && self.automation_notifications.iter().any(|notice| notice.previous_message.as_deref() != Some(id))
                     {
                         let text = text_of(&record["message"]["content"]);
                         if !text.is_empty() {
                             for notice in &mut self.automation_notifications {
-                                if notice.previous_message.as_deref().is_some_and(|old| old != id) {
+                                if notice.previous_message.as_deref() != Some(id) {
                                     notice.response = Some((at, text.clone()));
                                 }
                             }
@@ -195,7 +211,7 @@ impl Ledger {
                 // The structured result is the record's, and a record holds one.
                 let structured = if results.len() == 1 { &record["toolUseResult"] } else { &Value::Null };
                 for part in &results {
-                    self.tool_result(part, structured);
+                    self.tool_result(part, structured, at);
                 }
                 if results.is_empty() {
                     let content = text_of(&record["message"]["content"]);
@@ -255,18 +271,23 @@ impl Ledger {
             }
             "Monitor" => {
                 let label = task_label(input);
-                self.tasks.insert(id.into(), Task { id: None, what: "a monitor".into(), label });
+                let persistent = input["persistent"].as_bool() == Some(true);
+                let expires_at = (!persistent)
+                    .then(|| input["timeout_ms"].as_i64().filter(|&ms| ms > 0))
+                    .flatten()
+                    .map(|ms| at + Duration::milliseconds(ms));
+                self.tasks.insert(id.into(), Task { id: None, what: "a monitor".into(), label, expires_at });
             }
             _ if input["run_in_background"].as_bool() == Some(true) => {
                 let what = if name == "Bash" { "a background command" } else { "a background agent" };
                 let label = task_label(input);
-                self.tasks.insert(id.into(), Task { id: None, what: what.into(), label });
+                self.tasks.insert(id.into(), Task { id: None, what: what.into(), label, expires_at: None });
             }
             _ => {}
         }
     }
 
-    fn tool_result(&mut self, part: &Value, structured: &Value) {
+    fn tool_result(&mut self, part: &Value, structured: &Value, at: DateTime<Utc>) {
         let Some(id) = part["tool_use_id"].as_str() else { return };
         let failed = part["is_error"].as_bool() == Some(true);
         let task_id = structured["backgroundTaskId"].as_str().or_else(|| structured["taskId"].as_str());
@@ -278,10 +299,17 @@ impl Ledger {
                 if let Some(task_id) = task_id {
                     task.id = Some(task_id.into());
                 }
+                if task.is_monitor() {
+                    if structured["persistent"].as_bool() == Some(true) {
+                        task.expires_at = None;
+                    } else if let Some(ms) = structured["timeoutMs"].as_i64().filter(|&ms| ms > 0) {
+                        task.expires_at = Some(at + Duration::milliseconds(ms));
+                    }
+                }
             }
             // Sent to the background while it ran.
             None if !failed && structured["backgroundTaskId"].is_string() => {
-                self.tasks.insert(id.into(), Task { id: task_id.map(String::from), what: "a background command".into(), label: None });
+                self.tasks.insert(id.into(), Task { id: task_id.map(String::from), what: "a background command".into(), label: None, expires_at: None });
             }
             None => {}
         }
@@ -303,18 +331,28 @@ impl Ledger {
         }
     }
 
-    /// Each `<task-notification>` in `text` with a final status ends its task.
+    /// Each `<task-notification>` in `text` with a final status — or a
+    /// Monitor's expiry notice, which carries `<event>[Monitor expired …]</event>`
+    /// without a `<status>` tag — ends its task.
     fn notifications(&mut self, text: &str, at: DateTime<Utc>, delivered: impl Fn(&str) -> bool) -> bool {
         let mut matched = false;
         for block in text.split("<task-notification>").skip(1) {
             let block = block.split("</task-notification>").next().unwrap_or(block);
-            let status = tagged(block, "status").map(str::to_ascii_lowercase);
-            if !status.is_some_and(|status| FINAL.contains(&status.as_str())) {
+            let final_status = tagged(block, "status")
+                .map(str::to_ascii_lowercase)
+                .is_some_and(|status| FINAL.contains(&status.as_str()));
+            let monitor_expired = !final_status && is_monitor_expiry(block);
+            if !final_status && !monitor_expired {
                 continue;
             }
             let (tool_use, task) = (tagged(block, "tool-use-id"), tagged(block, "task-id"));
             let before = self.tasks.len();
-            self.tasks.retain(|key, known| Some(key.as_str()) != tool_use && (task.is_none() || known.id.as_deref() != task));
+            self.tasks.retain(|key, known| {
+                if monitor_expired && !known.is_monitor() {
+                    return true;
+                }
+                Some(key.as_str()) != tool_use && (task.is_none() || known.id.as_deref() != task)
+            });
             if self.tasks.len() != before {
                 let complete = format!("<task-notification>{block}</task-notification>");
                 self.note_notification(at, &complete, delivered(&complete));
@@ -336,8 +374,10 @@ impl Ledger {
     /// What the CLI is still waiting on at `now`, in a few words; `None` when
     /// nothing.
     pub fn outstanding(&self, now: DateTime<Utc>) -> Option<String> {
-        if let Some(task) = self.tasks.values().next() {
-            return Some(match self.tasks.len() {
+        let mut active = self.tasks.values().filter(|task| task.active(now));
+        if let Some(task) = active.next() {
+            let count = 1 + active.count();
+            return Some(match count {
                 1 => format!("{} it has not heard back from", task.what),
                 n => format!("{n} background tasks it has not heard back from"),
             });
@@ -361,6 +401,9 @@ impl Ledger {
     pub fn active_tasks(&self, now: DateTime<Utc>) -> Vec<crate::events::BackgroundTask> {
         let mut out = Vec::new();
         for (key, task) in &self.tasks {
+            if !task.active(now) {
+                continue;
+            }
             out.push(crate::events::BackgroundTask {
                 id: task.id.clone().unwrap_or_else(|| key.clone()),
                 label: task.label.clone().or_else(|| Some(task.what.clone())),
@@ -400,6 +443,13 @@ fn task_label(input: &Value) -> Option<String> {
     }
     let truncated: String = raw.chars().take(80).collect();
     Some(truncated)
+}
+
+/// Whether a `<task-notification>` block is Claude Code's Monitor timeout
+/// expiry event, which arrives with `<event>[Monitor expired …]</event>` and
+/// no `<status>` tag.
+fn is_monitor_expiry(block: &str) -> bool {
+    tagged(block, "event").is_some_and(|event| event.starts_with("[Monitor expired"))
 }
 
 /// The text of a tag's first occurrence in `block`, trimmed.
@@ -812,6 +862,78 @@ mod tests {
         assert_eq!(ledger(&lines).outstanding(at(10)).as_deref(), Some("a monitor it has not heard back from"));
         lines.push(queued(&notification("bbko5vubn", "toolu_mon", "completed")));
         assert_eq!(ledger(&lines).outstanding(at(10)), None);
+    }
+
+    /// When a Monitor reaches its timeout, Claude Code emits an `<event>`
+    /// starting with `[Monitor expired ...]` and no `<status>` tag. That must
+    /// clear the monitor so automations do not stay deferred until process exit.
+    #[test]
+    fn a_monitor_expiry_event_ends_the_monitor_and_settles_the_automation() {
+        let expiry = "<task-notification>\n<task-id>bgohxwu10</task-id>\n<summary>Monitor event: \"build steps\"</summary>\n<event>[Monitor expired after 30m with 2 events delivered. Re-arm it if you still need the watch.]</event>\n</task-notification>";
+        let started = [
+            tool_use("toolu_mon", "Monitor", serde_json::json!({ "description": "build steps", "timeout_ms": 1_800_000, "command": "tail -f build.log" })),
+            tool_result("toolu_mon", "Monitor started (task bgohxwu10, expires in 30m)", serde_json::json!({ "taskId": "bgohxwu10", "timeoutMs": 1_800_000, "persistent": false }), false),
+        ];
+
+        // Delivered as a user turn (idle agent) and as a mid-turn queued_command.
+        for notice in [reported(expiry), queued(expiry)] {
+            let mut lines = started.to_vec();
+            lines.push(notice);
+            let parsed = ledger(&lines);
+            assert_eq!(parsed.outstanding(at(30)), None);
+            assert!(parsed.active_tasks(at(30)).is_empty());
+        }
+
+        // Must not clear a non-monitor background Bash task.
+        let bash_with_fake_expiry = [
+            tool_use("toolu_bash", "Bash", serde_json::json!({ "command": "echo hi", "run_in_background": true })),
+            tool_result("toolu_bash", "running", serde_json::json!({ "backgroundTaskId": "bgohxwu10" }), false),
+            reported(expiry),
+        ];
+        assert!(ledger(&bash_with_fake_expiry).outstanding(at(1)).is_some());
+
+        // End-to-end with Watch: after the turn that handles the expiry finishes,
+        // automation_outstanding clears so the automation run completes.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.jsonl");
+        let mut watch = Watch::new(tail(&path, HashSet::new()));
+        let mut expiry_record: Value = serde_json::from_str(&reported(expiry)).unwrap();
+        expiry_record["timestamp"] = (at(30)).to_rfc3339().into();
+        let reply_record = serde_json::json!({
+            "type": "assistant",
+            "timestamp": (at(30) + Duration::seconds(2)).to_rfc3339(),
+            "message": { "id": "msg_after_expiry", "role": "assistant", "content": [{ "type": "text", "text": "The watcher expired after the release finished." }] }
+        })
+        .to_string();
+        append(&path, &[started[0].clone(), started[1].clone(), expiry_record.to_string(), reply_record]);
+        assert!(watch.automation_outstanding(at(30)).is_some(), "still awaiting the turn that handles the expiry notice");
+        watch.automation_turn_completed(
+            Some(at(30) + Duration::seconds(1)),
+            at(30) + Duration::seconds(3),
+            Some("The watcher expired after the release finished."),
+        );
+        assert_eq!(watch.automation_outstanding(at(30) + Duration::seconds(3)), None);
+    }
+
+    #[test]
+    fn a_non_persistent_monitor_lapses_after_its_timeout_while_a_persistent_one_stays() {
+        let timed = [
+            tool_use("toolu_mon", "Monitor", serde_json::json!({ "description": "build log", "timeout_ms": 1_800_000, "command": "tail -f build.log" })),
+            tool_result("toolu_mon", "Monitor started", serde_json::json!({ "taskId": "bmon", "timeoutMs": 1_800_000, "persistent": false }), false),
+        ];
+        let parsed = ledger(&timed);
+        assert_eq!(parsed.outstanding(at(34)).as_deref(), Some("a monitor it has not heard back from"));
+        assert_eq!(parsed.active_tasks(at(34)).len(), 1);
+        assert_eq!(parsed.outstanding(at(36)), None, "non-persistent monitor lapses past timeout + slack");
+        assert!(parsed.active_tasks(at(36)).is_empty());
+
+        let persistent = [
+            tool_use("toolu_pmon", "Monitor", serde_json::json!({ "description": "forever", "persistent": true, "command": "tail -f log" })),
+            tool_result("toolu_pmon", "Monitor started", serde_json::json!({ "taskId": "bpmon", "timeoutMs": 1_800_000, "persistent": true }), false),
+        ];
+        let parsed_persistent = ledger(&persistent);
+        assert_eq!(parsed_persistent.outstanding(at(120)).as_deref(), Some("a monitor it has not heard back from"));
+        assert_eq!(parsed_persistent.active_tasks(at(120)).len(), 1);
     }
 
     #[test]

@@ -101,7 +101,7 @@ export function isSecretQuestion(q: Pick<Question, "question" | "header" | "secr
 const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; tone: "warning" | "info"; children: ReactNode; actions: ReactNode; aside?: ReactNode; note?: ReactNode; heading?: ReactNode; badge?: ReactNode; meta?: string | null; onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void }>(
   function AskShell({ icon, label, tone, children, actions, aside, note, heading, badge, meta, onKeyDown }, ref) {
     const labelText = (
-      <span className={cn("tx-status-pill shrink-0 text-2xs uppercase tracking-wide", tone === "warning" ? "tx-pill-waiting" : "tx-pill-working")}>
+      <span className={cn("tx-status-pill tx-pill-flat shrink-0 text-2xs uppercase tracking-wide", tone === "warning" ? "tx-pill-waiting" : "tx-pill-working")}>
         {icon}
         {label}
       </span>
@@ -287,7 +287,7 @@ export function PermissionCard({
       badge={
         subagentLabel ? (
           <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-2xs text-muted-foreground"
             data-testid="permission-subagent-badge"
           >
             <Users className="size-3 text-thinking" />
@@ -391,7 +391,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, aside, cardRef, 
       tone="warning"
       heading={<>
         <span data-testid="permission-title">Use the browser on the cloud desktop?</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md border border-hairline px-1.5 py-0.5 text-2xs font-normal text-muted-foreground" data-testid="ask-meta">
+        <span className="ml-auto flex shrink-0 items-center gap-1 rounded-md bg-veil-strong px-1.5 py-0.5 text-2xs font-normal text-muted-foreground" data-testid="ask-meta">
           <Monitor className="size-3" aria-hidden /> Cloud browser
         </span>
       </>}
@@ -584,6 +584,10 @@ export function QuestionCard({
     [questions, chosen, free],
   );
   const activeAnswered = (chosen[clampedTab]?.length ?? 0) > 0 || !!free[clampedTab]?.trim();
+  // Nothing chosen anywhere: Answer would send an empty set, which is what Skip is for.
+  const nothingToSend = answeredCount === 0;
+  const primaryDisabled = disabled || (!hasNext && nothingToSend);
+  const primaryHint = blockedReason ?? (!hasNext && nothingToSend ? "Choose an option or Skip" : undefined);
   const activeHeader = activeQuestion?.header?.trim() || null;
 
   useEffect(() => {
@@ -620,9 +624,9 @@ export function QuestionCard({
   );
 
   const submit = useCallback(() => {
-    if (disabled) return;
+    if (disabled || nothingToSend) return;
     void dispatchAnswers(questionAnswers(questions, chosen, free));
-  }, [disabled, dispatchAnswers, questions, chosen, free]);
+  }, [disabled, nothingToSend, dispatchAnswers, questions, chosen, free]);
 
   const advanceOrSubmit = useCallback(() => {
     if (disabled) return;
@@ -1000,8 +1004,8 @@ export function QuestionCard({
                   size="sm"
                   variant={blocked ? "outline" : "accent"}
                   type="submit"
-                  disabled={disabled}
-                  title={blockedReason ?? undefined}
+                  disabled={primaryDisabled}
+                  title={primaryHint}
                   data-testid="question-primary-action"
                   className={cn("rounded-full px-3.5", blocked && "text-muted-foreground")}
                 >

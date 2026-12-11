@@ -566,3 +566,95 @@ it("does not run forced-layout polling intervals when idle", () => {
     vi.useRealTimers();
   }
 });
+
+it("avoids observing document.body subtree and disconnects clearance observers when no error toast or held tray is mounted", async () => {
+  const observed: Array<{ target: Node; options?: MutationObserverInit }> = [];
+  const origObserve = MutationObserver.prototype.observe;
+  const origDisconnect = MutationObserver.prototype.disconnect;
+  const disconnected = vi.fn();
+  vi.spyOn(MutationObserver.prototype, "observe").mockImplementation(function (
+    this: MutationObserver,
+    target: Node,
+    options?: MutationObserverInit,
+  ) {
+    observed.push({ target, options });
+    return origObserve.call(this, target, options);
+  });
+  vi.spyOn(MutationObserver.prototype, "disconnect").mockImplementation(function (this: MutationObserver) {
+    disconnected();
+    return origDisconnect.call(this);
+  });
+
+  const main = document.createElement("main");
+  document.body.append(main);
+  composer({ left: 483, right: 1215, top: 756, bottom: 850 });
+
+  // Plain status toast only: no error toast and no held tray -> zero document.body observations.
+  const view = render(
+    <NoticeColumn>
+      <div role="status">Saved successfully</div>
+    </NoticeColumn>,
+  );
+  expect(observed.some((entry) => entry.target === document.body)).toBe(false);
+
+  // When an error toast mounts, document.body is observed only with subtree:false (never subtree:true),
+  // while subtree observation is narrowed to <main> and the toast stack.
+  observed.length = 0;
+  await act(async () => {
+    view.rerender(
+      <NoticeColumn>
+        <div role="alert" data-error-toast="">Failed to sync</div>
+      </NoticeColumn>,
+    );
+    await Promise.resolve();
+  });
+  const bodyCalls = observed.filter((entry) => entry.target === document.body);
+  expect(bodyCalls.length).toBeGreaterThan(0);
+  expect(bodyCalls.every((entry) => entry.options?.subtree === false)).toBe(true);
+  expect(observed.some((entry) => entry.target === main && entry.options?.subtree === true)).toBe(true);
+  expect(observed.every((entry) => !entry.options?.characterData)).toBe(true);
+  expect(bodyCalls.every((entry) => !entry.options?.attributes)).toBe(true);
+
+  // Removing the error toast disconnects clearance observers cleanly.
+  disconnected.mockClear();
+  await act(async () => {
+    view.rerender(
+      <NoticeColumn>
+        <div role="status">Recovered</div>
+      </NoticeColumn>,
+    );
+    await Promise.resolve();
+  });
+  expect(disconnected).toHaveBeenCalled();
+});
+
+it("uses measuredHeight instead of DEFAULT_BAND when known so compact single error toasts do not over-lift", () => {
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 1; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  composer({ left: 483, right: 1215, top: 756, bottom: 850 });
+  // An avoid element sitting 104px above the lifted toast baseline (744 - 640 = 104px):
+  // a 56px toast fits cleanly between y=688 and y=744 without colliding, whereas DEFAULT_BAND=160 would over-lift it.
+  const upperAvoid = document.createElement("div");
+  upperAvoid.setAttribute("data-toast-avoid", "");
+  upperAvoid.getBoundingClientRect = () => rect({ left: 483, right: 1215, top: 520, bottom: 640 });
+  document.body.append(upperAvoid);
+
+  render(
+    <NoticeColumn>
+      <div role="alert" data-error-toast="">Compact error</div>
+    </NoticeColumn>,
+  );
+
+  const stack = document.querySelector<HTMLElement>("[data-notice-stack]")!;
+  const hoverRegion = document.querySelector<HTMLElement>("[data-notice-hover-region]")!;
+  const bottom = document.querySelector<HTMLElement>('[data-notice-column="bottom"]')!;
+  stack.getBoundingClientRect = () => rect({ left: 1044, right: 1424, top: 688, bottom: 744 });
+  hoverRegion.getBoundingClientRect = () => rect({ left: 1044, right: 1424, top: 688, bottom: 744 });
+
+  act(() => {
+    fireEvent(window, new Event("resize"));
+  });
+  expect(bottom.dataset.noticeLifted).toBe("true");
+  // Clears composer.top (756) by 12px -> bottom edge at y=744 -> bottom = 900 - 744 = 156px (not over-lifted past upperAvoid).
+  expect(bottom.style.bottom).toBe("156px");
+});

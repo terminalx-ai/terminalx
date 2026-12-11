@@ -99,9 +99,13 @@ try {
   await remember.check();
   await internal.click();
   await page.waitForFunction(() => window.__PW_LINK_OPENS__.terminalx.length === 1);
-  await browserTabs.waitFor();
+  // A TerminalX-browser link opens in the right panel's Browser tab, beside the chat, not as a tab of the session.
+  const panelBrowser = page.getByTestId("panel-core-tab-browser");
+  await panelBrowser.waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-testid="panel-core-tab-browser"]')?.getAttribute("aria-selected") === "true");
+  assert.equal(await browserTabs.count(), 0, "no browser page tab in the session tab strip");
   assert.deepEqual((await opened()).terminalx, [{ workspace: "/repos/p0", url: "https://example.test/docs" }]);
-  console.log("ok  context menu still opens the system browser; choosing TerminalX creates its workspace browser page and its tab in the strip");
+  console.log("ok  context menu still opens the system browser; choosing TerminalX opens its workspace browser page in the right panel's Browser tab, not the session tab strip");
   await page.reload();
   await sidebar(page);
   const saved = await page.evaluate(() => window.__PW_STUB__.settingsFile.preferences);

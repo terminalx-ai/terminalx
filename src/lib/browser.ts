@@ -99,6 +99,22 @@ export function markPanelBrowserPage(pageId: string) {
   set({ panelPageIds: next });
 }
 
+/**
+ * Mark a page as the Right Panel's and ask the panel to show it: a page opened
+ * or focused from outside the panel wins over the page the reader picked
+ * there earlier, until the reader picks again.
+ */
+function showPanelBrowserPage(pageId: string) {
+  const next = new Set(state.panelPageIds);
+  next.add(pageId);
+  savePanelPageIds(next);
+  set({
+    panelPageIds: next,
+    focusedPanelPageId: pageId,
+    focusedPanelSeq: state.focusedPanelSeq + 1,
+  });
+}
+
 function unmarkPanelBrowserPage(pageId: string) {
   if (!pageId || !state.panelPageIds.has(pageId)) return;
   const next = new Set(state.panelPageIds);
@@ -190,16 +206,7 @@ async function boot() {
     });
     await listen<{ sessionId?: string | null; pageId?: string | null; url?: string | null }>("browser_ui_focus", (e) => {
       const pageId = e.payload.pageId ?? null;
-      if (pageId) {
-        const next = new Set(state.panelPageIds);
-        next.add(pageId);
-        savePanelPageIds(next);
-        set({
-          panelPageIds: next,
-          focusedPanelPageId: pageId,
-          focusedPanelSeq: state.focusedPanelSeq + 1,
-        });
-      }
+      if (pageId) showPanelBrowserPage(pageId);
       showPanelTab("browser");
       void refreshBrowserPages().catch(() => {});
     });
@@ -223,12 +230,18 @@ export async function openBrowserTab(sessionId: string, cwd: string, url?: strin
 
 /**
  * Open a page in the workspace's browser without making it the session's
- * shown tab: the side panel shows it beside the chat instead.
+ * shown tab. With `showInPanel`, the side panel's browser also switches to it;
+ * otherwise the panel keeps the page it shows (a split pane's preview, for one).
  */
-export async function openBrowserPage(cwd: string, url?: string | null): Promise<string> {
+export async function openBrowserPage(
+  cwd: string,
+  url?: string | null,
+  { showInPanel = false }: { showInPanel?: boolean } = {},
+): Promise<string> {
   await bootBrowser();
   const opened = await browserApi.openTab(cwd, url ?? null);
-  markPanelBrowserPage(opened.browserPageId);
+  if (showInPanel) showPanelBrowserPage(opened.browserPageId);
+  else markPanelBrowserPage(opened.browserPageId);
   await refreshBrowserPages().catch(() => undefined);
   return opened.browserPageId;
 }

@@ -98,6 +98,18 @@ describe("SwarmMessageCard clean chat rendering", () => {
     expect(screen.getByTestId("swarm-goal-title").textContent).toBe("print 1-1000 through 10 agents");
   });
 
+  it("sets the /swarm tag on the goal text's own baseline, as inline text that keeps icon and word together", () => {
+    render(<TurnBlock turn={makeTurn("/swarm use swarm for all")} sessionId="s1" cwd="/repo" stream={[]} working={false} />);
+    const tag = screen.getByTestId("swarm-command-tag");
+    // An inline-flex box takes its baseline from the icon's bottom edge, lifting the word above the goal text.
+    expect(tag.className).not.toMatch(/(^|\s)(inline-)?flex(\s|$)/);
+    expect(tag.className).toContain("whitespace-nowrap");
+    const icon = tag.querySelector("svg")!;
+    expect(icon.getAttribute("class")).toContain("inline");
+    expect(icon.getAttribute("class")).toContain("align-[-2px]");
+    expect(icon.getAttribute("class")).not.toContain("translate-y");
+  });
+
   it("renders worker assignment dispatches cleanly with role badge and collapsed raw brief", () => {
     const rawWorkerPrompt = [
       "You are swarm member chat-composer. Coordinator is @coordinator. Work only in your assigned paths.",
@@ -110,6 +122,7 @@ describe("SwarmMessageCard clean chat rendering", () => {
     const card = screen.getByTestId("swarm-message-card");
     expect(card.getAttribute("data-swarm-message-kind")).toBe("worker_assignment");
     expect(screen.getByTestId("swarm-role-badge").textContent).toBe("@chat-composer");
+    expect([...screen.getByTestId("swarm-role-badge").classList].filter((c) => /^(border|ring)(-|$)/.test(c))).toEqual([]);
     expect(screen.getByTestId("swarm-assignment-summary").textContent).toContain("Polish the Onyx chat timeline");
     expect(card.textContent).toContain("Isolated worktree");
     expect(card.textContent).not.toContain("Work only in your assigned paths.");
@@ -118,14 +131,25 @@ describe("SwarmMessageCard clean chat rendering", () => {
     expect(screen.getByTestId("swarm-message-details").textContent).toContain("Isolated worktree directory: /worktrees/chat-composer");
   });
 
-  it("renders swarm wake prompts as compact sync cards without boilerplate", () => {
+  it("renders swarm wake prompts as a quiet one-line marker, not a card, with details on demand", () => {
     const wakePrompt = "Swarm wake through sequence 14. Read the board, respond to relevant messages, and continue your assigned work.";
     render(<TurnBlock turn={makeTurn(wakePrompt)} sessionId="s1" stream={[]} working={false} />);
 
-    const card = screen.getByTestId("swarm-message-card");
-    expect(card.getAttribute("data-swarm-message-kind")).toBe("wake");
-    expect(screen.getByTestId("swarm-wake-summary").textContent).toBe("Checking swarm board updates through #14");
-    expect(card.textContent).not.toContain("Read the board, respond to relevant messages");
+    expect(screen.queryByTestId("swarm-message-card")).toBeNull();
+    const marker = screen.getByTestId("swarm-wake-marker");
+    expect(marker.getAttribute("data-swarm-message-kind")).toBe("wake");
+    expect(screen.getByTestId("swarm-wake-summary").textContent).toBe("Synced board · #14");
+    expect(marker.textContent).not.toContain("Read the board, respond to relevant messages");
+    expect(marker.textContent).not.toContain("Show details");
+    expect(screen.queryByTestId("swarm-message-details")).toBeNull();
+
+    const toggle = screen.getByTestId("swarm-wake-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-message-details").textContent).toContain(
+      "Read the board, respond to relevant messages",
+    );
   });
 
   it("renders structured swarm board relay lines with sender, mentions, and done badge", () => {
@@ -135,6 +159,7 @@ describe("SwarmMessageCard clean chat rendering", () => {
     const card = screen.getByTestId("swarm-message-card");
     expect(card.getAttribute("data-swarm-message-kind")).toBe("relay");
     expect(screen.getByTestId("swarm-role-badge").textContent).toBe("@verifier");
+    expect([...screen.getByTestId("swarm-role-badge").classList].filter((c) => /^(border|ring)(-|$)/.test(c))).toEqual([]);
     expect(card.textContent).toContain("Done");
     expect(screen.getByTestId("swarm-relay-summary").textContent).toBe("All Step 3 verification checks passed.");
   });

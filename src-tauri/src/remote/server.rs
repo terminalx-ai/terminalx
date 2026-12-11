@@ -2300,6 +2300,7 @@ impl WorkspaceRpc {
             "session.toTerminal" => self.session_to_terminal(peer, params),
             "session.turnCheckpoint" => self.session_turn_checkpoint(peer, params),
             "session.keepTurn" | "session.undoTurn" | "session.restoreUndo" => self.session_review_turn(peer, method, params),
+            "session.previewReset" => self.session_preview_reset(peer, params),
             "session.reset" => self.session_reset(peer, params),
             "session.fork" => self.session_fork(peer, params),
             "session.handoff" => self.session_handoff(peer, params),
@@ -5735,6 +5736,9 @@ impl WorkspaceRpc {
     fn session_turn_checkpoint(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let tab = self.visible_tab(peer, &params)?;
         let seq = required_seq(&params, "seq")?;
+        if let Ok(manager) = self.manager() {
+            manager.flush_checkpoints();
+        }
         let Some(turn) = crate::checkpoints::get(&tab.session_id, &tab.tab_id, seq).map_err(RpcError::internal)? else { return Ok(json!({ "checkpoint": null })) };
         let saved = serde_json::to_value(&turn).map_err(RpcError::internal)?;
         // Only what the card shows: the checkpoint's trees and paths stay on the runtime.
@@ -5755,6 +5759,9 @@ impl WorkspaceRpc {
         let tab = self.visible_tab(peer, &params)?;
         let seq = required_seq(&params, "seq")?;
         let confirmed = params.get("confirmed").and_then(Value::as_str);
+        if let Ok(manager) = self.manager() {
+            manager.flush_checkpoints();
+        }
         let refused = |error: anyhow::Error| RpcError::new("refused", format!("{error:#}"));
         let result = match method {
             "session.keepTurn" => {
@@ -5767,9 +5774,25 @@ impl WorkspaceRpc {
         serde_json::to_value(result.map_err(refused)?).map_err(RpcError::internal)
     }
 
-    /// Reset a tab's chat to the end of the turn `endSeq`, or with `endSeq`
-    /// null undo the last reset (`checkpoints/1`), through the same
-    /// `SessionManager::reset_chat` a local tab's reset takes. `resetFiles`
+    /// Read-only dry-run preview of resetting a tab's chat (`checkpoints/1`).
+    fn session_preview_reset(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
+        let tab = self.visible_tab(peer, &params)?;
+        let end_seq = required_seq(&params, "endSeq")?;
+        let boundary: crate::checkpoints::ResetBoundary = match params.get("boundary") {
+            None | Some(Value::Null) => crate::checkpoints::ResetBoundary::AfterTurn,
+            Some(v) => serde_json::from_value(v.clone())
+                .map_err(|_| RpcError::invalid("boundary must be \"beforeTurn\" or \"afterTurn\""))?,
+        };
+        let preview = self
+            .manager()?
+            .preview_reset_chat(&tab.session_id, &tab.tab_id, end_seq, boundary)
+            .map_err(|error| RpcError::new("refused", format!("{error:#}")))?;
+        serde_json::to_value(preview).map_err(RpcError::internal)
+    }
+
+    /// Reset a tab's chat to the end (or before the start) of the turn `endSeq`,
+    /// or with `endSeq` null undo the last reset (`checkpoints/1`), through the same
+    /// `SessionManager::reset_chat_with_boundary` a local tab's reset takes. `resetFiles`
     /// also puts the checkout back to that turn; one that would overwrite
     /// other changes is refused with them and a token (`session_reset::OVERLAP`),
     /// and goes ahead when sent again with that token as `confirm`. The tab's
@@ -5780,11 +5803,16 @@ impl WorkspaceRpc {
             None | Some(Value::Null) => None,
             Some(seq) => Some(seq.as_u64().ok_or_else(|| RpcError::invalid("endSeq is a sequence number, or null to undo the last reset"))?),
         };
+        let boundary: crate::checkpoints::ResetBoundary = match params.get("boundary") {
+            None | Some(Value::Null) => crate::checkpoints::ResetBoundary::AfterTurn,
+            Some(v) => serde_json::from_value(v.clone())
+                .map_err(|_| RpcError::invalid("boundary must be \"beforeTurn\" or \"afterTurn\""))?,
+        };
         let reset_files = params.get("resetFiles").and_then(Value::as_bool).unwrap_or(false);
         let confirm = params.get("confirm").and_then(Value::as_str);
         let warning = self
             .manager()?
-            .reset_chat(&tab.session_id, &tab.tab_id, end_seq, reset_files, confirm)
+            .reset_chat_with_boundary(&tab.session_id, &tab.tab_id, end_seq, boundary, reset_files, confirm)
             .map_err(|error| RpcError::new("refused", format!("{error:#}")))?;
         if let Ok(session) = index::get(&tab.session_id) {
             self.sink.emit("session_updated", &session);
@@ -5802,6 +5830,9 @@ impl WorkspaceRpc {
     fn session_fork(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let tab = self.visible_tab(peer, &params)?;
         let end_seq = required_seq(&params, "endSeq")?;
+        if let Ok(manager) = self.manager() {
+            manager.flush_checkpoints();
+        }
         let into: crate::session_fork::ForkInto =
             serde_json::from_value(params.get("into").cloned().unwrap_or(Value::Null)).map_err(|_| RpcError::invalid("into is \"tab\" or \"session\""))?;
         let agents = self.agents()?;

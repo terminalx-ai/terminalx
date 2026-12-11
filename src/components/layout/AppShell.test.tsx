@@ -294,7 +294,10 @@ vi.mock("@/components/command/CommandPalette", () => ({
     <button type="button" onClick={() => onOpenSettings("appearance")}>Open Appearance settings</button>
   ),
 }));
-vi.mock("@/components/ui/StarReminder", () => ({ StarReminder: () => null }));
+vi.mock("@/components/ui/StarReminder", () => ({
+  StarReminder: () => <div data-testid="star-reminder" />,
+  StarReminderSlot: ({ fallback }: { fallback?: boolean }) => <div data-testid="star-reminder-slot" data-fallback={String(!!fallback)} />,
+}));
 vi.mock("@/components/ui/Toasts", () => ({ Toasts: () => null }));
 vi.mock("@/components/session/BypassDialog", () => ({ BypassDialog: () => null }));
 vi.mock("@/components/session/WorkspaceRemoveDialog", () => ({ WorkspaceRemoveDialog: () => null }));
@@ -1112,4 +1115,21 @@ it("deduplicates WindowControls in UnselectedWorkspace when the right panel is o
   const header = container.querySelector("main header");
   expect(header?.querySelector('[data-testid="window-controls"]')).toBeNull();
   act(() => setPrefs({ panelOpen: false }));
+});
+
+describe("the star reminder", () => {
+  it("floats in the main area's inset card, not in the sidebar", () => {
+    render(<AppShell />);
+    const reminder = screen.getByTestId("star-reminder");
+    expect(reminder.closest("[data-inset-sheet]")).toBeTruthy();
+    expect(reminder.closest("aside")).toBeNull();
+  });
+
+  it("offers a fallback place in the page flow, outside the inset card, for the slim notice", () => {
+    render(<AppShell />);
+    const slot = screen.getByTestId("star-reminder-slot");
+    expect(slot.dataset.fallback).toBe("true");
+    expect(slot.closest("[data-inset-sheet]")).toBeNull();
+    expect(slot.closest(".absolute, .fixed")).toBeNull();
+  });
 });

@@ -63,7 +63,9 @@ import { BaseBranchMenu } from "./BaseBranchMenu";
 import { usePrMention } from "@/components/chat/usePrMention";
 import { CaretPopover } from "@/components/chat/CaretPopover";
 import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
-import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, type AppSlashCommandName } from "@/components/chat/slashCommands";
+import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName, type SlashIconSource } from "@/components/chat/slashCommands";
+import { useCommandChip } from "@/components/chat/CommandChip";
+import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { useNewSessionPicker } from "./useNewSessionPicker";
 import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
@@ -104,7 +106,7 @@ import { RUNNING_LIMIT_CODE, runningLimitMessage, runningLimitReached } from "@/
 import { confirmCloudCreate, planCloudStart, prepareCloudCreate, sessionPlacementReady, startInWorkspace, type CloudCreatePlacement, type CloudSessionRequest, type PreparedCreate } from "@/lib/cloudNewSession";
 import { CloudPlacementChips, CloudPlacementReadiness, useCloudPlacement, type PlacementChoice } from "./CloudPlacement";
 import { WorkspaceRpcError } from "@terminalx/portable/workspace";
-import { refreshPairedMachines, useMachineConnections } from "@/lib/machineConnections";
+import { refreshPairedMachines } from "@/lib/machineConnections";
 import { CreateAttempt, agentSignIn, createMachineSession } from "@/lib/machineNewSession";
 import { AddMachineDialog } from "@/components/machines/AddMachineDialog";
 import { MachineBranchMenu, MachineFormLine, MachineProjectMenu, WhereMenu, takeNewSessionSeed, useMachineDraft, useNewSessionSeed, type CloudWhere } from "./MachineNewSession";
@@ -327,6 +329,8 @@ function useNewSessionSlashPicker({
     };
   }, [commandSource]);
 
+  const marketplacePlugins = useMarketplacePlugins();
+  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
   const commands = commandList?.commands ?? [];
   const open = enabled && isSlash && key !== null && key !== dismissed;
 
@@ -337,11 +341,12 @@ function useNewSessionSlashPicker({
       query: token.query,
       commands,
       snippets,
+      pluginCommands,
       includeAppCommands: availableAppCommands.length > 0,
       availableAppCommands,
       includeSwarmCommand: !remote,
     });
-  }, [open, token, harness, commands, snippets, availableAppCommands, remote]);
+  }, [open, token, harness, commands, snippets, pluginCommands, availableAppCommands, remote]);
 
   const highlighted = selection.key === key ? Math.min(selection.row, Math.max(items.length - 1, 0)) : 0;
   const highlight = (row: number) => setSelection({ key: key ?? "", row });
@@ -415,10 +420,21 @@ function useNewSessionSlashPicker({
     });
   };
 
+  // Names a leading `/name ` turns into a chip for, with where each comes from.
+  const chipSources = useMemo(() => {
+    const sources = new Map<string, SlashIconSource>();
+    for (const cmd of commands) sources.set(cmd.name, cmd.source);
+    for (const cmd of pluginCommands) sources.set(cmd.name, "plugin");
+    for (const name of availableAppCommands) sources.set(name, "app");
+    if (!remote) sources.set(SWARM_SLASH_COMMAND.name, "app");
+    return sources;
+  }, [commands, pluginCommands, availableAppCommands, remote]);
+
   return {
     open,
     isSlash,
     startSlash,
+    chipSources,
     onKeyDown,
     menu:
       open && token && key ? (
@@ -436,6 +452,7 @@ function useNewSessionSlashPicker({
             highlighted={highlighted}
             onPick={pick}
             onHover={highlight}
+            highlight={token.kind === "slash" ? token.query : undefined}
             title="Commands"
             empty="No matching command"
             note={commandList.note}
@@ -514,8 +531,6 @@ export function NewSessionView({
   // A cloud project's `+` (PRO-23): the same form, run in the organization's cloud. A projectless chat is local.
   const cloudDraft = useCloudDraft();
   // A machine chosen in "Where it runs" (PRO-348): the same form, run on that machine.
-  // The menu is offered once a machine is paired; until then the form is as it was before Machines (PRO-360).
-  const machinesPaired = useMachineConnections().machines.length > 0;
   const localWanted = store.newSessionPreset?.projectPath ?? store.selectedProject ?? prefs.lastProject;
   const machineDraft = useMachineDraft(store.harnesses, store.projects.find((p) => p.path === localWanted)?.name ?? null);
   const machine = projectless ? null : machineDraft;
@@ -804,6 +819,15 @@ export function NewSessionView({
     onAppSlashCommand: (command) => {
       if (command === "plan") menuSelection.selectMode("plan");
     },
+  });
+  const chipNames = useMemo(() => new Set(slashPicker.chipSources.keys()), [slashPicker.chipSources]);
+  const commandChip = useCommandChip({
+    field: ref,
+    draft: text,
+    known: chipNames,
+    sourceOf: (name) => slashPicker.chipSources.get(name) ?? slashPicker.chipSources.get(name.toLowerCase()),
+    onDraftChange: updateText,
+    onCaret: setCaret,
   });
   const picker = useNewSessionPicker({
     enabled: !busy,
@@ -1476,8 +1500,8 @@ export function NewSessionView({
     }
   };
 
-  // "Where it runs" (PRO-348): This Mac, each paired machine, each organization's cloud. Only once a machine is paired.
-  const whereShown = (machinesPaired || !!machine || placement.ready.length > 0) && !projectless;
+  // "Where it runs" (PRO-348): This Computer, Remote (each organization's cloud) and SSH hosts, first in the header once a project is chosen.
+  const whereShown = !projectless && (!!project || !!cloud || !!machine);
   const cloudWhere: CloudWhere[] = cloudChoices.flatMap((section) => {
     if (placement.ready.some(({ orgId }) => orgId === section.orgId)) {
       const rows = placement.rows.filter(({ orgId }) => orgId === section.orgId);
@@ -1487,7 +1511,6 @@ export function NewSessionView({
       }
       return rows;
     }
-    if (!machinesPaired && !machine) return [];
     const startable = section.mayStart === true ? section.projects.find((choice) => choice.selected) : undefined;
     const current = cloud?.project && cloud.project.orgId === section.orgId ? cloud.project.key : null;
     return [{
@@ -1500,7 +1523,7 @@ export function NewSessionView({
   });
   const whereMenu = whereShown ? (
     <WhereMenu
-      lead={false}
+      lead
       current={machine ? { kind: "machine", machineId: machine.machineId, name: machine.name, machine: machine.machine } : cloud?.project ? { kind: "cloud", orgId: cloud.project.orgId, orgName: cloud.orgName, provider: placement.offer?.id ?? selectedProvider ?? undefined, providerLabel: placement.offer?.label } : { kind: "local" }}
       localProject={project ? { name: project.name, path: project.path } : null}
       localWorktree={useWorktree}
@@ -1655,11 +1678,11 @@ export function NewSessionView({
 
             {/* Top tray: ONLY project pill and branch pill (plus active picked item or remote placement when applicable). */}
             <div className={cn("flex min-h-9 flex-wrap items-center gap-1 px-2 py-0.5")} data-testid="new-session-header">
+              {whereMenu}
               {machine ? (
                 <>
                   <MachineProjectMenu draft={machine} disabled={busy} />
                   <MachineBranchMenu draft={machine} base={machineBase} onBase={setMachineBase} disabled={busy} />
-                  {whereMenu}
                 </>
               ) : projectless ? (
                 <DropdownMenu {...folderMenu.root}>
@@ -1766,7 +1789,6 @@ export function NewSessionView({
               ) : localGit && (pullRequest || checkoutBranch) ? null : (
                 branchInfo
               )}
-              {!machine && whereMenu}
               {placement.startsNew && cloud?.project && <CloudPlacementChips
                 orgName={cloud.orgName}
                 quote={placement.quote}
@@ -1832,6 +1854,8 @@ export function NewSessionView({
                 {slashPicker.menu}
                 {picker.menu}
                 <AttachmentChips attach={attach} />
+                <div className="relative min-w-0">
+                {commandChip.overlay}
                 <textarea
                   ref={ref}
                   autoFocus
@@ -1844,10 +1868,14 @@ export function NewSessionView({
                   value={text}
                   onFocus={() => void preloadChatChunksNow()}
                   onChange={(e) => { updateText(e.target.value); setCaret(e.target.selectionStart); }}
-                  onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+                  onSelect={(e) => {
+                    setCaret(e.currentTarget.selectionStart);
+                    commandChip.onSelect(e);
+                  }}
+                  onScroll={commandChip.onScroll}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return;
-                    if (prMention.onKeyDown(e) || slashPicker.onKeyDown(e) || picker.onKeyDown(e)) return;
+                    if (prMention.onKeyDown(e) || slashPicker.onKeyDown(e) || picker.onKeyDown(e) || commandChip.onKeyDown(e)) return;
                     // Escape takes back what Start from picked before it closes the form.
                     if (e.key === "Escape" && picked && !busy) {
                       e.preventDefault();
@@ -1876,8 +1904,10 @@ export function NewSessionView({
                         ? "Add notes for the agent (optional)"
                         : "Ask anything, @ to mention, / for actions"
                   }
+                  style={commandChip.textStyle}
                   className="block w-full resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-placeholder"
                 />
+                </div>
                 {setupCommand && (
                   <p className="mt-2 flex min-w-0 items-center gap-2 pb-1 text-xs text-muted-foreground" data-testid="setup-script-line">
                     <FileCode2 className="size-[13px] shrink-0" aria-hidden />

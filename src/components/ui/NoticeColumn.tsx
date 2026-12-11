@@ -64,6 +64,7 @@ function useBottomClearance(
   hoverRegionElement: HTMLDivElement | null,
   topColumnElement: HTMLDivElement | null,
   active: boolean,
+  hasErrorToastHint: boolean,
   expanded: boolean,
 ): BottomClearance | null {
   const [clearance, setClearance] = useState<BottomClearance | null>(null);
@@ -72,11 +73,22 @@ function useBottomClearance(
   const { right, bottomInset, widthPx } = place;
 
   useLayoutEffect(() => {
-    if (!active || !stackElement) {
+    const hasInitialError =
+      hasErrorToastHint ||
+      (stackElement?.querySelector('[data-error-toast]:not([data-toast-tone="success"])') !== null && stackElement !== null);
+    const hasInitialHeldTray = document.querySelector("[data-held-tray]") !== null;
+    if (!active || !stackElement || (!hasInitialError && !hasInitialHeldTray)) {
       measureRef.current = null;
       setClearance(null);
       return;
     }
+
+    let ro: ResizeObserver | null = null;
+    let layoutObserver: MutationObserver | null = null;
+    const disconnectObservers = () => {
+      ro?.disconnect();
+      layoutObserver?.disconnect();
+    };
 
     const measure = () => {
       if (document.querySelector(MODAL_OVERLAY) !== null) {
@@ -87,6 +99,7 @@ function useBottomClearance(
       const avoidNodes = [...document.querySelectorAll<HTMLElement>(AVOID)];
       if (!hasErrorToast && !avoidNodes.some((node) => node.matches("[data-held-tray]"))) {
         setClearance((prev) => (prev === null ? prev : null));
+        disconnectObservers();
         return;
       }
 
@@ -118,7 +131,7 @@ function useBottomClearance(
       const expandedMax = Math.round(window.innerHeight * 0.6);
       const naturalExpandedHeight = Math.min(Math.max(Math.round(stackElement.scrollHeight), stackHeight), expandedMax);
       const measuredHeight = isExpanded ? naturalExpandedHeight : collapsedHeight;
-      const effectiveHeight = Math.max(measuredHeight, DEFAULT_BAND);
+      const effectiveHeight = measuredHeight > 0 ? measuredHeight : DEFAULT_BAND;
 
       const overlappingColumn = visibleAvoid
         .map(({ box }) => box)
@@ -179,7 +192,7 @@ function useBottomClearance(
       });
     };
 
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
     const syncAvoidObservers = () => {
       if (!ro) return;
       ro.disconnect();
@@ -198,9 +211,28 @@ function useBottomClearance(
       }
       for (const target of targets) ro.observe(target);
     };
-    syncAvoidObservers();
 
-    const bodyObserver = typeof MutationObserver !== "undefined"
+    const syncLayoutMutationObservers = () => {
+      if (!layoutObserver) return;
+      layoutObserver.disconnect();
+      // Observe only narrow, relevant roots — never subtree:true across all of document.body.
+      layoutObserver.observe(stackElement, { childList: true, subtree: true });
+      if (hoverRegionElement) layoutObserver.observe(hoverRegionElement, { childList: true, subtree: false });
+      if (topColumnElement) layoutObserver.observe(topColumnElement, { childList: true, subtree: true });
+      if (document.body) layoutObserver.observe(document.body, { childList: true, subtree: false });
+      const mains = document.querySelectorAll<HTMLElement>("main");
+      for (const main of mains) {
+        if (!main.contains(stackElement)) layoutObserver.observe(main, { childList: true, subtree: true });
+      }
+      for (const box of document.querySelectorAll<HTMLElement>(AVOID)) {
+        const parent = box.parentElement;
+        if (parent && parent !== document.body && !parent.closest("main")) {
+          layoutObserver.observe(parent, { childList: true, subtree: false });
+        }
+      }
+    };
+
+    layoutObserver = typeof MutationObserver !== "undefined"
       ? new MutationObserver((records) => {
           let relevant = false;
           for (const record of records) {
@@ -220,20 +252,22 @@ function useBottomClearance(
           }
           if (!relevant) return;
           syncAvoidObservers();
+          syncLayoutMutationObservers();
           schedule();
         })
       : null;
-    if (document.body) bodyObserver?.observe(document.body, { childList: true, subtree: true });
+
+    syncAvoidObservers();
+    syncLayoutMutationObservers();
     window.addEventListener("resize", schedule);
 
     return () => {
       measureRef.current = null;
       if (frame) cancelAnimationFrame(frame);
       window.removeEventListener("resize", schedule);
-      ro?.disconnect();
-      bodyObserver?.disconnect();
+      disconnectObservers();
     };
-  }, [active, stackElement, hoverRegionElement, topColumnElement, right, bottomInset, widthPx]);
+  }, [active, hasErrorToastHint, stackElement, hoverRegionElement, topColumnElement, right, bottomInset, widthPx]);
 
   useLayoutEffect(() => {
     const changed = expandedRef.current !== expanded;
@@ -361,6 +395,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
   const [hoverRegion, setHoverRegion] = useState<HTMLDivElement | null>(null);
   const [topColumn, setTopColumn] = useState<HTMLDivElement | null>(null);
   const [count, setCount] = useState(0);
+  const [hasErrorToast, setHasErrorToast] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
 
@@ -372,7 +407,7 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
   const interacting = (hovered || focused) && count > 0;
   const expanded = interacting && count >= 2;
   const hiddenCount = !expanded && count > MAX_PEEK + 1 ? count - (MAX_PEEK + 1) : 0;
-  const clearance = useBottomClearance(place, element, hoverRegion, topColumn, count > 0, expanded);
+  const clearance = useBottomClearance(place, element, hoverRegion, topColumn, count > 0, hasErrorToast, expanded);
 
   // Reset hover/focus holds whenever the last toast leaves.
   useEffect(() => {
@@ -398,6 +433,8 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
     const sync = () => {
       const cards = collectToastCards(element);
       setCount((prev) => (prev === cards.length ? prev : cards.length));
+      const nextHasError = element.querySelector('[data-error-toast]:not([data-toast-tone="success"])') !== null;
+      setHasErrorToast((prev) => (prev === nextHasError ? prev : nextHasError));
       applyDeckLayout(element, cards, expanded);
 
       if (typeof ResizeObserver !== "undefined") {
@@ -421,13 +458,14 @@ export function NoticeColumn({ waiting, children, window: kind = "main" }: { wai
       ? new MutationObserver((records) => {
           const relevant = records.some(
             (record) =>
+              record.type === "attributes" ||
               record.target === element ||
               (record.target instanceof HTMLElement && record.target.classList.contains("contents")),
           );
           if (relevant) sync();
         })
       : null;
-    mo?.observe(element, { childList: true, subtree: true });
+    mo?.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-error-toast", "data-toast-tone"] });
 
     return () => {
       ro?.disconnect();

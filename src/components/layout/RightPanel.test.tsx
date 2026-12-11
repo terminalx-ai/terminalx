@@ -148,8 +148,8 @@ vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
 const { computerPanel } = vi.hoisted(() => ({ computerPanel: vi.fn() }));
 vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: unknown) => { computerPanel(props); return <div>Computer panel</div>; } }));
 const { resetSwarmSessionCache, setActiveSwarmId } = await import("@/lib/swarmCommand");
-const { rememberPanelTab, resetPanelTabs, showPanelTab } = await import("@/lib/panelTab");
-const { dropEditors, getEditors, isPanelEditor, isTabEditor } = await import("@/lib/editors");
+const { rememberPanelTab, resetPanelTabs, showPanelFile, showPanelTab } = await import("@/lib/panelTab");
+const { dropEditors, getEditors, isPanelEditor, isTabEditor, openPanelFile } = await import("@/lib/editors");
 const { dropSessionTerminals, getTerminalState, renameTerminal } = await import("@/lib/terminal");
 const { RightPanel, resetRightPanelDockInit } = await import("./RightPanel");
 const { getDraft, onDraftInjected, setDraft } = await import("@/lib/drafts");
@@ -1096,4 +1096,24 @@ it("uses OnyxSelect for multi-repository switching with zero native <select> ele
   fireEvent.click(repoPicker);
   fireEvent.click(await screen.findByRole("option", { name: "packages/core" }));
   expect(onSelect).toHaveBeenCalledWith("packages/core");
+});
+
+it("selects a file the chat opened in the panel, mounted or drawn later", () => {
+  const { unmount } = render(<RightPanel cwd="/repo" isGit branch="main" browser sessionId="sess-chat" />);
+  act(() => showPanelTab("changes"));
+  act(() => showPanelFile(openPanelFile("sess-chat", "/repo", "src/app.ts", undefined, "/repo")));
+  expect(screen.getByTestId("panel-file-tab-src/app.ts").getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByTestId("panel-core-tab-changes").getAttribute("aria-selected")).toBe("false");
+  unmount();
+
+  showPanelFile(openPanelFile("sess-chat", "/repo", "README.md", undefined, "/repo"));
+  render(<RightPanel cwd="/repo" isGit branch="main" browser sessionId="sess-chat" />);
+  expect(screen.getByTestId("panel-file-tab-README.md").getAttribute("aria-selected")).toBe("true");
+});
+
+it("ignores a file opened for another session's panel", () => {
+  render(<RightPanel cwd="/repo" isGit branch="main" browser sessionId="sess-mine" />);
+  act(() => showPanelFile(openPanelFile("sess-other", "/repo", "src/app.ts", undefined, "/repo")));
+  expect(screen.queryByTestId("panel-file-tab-src/app.ts")).toBeNull();
+  expect(screen.getByTestId("right-panel-new-tab-hub")).toBeTruthy();
 });

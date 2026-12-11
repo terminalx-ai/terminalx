@@ -74,6 +74,12 @@ fn deferred_automation_keeps_tab_working_until_reconciled() {
     rig.manager.automation_deferred_status(SESSION, TAB, false);
     assert_eq!(rig.status(), TabStatus::Completed);
     assert_eq!(index::get(SESSION).unwrap().tab(TAB).unwrap().status, TabStatus::Completed);
+    // Even if the user already read the tab (Completed -> Idle), deferring
+    // still marks it InProgress so the idle reaper will not stop it.
+    rig.manager.set_display_status(&mut rig.rt.lock().unwrap(), TabStatus::Idle);
+    rig.manager.automation_deferred_status(SESSION, TAB, true);
+    assert_eq!(rig.status(), TabStatus::InProgress);
+    assert!(rig.manager.idle_for(SESSION, TAB, Instant::now()).is_none());
 }
 
 fn row_status_distinguishes_live_permission_question_and_plan_and_clears_after_answer() {
@@ -5311,4 +5317,88 @@ fn watch_tabs_does_not_timeout_while_structured_subagents_are_working() {
     rig.advance(PATIENCE.stall);
     rig.tick();
     assert_eq!(rig.recovery(), Some(RecoveryKind::Timeout));
+}
+
+#[test]
+fn mcp_question_nobody_answers_times_out_and_lapses_the_card() {
+    let rig = Rig::new();
+    let outcome = rig
+        .manager
+        .ask_mcp_question(SESSION, TAB, json!({"questions":[{"question":"Ship it?","header":"Release","options":[],"multiSelect":false}]}), Duration::from_millis(20))
+        .unwrap();
+    assert_eq!(outcome, McpQuestionOutcome::TimedOut);
+    assert!(rig.rt.lock().unwrap().pending.is_empty());
+    assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::PermissionDecided { label, allowed: false, .. } if label == "Lapsed")));
+}
+
+#[test]
+fn mcp_question_skipped_with_no_answers_is_skipped_on_the_card_and_for_the_agent() {
+    let rig = Rig::new();
+    let manager = rig.manager.clone();
+    let asking = std::thread::spawn(move || {
+        manager.ask_mcp_question(SESSION, TAB, json!({"questions":[{"question":"Ship it?","header":"Release","options":[],"multiSelect":false}]}), Duration::from_secs(10))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let request = loop {
+        if let Some(request) = rig.rt.lock().unwrap().pending.keys().next().cloned() { break request; }
+        assert!(Instant::now() < deadline, "the question must be published");
+        std::thread::sleep(MOMENT);
+    };
+    // Skip sends an empty answer set, as it always has.
+    rig.manager.answer_questions_with_mobile(SESSION, TAB, &request, HashMap::new(), None).unwrap();
+    assert_eq!(asking.join().unwrap().unwrap(), McpQuestionOutcome::Skipped);
+    assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::PermissionDecided { request_id, label, .. } if *request_id == request && label == "Skipped")));
+}
+
+#[test]
+fn mcp_question_answered_just_after_the_wait_runs_out_is_answered() {
+    let rig = Rig::new();
+    let manager = rig.manager.clone();
+    let asking = std::thread::spawn(move || {
+        manager.ask_mcp_question(SESSION, TAB, json!({"questions":[{"question":"Ship it?","header":"Release","options":[],"multiSelect":false}]}), Duration::from_millis(20))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut rt = loop {
+        let rt = rig.rt.lock().unwrap();
+        if !rt.pending.is_empty() { break rt; }
+        drop(rt);
+        assert!(Instant::now() < deadline, "the question must be published");
+        std::thread::sleep(MOMENT);
+    };
+    // Hold the tab while the asker's wait runs out, then answer as the card does
+    // before the asker gets the tab back.
+    std::thread::sleep(Duration::from_millis(200));
+    let request = rt.pending.keys().next().cloned().unwrap();
+    let tx = rt.mcp_questions.remove(&request).expect("the asker's sender is still registered");
+    tx.send(HashMap::from([("Ship it?".to_string(), "Yes".to_string())])).unwrap();
+    rt.pending.remove(&request);
+    drop(rt);
+    assert_eq!(
+        asking.join().unwrap().unwrap(),
+        McpQuestionOutcome::Answered(HashMap::from([("Ship it?".to_string(), "Yes".to_string())]))
+    );
+}
+
+#[test]
+fn mcp_question_cancelled_with_the_turn_reports_cancelled_at_once() {
+    let rig = Rig::new();
+    let manager = rig.manager.clone();
+    let asking = std::thread::spawn(move || {
+        manager.ask_mcp_question(SESSION, TAB, json!({"questions":[{"question":"Ship it?","header":"Release","options":[],"multiSelect":false}]}), Duration::from_secs(30))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if !rig.rt.lock().unwrap().pending.is_empty() { break; }
+        assert!(Instant::now() < deadline, "the question must be published");
+        std::thread::sleep(MOMENT);
+    }
+    let started = Instant::now();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rig.manager.cancel_asks(&mut rt);
+        assert!(rt.mcp_questions.is_empty());
+    }
+    assert_eq!(asking.join().unwrap().unwrap(), McpQuestionOutcome::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(10), "the asker must not wait out its timeout");
+    assert!(rig.events().iter().any(|event| matches!(&event.payload, Payload::PermissionDecided { label, .. } if label == "Cancelled")));
 }

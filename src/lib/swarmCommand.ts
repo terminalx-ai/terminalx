@@ -25,6 +25,8 @@ import {
 export const SWARM_LAUNCHED_EVENT = "terminalx:swarm-launched";
 
 let activeSwarmId: string | null = null;
+/** True when the person chose `activeSwarmId` themselves (a link or an explicit id). */
+let activeSwarmExplicit = false;
 let pendingSwarmOpen = false;
 const activeSwarmListeners = new Set<() => void>();
 
@@ -32,12 +34,17 @@ export function getActiveSwarmId(): string | null {
   return activeSwarmId;
 }
 
-export function setActiveSwarmId(swarmId: string | null): void {
+export function setActiveSwarmId(
+  swarmId: string | null,
+  options: { explicit?: boolean } = {},
+): void {
   if (swarmId === null) {
     resetSwarmSessionCache();
   }
-  if (activeSwarmId === swarmId) return;
+  const explicit = swarmId !== null && options.explicit === true;
+  if (activeSwarmId === swarmId && activeSwarmExplicit === explicit) return;
   activeSwarmId = swarmId;
+  activeSwarmExplicit = explicit;
   for (const listener of activeSwarmListeners) {
     listener();
   }
@@ -86,6 +93,8 @@ interface CachedSwarmRecord {
 const snapshotCache = new Map<string, CachedSwarmRecord>();
 let sessionInfoBySession = new Map<string, SessionSwarmInfo>();
 let swarmSessionIds = new Map<string, ReadonlySet<string>>();
+/** Swarm ID -> the newer swarm that now owns the same coordinator tab. */
+let supersededSwarmIds = new Map<string, string>();
 let sessionSwarmVersion = 0;
 let hydratedOnce = false;
 let inFlightRefresh: Promise<void> | null = null;
@@ -122,6 +131,11 @@ function rebuildSessionSwarmIndex(
   extraTabMatches?: { sessionId: string; tabIds: ReadonlySet<string> },
 ): void {
   const nextSwarmSessions = new Map<string, Set<string>>();
+  // `${sessionId}\u0000${tabId}` -> swarms whose coordinator is bound to that tab.
+  const coordinatorTabSwarms = new Map<
+    string,
+    { id: string; updatedAt: string; live: boolean }[]
+  >();
   const sessionMatches = new Map<
     string,
     {
@@ -168,6 +182,17 @@ function rebuildSessionSwarmIndex(
 
     if (matchedSessions.size > 0) {
       nextSwarmSessions.set(snapshot.swarmId, matchedSessions);
+    }
+
+    for (const member of members) {
+      if (normalizeHandle(member.name) !== "coordinator") continue;
+      const mSid = member.sessionId?.trim();
+      const tid = member.tabId?.trim();
+      if (!mSid || !tid) continue;
+      const key = `${mSid}\u0000${tid}`;
+      const list = coordinatorTabSwarms.get(key) ?? [];
+      list.push({ id: snapshot.swarmId, updatedAt, live: isLiveWorkerState(member.state) });
+      coordinatorTabSwarms.set(key, list);
     }
 
     const hasActive =
@@ -219,7 +244,20 @@ function rebuildSessionSwarmIndex(
   }
   if (nextInfo.size !== sessionInfoBySession.size) changed = true;
 
+  const nextSuperseded = new Map<string, string>();
+  for (const list of coordinatorTabSwarms.values()) {
+    if (list.length < 2) continue;
+    const current = list
+      .filter((s) => s.live)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (!current) continue;
+    for (const s of list) {
+      if (s.id !== current.id && !s.live) nextSuperseded.set(s.id, current.id);
+    }
+  }
+
   swarmSessionIds = nextSwarmSessions;
+  supersededSwarmIds = nextSuperseded;
   sessionInfoBySession = nextInfo;
   if (changed) notifySessionSwarmListeners();
 }
@@ -244,6 +282,7 @@ export function resetSwarmSessionCache(): void {
   snapshotCache.clear();
   sessionInfoBySession = new Map();
   swarmSessionIds = new Map();
+  supersededSwarmIds = new Map();
   hydratedOnce = false;
   inFlightRefresh = null;
   if (boardEventUnlisten) {
@@ -297,7 +336,9 @@ export function getSessionSwarmInfo(sessionId: string | undefined): SessionSwarm
  * Resolve the effective swarm ID to display for `sessionId`.
  * Uses `explicitOrActiveId` when it is not known to belong to a different session;
  * falls back to the persisted swarm resolved for `sessionId` when `explicitOrActiveId`
- * is `null` or belongs to another session.
+ * is `null` or belongs to another session. An implicitly active swarm whose
+ * coordinator tab now runs a newer live swarm follows that tab to the newer swarm;
+ * a swarm the person opened explicitly is never redirected.
  */
 export function resolveEffectiveSwarmId(
   explicitOrActiveId: string | null,
@@ -306,6 +347,9 @@ export function resolveEffectiveSwarmId(
 ): string | null {
   if (!explicitOrActiveId) return sessionResolvedId;
   if (!sessionId || explicitOrActiveId === sessionResolvedId) return explicitOrActiveId;
+  const chosenExplicitly = activeSwarmExplicit && explicitOrActiveId === activeSwarmId;
+  const replacement = chosenExplicitly ? undefined : supersededSwarmIds.get(explicitOrActiveId);
+  if (replacement && swarmSessionIds.get(replacement)?.has(sessionId)) return replacement;
   const boundSessions = swarmSessionIds.get(explicitOrActiveId);
   if (boundSessions && boundSessions.size > 0 && !boundSessions.has(sessionId)) {
     return sessionResolvedId;
@@ -747,7 +791,7 @@ export function buildSwarmCoordinatorPrompt(
     "1. Inspect the project structure, relevant files, and tests before creating workers so the work splits cleanly.",
     "2. Manage the swarm exclusively with the swarm tools: `manage_swarm`, `post_message`, `read_board`, and `swarm_wait`. Never spawn raw agent CLIs, ad-hoc subprocesses, or standalone sessions outside `manage_swarm`.",
     "3. Spawn focused workers with `manage_swarm(action: \"add\", ...)` using clear role names and strictly non-overlapping file ownership plus concrete verification criteria in each brief.",
-    "4. Publish structured goal, task, and thread facts to the live board via `manage_swarm(action: \"publish_overview\", overview: { version: 1, goal, tasks, threads })` and update task states (`queued` | `active` | `blocked` | `review` | `done` | `failed`) as verified progress occurs.",
+    "4. Publish structured goal, task, and thread facts to the live board via `manage_swarm(action: \"publish_overview\", overview: { version: 1, goal, tasks, threads })` and update task states (`queued` | `active` | `blocked` | `needs_you` | `review` | `done` | `failed`; `needs_you` means the task waits on the person) as verified progress occurs.",
     "5. Coordinate on the board via `post_message`, read updates via `read_board`, and park with `swarm_wait` while waiting for workers instead of polling.",
     `6. Include the live board link (${swarmLink}) when summarizing status or final results for the user.`,
   ];

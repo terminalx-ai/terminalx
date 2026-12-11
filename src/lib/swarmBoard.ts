@@ -15,6 +15,8 @@ export type SwarmOverviewTaskState =
   | "queued"
   | "active"
   | "blocked"
+  /** Waiting on the person: a decision, an approval or an answer. */
+  | "needs_you"
   | "review"
   | "done"
   | "failed";

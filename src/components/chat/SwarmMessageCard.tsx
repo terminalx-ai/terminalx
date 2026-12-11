@@ -315,9 +315,9 @@ export function SwarmLaunchBubble({
       <div {...section} className={cn(dimmed && "text-muted-foreground")}>
         <span
           data-testid="swarm-command-tag"
-          className="mr-1.5 inline-flex items-center gap-1 align-baseline font-medium text-foreground"
+          className="mr-1.5 whitespace-nowrap font-medium text-foreground"
         >
-          <CodeSimple className="size-3.5 shrink-0 translate-y-[2px] text-muted-foreground" aria-hidden />
+          <CodeSimple className="mr-1 inline size-3.5 align-[-2px] text-muted-foreground" aria-hidden />
           <span>swarm</span>
         </span>
         <span data-testid="swarm-goal-title">
@@ -352,6 +352,17 @@ export function SwarmMessageCard({
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
+  if (parsed.kind === "wake") {
+    return (
+      <SwarmWakeMarker
+        parsed={parsed}
+        linkContext={linkContext}
+        footerNotes={footerNotes}
+        time={time}
+      />
+    );
+  }
+
   return (
     <div
       data-testid="swarm-message-card"
@@ -374,7 +385,7 @@ export function SwarmMessageCard({
               Swarm
             </span>
             <span
-              className="inline-flex items-center rounded-full border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs text-muted-foreground"
+              className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-muted-foreground"
               data-testid="swarm-role-badge"
             >
               @coordinator
@@ -432,7 +443,7 @@ export function SwarmMessageCard({
               Swarm assignment
             </span>
             <span
-              className="inline-flex items-center rounded-full border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs text-foreground"
+              className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-foreground"
               data-testid="swarm-role-badge"
             >
               @{parsed.memberName}
@@ -456,21 +467,6 @@ export function SwarmMessageCard({
         </div>
       )}
 
-      {parsed.kind === "wake" && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-veil-raised px-2.5 py-0.5 text-xs font-medium text-foreground">
-            <RefreshCw className="size-3 shrink-0 text-info" aria-hidden />
-            Swarm sync
-          </span>
-          <span className="rounded-full border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs text-muted-foreground">
-            #{parsed.throughSeq}
-          </span>
-          <span className="min-w-0 flex-1 text-xs text-muted-foreground" data-testid="swarm-wake-summary">
-            {parsed.summary}
-          </span>
-        </div>
-      )}
-
       {parsed.kind === "relay" && (
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -480,7 +476,7 @@ export function SwarmMessageCard({
             </span>
             {parsed.sender && (
               <span
-                className="inline-flex items-center rounded-full border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs text-foreground"
+                className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-foreground"
                 data-testid="swarm-role-badge"
               >
                 @{parsed.sender}
@@ -536,6 +532,55 @@ export function SwarmMessageCard({
         </div>
       )}
 
+      {footerNotes}
+    </div>
+  );
+}
+
+/** A board wake is routine plumbing: one quiet line, raw prompt one click away. */
+function SwarmWakeMarker({
+  parsed,
+  linkContext,
+  footerNotes,
+  time,
+}: {
+  parsed: Extract<ParsedSwarmChatMessage, { kind: "wake" }>;
+  linkContext?: ChatLinkContext;
+  footerNotes?: ReactNode;
+  time?: ReactNode;
+}) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  return (
+    <div data-testid="swarm-wake-marker" data-swarm-message-kind="wake" className="min-w-0">
+      <div className="flex min-w-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setDetailsOpen((open) => !open)}
+          aria-expanded={detailsOpen}
+          aria-label={`${parsed.summary}. ${detailsOpen ? "Hide" : "Show"} details`}
+          title={parsed.summary}
+          data-testid="swarm-wake-toggle"
+          className="inline-flex min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 -ml-2 text-xs text-faint transition-colors hover:bg-surface-hover hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          <RefreshCw className="size-3 shrink-0" aria-hidden />
+          <span data-testid="swarm-wake-summary" className="truncate">
+            {`Synced board · #${parsed.throughSeq}`}
+          </span>
+          <ChevronRight
+            aria-hidden
+            className={cn("size-3 shrink-0 transition-transform duration-150", detailsOpen && "rotate-90")}
+          />
+        </button>
+        {time}
+      </div>
+      {detailsOpen && (
+        <div
+          data-testid="swarm-message-details"
+          className="mt-1 max-h-40 overflow-auto scrollbar-thin rounded-lg border-[0.5px] border-hairline bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
+        >
+          <LinkedText text={parsed.rawPayload} context={linkContext} />
+        </div>
+      )}
       {footerNotes}
     </div>
   );

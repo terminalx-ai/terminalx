@@ -24,6 +24,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: ({ compact }: { compact?: boolean }) => (compact ? <span data-testid="sidebar-account-compact" /> : null) }));
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
+// A stand-in usage trigger that always renders, so a footer that still mounts one is caught whatever the quota data.
+vi.mock("./StatusBar", async (importOriginal) => ({ ...(await importOriginal<typeof import("./StatusBar")>()), SidebarUsageButton: () => <button type="button" aria-label="Usage" data-testid="sidebar-footer-usage" /> }));
 
 const { ProjectRail } = await import("./ProjectRail");
 const { orderConversations, rowStatusPill } = await import("./SessionSidebar");
@@ -86,8 +88,8 @@ describe("new-chat entry points", () => {
     await boot([session("here", "/repos/web", new Date().toISOString())]);
     const onNewSession = vi.fn();
     render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={store.openHome} onNewSession={onNewSession} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
-    // The titlebar pairs Hide sidebar on the left with compact Home and Search icons on the right.
-    expect(within(screen.getByTestId("sidebar-titlebar")).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Hide sidebar", "Home", "Search"]);
+    // The titlebar keeps Home and Search on the left, then Hide sidebar at the right end.
+    expect(within(screen.getByTestId("sidebar-titlebar")).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Home", "Search", "Hide sidebar"]);
     fireEvent.click(within(screen.getByRole("toolbar", { name: "Destinations" })).getByRole("button", { name: "New session" }));
     expect(onNewSession).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "New chat in web" }));
@@ -597,22 +599,25 @@ describe("the conversation list", () => {
     expect(within(screen.getByTestId("conversation-list")).getByRole("button", { name: /Start a chat/ })).toBeTruthy();
   });
 
-  it("keeps compact top destinations (New session, Automations, Customizations), titlebar Home/Search icons, and labeled Settings footer with Usage", async () => {
+  it("keeps compact top destinations (New session, Automations, Plugins), titlebar Home/Search icons, and the icon-only footer row", async () => {
     await boot([]);
     mount();
     const destinations = screen.getByRole("toolbar", { name: "Destinations" });
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Automations", "Customizations"]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Automations", "Plugins"]);
     expect(within(destinations).getAllByRole("button").map((button) => !!button.querySelector("kbd"))).toEqual([false, false, false]);
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Home" })).toBeTruthy();
     expect(within(screen.getByTestId("sidebar-titlebar")).getByRole("button", { name: "Search" })).toBeTruthy();
     expect(screen.getByTestId("list-heading").textContent).toContain("Projects");
     const footer = screen.getByTestId("sidebar-footer");
-    expect(footer.textContent).toContain("Settings");
-    expect(within(footer).getByRole("button", { name: "Settings" })).toBeTruthy();
-    // Idle state hides the Usage chip so no mystery icon appears when no quota data is active.
+    // Icons with no visible text label, every one named for assistive tech; Settings' key hint is the only text.
+    const settingsHint = within(footer).getByTestId("sidebar-footer-settings-kbd").textContent;
+    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual([settingsHint, "", ""]);
+    expect([...footer.children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.textContent).join("")).toBe(settingsHint);
+    expect(within(footer).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Settings", "Pull requests", "Issues"]);
+    // Usage lives in the status bar only; the footer has no usage control.
     expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
     expect(screen.queryByTestId("sidebar-account-row")).toBeNull();
     expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
@@ -627,7 +632,7 @@ describe("the conversation list", () => {
     const ownText = (button: HTMLElement) =>
       button.querySelector("[data-destination-label]")?.textContent ??
       [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("");
-    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Automations", "Customizations", "Issues"]);
+    expect(within(destinations).getAllByRole("button").map(ownText)).toEqual(["New session", "Overview", "Automations", "Plugins", "Issues"]);
   });
 
   it("hides swarm and run worker sessions from the top-level sidebar list while keeping them in the session store", async () => {
@@ -1072,8 +1077,11 @@ describe("the archive (#718)", () => {
     expect(within(screen.getByTestId("sidebar-archived-entry")).getByTestId("sidebar-archived-count").textContent).toBe("3");
 
     showArchived();
-    expect(screen.getByRole("button", { name: "View: showing archived" })).toBeTruthy();
     const archivedView = screen.getByTestId("sidebar-archived-view");
+    // Archived sub-view stays focused on archived conversations — no leaked ViewMenu, Machines, or Cloud orgs.
+    expect(within(archivedView).queryByRole("button", { name: /^View/ })).toBeNull();
+    expect(within(archivedView).queryByTestId("machines-section")).toBeNull();
+    expect(within(archivedView).queryByTestId("cloud-org-list")).toBeNull();
     expect(within(archivedView).getByText("Archived (3)")).toBeTruthy();
     // Active sessions are hidden while inside the dedicated Archived sub-view.
     expect(screen.queryByRole("button", { name: "main, Talk here" })).toBeNull();
@@ -1256,17 +1264,36 @@ describe("the archive (#718)", () => {
     await boot([session("here", "/repos/web", at(5))]);
     mount();
     const footer = screen.getByTestId("sidebar-footer");
-    expect(footer.className).toContain("@container/sidebar-footer");
+    // The container is the frame around the row: a container query never styles the container itself, so the row's
+    // own narrow padding and gap only apply when it sits inside it.
+    expect(footer.className).not.toContain("@container/sidebar-footer");
+    expect(footer.parentElement!.className).toContain("@container/sidebar-footer");
     expect(footer.className).toContain("overflow-hidden");
     expect(footer.className).toContain("@max-[220px]/sidebar-footer:px-1.5");
+    expect(footer.className).toContain("flex-nowrap");
+    // Settings holds its key hint: the row's height and inset focus ring, never resized by hover or focus.
     const settingsBtn = screen.getByTestId("sidebar-footer-settings");
-    expect(settingsBtn.className).toContain("mr-auto");
-    expect(settingsBtn.className).toContain("min-w-0");
-    expect(settingsBtn.className).toContain("shrink");
+    expect(settingsBtn.className).toContain("shrink-0");
+    expect(settingsBtn.className).toContain("h-7");
     expect(settingsBtn.className).toContain("focus-visible:ring-inset");
-    const settingsLabel = within(settingsBtn).getByText("Settings");
-    expect(settingsLabel.className).toContain("truncate");
-    expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
+    expect(settingsBtn.className).toContain("@max-[220px]/sidebar-footer:h-6");
+    expect(settingsBtn.className).not.toMatch(/(hover|focus-visible):(size|w|h|p[xy]?|m[lrxy]?|gap)-/);
+    expect(within(settingsBtn).getByTestId("sidebar-footer-settings-kbd").className).toContain("whitespace-nowrap");
+    for (const id of ["sidebar-footer-prs", "sidebar-footer-issues"]) {
+      const btn = screen.getByTestId(id);
+      expect(btn.className).toContain("shrink-0");
+      expect(btn.className).toContain("focus-visible:ring-inset");
+      // Shrinks with the footer's container query, never with hover or focus.
+      expect(btn.className).toContain("@max-[220px]/sidebar-footer:size-6");
+      // A square icon: no text-button padding left over to widen it past its size.
+      expect(btn.className).not.toMatch(/(^|\s)px-\d/);
+      expect(btn.className).not.toMatch(/(hover|focus-visible):(size|w|h|p[xy]?|m[lrxy]?)-/);
+    }
+    // Update and Account sit at the far end, after a spacer.
+    const spacer = within(footer).getByTestId("sidebar-footer-spacer");
+    expect(spacer.className).toContain("flex-1");
+    expect(spacer.compareDocumentPosition(within(footer).getByTestId("sidebar-account-compact")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("sidebar-footer-issues").compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // Titlebar Home and Search buttons share consistent optical icon sizing and inset focus rings.
     const titlebar = screen.getByTestId("sidebar-titlebar");
@@ -1275,6 +1302,70 @@ describe("the archive (#718)", () => {
       expect(btn.className).toContain("focus-visible:ring-inset");
       expect(btn.className).toContain("[&_svg]:size-4");
     }
+  });
+});
+
+describe("sidebar footer icon row", () => {
+  it.each(["simple", "list"] as const)("shows Settings' shortcut beside its icon and no usage button in the %s layout's footer", async (sidebarLayout) => {
+    const { isMac } = await import("@/lib/platform");
+    await boot([]);
+    prefs.setPrefs({ sidebarLayout });
+    mount();
+    const footer = screen.getByTestId("sidebar-footer");
+    const settings = within(footer).getByRole("button", { name: "Settings" });
+    const hint = within(settings).getByTestId("sidebar-footer-settings-kbd");
+    expect(hint.textContent).toBe(isMac ? "⌘," : "Ctrl+,");
+    // The hint is visual; the shortcut reaches assistive tech through aria-keyshortcuts, the name stays "Settings".
+    expect(hint.getAttribute("aria-hidden")).toBe("true");
+    expect(settings.getAttribute("aria-keyshortcuts")).toBe(isMac ? "Meta+," : "Control+,");
+    // Never wraps; the label may only collapse at the narrowest container width.
+    expect(hint.className).toContain("whitespace-nowrap");
+    expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
+    expect(within(footer).queryByRole("button", { name: /usage/i })).toBeNull();
+  });
+
+  it.each(["simple", "list"] as const)("opens Settings, Pull requests and Issues from the %s layout's footer icons", async (sidebarLayout) => {
+    const { takePanelTab } = await import("@/lib/panelTab");
+    await boot([session("here", "/repos/web", "2026-11-05T00:00:00Z")]);
+    act(() => store.selectSession("here"));
+    prefs.setPrefs({ sidebarLayout, panelOpen: false });
+    const onOpenSettings = vi.fn();
+    const onOpenIssues = vi.fn();
+    render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={onOpenSettings} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={onOpenIssues} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
+    const footer = screen.getByTestId("sidebar-footer");
+    fireEvent.click(within(footer).getByRole("button", { name: "Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(footer).getByRole("button", { name: "Issues" }));
+    expect(onOpenIssues).toHaveBeenCalledTimes(1);
+    takePanelTab();
+    fireEvent.click(within(footer).getByRole("button", { name: "Pull requests" }));
+    expect(prefs.getPrefs().panelOpen).toBe(true);
+    expect(takePanelTab()).toBe("branch");
+  });
+
+  it.each(["simple", "list"] as const)("keeps Pull requests focusable but inert, with its reason, when no session is open in the %s layout", async (sidebarLayout) => {
+    const { takePanelTab } = await import("@/lib/panelTab");
+    await boot([]);
+    prefs.setPrefs({ sidebarLayout, panelOpen: false });
+    takePanelTab();
+    mount();
+    const prs = within(screen.getByTestId("sidebar-footer")).getByRole("button", { name: "Pull requests" });
+    expect(prs.getAttribute("aria-disabled")).toBe("true");
+    // aria-disabled, not disabled: it stays in the Tab order so its tooltip can still be read.
+    expect(prs.hasAttribute("disabled")).toBe(false);
+    expect(prs.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(prs.getAttribute("aria-describedby")!)?.textContent).toBe("Open a session to see pull requests");
+    fireEvent.click(prs);
+    fireEvent.keyDown(prs, { key: "Enter" });
+    expect(prefs.getPrefs().panelOpen).toBe(false);
+    expect(takePanelTab()).toBeNull();
+  });
+
+  it("keeps the full account bar variant with Settings when showAccountFooter is on", async () => {
+    await boot([]);
+    mount({ showAccountFooter: true });
+    expect(screen.queryByTestId("sidebar-footer")).toBeNull();
+    expect(within(screen.getByTestId("sidebar-account-row")).getByRole("button", { name: "Settings" })).toBeTruthy();
   });
 });
 
@@ -1612,14 +1703,14 @@ describe("calm sidebar status pills", () => {
     const defaultList = screen.getByTestId("conversation-list");
     expect(defaultList.querySelectorAll('[data-testid="row-status-pill"]')).toHaveLength(0);
     expect(defaultList.querySelectorAll("[data-session-status]")).toHaveLength(0);
-    // …yet a row that needs you still says so with one quiet dot, a working row a calm blue pulse, an idle row none.
+    // …yet a row that needs you still says so with one still amber pinwheel, a working row a turning one, an idle row none.
     const dotOf = (id: string) => defaultList.querySelector(`[data-row-sessions="${id}"] [data-testid="row-status-dot"]`);
     expect(dotOf("waiting-clean")?.getAttribute("data-status-tone")).toBe("waiting");
-    expect(dotOf("waiting-clean")?.className).toContain("bg-warning");
+    expect(dotOf("waiting-clean")?.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("needs-you");
     expect(dotOf("waiting-clean")?.className).toContain("group-hover/row:opacity-0");
     expect(dotOf("waiting-diff")?.getAttribute("data-status-tone")).toBe("waiting");
     expect(dotOf("working-1")?.getAttribute("data-status-tone")).toBe("working");
-    expect(dotOf("working-1")?.className).toContain("bg-info");
+    expect(dotOf("working-1")?.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("working");
     expect(dotOf("working-1")?.className).toContain("group-hover/row:opacity-0");
     expect(dotOf("idle-1")).toBeNull();
     unmount();
@@ -1776,7 +1867,7 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     expect(within(headerGroup).queryByLabelText("Pinned")).toBeNull();
   });
 
-  it("shows subtle live working/waiting/error dots by default while keeping idle rows clean", async () => {
+  it("shows one trailing status pinwheel on active rows by default and lines every title up with idle rows", async () => {
     const now = new Date().toISOString();
     const working = session("w1", "/repos/web", now, {
       title: "Active task",
@@ -1799,12 +1890,23 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     await boot([working, waiting, idle]);
     mount();
     const list = screen.getByTestId("conversation-list");
-    const workingDot = list.querySelector('[data-row-sessions~="w1"] [data-testid="live-row-status"]');
-    const waitingDot = list.querySelector('[data-row-sessions~="wait1"] [data-testid="live-row-status"]');
-    const idleDot = list.querySelector('[data-row-sessions~="i1"] [data-testid="live-row-status"]');
-    expect(workingDot?.getAttribute("data-live-status")).toBe("working");
-    expect(waitingDot?.getAttribute("data-live-status")).toBe("waiting");
-    expect(idleDot).toBeNull();
+    // Rows used to lead with a second live dot as well; an active row now carries one mark, after its title.
+    expect(list.querySelectorAll('[data-testid="live-row-status"]')).toHaveLength(0);
+    const row = (id: string) => list.querySelector(`[data-row-sessions~="${id}"]`) as HTMLElement;
+    const trailing = (id: string) => row(id).querySelector('[data-testid="row-status-dot"] [data-status-pinwheel]')?.getAttribute("data-status-pinwheel") ?? null;
+    expect(trailing("w1")).toBe("working");
+    expect(trailing("wait1")).toBe("needs-you");
+    expect(trailing("i1")).toBeNull();
+    // Nothing visible sits before the title, so an active row's title starts where an idle row's does.
+    const leading = (id: string) => {
+      const title = row(id).querySelector("[data-row-title]") as HTMLElement;
+      return [...title.parentElement!.children].slice(0, [...title.parentElement!.children].indexOf(title)).filter((el) => !(el as HTMLElement).hidden).map((el) => el.outerHTML);
+    };
+    expect(leading("w1")).toEqual([]);
+    expect(leading("wait1")).toEqual([]);
+    expect(leading("i1")).toEqual([]);
+    // Screen readers still hear each row's status.
+    expect(row("w1").querySelector("[hidden]")?.textContent).toMatch(/^Working\./);
   });
 
   it("extracts Windows backslash basenames in View -> Advanced -> Filters -> Project", async () => {

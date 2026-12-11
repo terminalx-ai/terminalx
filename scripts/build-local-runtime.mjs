@@ -3,10 +3,10 @@
 // desktop/WebView dependencies into it. Cargo's artifact message, not a guessed
 // target directory, identifies the executable to package.
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 const root = path.resolve(import.meta.dirname, '..')
 
@@ -74,6 +74,83 @@ export function cargoArtifact(output) {
   return artifacts[0].executable
 }
 
+export function cargoBuildArgs(manifestPath, plan, target, { host, env = {} } = {}) {
+  const args = [
+    'build', '--manifest-path', manifestPath,
+    '--locked', '--features', 'local-ui', '--profile', plan.profile,
+  ]
+  // Native host builds omit --target so Cargo reuses target/<profile>
+  // dependencies with `tauri dev` / `tauri build` instead of compiling every
+  // dependency a second time under target/<host>/<profile>.
+  const nativeHostTarget = plan.targets.length === 1 && Boolean(host) && target === host && !env.CARGO_BUILD_TARGET
+  if (!nativeHostTarget) args.push('--target', target)
+  args.push('--message-format=json-render-diagnostics')
+  return args
+}
+
+function sha256File(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+function fileDigest(filePath) {
+  return { size: statSync(filePath).size, sha256: sha256File(filePath) }
+}
+
+export function isRuntimeFresh({ executables, destination, stampPath, plan, thumbprint = '', entitlementsPath }) {
+  // Always re-stage and re-sign production / Authenticode release builds so
+  // timestamps and signatures are freshly verified every release.
+  if (plan.production || Boolean(plan.windows && thumbprint)) return false
+  if (!existsSync(destination)) return false
+  const transformsOutput = executables.length > 1 || plan.macos
+  if (!transformsOutput) {
+    const source = executables[0]
+    const destStat = statSync(destination)
+    if (!plan.windows && (destStat.mode & 0o111) === 0) return false
+    if (destStat.size !== statSync(source).size) return false
+    return sha256File(destination) === sha256File(source)
+  }
+  if (!stampPath || !existsSync(stampPath)) return false
+  try {
+    const stamp = JSON.parse(readFileSync(stampPath, 'utf8'))
+    const entitlementsSha256 = plan.macos && entitlementsPath && existsSync(entitlementsPath) ? sha256File(entitlementsPath) : ''
+    if (stamp.profile !== plan.profile || stamp.identity !== plan.identity || stamp.production !== plan.production ||
+        stamp.identifier !== plan.identifier || stamp.thumbprint !== thumbprint ||
+        stamp.entitlementsSha256 !== entitlementsSha256 ||
+        JSON.stringify(stamp.targets) !== JSON.stringify(plan.targets)) {
+      return false
+    }
+    if (!Array.isArray(stamp.inputs) || stamp.inputs.length !== executables.length) return false
+    for (let i = 0; i < executables.length; i++) {
+      const current = fileDigest(executables[i])
+      if (stamp.inputs[i]?.size !== current.size || stamp.inputs[i]?.sha256 !== current.sha256) return false
+    }
+    if (statSync(destination).size !== stamp.destSize) return false
+    return sha256File(destination) === stamp.destSha256
+  } catch {
+    return false
+  }
+}
+
+export function writeRuntimeStamp({ executables, destination, stampPath, plan, thumbprint = '', entitlementsPath }) {
+  if (!stampPath) return
+  const dest = fileDigest(destination)
+  const entitlementsSha256 = plan.macos && entitlementsPath && existsSync(entitlementsPath) ? sha256File(entitlementsPath) : ''
+  const payload = {
+    inputs: executables.map(fileDigest),
+    profile: plan.profile,
+    targets: plan.targets,
+    identity: plan.identity,
+    production: plan.production,
+    identifier: plan.identifier,
+    thumbprint,
+    entitlementsSha256,
+    destSize: dest.size,
+    destSha256: dest.sha256,
+  }
+  mkdirSync(path.dirname(stampPath), { recursive: true })
+  writeFileSync(stampPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+}
+
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, ...options })
   if (result.error) throw result.error
@@ -85,30 +162,43 @@ function main() {
   if (!['darwin', 'linux', 'win32'].includes(process.platform)) throw new Error('The local desktop helper requires macOS, Linux or Windows')
   const host = run('rustc', ['-vV']).match(/^host: (.+)$/m)?.[1]
   const plan = buildPlan(process.argv.slice(2), process.env, host)
-  const env = { ...process.env, CARGO_BUILD_JOBS: '2' }
+  const env = { ...process.env }
   if (plan.macos) env.SDKROOT = run('xcrun', ['--sdk', 'macosx', '--show-sdk-path']).trim()
-  const executables = plan.targets.map(target => cargoArtifact(run('cargo', [
-    'build', '--manifest-path', path.join(root, 'src-tauri/serve/Cargo.toml'),
-    '--locked', '--features', 'local-ui', '--profile', plan.profile, '--target', target, '--message-format=json-render-diagnostics',
-  ], { env, stdio: ['ignore', 'pipe', 'inherit'] })))
+  const manifestPath = path.join(root, 'src-tauri/serve/Cargo.toml')
+  const cargoCwd = path.join(root, 'src-tauri')
+  // Run Cargo inside src-tauri/ so it loads src-tauri/.cargo/config.toml
+  // (e.g. rust-lld on Windows) and matches the dependency hashes `tauri dev`
+  // and `tauri build` produce from the same directory.
+  const executables = plan.targets.map(target => cargoArtifact(run('cargo', cargoBuildArgs(manifestPath, plan, target, { host, env }), {
+    cwd: cargoCwd, env, stdio: ['ignore', 'pipe', 'inherit'],
+  })))
   const directory = path.join(root, 'src-tauri/target/local-runtime')
+  const destination = path.join(directory, plan.windows ? 'terminalx-serve.exe' : 'terminalx-serve')
+  const stampPath = path.join(root, 'src-tauri/target/.local-runtime-stamp.json')
+  const entitlementsPath = path.join(root, 'src-tauri/Entitlements.plist')
+  const thumbprint = process.env.TERMINALX_WINDOWS_CERTIFICATE_THUMBPRINT || ''
+  // Avoid touching target/local-runtime when the binary is unchanged: build.rs
+  // watches that directory, so rewriting an identical file invalidates Cargo
+  // and forces a full raccoon rebuild on every `pnpm tauri:dev` launch.
+  if (isRuntimeFresh({ executables, destination, stampPath, plan, thumbprint, entitlementsPath })) {
+    console.log(`Local runtime: ${destination} (${plan.targets.join(', ')}, ${plan.profile}, up to date)`)
+    return
+  }
   mkdirSync(directory, { recursive: true })
   const staging = path.join(directory, `.terminalx-serve-${randomUUID()}`)
-  const destination = path.join(directory, plan.windows ? 'terminalx-serve.exe' : 'terminalx-serve')
   try {
     if (executables.length === 1) copyFileSync(executables[0], staging)
     else run('lipo', ['-create', ...executables, '-output', staging], { stdio: 'inherit' })
     if (!plan.windows) chmodSync(staging, 0o755)
     if (plan.macos) {
       const signing = ['--force', '--sign', plan.identity, '--identifier', plan.identifier,
-        '--options', 'runtime', '--entitlements', path.join(root, 'src-tauri/Entitlements.plist')]
+        '--options', 'runtime', '--entitlements', entitlementsPath]
       if (plan.production) signing.push('--timestamp')
       run('codesign', [...signing, staging], { stdio: 'inherit' })
       run('codesign', ['--verify', '--strict', staging], { stdio: 'inherit' })
     }
     // A signed Windows release (release-desktop.yml) signs the runtime as Tauri signs the app: it is a resource,
     // which the bundler leaves as it is. Without a certificate the runtime stays unsigned, as in every other build.
-    const thumbprint = process.env.TERMINALX_WINDOWS_CERTIFICATE_THUMBPRINT
     if (plan.windows && thumbprint) {
       const timestamp = process.env.TERMINALX_WINDOWS_TIMESTAMP_URL
       if (!timestamp) throw new Error('TERMINALX_WINDOWS_TIMESTAMP_URL is required with a certificate thumbprint')
@@ -117,6 +207,7 @@ function main() {
       run(signtool, ['verify', '/pa', staging], { stdio: 'inherit' })
     }
     renameSync(staging, destination)
+    writeRuntimeStamp({ executables, destination, stampPath, plan, thumbprint, entitlementsPath })
     console.log(`Local runtime: ${destination} (${plan.targets.join(', ')}, ${plan.profile}, ${plan.macos ? (plan.production ? 'release signing' : 'development signing') : plan.windows ? 'Windows executable' : 'Linux executable'})`)
   } finally {
     rmSync(staging, { force: true })

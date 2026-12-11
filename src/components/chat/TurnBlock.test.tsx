@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
@@ -273,6 +273,16 @@ it("shows the per-turn file-change summary bar by default, expands files on clic
   expect(screen.queryByTestId("turn-changes")).toBeNull();
 });
 
+it("counts only files inside the session workspace in the file-change bar", () => {
+  setPrefs({ foldToolCalls: false, turnChanges: true });
+  const value = turn([]);
+  const edit = (path: string) => ({ kind: "tool", key: path, call: { callId: path, name: "Edit", toolType: "file_edit", input: { file_path: path }, edits: [{ path, kind: "update", oldText: "a", newText: "b" }], result: { text: "" } } });
+  value.work = ["/repo/a.ts", "/elsewhere/notes.md", "/repo-other/b.ts"].map(edit) as Turn["work"];
+  value.completed = { status: "ok", ts: "2026-10-03T00:00:01Z" };
+  render(<TooltipProvider><TurnBlock turn={value} sessionId="s" cwd="/repo" stream={[]} working={false} /></TooltipProvider>);
+  expect(screen.getByTestId("turn-changes").textContent).toContain("1 file changed");
+});
+
 // #722: what became of a message on its way to the agent.
 describe("a message on its way to the agent", () => {
   it("marks a dropped prompt as never answered and offers to send it again", () => {
@@ -536,6 +546,25 @@ describe("a turn's order and its failure", () => {
     expect(screen.getByTestId("retry-in-new-chat-unavailable").getAttribute("title")).toBe("not from here");
   });
 
+  it("shows a stopped turn's final reply as an answer, not as an error card", () => {
+    const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "aborted", ts: "2026-10-03T00:01:00Z", durationMs: 4000 }, work: [{ kind: "text", key: "f9", seq: 9, text: "Found **two** causes so far." }] } as unknown as Turn;
+    const { container } = render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
+    expect(screen.queryByTestId("turn-failure")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(container.textContent).toContain("Found two causes so far.");
+    expect(container.textContent).not.toContain("**two**");
+    expect(screen.getByTestId("turn-footer").textContent).toContain("Stopped after 4s");
+  });
+
+  it("does not turn a stopped turn's leftover words into an error card", () => {
+    const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "aborted", ts: "2026-10-03T00:01:00Z" }, finalText: "Partial **answer**", work: [] } as unknown as Turn;
+    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
+    expect(screen.queryByTestId("turn-failure")).toBeNull();
+    cleanup();
+    render(<TurnBlock turn={{ ...value, completed: { ...value.completed!, status: "error" } }} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-failure").getAttribute("role")).toBe("alert");
+  });
+
   it("keeps an earlier error that said something else as its own row", () => {
     const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z" }, finalText: "Gave up", work: [{ kind: "error", key: "e8", seq: 8, text: "Hook failed" }] } as unknown as Turn;
     render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
@@ -712,6 +741,46 @@ describe("the turn's menu (PRO-379)", () => {
     openMenu(screen.getByRole("button", { name: "Turn actions" }));
     expect(screen.queryByRole("menuitem", { name: /Fork|Reset/ })).toBeNull();
     expect(screen.getByRole("menuitem", { name: /Copy answer as Markdown/ })).toBeDefined();
+  });
+
+  it("opens inline edit inside the user bubble preserving images and files and submits on Save & Send", async () => {
+    const onEditMessage = vi.fn(async () => true);
+    const images = [{ url: "/tmp/shot.png", name: "shot.png" }];
+    const files = [{ name: "spec.md", path: "/repo/spec.md", size: 42 }];
+    const withAttachments = {
+      ...answered(),
+      prompt: { seq: 1, text: "Original question", images, files },
+    } as unknown as Turn;
+    render(
+      <TurnBlock
+        turn={withAttachments}
+        turnIndex={0}
+        sessionId="s"
+        stream={[]}
+        working={false}
+        onEditMessage={onEditMessage}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("prompt-edit-resend"));
+    const bubble = screen.getByTestId("inline-edit-bubble");
+    expect(bubble.textContent).toContain("shot.png");
+    expect(bubble.textContent).toContain("spec.md");
+
+    const textarea = screen.getByTestId("inline-edit-textarea") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Original question");
+    fireEvent.change(textarea, { target: { value: "Edited question" } });
+    fireEvent.click(screen.getByTestId("inline-edit-save"));
+
+    await waitFor(() => expect(onEditMessage).toHaveBeenCalledOnce());
+    expect(onEditMessage).toHaveBeenCalledWith({
+      seq: 1,
+      turnIndex: 0,
+      text: "Edited question",
+      images,
+      files,
+    });
+    await waitFor(() => expect(screen.queryByTestId("inline-edit-bubble")).toBeNull());
   });
 });
 
@@ -1531,5 +1600,51 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     const foldBody = screen.getByTestId("turn-fold-body");
     expect(foldBody.className).not.toContain("pl-3");
     expect(within(foldBody).getByTestId("running-steps-box")).toBeTruthy();
+  });
+});
+
+describe("the status pinwheel in a turn", () => {
+  const pinwheelIn = (el: Element) => el.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel") ?? null;
+
+  it("leads the live fold header: thinking while only thinking, working once a tool runs", () => {
+    setPrefs({ foldToolCalls: true });
+    const now = Date.now();
+    const baseTurn = { ...turn([]), live: true, toolCount: 0, work: [] } as unknown as Turn;
+    const thinking = [{ kind: "thinking" as const, ref: { messageId: "m1", index: 0 }, text: "Planning", partialJson: "", done: false, startedAt: now - 3_000 }];
+    const view = render(<TurnBlock turn={baseTurn} sessionId="s" cwd="/repo" stream={thinking} working progressing workingSince={now - 3_000} />);
+    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("thinking");
+    expect(screen.getByTestId("turn-fold").textContent).toMatch(/^Thinking for [34]s$/);
+    const toolTurn = {
+      ...baseTurn,
+      toolCount: 1,
+      work: [{ kind: "tool", key: "c1", call: { callId: "c1", name: "Bash", toolType: "shell", seq: 2, input: { command: "pnpm test", description: "run tests" } } }],
+    } as unknown as Turn;
+    view.rerender(<TurnBlock turn={toolTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={now - 14_000} />);
+    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("working");
+    expect(screen.getByTestId("turn-fold").querySelector("[data-status-pinwheel]")?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("marks a subagent as waiting while it runs and done once it returns, keeping its name", () => {
+    setPrefs({ foldToolCalls: false });
+    const withSubagent = (done: boolean) => ({ ...turn([]), toolCount: 0, editedFiles: 0, completed: { status: "ok", ts: "2026-10-03T00:01:00Z" }, work: [{ kind: "subagent", key: "sa1", seq: 2, label: "Review the docs", done }] }) as unknown as Turn;
+    const { container, rerender } = render(<TurnBlock turn={withSubagent(false)} sessionId="s" stream={[]} working={false} />);
+    expect(container.textContent).toContain("Review the docs");
+    expect(container.querySelector('[data-status-pinwheel="subagent"]')).not.toBeNull();
+    rerender(<TurnBlock turn={withSubagent(true)} sessionId="s" stream={[]} working={false} />);
+    expect(container.textContent).toContain("Review the docs");
+    expect(container.querySelector('[data-status-pinwheel="done"]')).not.toBeNull();
+    expect(container.querySelector('[data-status-pinwheel="subagent"]')).toBeNull();
+  });
+
+  it("shows a stopped or failed turn's footer with the pinwheel, and a finished one with its check", () => {
+    const settled = (status: string) => ({ ...turn([]), toolCount: 0, editedFiles: 0, completed: { status, ts: "2026-10-03T00:01:00Z", durationMs: 14_000 }, work: [{ kind: "text", key: "a", seq: 2, text: "Done." }] }) as unknown as Turn;
+    render(<TurnBlock turn={settled("aborted")} sessionId="s" stream={[]} working={false} />);
+    expect(pinwheelIn(screen.getByTestId("turn-footer"))).toBe("stopped");
+    cleanup();
+    render(<TurnBlock turn={settled("failed")} sessionId="s" stream={[]} working={false} />);
+    expect(pinwheelIn(screen.getByTestId("turn-footer"))).toBe("failed");
+    cleanup();
+    render(<TurnBlock turn={settled("ok")} sessionId="s" stream={[]} working={false} />);
+    expect(pinwheelIn(screen.getByTestId("turn-footer"))).toBeNull();
   });
 });

@@ -153,6 +153,7 @@ export const METHOD_CAPABILITIES: Readonly<Record<string, WorkspaceCapability>> 
   "session.keepTurn": "checkpoints/1",
   "session.undoTurn": "checkpoints/1",
   "session.restoreUndo": "checkpoints/1",
+  "session.previewReset": "checkpoints/1",
   "session.reset": "checkpoints/1",
   "session.fork": "checkpoints/1",
   "session.handoff": "handoff/1",
@@ -535,6 +536,30 @@ export interface RemoteTurnUndo {
   token: string;
   undone: boolean;
   backupRef?: string | null;
+}
+
+/** Which edge of a turn a chat reset/undo targets (`checkpoints/1`). */
+export type ResetBoundary = "beforeTurn" | "afterTurn";
+
+/** One file affected by a chat reset/undo preview (diff direction: current -> target). */
+export interface ResetPreviewFile {
+  path: string;
+  oldPath?: string | null;
+  status: "added" | "modified" | "deleted" | "renamed";
+  additions: number;
+  deletions: number;
+  binary?: boolean;
+}
+
+/** Dry-run preview of resetting/undoing a chat to `endSeq` (`checkpoints/1`). */
+export interface ResetChatPreview {
+  canRevertFiles: boolean;
+  unavailableReason: string | null;
+  files: ResetPreviewFile[];
+  overlap: string[];
+  overlapToken: string | null;
+  isRunning: boolean;
+  rewindStrategy: "nativeJsonl" | "freshSession" | "contextHandoff" | "none";
 }
 
 /** An agent tab as the runtime's session index stores it. */
@@ -1743,15 +1768,30 @@ export class WorkspaceRpcClient {
     return this.mutate("session.restoreUndo", { sessionId, tabId, seq, confirmed });
   }
 
+  /** Dry-run preview of resetting/undoing a tab's chat (`checkpoints/1`). */
+  previewResetAgentTab(params: { sessionId: string; tabId: string; endSeq: number; boundary?: ResetBoundary }): Promise<ResetChatPreview> {
+    return this.call<ResetChatPreview>("session.previewReset", {
+      sessionId: params.sessionId,
+      tabId: params.tabId,
+      endSeq: params.endSeq,
+      ...(params.boundary ? { boundary: params.boundary } : {}),
+    });
+  }
+
   /**
-   * Reset a tab's chat to the end of the turn `endSeq`, or with `endSeq` null
-   * undo its last reset (`checkpoints/1`). `resetFiles` also puts the
+   * Reset a tab's chat to the end of the turn `endSeq` (or before it when `boundary === "beforeTurn"`),
+   * or with `endSeq` null undo its last reset (`checkpoints/1`). `resetFiles` also puts the
    * checkout's files back; a reset that would overwrite other changes is
    * refused with a message listing them and a token to pass as `confirm`.
    * `warning`: the chat was reset, and something after it went wrong.
    */
-  async resetAgentTab(params: { sessionId: string; tabId: string; endSeq: number | null; resetFiles: boolean; confirm?: string | null }): Promise<{ warning: string | null; tab: AgentTabInfo | null }> {
-    const result = await this.mutate<{ warning?: string | null; tab?: AgentTabInfo | null }>("session.reset", { ...params, confirm: params.confirm ?? null });
+  async resetAgentTab(params: { sessionId: string; tabId: string; endSeq: number | null; resetFiles: boolean; confirm?: string | null; boundary?: ResetBoundary }): Promise<{ warning: string | null; tab: AgentTabInfo | null }> {
+    const { boundary, ...rest } = params;
+    const result = await this.mutate<{ warning?: string | null; tab?: AgentTabInfo | null }>("session.reset", {
+      ...rest,
+      confirm: params.confirm ?? null,
+      ...(boundary ? { boundary } : {}),
+    });
     return { warning: result.warning ?? null, tab: result.tab ?? null };
   }
 

@@ -4,7 +4,6 @@ import { useMentionMarked } from "@/lib/mentionMarks";
 import { MemberProfile, memberName } from "@/components/people/MemberProfile";
 import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
 import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizationRoster";
-import { UserRound } from "@/icons";
 import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttention";
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { ManualStatusMenu } from "@/components/session/ManualStatus";
@@ -550,9 +549,8 @@ function CloudSessionOwner({ node }: { node: CloudWorkspaceNode }) {
     if (enabled) void readOrganizationRoster(workspace.orgId).catch(() => {});
   }, [enabled, workspace.orgId]);
   const owner = enabled && !error ? roster?.members.find((member) => member.userId === workspace.createdBy) : null;
-  return owner ? <MemberProfile member={owner} title={`Workspace owner: ${memberName(owner)}`} aria-label={`Workspace owner: ${memberName(owner)}`} className="size-5" /> : (
-    <span role="img" aria-label="Workspace owner unavailable" title="Workspace owner unavailable" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-well text-faint"><UserRound className="size-3" /></span>
-  );
+  if (!owner) return null;
+  return <MemberProfile member={owner} title={`Workspace owner: ${memberName(owner)}`} aria-label={`Workspace owner: ${memberName(owner)}`} className="size-5" />;
 }
 
 // ---- sessions --------------------------------------------------------------

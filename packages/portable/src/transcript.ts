@@ -820,8 +820,9 @@ export class TranscriptReducer {
         turn.completed = { seq: event.seq, status: payload.status, durationMs: payload.durationMs, ts: event.ts, head: payload.head };
         const lastText = [...turn.work].reverse().find((item) => item.kind === "text");
         if (payload.finalText && (!lastText || (lastText.kind === "text" && lastText.text.trim() !== payload.finalText.trim()))) {
-          if (payload.status !== "ok") turn.finalText = payload.finalText;
-          else if (!lastText) turn.work.push({ kind: "text", text: payload.finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
+          // A stopped turn's last words are its answer so far, shown like any reply; only an error keeps them apart.
+          if (payload.status !== "ok" && payload.status !== "aborted") turn.finalText = payload.finalText;
+          else if (payload.status === "aborted" || !lastText) turn.work.push({ kind: "text", text: payload.finalText, key: `f${event.seq}`, seq: event.seq, messageTs: event.messageTs });
         }
         if (payload.status !== "ok" && payload.detail) turn.detail = payload.detail;
         if (payload.usage) {

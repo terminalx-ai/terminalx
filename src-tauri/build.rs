@@ -22,6 +22,13 @@ fn main() {
         link_clang_builtins();
         compile_ios_simulator_bridge();
     }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Windows defaults to a 1 MB main-thread stack (vs 8 MB on macOS/Linux),
+        // which overflows in unoptimized dev/test builds (`opt-level = 0`).
+        // Reserving 8 MB matches Unix defaults without committing extra RAM.
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        println!("cargo:rustc-link-arg-tests=/STACK:8388608");
+    }
     // `terminalx-serve` builds without the desktop feature: no Tauri context,
     // bundle resources or sidecars to check.
     #[cfg(feature = "desktop")]

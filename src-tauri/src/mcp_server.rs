@@ -126,7 +126,11 @@ fn is_session_tool(name: &str) -> bool {
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
-const QUESTION_CALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long the app waits for the person to answer an `ask_user_question` card.
+pub(crate) const QUESTION_TIMEOUT: Duration = Duration::from_secs(600);
+/// The tool call's own deadline outlives the app's wait, so the agent gets the
+/// designed `timed_out` result instead of a bare "app reply timed out".
+const QUESTION_CALL_TIMEOUT: Duration = Duration::from_secs(QUESTION_TIMEOUT.as_secs() + 30);
 const CREATE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MEDIA_CONTROL_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -393,7 +397,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ask_user_question",
-            "description": "Ask the user a structured question in TerminalX chat and wait for their answer.",
+            "description": "Ask the user a structured question in TerminalX chat and wait for their answer. The result's `status` is `answered`, `skipped`, `timed_out` or `cancelled`; `answered` is true only for `answered`.",
             "inputSchema": {
                 "type": "object",
                 "required": ["question"],
@@ -571,7 +575,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "overview": {
                         "type": "object",
-                        "description": "Structured overview payload (version 1) for `publish_overview`."
+                        "description": "Structured overview payload (version 1) for `publish_overview`: `{ version: 1, goal, tasks, threads }`. Task `state` is one of `queued`, `active`, `blocked`, `needs_you` (waiting on the person), `review`, `done`, `failed`."
                     }
                 },
                 "additionalProperties": false
@@ -1150,6 +1154,15 @@ pub fn run_mcp_cli() -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn question_call_outlives_the_apps_wait_for_an_answer() {
+        assert!(super::QUESTION_CALL_TIMEOUT > super::QUESTION_TIMEOUT);
+        assert_eq!(
+            super::QUESTION_CALL_TIMEOUT - super::QUESTION_TIMEOUT,
+            std::time::Duration::from_secs(30)
+        );
+    }
+
     use super::*;
     use std::io::Cursor;
     use std::sync::Mutex;

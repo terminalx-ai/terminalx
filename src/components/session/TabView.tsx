@@ -10,9 +10,9 @@ import { localAiEditor } from "@/lib/aiEdit";
 import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
-import { agent as agentApi, errorMessage, experimental, pty, type FileInput, type ImageInput } from "@/lib/api";
+import { agent as agentApi, errorMessage, experimental, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
-import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, useTabLog } from "@/lib/agentEvents";
+import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, retryLoadTab, useTabLog } from "@/lib/agentEvents";
 import type { Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
@@ -36,7 +36,7 @@ import { SETTINGS_IGNORED_REASON, SETTINGS_LOCKED_REASON, SETTINGS_WITH_NEXT_MES
 import { usePeople } from "@/lib/cloudPeople";
 import { Chat } from "@/components/chat/Chat";
 import { FirstMessage } from "@/components/chat/FirstMessage";
-import { useAttachmentDraft } from "@/components/chat/useImageAttachments";
+import { useAttachmentDraft, type Attachment } from "@/components/chat/useImageAttachments";
 import { Composer, type Handoff } from "@/components/chat/Composer";
 import type { TurnTrackMode } from "@/components/chat/TurnTrackPill";
 import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
@@ -73,7 +73,7 @@ import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, t
 import { addTab, useSessionStore } from "@/lib/sessions";
 import { classifyRecovery, CONTINUE_PROMPT, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
-import { contextMaxForUsage, type RecoveryKind } from "@/types/events";
+import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { useAccount } from "@/lib/account";
@@ -82,7 +82,7 @@ import { useNoticeDeferral } from "@/lib/noticeDeferral";
 import { ResetChatDialog } from "./ResetChatDialog";
 import { RemoteHandoffDialog, type RemoteHandoffPurpose } from "./RemoteHandoffDialog";
 import { SaveSnippetDialog } from "@/components/chat/SaveSnippetDialog";
-import type { ResetTarget } from "@/components/chat/Chat";
+import type { EditMessageRequest, ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
 import { otherAgent, secondOpinionPrompt } from "@/lib/agentHandoff";
 import { MODE_SET_IN_TERMINAL, modeLabel, modelLabel, pickerMode, useModels } from "@/lib/models";
@@ -190,7 +190,7 @@ type ResetTab = TabEntry & { resetTurn?: number; resetFilesRestored?: number };
 /** "Reset to turn 2 · 3 files restored" */
 export function resetNotice(tab: TabEntry): string {
   const { resetTurn, resetFilesRestored } = tab as ResetTab;
-  const reset = typeof resetTurn === "number" ? `Reset to turn ${resetTurn}` : "Chat reset";
+  const reset = typeof resetTurn === "number" && resetTurn > 0 ? `Reset to turn ${resetTurn}` : "Chat reset";
   return typeof resetFilesRestored === "number" ? `${reset} · ${resetFilesRestored} ${resetFilesRestored === 1 ? "file" : "files"} restored` : reset;
 }
 
@@ -244,7 +244,15 @@ export function TabView({
   const sendNotice = local && sendState.error != null ? requestRefusalNotice(sendState.error) : null;
   const sendBusy = sendNotice !== null;
   const [busyRefused, setBusyRefused] = useState<string | null>(null);
-  const [resetTarget, setResetTarget] = useState<{ endSeq: number | null; target?: ResetTarget } | null>(null);
+  const [resetTarget, setResetTarget] = useState<{
+    endSeq: number | null;
+    boundary?: ResetBoundary;
+    mode?: "undo" | "edit" | "redo";
+    target?: ResetTarget;
+    initialPreview?: ResetChatPreview | null;
+    onConfirmed?: () => Promise<void> | void;
+    onCancelled?: () => void;
+  } | null>(null);
   const [snippetPrompt, setSnippetPrompt] = useState<string | null>(null);
   const [editingHeldIndex, setEditingHeldIndex] = useState<number | null>(null);
   const progressSeq = local ? log.lastProgressSeq ?? 0 : 0;
@@ -474,11 +482,11 @@ export function TabView({
   // Nothing is running in a conversation that is only being read. A remote session offers it
   // through its runtime (#1326) when that keeps the turns' checkpoints; `unavailable` says why not.
   const turnActions = backend.turns;
-  const canReset = !!turnActions && !readOnly && !byHand && !tab.transport && !tab.history?.length && !tab.conversation
-    && (tab.harness === "claude" || tab.harness === "codex") && !(local && session.worktreeRemoved);
+  const canReset = !!turnActions?.reset && !readOnly && backend.caps.write && !byHand && !tab.history?.length && !tab.conversation
+    && !(local && session.worktreeRemoved);
   const live = !readOnly && (tab.status === "in_progress" || tab.status === "waiting");
-  // Fork from a turn (PRO-379): what a reset can cut, a fork can copy.
-  const canFork = canReset;
+  // Fork from a turn (PRO-379): native fork stays gated to Claude and Codex PTY sessions.
+  const canFork = canReset && !tab.transport && (tab.harness === "claude" || tab.harness === "codex");
   const turnSettings = useMemo(() => ({ effort: tab.effort, permissionMode: tab.permissionMode }), [tab.effort, tab.permissionMode]);
   // Switch account (#980): this computer's accounts, so a local tab's only, and not while it is only read.
   const accountSwitch = useAccountSwitch(session, tab, local && !readOnly);
@@ -1245,9 +1253,26 @@ export function TabView({
   }, [tab.id]);
   const focusDraftEnd = useCallback(() => {
     requestAnimationFrame(() => {
-      const composer = document.querySelector<HTMLTextAreaElement>(`[data-tab-composer="${CSS.escape(tab.id)}"] textarea[data-composer]`);
-      composer?.focus({ preventScroll: true });
-      composer?.setSelectionRange(composer.value.length, composer.value.length);
+      const scope = document.querySelector(`[data-tab-composer="${CSS.escape(tab.id)}"]`);
+      if (!scope) return;
+      const textarea = scope.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+      if (textarea) {
+        textarea.focus({ preventScroll: true });
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        return;
+      }
+      const rich = scope.querySelector<HTMLElement>('[data-composer="rich"]');
+      if (rich) {
+        rich.focus({ preventScroll: true });
+        const selection = window.getSelection();
+        if (selection) {
+          const range = document.createRange();
+          range.selectNodeContents(rich);
+          range.collapse(false);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }
     });
   }, [tab.id]);
   const editPrompt = useCallback((promptText: string) => {
@@ -1549,9 +1574,130 @@ export function TabView({
       ...(continuousWorkingSince != null ? { workingSince: continuousWorkingSince } : {}),
     };
   }, [asksInChat, firstTurnStartedAt, transcript]);
+  const restorePromptToComposer = useCallback(async (prompt: { text: string; images?: ImageRef[]; files?: FileRef[] }) => {
+    if (getDraft(tab.id).trim() || attachmentDraft.current.current.length > 0) return;
+    if (prompt.text) {
+      setDraft(tab.id, prompt.text);
+      notifyDraftInjected(tab.id);
+      focusDraftEnd();
+    }
+    const restored: Attachment[] = [];
+    if (prompt.images?.length) {
+      for (const image of prompt.images) {
+        try {
+          const read = await filesApi.readImage(image.url);
+          if (!read) continue;
+          restored.push({
+            id: `restored-img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+            name: image.name ?? read.name,
+            image: { mediaType: read.mediaType, data: read.data, name: image.name ?? read.name },
+            previewUrl: `data:${read.mediaType};base64,${read.data}`,
+          });
+        } catch {
+          // Skip missing image files gracefully.
+        }
+      }
+    }
+    if (prompt.files?.length) {
+      for (const file of prompt.files) {
+        if (!file.path) continue;
+        restored.push({
+          id: `restored-file-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+          name: file.name,
+          size: file.size,
+          file: { name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) },
+        });
+      }
+    }
+    if (restored.length) {
+      attachmentDraft.setAttachments((list) => (list.length === 0 ? restored : list));
+    }
+  }, [tab.id, attachmentDraft, focusDraftEnd]);
+  const sendEditedMessage = useCallback(async (request: EditMessageRequest) => {
+    if (blockedRef.current) throw new Error(blockedRef.current);
+    setError(null);
+    setBusyRefused(null);
+    setStopped(false);
+    const images: ImageInput[] = [];
+    if (request.images?.length) {
+      for (const image of request.images) {
+        const read = await filesApi.readImage(image.url).catch(() => null);
+        if (read) images.push({ mediaType: read.mediaType, data: read.data, name: image.name ?? read.name });
+      }
+    }
+    const fileInputs: FileInput[] | undefined = request.files?.length
+      ? request.files
+          .filter((file) => Boolean(file.path))
+          .map((file) => ({ name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) }))
+      : undefined;
+    const pressedAt = Date.now();
+    const out = fileInputs?.length
+      ? await backend.send(tab.id, request.text, images, { pressedAt, files: fileInputs })
+      : local
+        ? await backend.send(tab.id, request.text, images, { pressedAt })
+        : await backend.send(tab.id, request.text, images);
+    for (const ev of out.events) applyEvent(ev);
+    if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+  }, [backend, local, tab.id, setError]);
+  const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
+    if (!turnActions?.reset) return false;
+    let preview: ResetChatPreview | null = null;
+    if (turnActions.previewReset) {
+      try {
+        preview = await turnActions.previewReset(tab.id, request.seq, "beforeTurn");
+      } catch {
+        preview = null;
+      }
+    }
+    const needsConfirm =
+      preview !== null &&
+      ((preview.files.length > 0 && preview.canRevertFiles) || preview.overlap.length > 0 || preview.isRunning);
+    if (needsConfirm) {
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+        setResetTarget({
+          endSeq: request.seq,
+          boundary: "beforeTurn",
+          mode: "edit",
+          initialPreview: preview,
+          onConfirmed: async () => {
+            try {
+              await sendEditedMessage(request);
+            } catch (e) {
+              setError(local ? safeError(e) : commandError(e));
+              if (!getDraft(tab.id).trim() && request.text) {
+                setDraft(tab.id, request.text);
+                notifyDraftInjected(tab.id);
+              }
+            }
+            finish(true);
+          },
+          onCancelled: () => finish(false),
+        });
+      });
+    }
+    const warning = await turnActions.reset(tab.id, request.seq, false, null, "beforeTurn");
+    if (warning) setError(warning);
+    await sendEditedMessage(request);
+    return true;
+  }, [turnActions, tab.id, sendEditedMessage, setError, local, safeError, commandError]);
   const handleReset = useCallback((endSeq: number, target: ResetTarget) => {
-    setResetTarget({ endSeq, target });
-  }, []);
+    const boundary = target.boundary ?? "afterTurn";
+    setResetTarget({
+      endSeq,
+      boundary,
+      mode: "undo",
+      target,
+      onConfirmed: boundary === "beforeTurn" && target.prompt
+        ? () => void restorePromptToComposer(target.prompt!)
+        : undefined,
+    });
+  }, [restorePromptToComposer]);
   const handleLocalRetryInNewChat = useCallback((turn: Transcript["turns"][number]) => {
     if (turn.prompt) openAgentHandoff(session, tab, tab.harness, turn.prompt.text, true, { images: turn.prompt.images, files: turn.prompt.files });
   }, [session, tab]);
@@ -1676,6 +1822,9 @@ export function TabView({
       live={live}
       // Until the saved conversation is read, an empty chat is one still loading, not one with nothing in it.
       loading={!readOnly && (!!tab.loadingHistory || (local && !log.loaded))}
+      // A local tab whose saved conversation could not be read says so, and can read it again.
+      loadError={!readOnly && local ? (log.loadError ?? null) : null}
+      onRetryLoad={!readOnly && local ? () => void retryLoadTab(backend.logSessionId, tab.id) : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
       onAnswerPermission={answerPermission}
@@ -1714,7 +1863,8 @@ export function TabView({
       agent={chatAgent}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
-      onEditPrompt={!readOnly && backend.caps.write && !gate?.blocked ? editPrompt : undefined}
+      onEditPrompt={!canReset && !readOnly && backend.caps.write && !gate?.blocked ? editPrompt : undefined}
+      onEditMessage={canReset && !gate?.blocked ? handleEditMessage : undefined}
       footer={
         <>
         {local && localVmTasks ? <LocalVmTasksWithDraft key={JSON.stringify([session.id, tab.id, conversation])} session={session} tab={tab} conversation={conversation} active={active} readOnly={readOnly} /> : null}
@@ -2066,8 +2216,25 @@ export function TabView({
         onClose={() => setRemoteHandoff(null)}
       />
     )}
-    {resetTarget && turnActions && <ResetChatDialog reset={(endSeq, resetFiles, confirm) => turnActions.reset(tab.id, endSeq, resetFiles, confirm)} endSeq={resetTarget.endSeq} target={resetTarget.target} agent={agentLabel}
-      filesRestored={resetTarget.endSeq === null ? (tab as ResetTab).resetFilesRestored : undefined} onClose={() => setResetTarget(null)} onWarning={setError} />}
+    {resetTarget && turnActions && (
+      <ResetChatDialog
+        reset={(endSeq, resetFiles, confirm, boundary) => turnActions.reset(tab.id, endSeq, resetFiles, confirm, boundary)}
+        previewReset={turnActions.previewReset ? (endSeq, boundary) => turnActions.previewReset!(tab.id, endSeq, boundary) : undefined}
+        endSeq={resetTarget.endSeq}
+        boundary={resetTarget.boundary}
+        mode={resetTarget.mode}
+        target={resetTarget.target}
+        initialPreview={resetTarget.initialPreview}
+        agent={agentLabel}
+        filesRestored={resetTarget.endSeq === null ? (tab as ResetTab).resetFilesRestored : undefined}
+        onSuccess={resetTarget.onConfirmed ? () => resetTarget.onConfirmed!() : undefined}
+        onClose={() => {
+          resetTarget.onCancelled?.();
+          setResetTarget(null);
+        }}
+        onWarning={setError}
+      />
+    )}
     {continueOpen && <ContinuationDialog session={session} source={tab}
       onDelivered={(to) => {
         if (continuationLogin.current === currentLogin.current) cancelLogin();

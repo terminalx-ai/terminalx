@@ -132,6 +132,57 @@ try {
     const titlebarButtons = await titlebar.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
     const footer = rail.getByTestId("sidebar-footer");
     const footerButtons = await footer.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
+    // The icon row: Settings with its key hint, Pull requests and Issues lead; Update and Account sit at the far end.
+    // Usage is not in the footer at all; the status bar keeps it.
+    // Hovering or focusing an icon moves nothing, and at the narrowest sidebar (200px) the row stays on one line.
+    const footerRow = async () => footer.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      const kbd = node.querySelector('[data-testid="sidebar-footer-settings-kbd"]');
+      const kbdRects = kbd ? [...kbd.getClientRects()] : [];
+      const settingsRect = node.querySelector('[data-testid="sidebar-footer-settings"]').getBoundingClientRect();
+      const hint = { text: kbd?.textContent ?? null, visible: kbdRects.length > 0 && kbdRects[0].width > 0, lines: kbdRects.length, inside: kbdRects.every((r) => r.left >= settingsRect.left - 0.5 && r.right <= settingsRect.right + 0.5), fontSize: kbd ? getComputedStyle(kbd).fontSize : null };
+      const buttons = [...node.querySelectorAll("button")].map((button) => {
+        const r = button.getBoundingClientRect();
+        // Positions within the row, so the window settling around the sidebar is not read as a hover or focus shift.
+        return { label: button.getAttribute("aria-label"), text: button.textContent.trim(), x: Math.round(r.x - rect.x), top: Math.round(r.top - rect.top), width: Math.round(r.width), height: Math.round(r.height), inside: r.left >= rect.left - 0.5 && r.right <= rect.right + 0.5 };
+      });
+      return { width: Math.round(rect.width), scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, buttons, hint, overflow: node.scrollWidth > node.clientWidth + 1, oneLine: new Set(buttons.map((button) => button.top)).size <= 1 };
+    });
+    const footerAtRest = await footerRow();
+    let footerShift = false;
+    for (const label of ["Settings", "Pull requests", "Issues"]) {
+      await footer.getByRole("button", { name: label, exact: true }).hover();
+      footerShift ||= JSON.stringify((await footerRow()).buttons) !== JSON.stringify(footerAtRest.buttons);
+    }
+    await page.mouse.move(0, 0);
+    await footer.getByRole("button", { name: "Settings", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    const focusedInFooter = await footer.evaluate((node) => node.contains(document.activeElement) && document.activeElement.getAttribute("aria-label"));
+    footerShift ||= JSON.stringify((await footerRow()).buttons) !== JSON.stringify(footerAtRest.buttons);
+    const footerPrs = await footer.getByRole("button", { name: "Pull requests", exact: true }).evaluate((button) => ({
+      disabled: button.getAttribute("aria-disabled"),
+      reason: button.getAttribute("aria-describedby") ? document.getElementById(button.getAttribute("aria-describedby"))?.textContent ?? null : null,
+    }));
+    const footerNarrow = await footer.evaluate((node) => {
+      const sidebar = node.closest("[data-sidebar-footer-frame]").parentElement;
+      const before = sidebar.style.width;
+      sidebar.style.width = "200px";
+      const rect = node.getBoundingClientRect();
+      const boxes = [...node.querySelectorAll("button")].map((button) => {
+        const r = button.getBoundingClientRect();
+        return { label: button.getAttribute("aria-label"), x: Math.round(r.x - rect.x), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), right: Math.round(r.right - rect.x) };
+      });
+      const tops = new Set(boxes.map((box) => box.top));
+      const clipped = [...node.querySelectorAll("button")].some((button) => button.getBoundingClientRect().right > rect.right + 0.5);
+      const kbd = node.querySelector('[data-testid="sidebar-footer-settings-kbd"]');
+      const kbdRects = kbd ? [...kbd.getClientRects()] : [];
+      const settingsRect = node.querySelector('[data-testid="sidebar-footer-settings"]').getBoundingClientRect();
+      // At 200px the hint is still shown, on one line, inside its button.
+      const hint = { visible: kbdRects.length > 0 && kbdRects[0].width > 0, lines: kbdRects.length, inside: kbdRects.every((r) => r.left >= settingsRect.left - 0.5 && r.right <= settingsRect.right + 0.5) };
+      const result = { width: Math.round(rect.width), scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, boxes, hint, overflow: node.scrollWidth > node.clientWidth + 1, oneLine: tops.size <= 1, clipped };
+      sidebar.style.width = before;
+      return result;
+    });
     const topChromeHeight = await rail.evaluate((node) => {
       const railRect = node.getBoundingClientRect();
       const navRect = node.querySelector('[data-testid="conversation-list"]')?.getBoundingClientRect();
@@ -191,6 +242,9 @@ try {
     }
 
     const titles = ["Show the diff inside edit approvals", "Fix duplicate permission cards", "Per-project setup and run scripts", "Session overview table"];
+    // The footer's measurements on their own line, so a fit failure shows its cause without reading the full dump.
+    const footerFits = footerAtRest.oneLine && !footerAtRest.overflow && footerAtRest.buttons.every((button) => button.inside) && footerNarrow.oneLine && !footerNarrow.overflow && !footerNarrow.clipped;
+    if (!footerFits) console.log(`footer ${name}: ${JSON.stringify({ atRest: footerAtRest, narrow: footerNarrow })}`);
     failed += report(name, {
       "rows are named by their session's title, not a branch": titles.every((title) => facts.titles.includes(title)) && !facts.branchText,
       "titles are in the UI font at 14px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "14px") && !facts.monoInRows,
@@ -212,8 +266,19 @@ try {
       "titlebar exposes compact Home and Search icon buttons with active rounded state":
         titlebarButtons.includes("Home") && titlebarButtons.includes("Search") && selected.label === "Home" && px(selected.radius) > 0,
       "top chrome height is compacted (<= 160px before conversation list)": topChromeHeight <= 160,
-      "footer renders labeled Settings button and omits idle Usage mystery icon":
-        footerButtons.includes("Settings") && !footerButtons.some((btn) => btn?.startsWith("Usage")),
+      "footer is a row led by Settings, Pull requests and Issues, with Account last":
+        JSON.stringify(footerButtons.slice(0, 3)) === JSON.stringify(["Settings", "Pull requests", "Issues"]) &&
+        /^(Account|Sign in|Finish signing in)$/.test(footerButtons.at(-1) ?? ""),
+      "Settings shows its shortcut beside its icon (Ctrl+, or ⌘,), the other icons carry no text":
+        /^(Ctrl\+,|⌘,)$/.test(footerAtRest.hint.text ?? "") && footerAtRest.hint.visible && footerAtRest.hint.lines === 1 && footerAtRest.hint.inside &&
+        footerAtRest.buttons.every((button) => (button.label === "Settings" ? button.text === footerAtRest.hint.text : button.text === "")),
+      "footer has no usage button": !footerButtons.some((btn) => /usage/i.test(btn ?? "")) && (await footer.getByTestId("sidebar-footer-usage").count()) === 0,
+      "footer icons fit on one line with no overflow at rest": footerAtRest.oneLine && !footerAtRest.overflow && footerAtRest.buttons.every((button) => button.inside),
+      "footer icons do not move on hover or keyboard focus": !footerShift && focusedInFooter === "Pull requests",
+      "Pull requests is inert with its reason when no session is open, live once one is":
+        footerPrs.disabled === null ? footerPrs.reason === null : footerPrs.disabled === "true" && footerPrs.reason === "Open a session to see pull requests",
+      "footer row fits a 200px sidebar on one line, nothing clipped": footerNarrow.oneLine && !footerNarrow.overflow && !footerNarrow.clipped,
+      "at 200px Settings' shortcut still shows on one line inside its button": footerNarrow.hint.visible && footerNarrow.hint.lines === 1 && footerNarrow.hint.inside,
       "pinned Archived disclosure row opens dedicated searchable Archived sub-view":
         archivedEntryVisible && archivedEntryCount === "1" && archivedViewOk,
       "list headings are 12px and medium-weight": facts.headingsStyled,
@@ -232,7 +297,84 @@ try {
         JSON.stringify(expandedRows.slice(4)) === JSON.stringify(["Filters", "Subtitle", "Decorations", "Auto Pin", "Mark All as Read"]),
       "the sidebar does not scroll sideways": !facts.sideways,
       "no browser errors": errors.length === 0,
-    }, { facts, names, chips, titlebarButtons, footerButtons, topChromeHeight, selected, archivedEntryVisible, archivedEntryCount, archivedViewOk, viewLabel, collapsedRows, groupChoices, sortChoices, expandedRows, errors });
+    }, { facts, names, chips, titlebarButtons, footerButtons, footerAtRest, footerNarrow, footerPrs, topChromeHeight, selected, archivedEntryVisible, archivedEntryCount, archivedViewOk, viewLabel, collapsedRows, groupChoices, sortChoices, expandedRows, errors });
+    await page.close();
+  }
+
+  // The footer's widest case: an update ready beside Settings (with its key hint), Pull requests, Issues and Account,
+  // with live usage. The row still fits a 200px sidebar on one line with nothing clipped; usage stays in the status bar
+  // with the sidebar open, and the footer has no usage control.
+  for (const colorScheme of ["dark", "light"]) {
+    const name = `footer, live usage and an update, ${colorScheme}, 200px`;
+    const busy = () => {
+      const { answers } = window.__PW_STUB__;
+      const now = Date.now();
+      answers.list_harnesses = [{ id: "claude", name: "Claude", available: true }];
+      answers.status_bar_settings = () => ({ visible: true, usage: true, resources: false, percent: "used", usageMode: "detailed", usageRefreshMinutes: 5 });
+      answers.status_usage_snapshot = () => ({
+        revision: 1,
+        claude: { retryAt: null, revalidateAt: null, error: null, lastSuccessAt: Date.now() },
+        windows: [{ agent: "claude", key: "five_hour", label: "5h", usedPercent: 82, resetsAt: now + 2 * 60 * 60_000, windowMinutes: 300, updatedAt: Date.now(), stale: false }],
+      });
+      answers.status_usage_refresh = () => answers.status_usage_snapshot();
+      answers.status_resource_overview = { agentCount: 0, orphanCount: 0, rssBytes: null, pressure: null };
+      // A found update, as the first background check reports it.
+      answers.app_update_check = { id: "synthetic-update", version: "99.0.0" };
+    };
+    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout: "simple" })});(${busy})();`, colorScheme });
+    page.setDefaultTimeout(30_000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const rail = await sidebar(page);
+    const footer = rail.getByTestId("sidebar-footer");
+    await page.locator("[data-status-bar] [data-usage-agent]").first().waitFor();
+    // The first update check runs 15 seconds after launch.
+    await footer.locator('[data-testid="sidebar-update"], [role="status"][aria-label^="Installing update"]').first().waitFor({ timeout: 40_000 });
+    const measure = () => footer.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      const controls = [...node.querySelectorAll('button, [role="status"]')].filter((element) => element.getClientRects().length > 0);
+      const boxes = controls.map((element) => {
+        const r = element.getBoundingClientRect();
+        return { label: element.getAttribute("aria-label"), text: element.textContent.trim(), x: Math.round(r.x - rect.x), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), right: Math.round(r.right - rect.x) };
+      });
+      return {
+        width: Math.round(rect.width),
+        scrollWidth: node.scrollWidth,
+        clientWidth: node.clientWidth,
+        boxes,
+        overflow: node.scrollWidth > node.clientWidth + 1,
+        oneLine: new Set(boxes.map((box) => box.top + box.height / 2)).size <= 1,
+        clipped: controls.some((element) => element.getBoundingClientRect().right > rect.right + 0.5 || element.getBoundingClientRect().left < rect.left - 0.5),
+      };
+    });
+    const atRest = await measure();
+    const narrow = await footer.evaluate((node) => {
+      const column = node.closest("[data-sidebar-footer-frame]").parentElement;
+      column.dataset.footerProbeWidth = column.style.width;
+      column.style.width = "200px";
+    }).then(measure);
+    await footer.evaluate((node) => {
+      const column = node.closest("[data-sidebar-footer-frame]").parentElement;
+      column.style.width = column.dataset.footerProbeWidth ?? "";
+      delete column.dataset.footerProbeWidth;
+    });
+    const statusBarUsage = await page.locator("[data-status-bar] [data-usage-agent]").count();
+    const footerUsage = await footer.getByTestId("sidebar-footer-usage").count();
+    const labels = narrow.boxes.map((box) => box.label ?? "");
+    const fits = (row) => row.oneLine && !row.overflow && !row.clipped;
+    if (!fits(atRest) || !fits(narrow)) console.log(`footer ${name}: ${JSON.stringify({ atRest, narrow })}`);
+    failed += report(name, {
+      "every control is present: Settings with its shortcut, Pull requests, Issues, Update, Account; no usage":
+        JSON.stringify(labels.slice(0, 3)) === JSON.stringify(["Settings", "Pull requests", "Issues"]) &&
+        /^(Ctrl\+,|⌘,)$/.test(narrow.boxes[0]?.text ?? "") &&
+        footerUsage === 0 && !labels.some((label) => /usage/i.test(label)) &&
+        labels.some((label) => /^(Install TerminalX|Installing update)/.test(label)) &&
+        /^(Account|Sign in|Finish signing in)$/.test(labels.at(-1)),
+      "the full row sits on one line, centred, with nothing clipped at rest": fits(atRest),
+      "the full row fits a 200px sidebar on one line, centred, with nothing clipped": fits(narrow),
+      "the status bar keeps its usage chip with the sidebar open": statusBarUsage > 0,
+      "no browser errors": errors.length === 0,
+    }, { atRest, narrow, statusBarUsage, footerUsage, errors });
     await page.close();
   }
 } finally {

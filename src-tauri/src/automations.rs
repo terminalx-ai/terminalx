@@ -873,7 +873,7 @@ fn end_pending(app: &impl AutomationHost, automation_id: &str, run: AutomationRu
     })?;
     emit_run(app, &run);
     let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-    update_summary(app, automation_id, run.status, &ended_at);
+    update_summary_for_run(app, automation_id, &run, &ended_at);
     Ok(run)
 }
 
@@ -900,7 +900,7 @@ pub(crate) fn record_skipped(app: &impl AutomationHost, automation: &Automation,
     emit_run(app, &run);
     if !going {
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-        update_summary(app, &automation.id, run.status, &ended_at);
+        update_summary_for_run(app, &automation.id, &run, &ended_at);
     }
     Ok(())
 }
@@ -977,6 +977,31 @@ fn update_summary(app: &impl AutomationHost, automation_id: &str, status: Automa
     .is_ok()
     {
         emit_definitions(app);
+    }
+}
+
+/// Update `last_outcome` / `last_run_at` for `run` unless a newer run has
+/// already superseded it (for example, an older stuck run exiting or being
+/// recovered after newer runs already succeeded). Skipped-while-busy rows
+/// (`Cancelled` with no session or precheck) do not supersede the active run
+/// they were recorded beside.
+pub(super) fn update_summary_for_run(
+    app: &impl AutomationHost,
+    automation_id: &str,
+    run: &AutomationRun,
+    at: &str,
+) {
+    let superseded = automation_store::list_runs(automation_id).ok().is_some_and(|runs| {
+        runs.iter().any(|other| {
+            other.run_number > run.run_number
+                && (!other.status.is_terminal()
+                    || other.session_id.is_some()
+                    || other.precheck.is_some()
+                    || other.status != AutomationRunStatus::Cancelled)
+        })
+    });
+    if !superseded {
+        update_summary(app, automation_id, run.status, at);
     }
 }
 
@@ -1180,7 +1205,7 @@ fn start_run(
     let duty = crate::bots::duties::is_duty(automation);
     emit_run(app, &run);
     let started_at = run.started_at.clone().unwrap_or_else(index::now);
-    update_summary(app, &automation.id, run.status, &started_at);
+    update_summary_for_run(app, &automation.id, &run, &started_at);
     // The first check runs before any session exists (PRO-484).
     let Some(prompt) = precheck::gate(app, automation, &mut run, prompt)? else {
         return Ok(run);
@@ -1321,7 +1346,7 @@ fn start_run(
         })?;
         emit_run(app, &run);
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-        update_summary(app, &automation.id, run.status, &ended_at);
+        update_summary_for_run(app, &automation.id, &run, &ended_at);
         // A duty's failure is reported as its duty says, within its bot's quiet hours (PRO-492).
         crate::bots::duties::ended(app, &run);
     }
@@ -1480,7 +1505,7 @@ pub fn mark_running_from_hook(app: &impl AutomationHost, session_id: &str, tab_i
     emit_run(app, &run);
     if run.status == AutomationRunStatus::Running {
         let started_at = run.started_at.clone().unwrap_or_else(index::now);
-        update_summary(app, &stamp.id, run.status, &started_at);
+        update_summary_for_run(app, &stamp.id, &run, &started_at);
     }
 }
 
@@ -1776,7 +1801,7 @@ fn finish_from_hook(
         untrack_deferred(&stamp.id, &stamp.run_id);
         app.deferred_status(session_id, tab_id, false);
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-        update_summary(app, &stamp.id, run.status, &ended_at);
+        update_summary_for_run(app, &stamp.id, &run, &ended_at);
         archive_finished_run(app, &run);
         crate::bots::duties::ended(app, &run);
         if run.issue.is_some() {
@@ -2009,7 +2034,7 @@ pub(crate) fn end_run(app: &impl AutomationHost, automation_id: &str, run_id: &s
     if transitioned {
         untrack_deferred(automation_id, run_id);
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-        update_summary(app, automation_id, run.status, &ended_at);
+        update_summary_for_run(app, automation_id, &run, &ended_at);
         crate::bots::duties::ended(app, &run);
         if run.issue.is_some() {
             spawn_issue_report(app, entry, automation_id.to_string(), run_id.to_string(), true);
@@ -2050,7 +2075,7 @@ fn record_missed(
     let run = automation_store::insert_run(run)?;
     emit_run(app, &run);
     let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-    update_summary(app, &automation.id, run.status, &ended_at);
+    update_summary_for_run(app, &automation.id, &run, &ended_at);
     Ok(())
 }
 
@@ -2163,7 +2188,7 @@ fn record_source_error(app: &impl AutomationHost, automation: &Automation, trigg
     let run = automation_store::insert_run(run)?;
     emit_run(app, &run);
     let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-    update_summary(app, &automation.id, run.status, &ended_at);
+    update_summary_for_run(app, &automation.id, &run, &ended_at);
     Ok(())
 }
 
@@ -2400,7 +2425,7 @@ pub(crate) fn recover_open_runs_except(app: &impl AutomationHost, going_on: &std
             untrack_deferred(&automation.id, &open.run_id);
             emit_run(app, &run);
             let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-            update_summary(app, &automation.id, run.status, &ended_at);
+            update_summary_for_run(app, &automation.id, &run, &ended_at);
             crate::bots::duties::ended(app, &run);
             if run.issue.is_some() {
                 let entry = run.session_id.as_deref().and_then(|id| index::get(id).ok());
@@ -3701,5 +3726,71 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].status, AutomationRunStatus::SkippedMissed);
         assert_eq!(due_action(&after, past_grace + chrono::TimeDelta::minutes(5)).unwrap(), None);
+    }
+
+    #[test]
+    fn an_older_run_failing_or_recovering_does_not_overwrite_a_newer_completed_outcome() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let automation = archiving();
+
+        // Run #1 stays open while Run #2 completes.
+        let (first_run, first_session, first_tab) = running_run(&automation);
+        let (_, second_session, second_tab) = running_run(&automation);
+        complete_from_hook(&host, &second_session, &second_tab, Some("Done".into()));
+        let after_second = automation_store::get(&automation.id).unwrap();
+        assert_eq!(after_second.last_outcome, Some(AutomationRunStatus::Completed));
+
+        // Run #1 later exits/fails: its own row becomes Failed, but the
+        // automation's summary stays Completed from the newer Run #2.
+        fail_from_hook(&host, &first_session, &first_tab, "The agent process exited.");
+        let first_stored = automation_store::list_runs(&automation.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run_id == first_run.run_id)
+            .unwrap();
+        assert_eq!(first_stored.status, AutomationRunStatus::Failed);
+        assert_eq!(
+            automation_store::get(&automation.id).unwrap().last_outcome,
+            Some(AutomationRunStatus::Completed)
+        );
+        assert_eq!(
+            automation_store::get(&automation.id).unwrap().last_run_at,
+            after_second.last_run_at
+        );
+
+        // Same on startup recovery: an older open Run #3 recovered after Run #4
+        // already completed must not turn last_outcome into Failed.
+        let (third_run, _, _) = running_run(&automation);
+        let (_, fourth_session, fourth_tab) = running_run(&automation);
+        complete_from_hook(&host, &fourth_session, &fourth_tab, Some("Also done".into()));
+        recover_open_runs_except(&host, &std::collections::HashSet::new());
+        let third_stored = automation_store::list_runs(&automation.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run_id == third_run.run_id)
+            .unwrap();
+        assert_eq!(third_stored.status, AutomationRunStatus::Failed);
+        assert_eq!(
+            automation_store::get(&automation.id).unwrap().last_outcome,
+            Some(AutomationRunStatus::Completed)
+        );
+
+        // A skipped-while-busy Cancelled row recorded beside an active Run #5
+        // does not prevent Run #5 from updating last_outcome when it finishes.
+        let (_, fifth_session, fifth_tab) = running_run(&automation);
+        record_skipped(
+            &host,
+            &automation,
+            Utc::now(),
+            AutomationRunStatus::Cancelled,
+            "Still running its previous run.",
+        )
+        .unwrap();
+        complete_from_hook(&host, &fifth_session, &fifth_tab, Some("Finished".into()));
+        assert_eq!(
+            automation_store::get(&automation.id).unwrap().last_outcome,
+            Some(AutomationRunStatus::Completed)
+        );
     }
 }

@@ -1183,7 +1183,17 @@ pub fn changes_between(cwd: &Path, base: &str, head: Option<&str>) -> Result<Vec
     changes_between_options(cwd, base, head, false)
 }
 
+/// Changed files between two trees along with a per-file binary indicator
+/// (`true` when Git reports `-\t-` in `--numstat`).
+pub fn changes_between_with_binary(cwd: &Path, base: &str, head: Option<&str>) -> Result<Vec<(ChangedFile, bool)>> {
+    changes_between_inner(cwd, base, head, false)
+}
+
 pub fn changes_between_options(cwd: &Path, base: &str, head: Option<&str>, hide_whitespace: bool) -> Result<Vec<ChangedFile>> {
+    Ok(changes_between_inner(cwd, base, head, hide_whitespace)?.into_iter().map(|(file, _)| file).collect())
+}
+
+fn changes_between_inner(cwd: &Path, base: &str, head: Option<&str>, hide_whitespace: bool) -> Result<Vec<(ChangedFile, bool)>> {
     if !is_tree_id(base) {
         bail!("bad base tree id");
     }
@@ -1245,7 +1255,8 @@ pub fn changes_between_options(cwd: &Path, base: &str, head: Option<&str>, hide_
             records.next();
             p = records.next().unwrap_or("");
         }
-        counts.insert(p.to_string(), (a.parse().unwrap_or(0), d.parse().unwrap_or(0)));
+        let binary = a == "-" && d == "-";
+        counts.insert(p.to_string(), (a.parse().unwrap_or(0), d.parse().unwrap_or(0), binary));
     }
     let mut out = Vec::new();
     let mut i = 0;
@@ -1265,19 +1276,19 @@ pub fn changes_between_options(cwd: &Path, base: &str, head: Option<&str>, hide_
             'R' | 'C' => {
                 let old = raw_fields.get(i + 1).copied().unwrap_or("").to_string();
                 let new = raw_fields.get(i + 2).copied().unwrap_or("").to_string();
-                let (a, d) = counts.get(&new).copied().unwrap_or((0, 0));
-                out.push(ChangedFile { path: new, old_path: Some(old), blob_hash, status: ChangeStatus::Renamed, additions: a, deletions: d });
+                let (a, d, binary) = counts.get(&new).copied().unwrap_or((0, 0, false));
+                out.push((ChangedFile { path: new, old_path: Some(old), blob_hash, status: ChangeStatus::Renamed, additions: a, deletions: d }, binary));
                 i += 3;
             }
             _ => {
                 let p = raw_fields.get(i + 1).copied().unwrap_or("").to_string();
-                let (a, d) = counts.get(&p).copied().unwrap_or((0, 0));
+                let (a, d, binary) = counts.get(&p).copied().unwrap_or((0, 0, false));
                 let status = match code {
                     'A' => ChangeStatus::Added,
                     'D' => ChangeStatus::Deleted,
                     _ => ChangeStatus::Modified,
                 };
-                out.push(ChangedFile { path: p, old_path: None, blob_hash, status, additions: a, deletions: d });
+                out.push((ChangedFile { path: p, old_path: None, blob_hash, status, additions: a, deletions: d }, binary));
                 i += 2;
             }
         }

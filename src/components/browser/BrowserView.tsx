@@ -1,7 +1,8 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
-import { ArrowLeft, ArrowRight, Crosshair, ExternalLink, Globe, MessageSquarePlus, Pause, Play, RotateCw, Sparkles } from "@/icons";
+import { ArrowLeft, ArrowRight, Crosshair, Ellipsis, ExternalLink, Globe, MessageSquarePlus, Pause, Play, RotateCw, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import type { BrowserPage } from "@/lib/api";
 import { elementAtPagePoint, lastFrame, navigateBrowserPage, sendPageInput, setScreencast, subscribeFrames, useBrowser, watchScreencast } from "@/lib/browser";
@@ -376,8 +377,8 @@ export function BrowserView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-card" data-testid={`browser-view-${page.id}`}>
-      <form onSubmit={submit} className="flex h-11 shrink-0 items-center gap-1.5 border-b border-hairline bg-card px-2.5">
+    <div className="@container flex h-full min-h-0 flex-col bg-card" data-testid={`browser-view-${page.id}`}>
+      <form onSubmit={submit} className="@container/browser-toolbar flex h-11 shrink-0 items-center gap-1 border-b border-hairline bg-card px-2 @[420px]/browser-toolbar:gap-1.5 @[420px]/browser-toolbar:px-2.5">
         <div className="flex shrink-0 items-center gap-0.5">
           <WithTooltip label="Back">
             <Button type="button" variant="ghost" size="icon-sm" aria-label="Back" disabled={busy != null} onClick={() => void run("back", () => navigateBrowserPage(page.id, "back"))}>
@@ -385,7 +386,7 @@ export function BrowserView({
             </Button>
           </WithTooltip>
           <WithTooltip label="Forward">
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Forward" disabled={busy != null} onClick={() => void run("forward", () => navigateBrowserPage(page.id, "forward"))}>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="Forward" disabled={busy != null} onClick={() => void run("forward", () => navigateBrowserPage(page.id, "forward"))} className="@max-[420px]/browser-toolbar:hidden">
               <ArrowRight />
             </Button>
           </WithTooltip>
@@ -397,7 +398,7 @@ export function BrowserView({
         </div>
         <div
           data-testid="browser-address-bar"
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-well px-3 shadow-hairline focus-within:ring-2 focus-within:ring-ring/40"
+          className="flex h-8 min-w-[140px] flex-1 items-center gap-1.5 rounded-full bg-well px-2.5 shadow-hairline focus-within:ring-2 focus-within:ring-ring/40 @[420px]/browser-toolbar:gap-2 @[420px]/browser-toolbar:px-3"
         >
           {isArtifact ? (
             <Sparkles className="size-3.5 shrink-0 text-primary" aria-hidden />
@@ -434,7 +435,7 @@ export function BrowserView({
             onClick={toggleInspect}
             data-testid="browser-inspect-button"
             className={cn(
-              "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium",
+              "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium @max-[420px]/browser-toolbar:hidden",
               compact ? "px-2 @[460px]:px-2.5" : "px-2.5",
               inspecting ? "bg-selected text-foreground shadow-hairline" : "shadow-hairline",
             )}
@@ -453,7 +454,7 @@ export function BrowserView({
             onClick={toggleAnnotate}
             data-testid="browser-notes-button"
             className={cn(
-              "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium",
+              "h-7 shrink-0 gap-1.5 rounded-full text-xs font-medium @max-[420px]/browser-toolbar:hidden",
               compact ? "px-2 @[460px]:px-2.5" : "px-2.5",
               annotating && "bg-selected text-foreground shadow-hairline",
             )}
@@ -464,15 +465,53 @@ export function BrowserView({
           </Button>
         </WithTooltip>
         <WithTooltip label={paused ? "Resume preview" : "Pause preview"}>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={paused ? "Resume preview" : "Pause preview"} aria-pressed={paused} onClick={() => setPaused((v) => !v)}>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={paused ? "Resume preview" : "Pause preview"} aria-pressed={paused} onClick={() => setPaused((v) => !v)} className="@max-[420px]/browser-toolbar:hidden">
             {paused ? <Play /> : <Pause />}
           </Button>
         </WithTooltip>
         <WithTooltip label="Open in your browser">
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="Open in browser" disabled={!/^https?:/i.test(page.url)} onClick={() => void openExternalWebUrl(page.url, { allowHttp: true }).catch((e) => setError(errorMessage(e)))}>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Open in browser" disabled={!/^https?:/i.test(page.url)} onClick={() => void openExternalWebUrl(page.url, { allowHttp: true }).catch((e) => setError(errorMessage(e)))} className="@max-[420px]/browser-toolbar:hidden">
             <ExternalLink />
           </Button>
         </WithTooltip>
+        <DropdownMenu>
+          <WithTooltip label="More browser actions">
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="More browser actions"
+                data-testid="browser-toolbar-overflow"
+                className={cn(
+                  "hidden shrink-0 @max-[420px]/browser-toolbar:inline-flex",
+                  (inspecting || annotating || paused) && "bg-selected text-foreground",
+                )}
+              >
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+          </WithTooltip>
+          <DropdownMenuContent align="end" className="min-w-44" data-testid="browser-toolbar-overflow-menu">
+            <DropdownMenuItem disabled={busy != null} onSelect={() => void run("forward", () => navigateBrowserPage(page.id, "forward"))}>
+              <ArrowRight /> Forward
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={toggleInspect}>
+              <Crosshair /> {inspecting ? "Stop inspecting" : "Inspect elements"}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={toggleAnnotate}>
+              <MessageSquarePlus /> {annotating ? "Close notes" : `Notes${notes.length > 0 ? ` (${notes.length})` : ""}`}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setPaused((v) => !v)}>
+              {paused ? <Play /> : <Pause />} {paused ? "Resume preview" : "Pause preview"}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!/^https?:/i.test(page.url)} onSelect={() => void openExternalWebUrl(page.url, { allowHttp: true }).catch((e) => setError(errorMessage(e)))}>
+              <ExternalLink /> Open in browser
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </form>
       <div
         ref={surfaceRef}
