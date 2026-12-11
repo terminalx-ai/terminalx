@@ -214,4 +214,60 @@ describe("MachineSessionStrips and MachineTerminalDock calm UX parity", () => {
     expect(getPrefs().panelTerminalOpen).toBe(false);
     expect(screen.getByRole("button", { name: "Show terminal" }).getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("matches local TerminalDock with a 40px pill tab strip and PanelBottomClose hide-dock control", () => {
+    resetCloudTerminals();
+    setPrefs({ panelTerminalDock: true, panelTerminalOpen: true });
+    const onHideDock = vi.fn();
+    const term = {
+      id: "machine:m1:pty-1",
+      ptyId: "pty-1",
+      number: 1,
+      title: "Terminal 1",
+      epoch: "e1",
+      pid: 1,
+      exited: false,
+      exitCode: null,
+      control: "you",
+      controllerId: null,
+      cols: 100,
+      rows: 30,
+      gone: null,
+      inputError: null,
+      sessionId: "s1",
+      tabId: null,
+      live: true,
+      run: null,
+      createdAt: 1,
+    };
+    const { rerender } = render(
+      <TooltipProvider>
+        <MachineTerminalDock cloud={makeCloud(undefined, [term])} onHideDock={onHideDock} />
+      </TooltipProvider>,
+    );
+
+    const dock = screen.getByTestId("machine-terminal-dock");
+    expect(dock.className).toContain("bg-card");
+    const tablist = screen.getByRole("tablist", { name: "Terminals" });
+    expect(tablist.parentElement?.className).toContain("h-10");
+    const tabBtn = screen.getByRole("tab", { name: "Ubuntu-resolute terminal 1" });
+    expect(tabBtn.className).toContain("rounded-full");
+    expect(tabBtn.className).not.toContain("border-b");
+    expect(tabBtn.parentElement?.className).toContain("bg-selected");
+
+    const hideBtn = screen.getByTestId("terminal-dock-hide");
+    expect(hideBtn.getAttribute("aria-label")).toBe("Hide bottom terminal dock");
+    fireEvent.click(hideBtn);
+    expect(onHideDock).toHaveBeenCalledTimes(1);
+
+    // Without custom onHideDock, clicking hide updates prefs directly.
+    rerender(
+      <TooltipProvider>
+        <MachineTerminalDock cloud={makeCloud(undefined, [term])} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByTestId("terminal-dock-hide"));
+    expect(getPrefs().panelTerminalDock).toBe(false);
+    expect(getPrefs().panelTerminalOpen).toBe(false);
+  });
 });

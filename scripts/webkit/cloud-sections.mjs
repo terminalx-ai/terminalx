@@ -169,7 +169,7 @@ for (const [width, colorScheme] of sectionCases) {
       "a long organization name truncates where it does not fit": orgBTruncated || width > 268,
       "a long organization name ends before its note and buttons": !!orgBNameBox && !!orgBQuota && orgBNameBox.right <= orgBQuota.left + SLACK,
       "the organization's + and menu are inside the sidebar": inside(orgBAdd, box) && inside(orgBMenu, box),
-      "sections come first, then the projects in none": JSON.stringify(order) === JSON.stringify(["section:My workspaces", "section:Shared with me", "section:Active", "section:Parked until the quarterly release review is done"]),
+      "sections come first, then the projects in none": JSON.stringify(order) === JSON.stringify(["section:Active", "section:Parked until the quarterly release review is done"]),
       "a long section name truncates where it does not fit": truncated || width > 268,
       "a long section name ends before the menu button": !!nameBox && !!menuBox && nameBox.right <= menuBox.left + SLACK,
       "the section's menu button is inside the sidebar": inside(menuBox, box),

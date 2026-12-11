@@ -235,7 +235,11 @@ describe("automation workspace navigation", () => {
     expect(screen.getByText("Docs")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Dependency audit/ }));
 
-    expect(await screen.findByRole("table", { name: "Automation runs" })).toBeTruthy();
+    const table = await screen.findByRole("table", { name: "Automation runs" });
+    expect(table).toBeTruthy();
+    const thead = table.querySelector("thead")!;
+    expect(thead.className).toContain("bg-popover");
+    expect(thead.className).not.toContain("bg-card");
     expect(screen.getByRole("columnheader", { name: "Run" })).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "Trigger or issue" })).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "Status" })).toBeTruthy();
