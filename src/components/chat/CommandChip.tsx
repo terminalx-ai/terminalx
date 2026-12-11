@@ -130,7 +130,7 @@ export function useCommandChip({
           minWidth: box.prefix || undefined,
         }}
       >
-        <span className="inline-flex h-5 min-w-0 max-w-[12rem] items-center gap-1 rounded-control border border-border-control bg-veil-strong px-1.5 font-mono text-xs leading-none text-foreground">
+        <span className="inline-flex h-5 min-w-0 max-w-[12rem] items-center gap-1 rounded-control bg-veil-strong px-1.5 font-mono text-xs leading-none text-foreground">
           {createElement(slashCommandIcon(chip.name, source), { className: "size-3.5 shrink-0 text-muted-foreground" })}
           <span className="min-w-0 truncate">{chip.name}</span>
         </span>

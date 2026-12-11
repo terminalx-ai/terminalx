@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { rowMeta, SessionStatus, SessionStatusMark, StatusBadge } from "./SessionStatus";
+import { rowMeta, SessionStatus, SessionStatusMark, StatusBadge, StatusMarkIcon } from "./SessionStatus";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 import { api } from "@/lib/api";
 import type { SessionEntry } from "@/types/session";
 import { useSessionRowStatus } from "@/lib/sessionRowStatus";
@@ -93,5 +94,30 @@ describe("visible session rows", () => {
     [{ label: "No changes", pr: null }, { additions: 0, deletions: 0 }, { kind: "time" }],
   ])("a %o row with %o shows %o after its title, as in 02.04", (status, lines, meta) => {
     expect(rowMeta(status as StatusDescription, lines)).toEqual(meta);
+  });
+});
+
+describe("a working session's mark", () => {
+  const working = { id: "working", label: "Working", detail: "Working", icon: "working", color: "accent", tooltip: "t", pr: null } as StatusDescription;
+  afterEach(() => resetExperimentalSettingsForTests());
+
+  it("is the working pinwheel, not a spinning loader, while the matrix indicator is off", () => {
+    const { container } = render(<><StatusMarkIcon status={working} /><StatusBadge status={working} /></>);
+    expect(container.querySelectorAll('[data-status-pinwheel="working"]')).toHaveLength(2);
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect(screen.getByRole("img", { name: "Working" }).getAttribute("data-session-status")).toBe("working");
+  });
+
+  it("keeps the matrix indicator when that experiment is on", () => {
+    act(() => noteExperimentalSettings({ nativeCodex: false, matrixWorkingIndicator: true }));
+    const { container } = render(<><StatusMarkIcon status={working} /><StatusBadge status={working} /></>);
+    expect(screen.getAllByTestId("matrix-working-indicator")).toHaveLength(2);
+    expect(container.querySelector("[data-status-pinwheel]")).toBeNull();
+  });
+
+  it("keeps its own icon for any other state", () => {
+    const plan = { ...working, id: "review_plan", label: "Needs approval", icon: "approval" } as StatusDescription;
+    const { container } = render(<StatusMarkIcon status={plan} />);
+    expect(container.querySelector("[data-status-pinwheel]")).toBeNull();
   });
 });

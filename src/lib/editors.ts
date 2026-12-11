@@ -157,7 +157,8 @@ export function isReviewEditor(entry: EditorEntry): entry is ReviewEditorEntry {
  * Whether files opened under this id are tabs of a local session: not a checkout with no
  * session, and not a cloud, machine or guest session, whose files keep their own pane.
  */
-function hasFileTabs(sessionId: string): boolean {
+/** Whether a session opens files as tabs of its own (a local session), rather than in the editor pane. */
+export function hasFileTabs(sessionId: string): boolean {
   return !sessionId.startsWith("checkout:") && isLocalKey(sessionId);
 }
 

@@ -173,7 +173,7 @@ describe("status bar usage", () => {
     const view = render(<StatusBar />);
     fireEvent.click(screen.getByRole("button", { name: /Claude 5h 100% used/ }));
     const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
-    fireEvent.click(within(popover).getByRole("button", { name: /Claude, Resets/ }));
+    fireEvent.click(within(popover).getByRole("button", { name: /Claude, Next reset/ }));
     await act(async () => vi.advanceTimersByTimeAsync(1_001));
     const bar = view.container.querySelector('[data-usage-agent="claude"]') as HTMLElement;
     expect(bar.textContent).toContain("expired");
@@ -189,7 +189,7 @@ describe("status bar usage", () => {
     view.rerender(<StatusBar />);
     expect(bar.textContent).toContain("1% used");
     expect(bar.textContent).not.toContain("100%");
-    const row = within(popover).getByRole("button", { name: /Claude, Resets/ });
+    const row = within(popover).getByRole("button", { name: /Claude, Next reset/ });
     expect(row.textContent).toContain("1%");
     expect(row.textContent).toContain("41%");
     expect(row.textContent).toContain("82%");
@@ -239,7 +239,7 @@ describe("status bar usage", () => {
     const view = render(<StatusBar />);
     fireEvent.click(screen.getByRole("button", { name: /Codex 7d 100% used, resets <1m/ }));
     const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
-    fireEvent.click(within(popover).getByRole("button", { name: /^Codex, Resets in <1m/ }));
+    fireEvent.click(within(popover).getByRole("button", { name: /^Codex, Next reset in <1m/ }));
     await act(async () => vi.advanceTimersByTimeAsync(1_001));
     const bar = view.container.querySelector('[data-usage-agent="codex"]') as HTMLElement;
     expect(bar.textContent).toContain("100% used7d expired");
@@ -342,7 +342,7 @@ describe("status bar usage", () => {
     const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
     expect(popover).not.toBeNull();
     expect(within(popover).getByRole("radiogroup", { name: "Usage layout" })).toBeTruthy();
-    const claudeRow = within(popover).getByRole("button", { name: "Claude, Resets in 2h 10m" });
+    const claudeRow = within(popover).getByRole("button", { name: "Claude, Next reset in 2h 10m" });
     expect(within(claudeRow).getByText("5h")).toBeTruthy();
     expect(within(claudeRow).getByText("7d")).toBeTruthy();
     expect(within(claudeRow).getByText("Fable")).toBeTruthy();
@@ -363,7 +363,7 @@ describe("status bar usage", () => {
 
     const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
     expect(popover.className).toContain("bg-popover");
-    fireEvent.click(within(popover).getByRole("button", { name: "Codex, Resets in 3h 5m" }));
+    fireEvent.click(within(popover).getByRole("button", { name: "Codex, Next reset in 3h 5m" }));
 
     const detail = document.querySelector('[data-usage-detail="codex"]') as HTMLElement;
     expect(detail.className).toContain("bg-popover");
@@ -391,6 +391,97 @@ describe("status bar usage", () => {
     expect(within(detail).getByText("Fable").parentElement?.textContent).not.toContain("Resets in");
   });
 
+  it("gives every Detailed row its own reset and heads the card with the soonest one", () => {
+    const { getByRole } = render(<StatusBar />);
+    fireEvent.click(getByRole("button", { name: /Claude 5h 12% used/ }));
+
+    const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+    const claudeRow = within(popover).getByRole("button", { name: "Claude, Next reset in 2h 10m" });
+    expect(claudeRow.textContent).toContain("Next reset in 2h 10m");
+    expect(claudeRow.textContent).not.toContain("Resets in");
+    const resets = Array.from(claudeRow.querySelectorAll<HTMLElement>("[data-usage-row-reset]"));
+    expect(resets.map((cell) => [cell.dataset.usageRowReset, cell.textContent])).toEqual([
+      ["five_hour", "2h 10m"],
+      ["seven_day", "5d 6h"],
+      ["fable_weekly", "4d 2h"],
+    ]);
+    for (const cell of resets) expect(cell.className).toMatch(/text-2xs.*tabular-nums|tabular-nums.*text-2xs/);
+    expect(resets[0].className).toContain("text-right");
+    expect(resets[0].className).toContain("truncate");
+    expect(claudeRow.querySelector(".grid")?.className).toContain("grid-cols-[");
+    expect((claudeRow.querySelector(".grid")?.className.match(/grid-cols-\[([^\]]+)\]/)?.[1] ?? "").split("_")).toHaveLength(4);
+  });
+
+  it("leaves a Detailed row's reset cell empty when it has usage but no reset", () => {
+    const fable = statusState.usage.windows.find((window) => window.key === "fable_weekly");
+    if (fable) fable.resetsAt = null;
+    const { getByRole } = render(<StatusBar />);
+    fireEvent.click(getByRole("button", { name: /Claude 5h 12% used/ }));
+
+    const cell = document.querySelector('[data-usage-row-reset="fable_weekly"]') as HTMLElement;
+    expect(cell).not.toBeNull();
+    expect(cell.textContent).toBe("");
+  });
+
+  it("keeps Compact rows free of per-window reset cells", () => {
+    statusState.settings.usageMode = "compact";
+    const { getByRole } = render(<StatusBar />);
+    fireEvent.click(getByRole("button", { name: /Claude Fable 82% used/ }));
+
+    const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+    expect(popover.querySelector("[data-usage-row-reset]")).toBeNull();
+    expect(within(popover).getByRole("button", { name: "Claude, Resets in 4d 2h" })).toBeTruthy();
+  });
+
+  it("scrolls the card in an inner wrapper so the agent details are never clipped", () => {
+    const { getByRole } = render(<StatusBar />);
+    fireEvent.click(getByRole("button", { name: /Claude 5h 12% used/ }));
+
+    const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+    expect(popover.className).not.toMatch(/(^|\s)overflow-y-auto/);
+    expect(popover.className).not.toMatch(/(^|\s)overflow-(auto|scroll|hidden)/);
+    const scroller = popover.querySelector("[data-usage-scroll]") as HTMLElement;
+    expect(scroller).not.toBeNull();
+    expect(scroller.className).toContain("overflow-y-auto");
+    expect(scroller.className).toContain("overflow-x-hidden");
+    expect(scroller.className).toContain("max-h-[");
+
+    fireEvent.click(within(popover).getByRole("button", { name: "Claude, Next reset in 2h 10m" }));
+    const detail = document.querySelector('[data-usage-detail="claude"]') as HTMLElement;
+    expect(detail).not.toBeNull();
+    expect(scroller.contains(detail)).toBe(false);
+    expect(detail.parentElement).toBe(popover);
+    expect(detail.className).toContain("absolute");
+    expect(detail.getAttribute("data-usage-detail-side")).toBe("right");
+    expect(detail.className).toContain("left-[calc(100%+6px)]");
+    expect(detail.className).toContain("max-[760px]:static");
+  });
+
+  it("flips the agent details to the left when there is no room on the right, and back on resize", () => {
+    const { getByRole } = render(<StatusBar />);
+    fireEvent.click(getByRole("button", { name: /Claude 5h 12% used/ }));
+
+    const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+    const rect = { left: 700, right: 1080, top: 200, bottom: 600, width: 380, height: 400, x: 700, y: 200 };
+    popover.getBoundingClientRect = () => ({ ...rect, toJSON: () => rect }) as DOMRect;
+    const width = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+    try {
+      fireEvent.click(within(popover).getByRole("button", { name: "Claude, Next reset in 2h 10m" }));
+      const detail = document.querySelector('[data-usage-detail="claude"]') as HTMLElement;
+      expect(detail.getAttribute("data-usage-detail-side")).toBe("left");
+      expect(detail.className).toContain("right-[calc(100%+6px)]");
+      expect(detail.className).not.toContain("left-[calc(100%+6px)]");
+
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+      act(() => { window.dispatchEvent(new Event("resize")); });
+      expect(detail.getAttribute("data-usage-detail-side")).toBe("right");
+      expect(detail.className).toContain("left-[calc(100%+6px)]");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    }
+  });
+
   it("hides empty OAuth windows while keeping every data-bearing window", () => {
     const now = Date.now();
     statusState.usage.windows.push(
@@ -412,7 +503,7 @@ describe("status bar usage", () => {
     const { getByRole } = render(<StatusBar />);
     fireEvent.click(getByRole("button", { name: /Codex 5h 23% used/ }));
     const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
-    fireEvent.click(within(popover).getByRole("button", { name: "Codex, Resets in 3h 5m" }));
+    fireEvent.click(within(popover).getByRole("button", { name: "Codex, Next reset in 3h 5m" }));
 
     const detail = document.querySelector('[data-usage-detail="codex"]') as HTMLElement;
     expect(within(detail).getByText("1,652.09")).toBeTruthy();
@@ -472,7 +563,7 @@ describe("status bar usage", () => {
 
     fireEvent.click(getByRole("button", { name: /Codex 5h 23% used/ }));
     const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
-    const codexRow = within(popover).getByRole("button", { name: "Codex, Resets in 3h 5m" });
+    const codexRow = within(popover).getByRole("button", { name: "Codex, Next reset in 3h 5m" });
     expect(codexRow.textContent).not.toContain("GPT-5.3-Codex-Spark");
     expect(codexRow.textContent).not.toContain("97%");
     fireEvent.click(codexRow);
@@ -483,7 +574,7 @@ describe("status bar usage", () => {
     const { getByRole } = render(<StatusBar />);
     fireEvent.click(getByRole("button", { name: /Codex 5h 23% used/ }));
     const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
-    fireEvent.click(within(popover).getByRole("button", { name: "Codex, Resets in 3h 5m" }));
+    fireEvent.click(within(popover).getByRole("button", { name: "Codex, Next reset in 3h 5m" }));
     const detail = document.querySelector('[data-usage-detail="codex"]') as HTMLElement;
 
     fireEvent.click(within(detail).getByRole("button", { name: "Reset now" }));
@@ -498,7 +589,7 @@ describe("status bar usage", () => {
     const { getByRole } = render(<StatusBar />);
     fireEvent.click(getByRole("button", { name: /Codex 5h 23% used/ }));
     const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
-    fireEvent.click(within(popover).getByRole("button", { name: "Codex, Resets in 3h 5m" }));
+    fireEvent.click(within(popover).getByRole("button", { name: "Codex, Next reset in 3h 5m" }));
     const detail = document.querySelector('[data-usage-detail="codex"]') as HTMLElement;
     fireEvent.click(within(detail).getByRole("button", { name: "Reset now" }));
     const dialog = getByRole("dialog", { name: "Reset Codex limits?" });
@@ -660,6 +751,26 @@ describe("status bar usage", () => {
       { agent: "antigravity", key: "claude-gpt-weekly", label: "Claude & GPT · Weekly", usedPercent: 12, resetsAt: now + (5 * 24 + 1) * 60 * 60_000, windowMinutes: 10_080, updatedAt: now, stale: false, source: "agy_cli" },
     ];
 
+    it("gives each Antigravity limit its own reset and marks an unused limit Not used yet", () => {
+      const now = Date.now();
+      sessionState.harnesses = [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+        { id: "antigravity", available: true },
+      ];
+      statusState.usage.windows.push(...antigravityWindows(now));
+      render(<StatusBar />);
+      fireEvent.click(screen.getByRole("button", { name: /Antigravity Gemini · 5h 34% used, resets 3h 20m/ }));
+
+      const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
+      const agyRow = within(popover).getByRole("button", { name: "Antigravity, Next reset in 3h 20m" });
+      const cell = (key: string) => agyRow.querySelector(`[data-usage-row-reset="${key}"]`)?.textContent;
+      expect(cell("gemini-5h")).toBe("3h 20m");
+      expect(cell("gemini-weekly")).toBe("4d 8h");
+      expect(cell("claude-gpt-5h")).toBe("Not used yet");
+      expect(cell("claude-gpt-weekly")).toBe("5d 1h");
+    });
+
     it("renders Antigravity windows alongside Claude and Codex in the bar, popover, and detail panel", () => {
       const now = Date.now();
       sessionState.harnesses = [
@@ -678,7 +789,7 @@ describe("status bar usage", () => {
 
       fireEvent.click(screen.getByRole("button", { name: /Antigravity Gemini · 5h 34% used, resets 3h 20m/ }));
       const popover = document.querySelector("[data-usage-popover]") as HTMLElement;
-      const agyRow = within(popover).getByRole("button", { name: "Antigravity, Resets in 3h 20m" });
+      const agyRow = within(popover).getByRole("button", { name: "Antigravity, Next reset in 3h 20m" });
       expect(within(agyRow).getByText("Gemini · 5h")).toBeTruthy();
       expect(within(agyRow).getByText("Gemini · Weekly")).toBeTruthy();
       expect(within(agyRow).getByText("Claude & GPT · 5h")).toBeTruthy();

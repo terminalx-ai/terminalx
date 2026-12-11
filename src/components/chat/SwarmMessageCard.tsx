@@ -315,9 +315,9 @@ export function SwarmLaunchBubble({
       <div {...section} className={cn(dimmed && "text-muted-foreground")}>
         <span
           data-testid="swarm-command-tag"
-          className="mr-1.5 inline-flex items-center gap-1 align-baseline font-medium text-foreground"
+          className="mr-1.5 whitespace-nowrap font-medium text-foreground"
         >
-          <CodeSimple className="size-3.5 shrink-0 translate-y-[2px] text-muted-foreground" aria-hidden />
+          <CodeSimple className="mr-1 inline size-3.5 align-[-2px] text-muted-foreground" aria-hidden />
           <span>swarm</span>
         </span>
         <span data-testid="swarm-goal-title">
@@ -385,7 +385,7 @@ export function SwarmMessageCard({
               Swarm
             </span>
             <span
-              className="inline-flex items-center rounded-full border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs text-muted-foreground"
+              className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-muted-foreground"
               data-testid="swarm-role-badge"
             >
               @coordinator
@@ -443,7 +443,7 @@ export function SwarmMessageCard({
               Swarm assignment
             </span>
             <span
-              className="inline-flex items-center rounded-full border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs text-foreground"
+              className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-foreground"
               data-testid="swarm-role-badge"
             >
               @{parsed.memberName}
@@ -476,7 +476,7 @@ export function SwarmMessageCard({
             </span>
             {parsed.sender && (
               <span
-                className="inline-flex items-center rounded-full border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-xs text-foreground"
+                className="inline-flex items-center rounded-full bg-veil-strong px-2 py-0.5 font-mono text-xs text-foreground"
                 data-testid="swarm-role-badge"
               >
                 @{parsed.sender}

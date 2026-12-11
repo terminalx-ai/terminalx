@@ -12,7 +12,7 @@ import { cancelSideQuestionThread } from "@/lib/sideQuestions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { agent as agentApi, errorMessage, experimental, pty, type FileInput, type ImageInput } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
-import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, useTabLog } from "@/lib/agentEvents";
+import { applyEvent, getTabLog, lastSeq, respondPermissionOnce, retryLoadTab, useTabLog } from "@/lib/agentEvents";
 import type { Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
@@ -1676,6 +1676,9 @@ export function TabView({
       live={live}
       // Until the saved conversation is read, an empty chat is one still loading, not one with nothing in it.
       loading={!readOnly && (!!tab.loadingHistory || (local && !log.loaded))}
+      // A local tab whose saved conversation could not be read says so, and can read it again.
+      loadError={!readOnly && local ? (log.loadError ?? null) : null}
+      onRetryLoad={!readOnly && local ? () => void retryLoadTab(backend.logSessionId, tab.id) : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
       onAnswerPermission={answerPermission}

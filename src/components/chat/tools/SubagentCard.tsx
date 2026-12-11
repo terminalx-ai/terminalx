@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Code2, FileText, ListTodo, Loader2, Users } from "@/icons";
+import { Check, ChevronRight, CircleAlert, Code2, FileText, ListTodo, Loader2, Square, Users } from "@/icons";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
 import { agent as agentApi, type SidechainStep, type SidechainTranscript } from "@/lib/api";
+import { parseStepResult, type StepResult } from "@/lib/stepResult";
+import { ChatLink } from "../ChatLink";
+import { StepResultRow } from "../StepResultRow";
 import { useDisclosure } from "../disclosures";
 import { Markdown } from "../Markdown";
 import { LinkedText } from "../LinkedText";
@@ -101,9 +104,15 @@ export function SubagentCard({
     () => (transcript?.steps ?? []).filter((s): s is Extract<SidechainStep, { kind: "tool_call" }> => s.kind === "tool_call"),
     [transcript],
   );
+  // A browser step's output reads as a step (#12); other steps stay a name and a title.
+  const stepResults = useMemo(
+    () => toolSteps.map((step) => parseStepResult(step.output, { name: step.name, input: step.input, isError: step.isError })),
+    [toolSteps],
+  );
   const visibleTools = showAllTools ? toolSteps : toolSteps.slice(0, INITIAL_VISIBLE_TOOLS);
   const hiddenToolCount = Math.max(0, toolSteps.length - visibleTools.length);
   const answer = transcript?.finalAnswer ?? (call.result?.text?.trim() ? call.result.text : null);
+  const answerStep = useMemo(() => (answer ? parseStepResult(answer) : null), [answer]);
   const modelText = prettyModel(transcript?.model ?? (typeof input.model === "string" ? input.model : undefined));
   const durationMs = durationOf(call, transcript);
   const footerParts = [
@@ -210,23 +219,30 @@ export function SubagentCard({
 
               {visibleTools.length > 0 && (
                 <div className="space-y-1">
-                  {visibleTools.map((step, idx) => (
-                    <div
-                      key={step.callId || idx}
-                      className="flex items-center gap-2 rounded-md bg-well/60 px-2 py-1 text-xs"
-                      data-testid="subagent-tool-step"
-                    >
-                      {step.isError ? (
-                        <CircleAlert className="size-3 shrink-0 text-destructive" />
-                      ) : (
-                        <Check className="size-3 shrink-0 text-add" />
-                      )}
-                      <span className="shrink-0 font-medium text-foreground/90">{step.name}</span>
-                      <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground" title={step.title}>
-                        {step.title.replace(new RegExp(`^${step.name}\\s*`), "")}
-                      </span>
-                    </div>
-                  ))}
+                  {visibleTools.map((step, idx) => {
+                    const result = stepResults[idx];
+                    return result ? (
+                      <div key={step.callId || idx} className="rounded-md bg-well/60" data-testid="subagent-tool-step">
+                        <StepResultRow result={result} linkContext={linkContext} />
+                      </div>
+                    ) : (
+                      <div
+                        key={step.callId || idx}
+                        className="flex items-center gap-2 rounded-md bg-well/60 px-2 py-1 text-xs"
+                        data-testid="subagent-tool-step"
+                      >
+                        {step.isError ? (
+                          <CircleAlert className="size-3 shrink-0 text-destructive" />
+                        ) : (
+                          <Check className="size-3 shrink-0 text-add" />
+                        )}
+                        <span className="shrink-0 font-medium text-foreground/90">{step.name}</span>
+                        <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground" title={step.title}>
+                          {step.title.replace(new RegExp(`^${step.name}\\s*`), "")}
+                        </span>
+                      </div>
+                    );
+                  })}
                   {hiddenToolCount > 0 && (
                     <button
                       type="button"
@@ -240,9 +256,26 @@ export function SubagentCard({
                 </div>
               )}
 
+              {done && (
+                <SubagentSummary
+                  purpose={description ?? subagentType ?? "Sub-agent"}
+                  outcome={call.abandoned && !call.result ? "stopped" : failed || answerStep?.ok === false ? "failed" : "worked"}
+                  stepCount={transcript?.available ? transcript.toolCount : toolSteps.length}
+                  failedSteps={toolSteps.filter((step, idx) => step.isError || stepResults[idx]?.ok === false).length}
+                  results={[...stepResults, answerStep]}
+                  hiddenSteps={hiddenToolCount}
+                  onShowAllSteps={() => setShowAllTools(true)}
+                  linkContext={linkContext}
+                />
+              )}
+
               {answer && (
                 <div className="text-xs leading-relaxed text-foreground" data-testid="subagent-answer">
-                  <Markdown text={answer} linkContext={linkContext} remoteImages={false} />
+                  {answerStep ? (
+                    <div className="rounded-md bg-well/60"><StepResultRow result={answerStep} linkContext={linkContext} /></div>
+                  ) : (
+                    <Markdown text={answer} linkContext={linkContext} remoteImages={false} />
+                  )}
                 </div>
               )}
             </div>
@@ -254,6 +287,80 @@ export function SubagentCard({
             </div>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+const OUTCOMES = {
+  worked: { label: "Worked", pill: "tx-pill-success", Icon: Check, tone: "text-add" },
+  failed: { label: "Failed", pill: "tx-pill-error", Icon: CircleAlert, tone: "text-destructive" },
+  stopped: { label: "Stopped", pill: "tx-pill-neutral", Icon: Square, tone: "text-muted-foreground" },
+} as const;
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * What a finished sub-agent was for, how it ended and what it touched, read
+ * from its steps (no model call): steps, failed steps, screenshots and the
+ * pages it visited, each page a link.
+ */
+function SubagentSummary({
+  purpose,
+  outcome,
+  stepCount,
+  failedSteps,
+  results,
+  hiddenSteps,
+  onShowAllSteps,
+  linkContext,
+}: {
+  purpose: string;
+  outcome: keyof typeof OUTCOMES;
+  stepCount: number;
+  failedSteps: number;
+  results: (StepResult | null)[];
+  hiddenSteps: number;
+  onShowAllSteps: () => void;
+  linkContext?: ToolCardProps["linkContext"];
+}) {
+  const { label, pill, Icon, tone } = OUTCOMES[outcome];
+  const found = results.filter((result): result is StepResult => !!result);
+  const screenshots = found.filter((result) => result.screenshot || result.screenshotSrc).length;
+  const pages = [...new Map(found.filter((result) => result.target).map((result) => [result.target!.href, result.target!])).values()];
+  const facts = [
+    plural(stepCount, "step"),
+    failedSteps ? `${failedSteps} failed` : null,
+    found.length ? plural(screenshots, "screenshot") : null,
+    pages.length ? plural(pages.length, "page") : null,
+  ].filter(Boolean);
+  return (
+    <div className="rounded-md bg-veil-card px-3 py-2 text-xs" data-testid="subagent-summary">
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon aria-hidden className={cn("size-3.5 shrink-0", tone)} />
+        <span className="min-w-0 truncate font-medium text-foreground" title={purpose}>{purpose}</span>
+        <span className={cn("tx-status-pill tx-pill-flat shrink-0 text-2xs", pill)} data-testid="subagent-outcome">{label}</span>
+      </div>
+      <p className="mt-1 text-muted-foreground" data-testid="subagent-facts">{facts.join(" · ")}</p>
+      {pages.length > 0 && (
+        <ul className="mt-1 space-y-0.5" aria-label="Pages visited">
+          {pages.map((page) => (
+            <li key={page.href} className="min-w-0 truncate">
+              <ChatLink href={page.href} context={linkContext}>{page.path ? `${page.host}/${page.path}` : page.host}</ChatLink>
+            </li>
+          ))}
+        </ul>
+      )}
+      {hiddenSteps > 0 && (
+        <button
+          type="button"
+          onClick={onShowAllSteps}
+          className="mt-1.5 rounded px-1 text-2xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          Show all steps
+        </button>
       )}
     </div>
   );

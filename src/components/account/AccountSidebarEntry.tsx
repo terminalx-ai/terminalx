@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PRIVACY_MESSAGE, useDataPrivacy } from "@/lib/dataPrivacy";
-import { Gem, Loader2, LogOut, Settings, UserRound } from "@/icons";
+import { Clipboard, ExternalLink, Gem, Loader2, LogOut, Settings, UserRound, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { openPasteLink, signIn, signOut, useAccount } from "@/lib/account";
+import { cancelSignIn, openPasteLink, signIn, signOut, useAccount } from "@/lib/account";
 import { openPlans } from "@/lib/sessions";
 import { AccountAvatar } from "./AccountAvatar";
 import { RelayStatus } from "./RelayStatus";
@@ -94,9 +94,10 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
   }
 
   const signingIn = account.status.state === "signing-in";
-  const signInClick = () => (signingIn && import.meta.env.DEV ? openPasteLink() : void signIn());
+  if (signingIn) return <SigningInEntry compact={compact} disabled={privacy.enabled || !account.ready || account.busy} />;
+  const signInClick = () => void signIn();
   if (compact) {
-    const label = signingIn ? "Finish signing in" : "Sign in";
+    const label = "Sign in";
     return (
       <Button
         variant="ghost"
@@ -108,7 +109,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
         onClick={signInClick}
         title={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? label}
       >
-        {signingIn || !account.ready ? <Loader2 className="animate-spin" /> : <UserRound />}
+        {!account.ready ? <Loader2 className="animate-spin" /> : <UserRound />}
       </Button>
     );
   }
@@ -117,13 +118,74 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
       variant="ghost"
       className="w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
       disabled={privacy.enabled || !account.ready || account.busy}
-      // In the dev app, a sign-in under way is finished by pasting its link: bring that dialog back rather than start
-      // another sign-in, which would make the link already copied useless.
       onClick={signInClick}
       title={privacy.enabled ? PRIVACY_MESSAGE : account.status.lastError ?? undefined}
     >
-      {signingIn || !account.ready ? <Loader2 className="shrink-0 animate-spin" /> : <UserRound className="shrink-0" />}
-      <span className="min-w-0 truncate">{signingIn ? "Finish signing in" : "Sign in"}</span>
+      {!account.ready ? <Loader2 className="shrink-0 animate-spin" /> : <UserRound className="shrink-0" />}
+      <span className="min-w-0 truncate">Sign in</span>
     </Button>
+  );
+}
+
+const WAITING_LABEL = "Waiting for sign-in in your browser";
+/** How long a sign-in waits on the browser before coming back to the app offers its menu by itself. */
+const STALLED_SIGN_IN_MS = 20_000;
+
+/**
+ * A sign-in under way in the browser. The entry says it is waiting, and opens a small menu: open the sign-in page
+ * again, or cancel. Coming back to the app after a while with the sign-in still waiting opens that menu once, since
+ * the page was most likely closed or lost. In the dev app the menu also brings back the paste-link dialog, which
+ * finishes the sign-in under way without starting another.
+ */
+function SigningInEntry({ compact, disabled }: { compact: boolean; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const startedAt = useRef(Date.now());
+  const offered = useRef(false);
+  useEffect(() => {
+    const onFocus = () => {
+      if (offered.current || Date.now() - startedAt.current < STALLED_SIGN_IN_MS) return;
+      offered.current = true;
+      setOpen(true);
+    };
+    globalThis.addEventListener("focus", onFocus);
+    return () => globalThis.removeEventListener("focus", onFocus);
+  }, []);
+  const ring = "focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50";
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        {compact ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Finish signing in"
+            data-testid="sidebar-account-compact"
+            className={cn("shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground", ring)}
+            disabled={disabled}
+            title={WAITING_LABEL}
+          >
+            <Loader2 className="animate-spin" />
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            className={cn("w-full min-w-0 justify-start gap-2 overflow-hidden rounded-lg px-2 hover:bg-surface-hover", ring)}
+            disabled={disabled}
+            title={WAITING_LABEL}
+          >
+            <Loader2 className="shrink-0 animate-spin" />
+            <span className="min-w-0 truncate">Finish signing in</span>
+          </Button>
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="w-60">
+        <div className="px-2 py-1.5 text-xs text-muted-foreground">{WAITING_LABEL}</div>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void signIn()}><ExternalLink /> Reopen the sign-in page</DropdownMenuItem>
+        {import.meta.env.DEV && <DropdownMenuItem onSelect={openPasteLink}><Clipboard /> Paste the sign-in link</DropdownMenuItem>}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void cancelSignIn()}><X /> Cancel sign-in</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { ProjectRail, type SidebarVisibilityConfig } from "./ProjectRail";
-import { StarReminder } from "@/components/ui/StarReminder";
 
 /** How narrow and how wide the sidebar can be dragged. */
 export const SIDEBAR_MIN = 200;
@@ -140,8 +139,6 @@ export const Sidebar = memo(function Sidebar({
           visibility={visibility}
         />
       </div>
-      {/* Sidebar space never reduces the height available for input or approvals. */}
-      <StarReminder />
       <div
         role="separator"
         tabIndex={0}

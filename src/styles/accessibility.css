@@ -359,6 +359,12 @@
   opacity: 0.75 !important;
 }
 
+/* The status pinwheel holds its state's still frame. */
+[data-screen-reader-mode="true"] .status-pinwheel .status-pinwheel-rotor,
+[data-screen-reader-mode="true"] .status-pinwheel .status-pinwheel-dot {
+  animation: none !important;
+}
+
 [data-screen-reader-mode="true"] .text-shimmer {
   animation: none !important;
   background: none !important;

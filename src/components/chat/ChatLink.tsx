@@ -11,13 +11,13 @@ import {
   isCitedFileHref,
   openChatLink,
   openChatLinkExternally,
+  openChatFile,
   openChatLinkInBrowser,
   originalChatHref,
   parseChatLink,
   revealChatLink,
   type ChatLinkContext,
 } from "@/lib/chatLinks";
-import { openFile } from "@/lib/editors";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import type { LocalPathInfo } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -138,7 +138,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
         const resolved = await inspectChatFile(destination, context);
         if (currentIdentity.current !== identity) return;
         if (!chatLinkNeedsExternalOpen(resolved)) {
-          openFile(context.sessionId, resolved.root, resolved.rel, destination.line ? { line: destination.line, col: destination.col } : undefined, context.cwd);
+          openChatFile(context, resolved.root, resolved.rel, destination.line ? { line: destination.line, col: destination.col } : undefined);
           return;
         }
         requestExternalOpen(resolved);
@@ -178,7 +178,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
       target={undefined}
       rel={undefined}
       className={file
-        ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-xs font-medium text-foreground ring-1 ring-hairline-strong transition-colors hover:bg-veil-raised ${className ?? ""}`
+        ? `inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 align-middle text-xs font-medium text-foreground bg-veil-raised transition-colors hover:bg-veil-strong ${className ?? ""}`
         : isSwarmLink
           ? `inline-flex items-center gap-1 align-baseline font-medium text-info no-underline transition-colors hover:underline ${className ?? ""}`
           : `wrap-anywhere font-medium text-primary underline ${className ?? ""}`}
@@ -242,7 +242,7 @@ export function ChatLink({ context = EXTERNAL_CONTEXT, href = "", children, clas
                 <ContextMenuItem onSelect={() => requestExternalOpen(info)}>Open in {fileManager}</ContextMenuItem>
               ) : <>
                 {chatLinkCanOpenInternally(info) && (
-                  <ContextMenuItem onSelect={() => openFile(context.sessionId, info.root, info.rel, destination.line ? { line: destination.line, col: destination.col } : undefined, context.cwd)}>Open internally</ContextMenuItem>
+                  <ContextMenuItem onSelect={() => openChatFile(context, info.root, info.rel, destination.line ? { line: destination.line, col: destination.col } : undefined)}>Open internally</ContextMenuItem>
                 )}
                 {!isBlockedExternalPath(info.path) && (
                   <>

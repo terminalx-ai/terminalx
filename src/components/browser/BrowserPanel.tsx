@@ -83,9 +83,13 @@ export function BrowserPanel({
     void bootBrowser();
   }, []);
 
+  // Each request to show a page applies once, as soon as the page is listed;
+  // the reader's later picks then stand until the next request.
+  const appliedFocusSeq = useRef(0);
   useEffect(() => {
-    if (!state.focusedPanelPageId) return;
+    if (!state.focusedPanelPageId || state.focusedPanelSeq === appliedFocusSeq.current) return;
     if (pages.some((p) => p.id === state.focusedPanelPageId || p.browserPageId === state.focusedPanelPageId)) {
+      appliedFocusSeq.current = state.focusedPanelSeq;
       setPicked(state.focusedPanelPageId);
       setAdding(false);
     }

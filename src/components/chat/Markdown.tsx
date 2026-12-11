@@ -16,6 +16,8 @@ import { completeStreamingMarkdown, remarkCodexFileCitations } from "@/lib/codex
 import { LinkedText } from "./LinkedText";
 import { MarkdownTable } from "./MarkdownTable";
 import { LinkedCode } from "./LinkedCode";
+import { StepResultRow } from "./StepResultRow";
+import { parseStepResult } from "@/lib/stepResult";
 import { openImageViewer } from "@/lib/imageViewer";
 
 function wrapCodePlugin(base: CodeHighlighterPlugin): CodeHighlighterPlugin {
@@ -216,8 +218,11 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
       if (!isValidElement(children)) return children;
       const child = children as ReactElement<{ children?: ReactNode; className?: string; "data-block"?: string }>;
       const code = typeof child.props.children === "string" ? child.props.children : "";
-      if (webLinksOnly || !textLinks(code).some((part) => part.href)) return cloneElement(child, { "data-block": "true" });
       const language = child.props.className?.match(/language-([^\s]+)/)?.[1] ?? "text";
+      // A step's result pasted as JSON reads as the step, not as a block of JSON.
+      const step = !webLinksOnly && (language === "json" || language === "text") ? parseStepResult(code) : null;
+      if (step) return <StepResultRow result={step} linkContext={linkContext} />;
+      if (webLinksOnly || !textLinks(code).some((part) => part.href)) return cloneElement(child, { "data-block": "true" });
       return <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} />;
     },
   }), [linkContext, mode, remoteImages, webLinksOnly, activeCodePlugin]);

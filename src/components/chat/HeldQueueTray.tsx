@@ -181,13 +181,13 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
         <span className="shrink-0 text-xs font-medium text-foreground/90">Queued Messages</span>
         <span
           data-testid="held-count"
-          className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-surface-subtle px-1.5 text-2xs font-medium tabular-nums text-muted-foreground"
+          className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-veil-strong px-1.5 text-2xs font-medium tabular-nums text-muted-foreground"
         >
           {count}
         </span>
         {queue.paused ? (
           <span
-            className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-pill-waiting-border bg-pill-waiting-bg px-2 text-2xs font-medium text-pill-waiting-fg"
+            className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-pill-waiting-bg px-2 text-2xs font-medium text-pill-waiting-fg"
             data-testid="held-paused"
           >
             <Pause aria-hidden className="size-2.5" />Paused
@@ -264,11 +264,11 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
           {count > 1 && <span className="w-4 shrink-0 font-mono text-2xs tabular-nums text-faint">{index + 1}</span>}
           {about?.author && <span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground" data-held-author="">{about.author}:</span>}
           <span className="min-w-0 flex-1 truncate text-sm text-foreground/95" title={item.text}>{item.text || (item.images.length ? "Image attachment" : "Attached files")}</span>
-          {attachments.map((attachment, i) => <span key={i} className="inline-flex h-5 min-w-0 max-w-32 shrink items-center gap-1 rounded-control border border-border-subtle bg-surface-subtle px-1.5 text-2xs text-muted-foreground" title={attachment.name}>
+          {attachments.map((attachment, i) => <span key={i} className="inline-flex h-5 min-w-0 max-w-32 shrink items-center gap-1 rounded-control bg-veil-strong px-1.5 text-2xs text-muted-foreground" title={attachment.name}>
             {attachment.image ? <Image aria-hidden className="size-3 shrink-0" /> : <FileText aria-hidden className="size-3 shrink-0" />}
             <span className="truncate">{attachment.name}</span>
           </span>)}
-          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-pill-waiting-border bg-pill-waiting-bg px-1.5 text-2xs text-pill-waiting-fg" data-testid="held-moved-back">
+          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-pill-waiting-bg px-1.5 text-2xs text-pill-waiting-fg" data-testid="held-moved-back">
             <Undo2 aria-hidden className="size-2.5" />moved back
           </span>}
           <span className="ml-auto flex shrink-0 items-center gap-0.5 text-muted-foreground">

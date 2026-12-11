@@ -10,13 +10,14 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
+import { ArrowsExpand, CalendarClock, ChevronRight, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRight, PanelRightClose, Server, SessionContinue, SquareTerminal } from "@/icons";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
 import { toggleTabView, useTabViews } from "@/lib/tabViews";
 import { activeChatTabIdForSession, followedSelection, isTerminalTab, tabViewIn } from "@/lib/tabFront";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
+import { StarReminderSlot } from "@/components/ui/StarReminder";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { SessionIssueWork } from "@/components/issues/IssueWork";
 import { linkText } from "@/lib/issueWork";
@@ -495,6 +496,8 @@ const HEADER_CHIP_ICON = "my-1 size-3 shrink-0";
 const HEADER_CHIP_LABEL = "min-w-[2ch] grow basis-0";
 const HEADER_PROJECT_YIELDS = "min-w-0 shrink-[40]";
 const HEADER_TIGHT = "@max-[430px]/session-header:hidden";
+/** The Zen mode button gives way first in a narrow header, before the session title is squeezed. */
+const HEADER_ZEN_YIELDS = "@max-[640px]/session-header:hidden";
 const HEADER_TIGHT_BUTTONS = "@max-[1040px]/session-header:[&_button:has(>svg:only-child)]:w-8";
 
 /** GitHub's mark (the Octicons `mark-github` outline, MIT), since the icon set carries no brand marks. */
@@ -1449,11 +1452,27 @@ export const SessionView = memo(function SessionView({
                 </Button>
               </WithTooltip>
             )}
+            {!compact && (
+              <WithTooltip label="Zen mode" shortcut="app.zenMode">
+                <Button
+                  variant="ghost"
+                  size={calmHeader ? "icon-xs" : "icon-sm"}
+                  aria-label="Zen mode"
+                  aria-pressed={prefs.zenMode}
+                  // A narrow header keeps its room for the title; Zen mode stays on Ctrl+. and the View menu.
+                  className={cn(HEADER_ZEN_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
+                  onClick={() => setPrefs({ zenMode: !prefs.zenMode })}
+                >
+                  <ArrowsExpand />
+                </Button>
+              </WithTooltip>
+            )}
             {chrome?.trailing}
           </div>
           {!(!compact && !zenMode && prefs.panelOpen) && <WindowControls />}
         </header>
         )}
+        <StarReminderSlot />
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
         {runOffered && (!!run || runShown) && <RunStrip runShown={runShown} waiting={run?.state === "awaitingApproval"} paused={run?.state === "needsYou"} onChange={(shown) => showRunView(session.id, shown)} />}
         {runShown && (

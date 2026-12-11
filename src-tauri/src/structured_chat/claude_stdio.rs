@@ -708,22 +708,25 @@ impl ClaudeStreamParser {
                 }
                 let usage = parse_claude_usage(v);
                 if v["is_error"] == true {
-                    let message = v["result"]
+                    let message = error_result_message(v);
+                    // The provider records a turn it stopped itself (for example from
+                    // another client) as `terminal_reason: "aborted_*"`.
+                    let aborted = v["terminal_reason"]
                         .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| v["errors"].to_string());
+                        .is_some_and(|reason| reason.starts_with("aborted"));
                     if looks_like_auth_error(&message) {
                         out.events.push(StructuredEvent::AuthRequired {
                             provider: "claude".to_string(),
                             message,
                             retry_attempts: self.auth_retry_attempts.max(1),
                         });
-                    } else if self.interrupt_requested {
-                        // The user stopped this turn; the provider reports the
-                        // interrupt as an execution error. Show it as stopped.
+                    } else if self.interrupt_requested || aborted {
+                        // The turn was stopped; the provider reports the stop as an
+                        // execution error. Show it as stopped.
                         log::debug!(
-                            "claude turn interrupted by host (subtype={:?}): {message}",
-                            v["subtype"].as_str()
+                            "claude turn interrupted (subtype={:?}, terminal_reason={:?}): {message}",
+                            v["subtype"].as_str(),
+                            v["terminal_reason"].as_str()
                         );
                         out.events.push(StructuredEvent::TurnCompleted {
                             turn_id: None,
@@ -769,6 +772,34 @@ impl ClaudeStreamParser {
         }
 
         out
+    }
+}
+
+/// What an error result says, as text a reader can follow: its `result`, or its
+/// `errors` one per line rather than as a JSON array.
+fn error_result_message(v: &Value) -> String {
+    if let Some(result) = v["result"].as_str() {
+        return result.to_owned();
+    }
+    match v["errors"].as_array() {
+        Some(errors) => {
+            let lines: Vec<String> = errors
+                .iter()
+                .filter_map(|error| match error {
+                    Value::String(text) => Some(text.trim().to_owned()),
+                    Value::Null => None,
+                    other => Some(other.to_string()),
+                })
+                .filter(|line| !line.is_empty())
+                .collect();
+            if lines.is_empty() {
+                "The agent stopped with an error.".to_owned()
+            } else {
+                lines.join("\n")
+            }
+        }
+        None if v["errors"].is_null() => "The agent stopped with an error.".to_owned(),
+        None => v["errors"].to_string(),
     }
 }
 
@@ -1486,6 +1517,37 @@ mod tests {
             out.events[0],
             StructuredEvent::TurnFailed { .. }
         ));
+    }
+
+    #[test]
+    fn claude_parser_aborted_streaming_result_is_interrupted_without_host_flag() {
+        // The provider's own record of a stopped turn (stopped while a tool ran).
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":"tool_use","terminal_reason":"aborted_streaming","errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"]}"#,
+            10,
+        );
+        assert_eq!(out.events.len(), 1);
+        assert!(matches!(
+            out.events[0],
+            StructuredEvent::TurnCompleted { status: StructuredTurnStatus::Interrupted, final_text: None, .. }
+        ));
+    }
+
+    #[test]
+    fn claude_parser_error_result_lists_errors_as_readable_lines() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["Tool execution failed","The model stopped early"]}"#,
+            10,
+        );
+        assert_eq!(out.events.len(), 1);
+        match &out.events[0] {
+            StructuredEvent::TurnFailed { message, .. } => {
+                assert_eq!(message, "Tool execution failed\nThe model stopped early");
+            }
+            other => panic!("expected TurnFailed, got {other:?}"),
+        }
     }
 
     #[test]

@@ -208,7 +208,7 @@ export function PlanCard({
         className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5" data-testid="ask-header">
-          <span className="tx-status-pill tx-pill-waiting shrink-0 text-2xs uppercase tracking-wide">
+          <span className="tx-status-pill tx-pill-waiting tx-pill-flat shrink-0 text-2xs uppercase tracking-wide">
             <ListChecks className="size-3" />
             Proposed plan
           </span>
@@ -253,7 +253,7 @@ export function PlanCard({
       className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-veil-card/50 px-4 py-2.5" data-testid="ask-header">
-        <span className="tx-status-pill tx-pill-working shrink-0 text-2xs uppercase tracking-wide">
+        <span className="tx-status-pill tx-pill-working tx-pill-flat shrink-0 text-2xs uppercase tracking-wide">
           <ListChecks className="size-3" />
           Proposed plan
         </span>

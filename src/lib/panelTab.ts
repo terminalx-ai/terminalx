@@ -5,7 +5,9 @@ import { resetLastView, savePanelTab, savedPanelTab } from "@/lib/lastView";
 export type PanelTab = "artifacts" | "branch" | "changes" | "files" | "browser" | "simulator" | "ports" | "computer" | "swarm";
 
 let pending: PanelTab | null = null;
+let pendingFile: string | null = null;
 const listeners = new Set<(tab: PanelTab) => void>();
+const fileListeners = new Set<(id: string) => void>();
 const overviewListeners = new Set<() => void>();
 
 /**
@@ -15,6 +17,7 @@ const overviewListeners = new Set<() => void>();
  */
 export function showPanelTab(tab: PanelTab) {
   pending = tab;
+  pendingFile = null;
   if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
   for (const listener of listeners) listener(tab);
 }
@@ -22,6 +25,7 @@ export function showPanelTab(tab: PanelTab) {
 /** Opens the right panel directly on its Overview / New Tab Hub. */
 export function showPanelOverview() {
   pending = null;
+  pendingFile = null;
   if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
   for (const listener of overviewListeners) listener();
 }
@@ -46,6 +50,32 @@ export function onPanelTab(listener: (tab: PanelTab) => void): () => void {
 }
 
 /**
+ * Opens the right panel on a file tab, `id` being the panel editor entry
+ * (`openPanelFile`), so a file clicked in the chat opens beside it. Like
+ * `showPanelTab`, a panel not yet drawn takes it when it is.
+ */
+export function showPanelFile(id: string) {
+  pending = null;
+  pendingFile = id;
+  if (!getPrefs().panelOpen) setPrefs({ panelOpen: true });
+  for (const listener of fileListeners) listener(id);
+}
+
+/** The file asked for before the panel was drawn, once. */
+export function takePanelFile(): string | null {
+  const id = pendingFile;
+  pendingFile = null;
+  return id;
+}
+
+export function onPanelFile(listener: (id: string) => void): () => void {
+  fileListeners.add(listener);
+  return () => {
+    fileListeners.delete(listener);
+  };
+}
+
+/**
  * The tab a session's panel last showed, per session (PRO-130). Going back
  * to a session, or launching the app on it, opens its panel on that tab; a
  * cloud session's panel, drawn anew when its workspace reconnects, too
@@ -67,5 +97,6 @@ export function rememberedPanelTab(sessionId: string): PanelTab | null {
 export function resetPanelTabs() {
   shown.clear();
   pending = null;
+  pendingFile = null;
   resetLastView();
 }
