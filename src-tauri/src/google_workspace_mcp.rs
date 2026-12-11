@@ -942,10 +942,7 @@ pub fn handle_message(line: &str) -> Option<Value> {
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
 
     // Notifications (no id) get no JSON-RPC response.
-    let id = match id {
-        Some(id) => id,
-        None => return None,
-    };
+    let id = id?;
 
     let response = match method {
         "initialize" => json!({

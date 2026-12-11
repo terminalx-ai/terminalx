@@ -390,7 +390,7 @@ fn upsert_account(
         .find(|entry| entry.email.eq_ignore_ascii_case(&incoming.email))
     {
         let mut merged_scopes: BTreeSet<String> = existing.scopes.iter().cloned().collect();
-        merged_scopes.extend(incoming.scopes.into_iter());
+        merged_scopes.extend(incoming.scopes);
         existing.scopes = merged_scopes.into_iter().collect();
         existing.access_token = incoming.access_token;
         if incoming.refresh_token.is_some() {

@@ -13,7 +13,9 @@ use std::io;
 /// Maximum serialized metadata payload accepted per handed-over PTY session (8 MiB).
 pub const MAX_HANDOVER_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
+#[cfg(unix)]
 const HANDOVER_MARKER_FD: u8 = 1;
+#[cfg(unix)]
 const HANDOVER_MARKER_DONE: u8 = 0;
 
 /// Metadata transferred alongside a live PTY master file descriptor over `SCM_RIGHTS`.
