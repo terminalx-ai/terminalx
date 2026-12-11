@@ -2727,8 +2727,22 @@ fn new_session_options(
     // The phone cannot see the mode the reader last picked on the Mac (it is
     // the webview's to keep), so its form opens where a fresh profile's New
     // Session does: Ask every time, never Bypass unasked (PRO-162).
-    Ok(json!({"projects": projects, "agents": agents, "modes": modes, "defaultMode": index::FIRST_RUN_PERMISSION_MODE,
-        "nativeCodex": store::settings::load().experimental.native_codex}))
+    let mut response = json!({
+        "projects": projects,
+        "agents": agents,
+        "modes": modes,
+        "defaultMode": index::FIRST_RUN_PERMISSION_MODE,
+        "nativeCodex": store::settings::load().experimental.native_codex,
+    });
+    if let Some((agent, model, effort)) = default_session_slot(&models_loadouts()) {
+        let obj = response.as_object_mut().expect("an object");
+        obj.insert("defaultAgent".into(), json!(agent));
+        obj.insert("defaultModel".into(), json!(model));
+        if let Some(effort) = effort {
+            obj.insert("defaultEffort".into(), json!(effort));
+        }
+    }
+    Ok(response)
 }
 
 /// The runtime feature that says `create` takes an `account` and starts the
@@ -4094,6 +4108,14 @@ fn models_loadouts_from_raw(raw_slots: Option<&[Value]>) -> Value {
         }
     }
     json!({ "slots": slots })
+}
+
+fn default_session_slot(loadouts: &Value) -> Option<(String, String, Option<String>)> {
+    let slot = loadouts.get("slots")?.as_array()?.first()?.as_object()?;
+    let agent = slot.get("agent")?.as_str()?.to_string();
+    let model = slot.get("model")?.as_str()?.to_string();
+    let effort = slot.get("effort").and_then(Value::as_str).map(str::to_string);
+    Some((agent, model, effort))
 }
 
 fn models_loadouts() -> Value {
@@ -6938,6 +6960,11 @@ mod tests {
         let slots = loadouts["slots"].as_array().unwrap();
         assert_eq!(slots.len(), 5);
         assert_eq!(slots[0], json!({ "slot": 1, "agent": "claude", "model": "claude-sonnet-4-6", "effort": "high", "fast": true }));
+        // `sessions.options` advertises Slot 1 as the default starting agent, model, and effort.
+        let session_opts = dispatch_req(&host, &conn_v, &viewer, "sessions.options", json!({})).unwrap();
+        assert_eq!(session_opts["defaultAgent"], "claude");
+        assert_eq!(session_opts["defaultModel"], "claude-sonnet-4-6");
+        assert_eq!(session_opts["defaultEffort"], "high");
         assert!(slots[1].is_null());
         assert_eq!(slots[2], json!({ "slot": 3, "agent": "codex", "model": "gpt-5.4", "effort": "medium", "fast": false }));
         assert!(slots[3].is_null());

@@ -5,7 +5,7 @@ import { useTabRead } from "@/lib/useTabRead";
 import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
 import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
 import { noteTabHeldCount } from "@/lib/idleUpdate";
-import { getPrefs, usePrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { draftAiEditor, localAiEditor } from "@/lib/aiEdit";
 import { cancelSideQuestion, createSideQuestionResponder } from "@/lib/sideQuestion";
 import { cancelSideQuestionThread } from "@/lib/sideQuestions";
@@ -1023,12 +1023,30 @@ export function TabView({
   useShortcut("session.interrupt", () => (takesKey() ? (actions.pressedWith("shortcut"), interrupt(), true) : false), {
     enabled: focused && active && !continuationOpen && !terminalMode && interrupts,
   });
+  // Persist local chat model/effort choices so new sessions reflect them when Slot 1 is empty.
+  const rememberLocalLaunch = useCallback((agent: string, patch: { model?: string; effort?: string | null }) => {
+    if (!local) return;
+    const currentPrefs = getPrefs();
+    const nextEffort = { ...currentPrefs.lastEffort };
+    if ("effort" in patch) {
+      if (patch.effort) nextEffort[agent] = patch.effort;
+      else delete nextEffort[agent];
+    }
+    setPrefs({
+      lastAgent: agent,
+      lastAgentChosen: true,
+      ...(patch.model !== undefined ? { lastModel: { ...currentPrefs.lastModel, [agent]: patch.model } } : {}),
+      ...("effort" in patch ? { lastEffort: nextEffort } : {}),
+    });
+  }, [local]);
+
   // Apply a favourite model slot (PRO-219): switches live on matching agent, opens a new tab otherwise.
   const applyFavouriteSlot = useCallback(async (slot: FavouriteModelSlot) => {
     if (blockedRef.current || optimistic) return;
     if (!local && !backend.caps.write) return;
     if (gate && !gate.mayConfigure) return;
     if (slot.agent === tab.harness) {
+      rememberLocalLaunch(slot.agent, { model: slot.model, effort: slot.effort ?? null });
       try {
         if (slot.model !== tab.model) {
           await backend.setModel(tab.id, slot.model);
@@ -1047,6 +1065,7 @@ export function TabView({
     const mode = tab.permissionMode === MODE_SET_IN_TERMINAL ? getPrefs().lastMode : tab.permissionMode;
     try {
       if (local) {
+        rememberLocalLaunch(slot.agent, { model: slot.model, effort: slot.effort ?? null });
         const created = await addTab(session.id, slot.agent, slot.model, slot.effort ?? null, mode);
         if (slot.agent === "claude" && slot.fast && backend.setFastMode && created?.id) {
           void backend.setFastMode(created.id, true).catch((e) => setError(safeError(e)));
@@ -1062,7 +1081,7 @@ export function TabView({
     } catch (e) {
       setError(local ? safeError(e) : commandError(e));
     }
-  }, [backend, gate, local, openRemoteAgentTab, optimistic, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
+  }, [backend, gate, local, openRemoteAgentTab, optimistic, rememberLocalLaunch, session.id, tab.effort, tab.fastMode, tab.harness, tab.id, tab.model, tab.permissionMode]);
 
   const retryRef = useRef(retry);
   retryRef.current = retry;
@@ -1081,6 +1100,7 @@ export function TabView({
     const currentProvider = tab.harness.trim().toLowerCase();
     if (provider === currentProvider) {
       if (handLock.model) return;
+      rememberLocalLaunch(provider, { model: slot.model, effort: slot.effort ?? null });
       if (recovery) {
         await retryRef.current(slot.model, "chat");
         return;
@@ -1127,6 +1147,7 @@ export function TabView({
           setError(`${providerDisplayName(provider)} is not installed or available on this computer.`);
           return;
         }
+        rememberLocalLaunch(provider, { model: slot.model, effort: targetEffort });
         await addTab(session.id, provider, slot.model, targetEffort, mode);
       } else {
         const opened = await openRemoteAgentTab({
@@ -1142,7 +1163,7 @@ export function TabView({
     } catch (e) {
       setError(local ? safeError(e) : commandError(e));
     }
-  }, [allLocalModels, backend, gate, handLock.model, harnesses, local, models, openRemoteAgentTab, optimistic, readOnly, recovery, runtimeModels, session.id, tab.effort, tab.harness, tab.id, tab.model, tab.permissionMode]);
+  }, [allLocalModels, backend, gate, handLock.model, harnesses, local, models, openRemoteAgentTab, optimistic, readOnly, recovery, rememberLocalLaunch, runtimeModels, session.id, tab.effort, tab.harness, tab.id, tab.model, tab.permissionMode]);
 
   const applyFavouriteByIndex = useCallback((index: number) => {
     const slot = getFavouriteSlots()[index];
@@ -1950,6 +1971,7 @@ export function TabView({
             stopMode: !interrupts ? "stop" : unanswered ? "force" : "interrupt",
             onSetModel: (m) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
+              rememberLocalLaunch(tab.harness, { model: m });
               if (recovery) { void retry(m, "chat"); return; }
               // Not patched in here: the tab's model is what the agent is running, and the
               // session's own update says when that has changed or is still on its way (#404).
@@ -1957,6 +1979,7 @@ export function TabView({
             },
             onSetEffort: (e) => {
               if ((gate && !gate.mayConfigure) || optimistic) return;
+              rememberLocalLaunch(tab.harness, { effort: e });
               void backend.setEffort(tab.id, e).catch((err) => setError(local ? safeError(err) : commandError(err)));
             },
             onSetMode: (m) => {

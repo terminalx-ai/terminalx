@@ -28,7 +28,8 @@ import { MACHINE_LOCAL_ONLY } from "@/components/machines/MachineMessage";
 import type { SessionEntry, TabEntry } from "@/types/session";
 import { tabAccount, type ModelInfo } from "@/lib/api";
 import { LOCAL_ACCOUNT, showsAccounts, type AgentAccount } from "@/lib/agentAccounts";
-import { useAgentAccounts } from "@/lib/useSessionAgent";
+import { defaultLaunchForAgent, useAgentAccounts } from "@/lib/useSessionAgent";
+import type { FavouriteModelSlot } from "@/lib/favouriteModels";
 
 /** How old a tab mark's accounts may be before a newly drawn mark reads them again. */
 const TAB_ACCOUNTS_MAX_AGE_MS = 30_000;
@@ -173,8 +174,9 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
     }
     if (target.kind === "agent") {
       const currentPrefs = getPrefs();
+      const defaults = defaultLaunchForAgent(target.harness, currentPrefs);
       void openAgentTabTelling(currentSession, target.harness, () =>
-        addTab(currentSession.id, target.harness, currentPrefs.lastModel[target.harness] ?? "", currentPrefs.lastEffort[target.harness] ?? null, currentPrefs.lastMode),
+        addTab(currentSession.id, target.harness, defaults.model, defaults.effort, currentPrefs.lastMode),
       );
       return;
     }
@@ -262,17 +264,28 @@ function LocalTabActions({ session, selected, newTabs }: { session: SessionEntry
  * what it runs) a pinned version may not run there, so only an alias is
  * carried; otherwise nothing, and the workspace uses its default (#1580).
  */
-export function cloudTabModel(models: readonly ModelInfo[], foreign: boolean, harness: string, prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null> }): { model?: string; effort?: string } {
-  const model = models.find((candidate) => candidate.harness === harness && candidate.id === prefs.lastModel[harness]);
+export function cloudTabModel(
+  models: readonly ModelInfo[],
+  foreign: boolean,
+  harness: string,
+  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[] },
+): { model?: string; effort?: string } {
+  const defaults = defaultLaunchForAgent(harness, prefs);
+  const model = models.find((candidate) => candidate.harness === harness && candidate.id === defaults.model);
   if (foreign && !model?.alias) return {};
-  return { model: model?.id, effort: prefs.lastEffort[harness] ?? undefined };
+  return { model: model?.id, effort: defaults.effort ?? undefined };
 }
 
-export function newChatStartsWith(models: readonly ModelInfo[] | null | undefined, harness: string, prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null> }): string | null {
+export function newChatStartsWith(
+  models: readonly ModelInfo[] | null | undefined,
+  harness: string,
+  prefs: { lastModel: Record<string, string>; lastEffort: Record<string, string | null>; favouriteModelSlots?: (FavouriteModelSlot | null)[] },
+): string | null {
   const own = (models ?? []).filter((model) => model.harness === harness);
-  const model = own.find((candidate) => candidate.id === prefs.lastModel[harness]) ?? own.find((candidate) => candidate.isDefault);
-  const effort = prefs.lastEffort[harness] ?? model?.defaultEffort ?? null;
-  const name = model?.label ?? (prefs.lastModel[harness] ? prettyModelId(prefs.lastModel[harness]) : null);
+  const defaults = defaultLaunchForAgent(harness, prefs);
+  const model = own.find((candidate) => candidate.id === defaults.model) ?? own.find((candidate) => candidate.isDefault);
+  const effort = defaults.effort ?? model?.defaultEffort ?? null;
+  const name = model?.label ?? (defaults.model ? prettyModelId(defaults.model) : null);
   return [name, effort ? EFFORT_LABEL[effort] ?? effort : null].filter(Boolean).join(" ") || null;
 }
 
@@ -289,7 +302,8 @@ export function LocalNewTabItems({ session }: { session: SessionEntry }) {
   const where = session.worktreeName ? "Same worktree" : "Same folder";
   const add = (harness: string) => {
     const prefs = getPrefs();
-    return openAgentTabTelling(session, harness, () => addTab(session.id, harness, prefs.lastModel[harness] ?? "", prefs.lastEffort[harness] ?? null, prefs.lastMode));
+    const defaults = defaultLaunchForAgent(harness, prefs);
+    return openAgentTabTelling(session, harness, () => addTab(session.id, harness, defaults.model, defaults.effort, prefs.lastMode));
   };
   const defaultTarget = resolveDefaultNewTab(prefs.defaultNewTab, store.harnesses, prefs.newTabPresets);
   // ⌘T opens the configured default, or this menu on its first chat when unset.

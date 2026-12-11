@@ -5,6 +5,7 @@ import type { AgentReadinessMap } from "./agentReadiness";
 import type { ModelInfo } from "@/lib/api";
 import { closeBypass, useDialogs } from "@/lib/dialogs";
 import { getPrefs, setPrefs } from "@/lib/prefs";
+import { emptyFavouriteSlots, setFavouriteSlot } from "@/lib/favouriteModels";
 import type { HarnessInfo, TabEntry } from "@/types/session";
 import { forgetAgentAccounts, handoffStart, launchDefaults, launchSettingsOf, takeAgentAccounts, useSessionAgent, type LaunchSettings } from "./useSessionAgent";
 import type { AgentAccount, AgentAccounts } from "./agentAccounts";
@@ -47,7 +48,7 @@ beforeEach(() => {
     model("gpt-6-astra", "codex", { isDefault: true, efforts: ["low", "medium"], defaultEffort: "medium" }),
     model("gpt-5.6-sol", "codex", { efforts: ["medium", "high"], defaultEffort: "high" }),
   ];
-  setPrefs({ lastAgent: "claude", lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", bypassConfirmed: false });
+  setPrefs({ lastAgent: "claude", lastAgentChosen: false, lastModel: {}, lastEffort: {}, lastMode: "bypassPermissions", bypassConfirmed: false, favouriteModelSlots: emptyFavouriteSlots() });
   closeBypass();
   index.views = {};
   index.calls = [];
@@ -408,5 +409,94 @@ describe("the account a launch starts on", () => {
     expect(handoffStart(source, HARNESSES.filter((h) => h.id === "codex"), catalog.models, getPrefs())).not.toHaveProperty("account");
     // A tab on This Mac's login records none, and carries none.
     expect(launchSettingsOf({ ...tab, launchedAccount: undefined } as unknown as TabEntry)).not.toHaveProperty("account");
+  });
+});
+
+describe("default model slot and saved non-probed agents", () => {
+  const readiness = (entries: Record<string, "ready" | "signed_out" | "unknown">): AgentReadinessMap =>
+    Object.fromEntries(Object.entries(entries).map(([id, state]) => [id, { state, checkedAt: null, version: null }]));
+
+  it("starts new sessions with Slot 1 even after a one-off pick in an earlier form", () => {
+    setFavouriteSlot(0, { agent: "codex", model: "gpt-5.6-sol", effort: "high", fast: false });
+    expect(launchDefaults()).toEqual({ harness: "codex", model: "gpt-5.6-sol", effort: "high", permissionMode: "bypassPermissions" });
+
+    const readyBoth = readiness({ claude: "ready", codex: "ready" });
+    const first = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, readyBoth));
+    expect(first.result.current.harness?.id).toBe("codex");
+    expect(first.result.current.modelId).toBe("gpt-5.6-sol");
+    expect(first.result.current.effort).toBe("high");
+
+    // Override inside this form: takes effect immediately for this session.
+    act(() => first.result.current.selectHarness("claude"));
+    act(() => first.result.current.selectModel("opus"));
+    expect(first.result.current.harness?.id).toBe("claude");
+    expect(first.result.current.modelId).toBe("opus");
+    first.unmount();
+
+    // The next new session still starts from Slot 1 instead of reverting to Claude Opus.
+    const next = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, readyBoth));
+    expect(next.result.current.harness?.id).toBe("codex");
+    expect(next.result.current.modelId).toBe("gpt-5.6-sol");
+    expect(next.result.current.effort).toBe("high");
+  });
+
+  it("lets a user override model and effort within a form when Slot 1 targets the same agent", () => {
+    setFavouriteSlot(0, { agent: "claude", model: "sonnet", effort: "low", fast: false });
+    const { result, unmount } = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, readiness({ claude: "ready", codex: "ready" })));
+    expect(result.current.modelId).toBe("sonnet");
+    expect(result.current.effort).toBe("low");
+
+    act(() => result.current.selectEffort("high"));
+    expect(result.current.effort).toBe("high");
+    act(() => result.current.selectModel("opus"));
+    expect(result.current.modelId).toBe("opus");
+    unmount();
+
+    // Fresh new session returns to Slot 1.
+    const fresh = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, readiness({ claude: "ready", codex: "ready" })));
+    expect(fresh.result.current.modelId).toBe("sonnet");
+    expect(fresh.result.current.effort).toBe("low");
+  });
+
+  it("does not leak a stale lastEffort when Slot 1 has effort: null", () => {
+    setPrefs({ lastEffort: { claude: "low" } });
+    setFavouriteSlot(0, { agent: "claude", model: "sonnet", effort: null, fast: false });
+    const { result } = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, readiness({ claude: "ready", codex: "ready" })));
+    expect(result.current.modelId).toBe("sonnet");
+    // Sonnet's default effort is "high", not the stale "low" from lastEffort.
+    expect(result.current.effort).toBe("high");
+  });
+
+  it("keeps a saved agent without a login probe (e.g. Antigravity OAuth) across mounts when Claude is ready", () => {
+    const agyHarnesses = [
+      ...HARNESSES,
+      { id: "antigravity", name: "Antigravity", available: true } as HarnessInfo,
+    ];
+    catalog.models.push(
+      model("gemini-4-neon", "antigravity", { isDefault: true, efforts: ["low", "high"], defaultEffort: "high" }),
+      model("gemini-4-carbon", "antigravity", { efforts: ["low", "high"], defaultEffort: "high" }),
+    );
+    const states = readiness({ claude: "ready", codex: "ready", antigravity: "unknown" });
+
+    const first = renderHook(() => useSessionAgent(agyHarnesses, true, null, undefined, states));
+    act(() => first.result.current.selectHarness("antigravity"));
+    act(() => first.result.current.selectModel("gemini-4-carbon"));
+    first.unmount();
+
+    const next = renderHook(() => useSessionAgent(agyHarnesses, true, null, undefined, states));
+    expect(next.result.current.harness?.id).toBe("antigravity");
+    expect(next.result.current.modelId).toBe("gemini-4-carbon");
+  });
+
+  it("keeps an explicitly chosen probed agent whose login state is unknown (e.g. custom route)", () => {
+    const states = readiness({ claude: "ready", codex: "unknown" });
+    const first = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, states));
+    act(() => first.result.current.selectHarness("codex"));
+    act(() => first.result.current.selectModel("gpt-5.6-sol"));
+    first.unmount();
+
+    const next = renderHook(() => useSessionAgent(HARNESSES, true, null, undefined, states));
+    expect(next.result.current.harness?.id).toBe("codex");
+    expect(next.result.current.modelId).toBe("gpt-5.6-sol");
   });
 });

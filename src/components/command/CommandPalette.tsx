@@ -153,6 +153,7 @@ import { issuePromptWithComments, issueWorktreeName, pullRequestPrompt } from "@
 import { pipelineSettings, startPipeline } from "@/lib/issuePipeline";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
+import { defaultLaunchForAgent, launchDefaults } from "@/lib/useSessionAgent";
 import { ONLY_THIS_MAC, organizationName, organizationSwitchTargets, switchOrganization, useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { readOrganizationRoster } from "@/lib/organizationRoster";
@@ -1143,7 +1144,9 @@ export function CommandPalette({
 
   const startWorkItem = useCallback(async () => {
     if (smartInput?.kind !== "github" || !smartProject) return;
-    const harness = store.harnesses.find((item) => item.available);
+    const prefs = getPrefs();
+    const preferred = launchDefaults(prefs);
+    const harness = store.harnesses.find((item) => item.available && item.id === preferred.harness) ?? store.harnesses.find((item) => item.available);
     if (!harness) {
       setError("Install and sign in to an agent before starting this work.");
       return;
@@ -1154,7 +1157,7 @@ export function CommandPalette({
       const item = resolvedWorkItem ?? (await lookupWorkItem(smartInput, smartProject));
       // An issue's discussion is read before its session exists, so the first prompt is ready when the tab is.
       const issuePrompt = item.issue ? await issuePromptWithComments(item.project.path, item.issue) : null;
-      const prefs = getPrefs();
+      const agentDefaults = defaultLaunchForAgent(harness.id, prefs);
       const identifier = `#${item.number}`;
       const session = await api.createSession({
         projectPath: item.project.path,
@@ -1165,8 +1168,8 @@ export function CommandPalette({
         ...(item.issue ? { issue: { provider: "github" as const, id: item.issue.id, identifier, title: item.title, url: item.url } } : {}),
         tab: {
           harness: harness.id,
-          model: prefs.lastModel[harness.id] ?? "",
-          effort: prefs.lastEffort[harness.id] ?? null,
+          model: agentDefaults.model,
+          effort: agentDefaults.effort,
           permissionMode: prefs.lastMode,
         },
       });
