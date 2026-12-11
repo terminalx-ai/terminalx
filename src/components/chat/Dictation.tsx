@@ -8,7 +8,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { bindingKind, joinKeycaps, keycaps, useKeymap } from "@/lib/shortcuts";
 import { useHeldShortcut, useShortcut, useShortcutKeys } from "@/lib/hotkeys";
-import { clearDictationError, dictationAvailable, startDictation, stopDictation, useDictation, type DictationState } from "@/lib/dictation";
+import { clearDictationError, dictationAvailable, formatDictationElapsed, startDictation, stopDictation, useDictation, type DictationState } from "@/lib/dictation";
 import { anchorAt, insertSpoken, spokenSince, formattedSince, joinSpoken, correctedSegment, type DictationPart, type DictationAnchor } from "@/lib/dictationText";
 import { useTranscriptionInput } from "@/lib/transcriptionInput";
 
@@ -420,12 +420,16 @@ export function DictationStatus({ dictation }: { dictation: Dictation }) {
   );
 }
 
-/** Nothing when dictation is unsupported; calm ghost mic button beside Send when supported. */
+const WAVEFORM_WEIGHTS = [0.65, 1, 0.72] as const;
+
+/** Nothing when dictation is unsupported; calm ghost mic button or subtle recording pill beside Send when supported. */
 export function MicButton({ dictation, disabled = false }: { dictation: Dictation; disabled?: boolean }) {
   const { state, dictating, available, toggle } = dictation;
   const input = useTranscriptionInput();
   const keys = useShortcutKeys("composer.dictate");
   if (available === false) return null;
+  const listening = dictating && state.phase === "listening";
+  const elapsedLabel = formatDictationElapsed(state.elapsedSec);
   return (
     // The input it records from is chosen in the composer's options menu (and in Settings), not beside it.
     <div className="flex shrink-0 items-center">
@@ -433,7 +437,7 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
+          size={dictating ? "sm" : "icon-sm"}
           aria-label={dictating ? "Stop dictating" : "Dictate"}
           aria-pressed={dictating}
           aria-busy={dictating && (state.phase === "starting" || state.phase === "finishing")}
@@ -442,13 +446,57 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
           data-testid="composer-mic-button"
           data-dictation-phase={dictating ? state.phase : "idle"}
           className={cn(
-            "size-7 shrink-0 rounded-full transition-colors",
+            "h-7 shrink-0 rounded-full transition-colors",
             dictating
-              ? "bg-destructive/15 text-destructive ring-1 ring-destructive/30 hover:bg-destructive/25 hover:text-destructive"
-              : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
+              ? "gap-1.5 border border-hairline-strong bg-surface-raised/90 px-2.5 text-foreground hover:bg-surface-hover"
+              : "w-7 text-muted-foreground hover:bg-veil-raised hover:text-foreground",
           )}
         >
-          <Mic className={cn("size-3.5", dictating && state.phase === "listening" && "animate-pulse-soft")} aria-hidden />
+          {dictating ? (
+            <>
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  listening ? "bg-destructive/80" : "bg-muted-foreground/60",
+                )}
+              />
+              <span
+                aria-hidden
+                data-testid="dictation-waveform"
+                className="inline-flex h-3 items-center gap-[2px] motion-reduce:hidden"
+              >
+                {WAVEFORM_WEIGHTS.map((weight, index) => {
+                  const activeLevel = state.level > 0 ? Math.max(0.25, Math.min(1, state.level * weight)) : 0;
+                  const heightPx = activeLevel > 0 ? Math.round(4 + activeLevel * 8) : undefined;
+                  return (
+                    <span
+                      key={index}
+                      style={heightPx != null ? { height: `${heightPx}px` } : undefined}
+                      className={cn(
+                        "w-[2px] rounded-full bg-foreground/65 transition-[height] duration-75",
+                        heightPx == null && (
+                          listening
+                            ? index === 1
+                              ? "h-3 animate-pulse-soft"
+                              : "h-2 animate-pulse-soft"
+                            : "h-1.5 opacity-55"
+                        ),
+                      )}
+                    />
+                  );
+                })}
+              </span>
+              <span
+                data-testid="dictation-elapsed"
+                className="text-xs font-medium tabular-nums text-muted-foreground"
+              >
+                {elapsedLabel}
+              </span>
+            </>
+          ) : (
+            <Mic className="size-3.5" aria-hidden />
+          )}
         </Button>
       </WithTooltip>
     </div>
