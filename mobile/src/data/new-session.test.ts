@@ -35,6 +35,26 @@ describe("the phone's new-session form", () => {
     expect(agentDefaults(null)).toEqual({ agent: null, model: "", effort: null, account: null });
   });
 
+  it("honors the desktop's default agent, model and effort when offered", () => {
+    const withClaude: NewSessionOptions = {
+      ...options,
+      agents: [
+        { id: "claude", name: "Claude Code", available: true, installHint: "", effort: true, permissionModes: true, models: [
+          { id: "opus", label: "Opus", isDefault: true, efforts: ["high"], defaultEffort: "high" },
+        ] },
+        ...options.agents,
+      ],
+      defaultAgent: "codex",
+      defaultModel: "gpt-5",
+      defaultEffort: "high",
+    };
+    expect(initialChoices(withClaude)).toMatchObject({ agent: "codex", model: "gpt-5", effort: "high" });
+    // Unsupported effort falls back to the chosen model's default effort.
+    expect(initialChoices({ ...withClaude, defaultEffort: "xhigh" })).toMatchObject({ agent: "codex", model: "gpt-5", effort: "low" });
+    // Unavailable default agent falls back to the first available agent.
+    expect(initialChoices({ ...withClaude, defaultAgent: "opencode", defaultModel: "x" })).toMatchObject({ agent: "claude", model: "opus", effort: "high" });
+  });
+
   it("keeps an effort across models only when the new model offers it", () => {
     const codex = options.agents[1];
     const start = { ...initialChoices(options), effort: "high" };

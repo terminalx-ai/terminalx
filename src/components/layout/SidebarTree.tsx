@@ -1,4 +1,5 @@
 import { revealInFileManager } from "@/lib/platform";
+import { defaultLaunchForAgent } from "@/lib/useSessionAgent";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { reportError } from "@/lib/errorToasts";
@@ -467,8 +468,9 @@ function NewTabButton({ session }: { session: SessionEntry }) {
   const store = useSessionStore();
   const add = async (harness: string) => {
     const prefs = getPrefs();
+    const defaults = defaultLaunchForAgent(harness, prefs);
     // A failed start closes the tab again and says why (PRO-291).
-    await openAgentTabTelling(session, harness, () => addTab(session.id, harness, prefs.lastModel[harness] ?? "", prefs.lastEffort[harness] ?? null, prefs.lastMode));
+    await openAgentTabTelling(session, harness, () => addTab(session.id, harness, defaults.model, defaults.effort, prefs.lastMode));
     selectSession(session.id);
   };
   return (

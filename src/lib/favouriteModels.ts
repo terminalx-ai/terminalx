@@ -87,11 +87,15 @@ function syncDefaultFromSlotOne(slots: (FavouriteModelSlot | null)[]) {
     return;
   }
   const prefs = getPrefs();
+  const nextEffort = { ...prefs.lastEffort };
+  if (first.effort) nextEffort[first.agent] = first.effort;
+  else delete nextEffort[first.agent];
   setPrefs({
     favouriteModelSlots: slots,
     lastAgent: first.agent,
+    lastAgentChosen: true,
     lastModel: { ...prefs.lastModel, [first.agent]: first.model },
-    ...(first.effort ? { lastEffort: { ...prefs.lastEffort, [first.agent]: first.effort } } : {}),
+    lastEffort: nextEffort,
   });
 }
 

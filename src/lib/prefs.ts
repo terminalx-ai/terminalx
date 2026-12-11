@@ -202,6 +202,8 @@ export interface Prefs {
   followUps: "now" | "hold";
   lastProject: string | null;
   lastAgent: string;
+  /** True once the user explicitly chose an agent (or configured Slot 1), distinguishing it from the built-in `"claude"` fallback. */
+  lastAgentChosen: boolean;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
   /** Five favourite model slots (PRO-219): agent, model, effort and Claude Fast mode. */
@@ -395,6 +397,7 @@ const DEFAULTS: Prefs = {
   followUps: "hold",
   lastProject: null,
   lastAgent: "claude",
+  lastAgentChosen: false,
   lastModel: {},
   lastEffort: {},
   favouriteModelSlots: emptyFavouriteSlots(),
@@ -617,6 +620,9 @@ function load(legacyOnly = false): Prefs {
     prefs.promptSnippets = Array.isArray(prefs.promptSnippets) ? prefs.promptSnippets.filter((snippet: Partial<PromptSnippet> | null): snippet is PromptSnippet =>
       !!snippet && typeof snippet.id === "string" && typeof snippet.name === "string" && typeof snippet.text === "string") : [];
     prefs.favouriteModelSlots = normalizeFavouriteSlots(prefs.favouriteModelSlots);
+    prefs.lastAgentChosen = typeof prefs.lastAgentChosen === "boolean"
+      ? prefs.lastAgentChosen
+      : prefs.lastAgent !== DEFAULTS.lastAgent;
     const rawReview = prefs.reviewModel as unknown;
     prefs.reviewModel =
       rawReview && typeof rawReview === "object" && !Array.isArray(rawReview)

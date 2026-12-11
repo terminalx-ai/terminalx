@@ -316,7 +316,17 @@ export interface NewSessionAgent {
   projectDefaults?: Record<string, string>;
 }
 /** What the Mac's new-session view lets a person choose. */
-export interface NewSessionOptions { projects: NewSessionProject[]; agents: NewSessionAgent[]; modes: { id: string; label: string }[]; defaultMode: string; nativeCodex: boolean }
+export interface NewSessionOptions {
+  projects: NewSessionProject[];
+  agents: NewSessionAgent[];
+  modes: { id: string; label: string }[];
+  defaultMode: string;
+  nativeCodex: boolean;
+  /** Default starting agent, model and effort from the desktop's Slot 1 default when configured. */
+  defaultAgent?: string | null;
+  defaultModel?: string | null;
+  defaultEffort?: string | null;
+}
 export interface NewSessionRequest {
   /** A quick chat, or a project's session: in a new worktree, or on its checkout. */
   where: { quick: true } | { projectId: string; useWorktree: boolean };

@@ -42,6 +42,7 @@ function applyDefault(slot: FavouriteSlot | null) {
   const prefs = getPrefs();
   setPrefs({
     lastAgent: slot.agent,
+    lastAgentChosen: true,
     lastModel: { ...prefs.lastModel, [slot.agent]: slot.model },
     lastEffort: slot.effort ? { ...prefs.lastEffort, [slot.agent]: slot.effort } : prefs.lastEffort,
     ...(slot.mode ? { lastMode: slot.mode } : {}),
@@ -51,6 +52,7 @@ function applyDefault(slot: FavouriteSlot | null) {
 export interface EquipUndo {
   slots: (FavouriteSlot | null)[];
   lastAgent: string;
+  lastAgentChosen: boolean;
   lastModel: Record<string, string>;
   lastEffort: Record<string, string>;
   lastMode: string;
@@ -59,7 +61,14 @@ export interface EquipUndo {
 /** Replace all five slots with a teammate's; what to restore if the person undoes it. */
 export function equipSlots(slots: readonly (FavouriteSlot | null)[]): EquipUndo {
   const prefs = getPrefs();
-  const undo: EquipUndo = { slots: mySlots(), lastAgent: prefs.lastAgent, lastModel: prefs.lastModel, lastEffort: prefs.lastEffort, lastMode: prefs.lastMode };
+  const undo: EquipUndo = {
+    slots: mySlots(),
+    lastAgent: prefs.lastAgent,
+    lastAgentChosen: prefs.lastAgentChosen,
+    lastModel: prefs.lastModel,
+    lastEffort: prefs.lastEffort,
+    lastMode: prefs.lastMode,
+  };
   const next = padSlots(slots);
   setPrefs({ favouriteSlots: next });
   applyDefault(next[0] ?? null);
@@ -67,7 +76,14 @@ export function equipSlots(slots: readonly (FavouriteSlot | null)[]): EquipUndo 
 }
 
 export function undoEquip(undo: EquipUndo) {
-  setPrefs({ favouriteSlots: undo.slots, lastAgent: undo.lastAgent, lastModel: undo.lastModel, lastEffort: undo.lastEffort, lastMode: undo.lastMode });
+  setPrefs({
+    favouriteSlots: undo.slots,
+    lastAgent: undo.lastAgent,
+    lastAgentChosen: undo.lastAgentChosen,
+    lastModel: undo.lastModel,
+    lastEffort: undo.lastEffort,
+    lastMode: undo.lastMode,
+  });
 }
 
 export function setSlot(index: number, slot: FavouriteSlot | null) {

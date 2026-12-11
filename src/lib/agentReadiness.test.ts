@@ -326,6 +326,14 @@ describe("the agent a new chat starts with", () => {
     expect(startingAgent([claude, codex], states, "claude", "claude")?.id).toBe("claude");
     expect(startingAgent([claude, codex], states, "claude", "codex")?.id).toBe("codex");
   });
+
+  it("keeps a saved non-probed agent or an explicitly chosen unknown agent even when another agent is ready", () => {
+    const antigravity = { id: "antigravity", available: true };
+    expect(startingAgent([claude, antigravity], map({ claude: "ready", antigravity: "unknown" }), "antigravity")?.id).toBe("antigravity");
+    expect(startingAgent([claude, codex], map({ claude: "ready", codex: "unknown" }), "codex", null, true)?.id).toBe("codex");
+    // Signed-out or missing agents are still never chosen even if savedChosen is true.
+    expect(startingAgent([claude, codex], map({ claude: "ready", codex: "signed_out" }), "codex", null, true)?.id).toBe("claude");
+  });
 });
 
 describe("what is already known about the agents (PRO-399)", () => {
