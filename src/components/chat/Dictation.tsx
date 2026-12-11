@@ -46,6 +46,81 @@ export interface Dictation {
 const EXPECTED_DRAFTS = 8;
 
 /**
+ * Measure the bottom Y offset (in px from the top of the textarea's content)
+ * of the text before the caret when dictating into the middle of an overflowing
+ * `<textarea>`. Returns `null` in environments without layout (e.g. jsdom).
+ */
+function measureTextareaCaretBottom(el: HTMLTextAreaElement, beforeCaret: string): number | null {
+  if (typeof document === "undefined" || !document.body || typeof getComputedStyle !== "function") return null;
+  const width = el.clientWidth;
+  if (width <= 0) return null;
+  const style = getComputedStyle(el);
+  const mirror = document.createElement("div");
+  mirror.setAttribute("aria-hidden", "true");
+  mirror.style.position = "fixed";
+  mirror.style.top = "-99999px";
+  mirror.style.left = "-99999px";
+  mirror.style.visibility = "hidden";
+  mirror.style.pointerEvents = "none";
+  mirror.style.boxSizing = "border-box";
+  mirror.style.width = `${width}px`;
+  mirror.style.paddingTop = style.paddingTop;
+  mirror.style.paddingRight = style.paddingRight;
+  mirror.style.paddingBottom = "0px";
+  mirror.style.paddingLeft = style.paddingLeft;
+  mirror.style.font = style.font;
+  mirror.style.fontFamily = style.fontFamily;
+  mirror.style.fontSize = style.fontSize;
+  mirror.style.fontWeight = style.fontWeight;
+  mirror.style.lineHeight = style.lineHeight;
+  mirror.style.letterSpacing = style.letterSpacing;
+  mirror.style.textIndent = style.textIndent;
+  mirror.style.whiteSpace = "pre-wrap";
+  mirror.style.overflowWrap = "break-word";
+  mirror.style.wordBreak = style.wordBreak;
+  mirror.textContent = beforeCaret + "\u200b";
+  document.body.appendChild(mirror);
+  try {
+    const height = mirror.scrollHeight;
+    return height > 0 ? height : null;
+  } finally {
+    mirror.remove();
+  }
+}
+
+/**
+ * Keep the dictated caret visible inside a scrollable `<textarea>`.
+ * Programmatic `.value` updates + `setSelectionRange` do not auto-scroll a
+ * textarea in WebKit (especially when unfocused after clicking the mic), so
+ * long dictations in fixed-height fields like New Session otherwise disappear
+ * below the fold.
+ */
+function scrollFieldToCaret(el: HTMLTextAreaElement, pos: number, value: string): void {
+  // RichComposerEditor exposes a textarea-compatible facade without scrollTop/scrollHeight;
+  // its `setSelectionRange` scrolls CodeMirror via `scrollIntoView: true`.
+  if (typeof el.scrollTop !== "number" || typeof el.scrollHeight !== "number") return;
+  if (pos >= value.length) {
+    el.scrollTop = el.scrollHeight;
+    return;
+  }
+  const clientHeight = el.clientHeight;
+  if (clientHeight <= 0 || el.scrollHeight <= clientHeight) return;
+  const caretBottom = measureTextareaCaretBottom(el, value.slice(0, pos));
+  if (caretBottom == null) {
+    el.scrollTop = el.scrollHeight;
+    return;
+  }
+  const style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+  const lineHeight = parseFloat(style?.lineHeight ?? "") || 24;
+  const caretTop = Math.max(0, caretBottom - lineHeight);
+  if (caretBottom > el.scrollTop + clientHeight) {
+    el.scrollTop = caretBottom - clientHeight + Math.round(lineHeight * 0.25);
+  } else if (caretTop < el.scrollTop) {
+    el.scrollTop = caretTop;
+  }
+}
+
+/**
  * Dictate into a draft. Where the caret sits when the mic opens is where the
  * words go: the draft is split there and both halves are kept as they are, so
  * nothing the reader typed is ever overwritten. The store folds the results
@@ -244,7 +319,8 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
     if (state.phase === "idle") over.current = true;
   }, [state.text, state.raw, state.parts, state.session, state.phase, draft, dictating, reanchor, write]);
 
-  // Put the caret back after the words, once the draft has come round again.
+  // Put the caret back after the words once the draft has come round again,
+  // and scroll the field so newly dictated text stays visible.
   useLayoutEffect(() => {
     const el = field?.current;
     const pos = caret.current;
@@ -255,6 +331,7 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
     } catch {
       /* the field would not take the caret; the text is what matters */
     }
+    scrollFieldToCaret(el, pos, draft);
   }, [draft, field]);
 
   // Clicking the mic took the focus out of the field; give it back at the end.

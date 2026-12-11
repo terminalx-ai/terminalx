@@ -166,6 +166,30 @@ describe("dictating into a composer", () => {
     await send({ kind: "partial", text: "Then run the tests" });
     expect(box().value).toBe("Fix the build and ship it today. Then run the tests");
   });
+
+  it("auto-scrolls the textarea to keep dictated words in view as transcription grows", async () => {
+    await open();
+    const el = box();
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: 72 });
+    let simulatedScrollHeight = 72;
+    Object.defineProperty(el, "scrollHeight", {
+      configurable: true,
+      get: () => simulatedScrollHeight,
+    });
+    el.scrollTop = 0;
+
+    await startDictating();
+    simulatedScrollHeight = 144;
+    await send({ kind: "partial", text: "First sentence of a longer dictated prompt that overflows three lines" });
+    expect(el.scrollTop).toBe(144);
+
+    simulatedScrollHeight = 240;
+    await send({
+      kind: "partial",
+      text: "First sentence of a longer dictated prompt that overflows three lines and keeps going further down",
+    });
+    expect(el.scrollTop).toBe(240);
+  });
 });
 
 /**
