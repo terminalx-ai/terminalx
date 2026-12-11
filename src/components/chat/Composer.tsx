@@ -923,15 +923,23 @@ export function Composer({
   const autocorrectOn = useSyncExternalStore(subscribePrefs, autocorrectPrefOn, autocorrectPrefOn);
   const contextQuotaIndicator = useSyncExternalStore(subscribePrefs, () => getPrefs().contextQuotaIndicator, () => getPrefs().contextQuotaIndicator);
   const useRichEditor = richEditorOverride ?? richComposerPref;
-  const commandNames = useMemo(() => new Set(commands.map((c) => c.name)), [commands]);
+  const commandNames = useMemo(
+    () => new Set([...commands.map((c) => c.name), ...pluginCommands.map((c) => c.name)]),
+    [commands, pluginCommands],
+  );
   const skillNames = useMemo(
-    () => new Set(commands.filter((c) => c.source === "skill" || c.source === "user" || c.source === "plugin").map((c) => c.name)),
-    [commands],
+    () =>
+      new Set([
+        ...commands.filter((c) => c.source === "skill" || c.source === "user" || c.source === "plugin").map((c) => c.name),
+        ...pluginCommands.map((c) => c.name),
+      ]),
+    [commands, pluginCommands],
   );
   // A leading `/command ` known here shows as a chip in the plain textarea (the rich editor draws its own).
   const chipSources = useMemo(() => {
     const sources = new Map<string, "app" | SlashCommand["source"]>();
     for (const cmd of commands) sources.set(cmd.name, cmd.source);
+    for (const cmd of pluginCommands) sources.set(cmd.name, "plugin");
     if (onAppSlashCommand) {
       for (const cmd of APP_SLASH_COMMANDS) {
         if (!availableAppCommands || availableAppCommands.includes(cmd.name)) sources.set(cmd.name, "app");
@@ -939,7 +947,7 @@ export function Composer({
     }
     if (swarmCommandShown) sources.set(SWARM_SLASH_COMMAND.name, "app");
     return sources;
-  }, [commands, onAppSlashCommand, availableAppCommands, swarmCommandShown]);
+  }, [commands, pluginCommands, onAppSlashCommand, availableAppCommands, swarmCommandShown]);
   const chipNames = useMemo(() => new Set(chipSources.keys()), [chipSources]);
   const commandChip = useCommandChip({
     field: ref,

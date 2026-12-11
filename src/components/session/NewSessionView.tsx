@@ -430,10 +430,11 @@ function useNewSessionSlashPicker({
   const chipSources = useMemo(() => {
     const sources = new Map<string, SlashIconSource>();
     for (const cmd of commands) sources.set(cmd.name, cmd.source);
+    for (const cmd of pluginCommands) sources.set(cmd.name, "plugin");
     for (const name of availableAppCommands) sources.set(name, "app");
     if (!remote) sources.set(SWARM_SLASH_COMMAND.name, "app");
     return sources;
-  }, [commands, availableAppCommands, remote]);
+  }, [commands, pluginCommands, availableAppCommands, remote]);
 
   return {
     open,

@@ -33,6 +33,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { useAccount } from "@/lib/account";
 import { cn } from "@/lib/cn";
 import { errorMessage, fs, skills } from "@/lib/api";
+import { invalidateLocalCommands } from "@/lib/localCommands";
 import { googlePluginAuth, type GoogleOAuthConfig, type GooglePluginAccount } from "@/lib/googlePluginAuth";
 import {
   addMarketplacePlugin,
@@ -189,7 +190,9 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
     if (syncedGoogleKeyRef.current === enabledGooglePluginsKey) return;
     syncedGoogleKeyRef.current = enabledGooglePluginsKey;
     const enabledList = enabledGooglePluginsKey ? enabledGooglePluginsKey.split(",") : [];
-    void Promise.resolve(googlePluginAuth.syncRuntime(enabledList)).catch(() => {});
+    void Promise.resolve(googlePluginAuth.syncRuntime(enabledList))
+      .then(() => invalidateLocalCommands())
+      .catch(() => {});
   }, [enabledGooglePluginsKey]);
 
   useEffect(() => {
