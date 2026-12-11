@@ -6,10 +6,10 @@ import * as ImagePicker from "expo-image-picker";
 import { File as ExpoFile } from "expo-file-system";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ArrowUp, CornerDownLeft, FileText, Keyboard as KeyboardIcon, Mic, Plus, TextCursorInput, Shield, ShieldAlert, Square, StickyNote, WifiOff, X } from "lucide-react-native";
+import { ArrowUp, ArrowUpRight, CornerDownLeft, FileText, Keyboard as KeyboardIcon, Mic, Plus, TextCursorInput, Shield, ShieldAlert, Square, StickyNote, WifiOff, X } from "lucide-react-native";
 import type { PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
-import { mergeEvents, type AttachmentInput, type ChatNote } from "@mobile/data/host-api";
+import { mergeEvents, type AttachmentInput, type ChatNote, type DeviceScope } from "@mobile/data/host-api";
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
 import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "@mobile/data/local-crypto";
 import { retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "@mobile/data/transcript-sync";
@@ -34,6 +34,7 @@ import { agentConversations } from "@mobile/data/session-navigation";
 import { rowName } from "@mobile/data/session-list";
 import { ChatTabs, NewChatSheet, SessionHeader } from "@mobile/ui/SessionChrome";
 import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/SessionChangesModal";
+import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
 import { SessionNotificationsSheet, useSessionOverride } from "@mobile/ui/notifications/SessionNotifications";
 import { LinkedText } from "@mobile/ui/LinkedText";
 import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow } from "@mobile/ui/transcript";
@@ -66,8 +67,6 @@ const MAX_ATTACHMENT_COUNT = 8;
 const DRAFT_SAVE_DEBOUNCE_MS = 450;
 
 const keyOfConversationItem = (item: ConversationItem) => item.key;
-const renderConversationItem = ({ item }: { item: ConversationItem }) =>
-  item.kind === "turn" ? <TranscriptRow row={item.row} /> : <NoteCard note={item.note} first={item.first} />;
 const keyOfTerminalRow = (row: ScreenRow) => row.key;
 const renderTerminalRow = ({ item }: { item: ScreenRow }) => <TerminalLine row={item} />;
 
@@ -110,10 +109,37 @@ export default function SessionScreen() {
   const [adding, setAdding] = useState(false);
   const [notifying, setNotifying] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [deviceScope, setDeviceScope] = useState<DeviceScope | null>(null);
   const override = useSessionOverride(app.activeHost?.id ?? "", sessionId);
+
+  useEffect(() => {
+    if (!linked || typeof app.api?.deviceScope !== "function") {
+      if (!linked) setDeviceScope(null);
+      return;
+    }
+    let active = true;
+    const loadScope = () => {
+      void app.api.deviceScope().then((scope) => {
+        if (active) setDeviceScope(scope);
+      }).catch(() => {
+        if (active) setDeviceScope(null);
+      });
+    };
+    loadScope();
+    const detach = typeof app.api.onFeaturesChanged === "function" ? app.api.onFeaturesChanged(loadScope) : undefined;
+    return () => { active = false; detach?.(); };
+  }, [app.api, linked, app.activeHost?.id]);
+
+  const canDrive = deviceScope === "driver";
   const workspaceClient = useMemo(
-    () => (typeof app.connection?.request === "function" ? hostWorkspaceRpcClient(app.connection) : null),
-    [app.connection],
+    () => (typeof app.connection?.request === "function"
+      ? hostWorkspaceRpcClient(app.connection, { sessionId, scope: deviceScope })
+      : null),
+    [app.connection, sessionId, deviceScope],
+  );
+  const readTransport = useCallback(
+    () => (typeof app.api?.transport === "function" ? app.api.transport() : null),
+    [app.api],
   );
 
   if (!app.activeHost || !tabId || (params.hostId && params.hostId !== app.activeHost.id)) return <View style={[styles.center, { backgroundColor: palette.page }]}><EmptyState title="Session unavailable" detail={`Reconnect to ${words.your} and open this session again.`} /></View>;
@@ -142,13 +168,13 @@ export default function SessionScreen() {
     <Stack.Screen options={{ title: label, headerShown: false }} />
     {params.botId && params.item && Number.isSafeInteger(Number(params.item)) ? <BotQuestionOver botId={params.botId} number={Number(params.item)} onClose={() => router.setParams({ botId: undefined, item: undefined })} /> : null}
     <SessionHeader title={named} subtitle={[summary && summary.kind !== "quick" ? summary.project : null, machineName ?? hostDisplayName(app.activeHost)].filter(Boolean).join(" · ")} connection={state} onBack={() => router.back()} view={terminalOffered ? view : undefined} onView={setView} muted={override === "mute"} onNotifications={() => setNotifying(true)} onChanges={() => setChangesOpen(true)} />
-    <SessionChangesModal visible={changesOpen} title={named} client={workspaceClient} worktree={summary?.worktree} onClose={() => setChangesOpen(false)} />
+    <SessionChangesModal visible={changesOpen} title={named} client={workspaceClient} worktree={summary?.worktree} deviceScope={deviceScope} canDrive={canDrive} transport={readTransport} onClose={() => setChangesOpen(false)} />
     {/* Named by the session's own title, as its notifications name it (22.07), not by the branch the header shows. */}
     <SessionNotificationsSheet visible={notifying} hostId={hostId} sessionId={sessionId} name={summary?.title?.trim() || named} onClose={() => setNotifying(false)} />
     {summary && (summary.tabs.length > 1 || canAdd) ? <ChatTabs key={JSON.stringify([hostId, sessionId])} session={summary} selectedTabId={tabId} onSelect={select} onAdd={canAdd ? () => setAdding(true) : undefined} onClose={canClose ? close : undefined} actionsDisabled={!linked} /> : null}
     <NewChatSheet visible={adding} sessionId={sessionId} tabId={tabId} onClose={() => setAdding(false)} onStarted={(next) => { setAdding(false); select(next); }} />
     {!available ? <Text style={{ color: palette.warning, paddingHorizontal: 16 }}>This conversation is no longer available on {words.the}.</Text> : null}
-    {!terminal ? <ChatPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} available={available} connected={available && linked} state={state} machine={machine} epoch={app.connectionEpoch ?? 0} answersQuestions={answersQuestions} /> : <TerminalPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} connected={available && linked} state={state} />}
+    {!terminal ? <ChatPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} available={available} connected={available && linked} state={state} machine={machine} epoch={app.connectionEpoch ?? 0} answersQuestions={answersQuestions} canDrive={canDrive} /> : <TerminalPane key={key} hostId={app.activeHost.id} sessionId={sessionId} tabId={tabId} connected={available && linked} state={state} />}
   </View>;
 }
 
@@ -178,7 +204,7 @@ const CHIP_SLOP = {
 /** What a question's card says on a phone paired with a computer that takes no answer from it (#979). */
 const answerThere = (words: HostWords) => `Answer this question from ${words.your}.`;
 
-function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions }: { hostId: string; sessionId: string; tabId: string; available: boolean; connected: boolean; state: ConnectionState; machine: string; epoch: number; answersQuestions: boolean | null }) {
+function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive }: { hostId: string; sessionId: string; tabId: string; available: boolean; connected: boolean; state: ConnectionState; machine: string; epoch: number; answersQuestions: boolean | null; canDrive: boolean }) {
   const app = useApp();
   const words = useHostWords();
   const router = useRouter();
@@ -196,6 +222,9 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   const earlierRequest = useRef<object | null>(null);
   const [sending, setSending] = useState(false);
   const [composerHeight, setComposerHeight] = useState(0);
+  const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
+  const [promotingNoteId, setPromotingNoteId] = useState<string | null>(null);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
   const [answeringPermission, setAnsweringPermission] = useConversationState<string | null>(`${stateKey}:answeringPermission`, null);
   const [permissionErrors, setPermissionErrors] = useConversationState<Record<string, string>>(`${stateKey}:permissionErrors`, {});
   // In flight as a ref too: a second tap lands before the first one's render.
@@ -321,6 +350,71 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     setNotes((current) => [...current.filter((item) => item.id !== note.id), note].sort((left, right) => left.createdAt - right.createdAt));
   }, [setNotes]);
 
+  const agentLabel = harness ? providerName(harness) : "Agent";
+
+  const promoteNote = useCallback(async (note: ChatNote) => {
+    if (!canDrive || !connected || promotingNoteId !== null || typeof app.api?.promoteNotes !== "function") return;
+    setPromotingNoteId(note.id);
+    setPromoteError(null);
+    try {
+      const result = await app.api.promoteNotes(sessionId, tabId, [note.id]);
+      if (!result.sent) {
+        setPromoteError(result.message);
+        return;
+      }
+      const refreshed = await app.api.listNotes(sessionId).catch(() => null);
+      if (refreshed) {
+        setNotes(refreshed);
+      } else {
+        setNotes((current) =>
+          current.map((item) =>
+            item.id === note.id
+              ? { ...item, promotedTo: [...(item.promotedTo ?? []), { tabId, seq: 0 }] }
+              : item,
+          ),
+        );
+      }
+    } catch (cause) {
+      setPromoteError(screenMessage(cause, "Could not promote note to agent."));
+    } finally {
+      setPromotingNoteId(null);
+    }
+  }, [app.api, canDrive, connected, promotingNoteId, sessionId, setNotes, tabId]);
+
+  const postDrawerNote = useCallback(async (body: string): Promise<boolean> => {
+    if (!connected || typeof app.api?.postNote !== "function") return false;
+    setPromoteError(null);
+    try {
+      const posted = await app.api.postNote(sessionId, body);
+      if (!posted.sent) {
+        setPromoteError(posted.message);
+        return false;
+      }
+      addNote(posted.note);
+      return true;
+    } catch (cause) {
+      setPromoteError(screenMessage(cause, "Could not post note."));
+      return false;
+    }
+  }, [addNote, app.api, connected, sessionId]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: ConversationItem }) =>
+      item.kind === "turn" ? (
+        <TranscriptRow row={item.row} />
+      ) : (
+        <NoteCard
+          note={item.note}
+          first={item.first}
+          canDrive={canDrive}
+          connected={connected}
+          promoting={promotingNoteId === item.note.id}
+          onPromote={() => void promoteNote(item.note)}
+        />
+      ),
+    [canDrive, connected, promoteNote, promotingNoteId],
+  );
+
   const openTab = useCallback((next: string) => {
     router.setParams({ tabId: next, hostId });
   }, [hostId, router]);
@@ -381,10 +475,10 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
 
   // The bar is drawn in this screen, so the view starts where the screen does: no offset.
   // The view makes room for the keyboard with padding, which a floating composer ignores: the inner view is what shrinks, and the composer floats at its foot.
-  return <PromptImageContext.Provider value={imageSource}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}<TranscriptList inset={composerHeight} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderConversationItem} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
+  return <PromptImageContext.Provider value={imageSource}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
   ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
-  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><ChatComposer
+  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} /><ChatComposer
     hostId={hostId}
     sessionId={sessionId}
     tabId={tabId}
@@ -814,9 +908,55 @@ function base64Size(value: string): number {
   return Math.max(0, Math.floor(value.length * 3 / 4) - padding);
 }
 
-const NoteCard = memo(function NoteCard({ note, first }: { note: ChatNote; first: boolean }) {
+const NoteCard = memo(function NoteCard({
+  note,
+  first,
+  canDrive = false,
+  connected = false,
+  promoting = false,
+  onPromote,
+}: {
+  note: ChatNote;
+  first: boolean;
+  canDrive?: boolean;
+  connected?: boolean;
+  promoting?: boolean;
+  onPromote?(): void;
+}) {
   const { palette } = useTheme();
-  return <Card style={styles.note}>{first ? <Text style={[styles.noteAuthor, { color: palette.accent }]}>{note.author.displayName ?? "Participant"} · note</Text> : null}<LinkedText style={[styles.body, { color: palette.ink }]}>{note.body}</LinkedText></Card>;
+  return (
+    <Card style={styles.note}>
+      {first ? (
+        <View style={styles.noteHeaderRow}>
+          <Text style={[styles.noteAuthor, { color: palette.accent }]}>
+            {note.author.displayName ?? "Participant"} · note
+          </Text>
+          {canDrive && onPromote ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Promote to agent"
+              disabled={!connected || promoting}
+              onPress={onPromote}
+              style={[
+                styles.notePromoteButton,
+                {
+                  backgroundColor: palette.raised,
+                  borderColor: palette.border,
+                  opacity: !connected || promoting ? 0.5 : 1,
+                },
+              ]}
+            >
+              <ArrowUpRight size={13} color={palette.accent} />
+              <Text style={[styles.notePromoteText, { color: palette.ink }]}>
+                {promoting ? "Promoting…" : "Promote to agent"}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      <LinkedText style={[styles.body, { color: palette.ink }]}>{note.body}</LinkedText>
+    </Card>
+  );
 });
 
 /** How much of the retained output is replayed at a time, so the history in it is seen as it scrolls by. */
@@ -1077,7 +1217,14 @@ const styles = StyleSheet.create({
   tool: { minHeight: 38, borderRadius: 10, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 11, paddingVertical: 8 },
   toolText: { flex: 1, fontSize: 13 },
   note: { padding: 13, gap: 6 },
+  noteHeaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   noteAuthor: { fontSize: 12, fontWeight: "700" },
+  notePromoteButton: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth },
+  notePromoteText: { fontSize: 12, fontWeight: "600" },
+  notesStrip: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
+  notesPill: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  notesPillText: { fontSize: 12, fontWeight: "600" },
+  notesInlineError: { flex: 1, fontSize: 12 },
   permission: { padding: 15, gap: 7, marginTop: 10 },
   permissionLabel: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
   permissionActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
