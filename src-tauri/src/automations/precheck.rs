@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    emit_run, update_summary, Automation, AutomationHost, AutomationPrecheck,
+    emit_run, update_summary_for_run, Automation, AutomationHost, AutomationPrecheck,
     AutomationPrecheckResult, AutomationRun, AutomationRunStatus, AutomationTrigger,
     AutomationWorkspace,
 };
@@ -577,7 +577,7 @@ fn fail_orphans(app: &impl AutomationHost, automation_id: &str, since: chrono::D
         }
         emit_run(app, &run);
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-        update_summary(app, automation_id, run.status, &ended_at);
+        update_summary_for_run(app, automation_id, &run, &ended_at);
         crate::bots::duties::ended(app, &run);
     }
 }
@@ -634,7 +634,7 @@ pub(crate) fn run_now_of(app: &impl AutomationHost, automation: Automation) -> R
         emit_run(app, &run);
         // Ended as any failed run is: in its summary, and a duty's reported (PRO-490 review).
         let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-        update_summary(app, automation_id, run.status, &ended_at);
+        update_summary_for_run(app, automation_id, &run, &ended_at);
         crate::bots::duties::ended(app, &run);
         return Ok(run);
     }
@@ -685,7 +685,7 @@ fn record_ending(app: &impl AutomationHost, automation: &Automation, pending: Op
         automation_store::insert_run(run)?
     };
     emit_run(app, &run);
-    update_summary(app, id, status, &now);
+    update_summary_for_run(app, id, &run, &now);
     // A duty's failed check is reported as its duty says, within its bot's quiet hours (PRO-492); a repeat folded into
     // the row before it tells nobody again, as the window's failure notice did not.
     if !repeat {
@@ -753,7 +753,7 @@ pub(super) fn gate(app: &impl AutomationHost, automation: &Automation, run: &mut
             })?;
             emit_run(app, run);
             let ended_at = run.ended_at.clone().unwrap_or_else(index::now);
-            update_summary(app, &automation.id, run.status, &ended_at);
+            update_summary_for_run(app, &automation.id, run, &ended_at);
             return Ok(None);
         }
     }

@@ -7121,7 +7121,7 @@ impl SessionManager {
         if rt.turn_open || rt.stopping || !rt.pending.is_empty() || rt.recovery.is_some() { return; }
         if !active && (!rt.queued.is_empty() || rt.held_queue.keeps_runtime_busy()
             || matches!(&rt.engine, Engine::Cli(cli) if cli.awaiting_delivery.is_some() || cli.resend_after_abort.is_some() || cli.echoed.iter().any(|echo| echo.queued))) { return; }
-        if active && rt.status == TabStatus::Completed {
+        if active && matches!(rt.status, TabStatus::Completed | TabStatus::Idle) {
             self.set_display_status(&mut rt, TabStatus::InProgress);
         } else if !active && rt.status == TabStatus::InProgress {
             self.set_display_status(&mut rt, TabStatus::Completed);

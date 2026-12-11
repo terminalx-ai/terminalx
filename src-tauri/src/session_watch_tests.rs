@@ -74,6 +74,12 @@ fn deferred_automation_keeps_tab_working_until_reconciled() {
     rig.manager.automation_deferred_status(SESSION, TAB, false);
     assert_eq!(rig.status(), TabStatus::Completed);
     assert_eq!(index::get(SESSION).unwrap().tab(TAB).unwrap().status, TabStatus::Completed);
+    // Even if the user already read the tab (Completed -> Idle), deferring
+    // still marks it InProgress so the idle reaper will not stop it.
+    rig.manager.set_display_status(&mut rig.rt.lock().unwrap(), TabStatus::Idle);
+    rig.manager.automation_deferred_status(SESSION, TAB, true);
+    assert_eq!(rig.status(), TabStatus::InProgress);
+    assert!(rig.manager.idle_for(SESSION, TAB, Instant::now()).is_none());
 }
 
 fn row_status_distinguishes_live_permission_question_and_plan_and_clears_after_answer() {
