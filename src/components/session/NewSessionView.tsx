@@ -66,6 +66,7 @@ import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
 import { buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName, type SlashIconSource } from "@/components/chat/slashCommands";
 import { useCommandChip } from "@/components/chat/CommandChip";
 import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
+import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
 import { useNewSessionPicker } from "./useNewSessionPicker";
 import { remoteProjectFiles, type ComposerCommandList, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
@@ -423,6 +424,7 @@ function useNewSessionSlashPicker({
   // Names a leading `/name ` turns into a chip for, with where each comes from.
   const chipSources = useMemo(() => {
     const sources = new Map<string, SlashIconSource>();
+    for (const name of ALL_PLUGIN_COMMAND_NAMES) sources.set(name, "plugin");
     for (const cmd of commands) sources.set(cmd.name, cmd.source);
     for (const cmd of pluginCommands) sources.set(cmd.name, "plugin");
     for (const name of availableAppCommands) sources.set(name, "app");

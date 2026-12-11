@@ -37,4 +37,6 @@ export const googlePluginAuth = {
     invoke<void>("google_plugin_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
   syncBuildWithGoogleRuntime: (enabledPlugins: readonly string[]) =>
     invoke<void>("build_with_google_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
+  syncDesignCreativeMediaRuntime: (enabledPlugins: readonly string[]) =>
+    invoke<void>("design_creative_media_sync_runtime", { enabledPlugins: [...enabledPlugins] }),
 };

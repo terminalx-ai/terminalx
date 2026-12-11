@@ -1628,13 +1628,32 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
 
   // ── Design, Creative & Media ───────────────────────────────────────────────
   canva: {
-    version: "1.2.0",
+    version: "1.2.0-agy.6746c964",
     developer: "Canva",
     websiteUrl: "https://www.canva.dev",
+    repositoryUrl: "https://github.com/canva-sdks/canva-ai-skills",
+    noOverviewDoc: true,
     prompts: [
-      "Generate a launch deck in Canva using our saved brand colors and fonts",
-      "Resize this social campaign banner for LinkedIn, X, and Instagram",
-      "Audit my Canva presentation against our brand kit guidelines",
+      "Resize this Canva design for Instagram and LinkedIn",
+      "Review this Canva design and suggest improvements",
+      "Check this Canva design against my brand kit",
+    ],
+    commands: [
+      { command: "/canva-agent-guide", description: "Start here for any Canva task. Explains how to discover the Canva MCP tools and skills available in the current session.", tokens: 165 },
+      { command: "/canva-autofill", description: "Populate Canva Brand Templates (or existing Canva designs) with structured data through the Canva MCP autofill workflow.", tokens: 170 },
+      { command: "/canva-brand-check", description: "Check a Canva design against a brand kit and report where it diverges — off-palette colors, non-brand fonts, and styling drift.", tokens: 176 },
+      { command: "/canva-bulk-create", description: "Bulk-create Canva designs from tabular data using a brand template with autofill fields, producing one design per row.", tokens: 172 },
+      { command: "/canva-cli", description: "Use the Canva CLI (`canva api`) for Canva REST API workflows with local files, scripts, and coding agents.", tokens: 168 },
+      { command: "/canva-create-flyer", description: "Create a new single-page flyer in Canva from a brief. Collects the facts the flyer must carry, settles paper size, and arranges hierarchy.", tokens: 174 },
+      { command: "/canva-design-feedback", description: "Read a Canva design and return structured, actionable design feedback — visual hierarchy, copy, spacing, and contrast.", tokens: 172 },
+      { command: "/canva-edit-design", description: "Make edits to an existing Canva design — change or fix text, replace/insert/delete images and videos, and refine layouts.", tokens: 178 },
+      { command: "/canva-implement-feedback", description: "Implement reviewer feedback on a Canva design. Reads all comment threads, synthesises changes, and applies edits.", tokens: 174 },
+      { command: "/canva-instagram-post", description: "Create one editable Instagram feed post, Story, or multi-page carousel in Canva from a brief or brand kit.", tokens: 168 },
+      { command: "/canva-product-ad", description: "Create an editable ecommerce product ad in Canva from the user's own product image and campaign brief.", tokens: 166 },
+      { command: "/canva-resize-for-social-media", description: "Resize existing Canva artwork for TikTok, Instagram, LinkedIn, Facebook, YouTube, Pinterest, and X.", tokens: 170 },
+      { command: "/canva-social-media-campaign", description: "Create a coordinated, editable social campaign in Canva from a brief, website, or product imagery.", tokens: 176 },
+      { command: "/canva-template-autofill-setup", description: "Turn a Canva design into a reusable, fillable template. Use when someone wants to reuse or automate layouts.", tokens: 168 },
+      { command: "/canva-thumbnail-maker", description: "Create editable Canva YouTube thumbnails from a user's video or stills.", tokens: 162 },
     ],
     mcpServers: [
       {
@@ -1650,26 +1669,33 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
         ],
       },
     ],
-    overviewDoc: {
-      heading: "Canva",
-      lead: "Create, edit, resize, and export branded designs directly with [Canva](https://www.canva.dev) MCP.",
-      skillsTable: [
-        { skill: "canva", description: "Search brand templates, generate decks and social visuals, run brand checks, and export assets." },
-      ],
-      mcpServerSummary:
-        "- `canva` (`https://mcp.canva.com/mcp`): Exposes `search_designs`, `create_design`, and `export_design`.",
-      prerequisites: [
-        "1. Configure and authorize the Canva MCP server in the **Accounts** tab.",
-      ].join("\n"),
-      resources: [
-        { label: "Canva Developers", url: "https://www.canva.dev", kind: "link" },
-      ],
-    },
   },
   figma: {
-    version: "1.6.0",
+    version: "2.2.239-agy.82ddeba0",
     developer: "Figma",
+    developerUrl: "https://www.figma.com",
     websiteUrl: "https://help.figma.com/hc/en-us/articles/32132100833559",
+    noOverviewDoc: true,
+    commands: [
+      { command: "/figma-3d-transforms", description: "Add or edit 3D transforms — depth, perspective, z-axis rotation, tilt, isometric, and parallax looks that map to Figma layers.", tokens: 172 },
+      { command: "/figma-code-connect", description: "Creates and maintains Figma Code Connect template files that map Figma components to code snippets in your codebase.", tokens: 178 },
+      { command: "/figma-code-workflows", description: "Use this skill to bring an existing local project, HTML file, or GitHub repo into Figma as code, or push updates back.", tokens: 174 },
+      { command: "/figma-create-new-file", description: "Always use this skill when the user wants to create a new Figma Design, FigJam, or Slides file.", tokens: 164 },
+      { command: "/figma-design-to-code", description: "**MANDATORY prerequisite** — you MUST invoke this skill BEFORE calling the `get_design_context` MCP tool.", tokens: 186 },
+      { command: "/figma-generate-design", description: "Use this skill alongside figma-use when the task involves translating an application page, view, or multi-screen flow into Figma.", tokens: 178 },
+      { command: "/figma-generate-diagram", description: "MANDATORY prerequisite — load this skill BEFORE every `generate_diagram` tool call.", tokens: 166 },
+      { command: "/figma-generate-library", description: "Build or update a professional-grade design system in Figma from a codebase.", tokens: 180 },
+      { command: "/figma-generative-plugins", description: "**MANDATORY prerequisite** — load this skill before calling `create_generative_plugin` or `update_generative_plugin`.", tokens: 172 },
+      { command: "/figma-implement-motion", description: "Translates Figma motion and animations into production-ready application code.", tokens: 170 },
+      { command: "/figma-shaders", description: "**MANDATORY prerequisite** — load this skill before calling `create_shader` or `update_shader`.", tokens: 168 },
+      { command: "/figma-spec", description: "This skill is required to create, read, edit, review, or comment on Figma specs.", tokens: 170 },
+      { command: "/figma-swiftui", description: "SwiftUI ↔ Figma translation. Use whenever the user mentions Swift, SwiftUI, iOS, iPhone, or iPad — in EITHER direction.", tokens: 176 },
+      { command: "/figma-use", description: "**MANDATORY prerequisite** — you MUST invoke this skill BEFORE every `use_figma` tool call.", tokens: 184 },
+      { command: "/figma-use-figjam", description: "This skill helps agents use Figma's use_figma MCP tool in the FigJam context.", tokens: 164 },
+      { command: "/figma-use-motion", description: "Motion / animation context for the `use_figma` MCP tool — animating Figma nodes via manual keyframes.", tokens: 168 },
+      { command: "/figma-use-slides", description: "This skill helps agents use Figma's use_figma MCP tool in the Slides context.", tokens: 164 },
+      { command: "/figma-weave-workflows", description: "Use BEFORE building, editing or wiring up a Figma Weave workflow graph or AI pipeline.", tokens: 172 },
+    ],
     mcpServers: [
       {
         name: "figma",
@@ -1685,36 +1711,35 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
         ],
       },
     ],
-    overviewDoc: {
-      heading: "Figma",
-      lead: "Turn [Figma](https://www.figma.com) frames, variables, and Code Connect mappings directly into production-ready UI components.",
-      skillsTable: [
-        { skill: "figma", description: "Inspect node geometry, extract design tokens, check Code Connect mappings, and compare live UI against Figma screenshots." },
-      ],
-      mcpServerSummary:
-        "- `figma` (`https://mcp.figma.com/mcp`): Provides `get_design_context`, `get_variable_defs`, `get_code_connect_map`, and `get_screenshot`.",
-      prerequisites: [
-        "1. Click **Add** (or **Sign in** in the **Accounts** tab) to authorize Figma via OAuth.",
-        "2. Copy any Figma frame link (`figma.com/design/...?node-id=...`) into chat.",
-      ].join("\n"),
-      resources: [
-        { label: "Figma MCP Guide", url: "https://help.figma.com/hc/en-us/articles/32132100833559", kind: "link" },
-      ],
-    },
   },
   invideo: {
-    version: "1.0.5",
+    version: "0.1.5-agy.e79acd56",
     developer: "invideo",
+    developerUrl: "https://invideo.io",
     websiteUrl: "https://invideo.io",
+    repositoryUrl: "https://github.com/invideo-io/invideo-plugin",
     prompts: [
-      "Create a 60-second product launch teaser video from our changelog",
-      "Draft a narrated explainer script and generate scenes in invideo",
-      "Produce a vertical 9:16 social cut of our feature demo",
+      "List my invideo projects",
+      "Edit the clips in this folder into a 30-second vertical ad in invideo with captions and music",
+      "Edit this video in invideo: trim the pauses, grade it golden hour, duck the music",
+    ],
+    commands: [
+      { command: "/higgsfield-to-invideo", description: "Use when the person has clips from Higgsfield and wants a finished video: put the clips in order, add captions and music.", tokens: 164 },
+      { command: "/hyperframes-to-invideo", description: "Use when the person has a HyperFrames composition and wants it finished in invideo: render it to MP4, add captions and music.", tokens: 166 },
+      { command: "/invideo", description: "Use for any video job: make, edit, trim, stitch, caption or grade clips; ads, launches, product and personal videos.", tokens: 186 },
+      { command: "/invideo-generate", description: "Generate images, video, voice-over, music, sound effects and 3D for an invideo video.", tokens: 174 },
+      { command: "/invideo-media", description: "Get and check media for an invideo video: uploads, stock video, images and music, rights, and craft.", tokens: 170 },
+      { command: "/invideo-pipeline", description: "Use for scale and automation: a CSV to many videos, `--json`, idempotency keys, CI with device sign-in, or parallel agents.", tokens: 176 },
+      { command: "/invideo-timeline", description: "Use for operations depth on an invideo timeline: frame math, tracks and layering, keyframes and motion, color and mix.", tokens: 178 },
+      { command: "/magnific-to-invideo", description: "Use when the person has clips from Magnific and wants a finished video: put the clips in order, add captions and music.", tokens: 164 },
+      { command: "/openedit-to-invideo", description: "Use when the person has an OpenEdit plan and wants it finished in invideo: render it to MP4, upload and polish.", tokens: 166 },
+      { command: "/remotion-to-invideo", description: "Use when the person has a Remotion composition and wants it finished in invideo: render it to MP4, add captions and music.", tokens: 168 },
+      { command: "/runway-to-invideo", description: "Use when the person has clips from Runway and wants a finished video: put the clips in order, add captions and music.", tokens: 164 },
     ],
     mcpServers: [
       {
         name: "invideo",
-        url: "https://mcp.invideo.io/mcp",
+        url: "https://mcp.invideo.io/mcp/antigravity",
         domain: "mcp.invideo.io",
         authBadge: "OAUTH",
         tokens: 490,
@@ -1726,50 +1751,205 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
     ],
     overviewDoc: {
       heading: "invideo",
-      lead: "Script, generate, and iterate on AI-native marketing and explainer videos with [invideo](https://invideo.io).",
-      skillsTable: [
-        { skill: "invideo", description: "Turn release notes, docs, or briefs into storyboarded and rendered videos." },
+      lead: "[invideo](https://invideo.io) is a professional AI-native video editor. This plugin connects your coding agent to it. The agent opens your projects, generates video, voice and music, and trims, grades and mixes on a real multitrack timeline that you watch in the browser and can take over at any frame. Describe the edit in plain words, review the cut, export.",
+      sections: [
+        {
+          heading: "Before you start",
+          body: "An invideo account. Sign up at [invideo.io](https://invideo.io). Nothing to install: the plugin connects invideo's MCP server.",
+        },
+        {
+          heading: "First use",
+          body: [
+            "On your first video request, your agent asks you to sign in to invideo. A browser tab opens: sign in, choose the workspaces the agent may use, and come back.",
+            "",
+            "The agent never asks for your password. Every edit lands on the multitrack timeline so you can play it back, edit by hand, and open every result directly in invideo.",
+          ].join("\n"),
+        },
+        {
+          heading: "What it costs",
+          body: "Generating media spends invideo credits. The agent dry-runs any call that costs 1 credit or more and waits for your approval before spending. Cheaper calls run on their own, and the agent tells you the cost afterwards.",
+        },
+        {
+          heading: "Try it",
+          body: [
+            "- \"List my invideo projects\"",
+            "- \"Make a project from the clips in this folder, cut a 30-second vertical ad, caption it and add music\"",
+            "- \"Grade this video to golden hour and duck the music under the voice-over\"",
+            "- \"Turn this CSV of products into one short video per row\"",
+            "- \"I have clips from Runway: put them in order, add captions and music, export\"",
+          ].join("\n"),
+        },
       ],
-      mcpServerSummary:
-        "- `invideo` (`https://mcp.invideo.io/mcp`): Provides `generate_video` and `get_video_status`.",
-      resources: [{ label: "invideo Website", url: "https://invideo.io", kind: "link" }],
+      skillsTable: [
+        { skill: "invideo", description: "Read first: how to connect, the work loop, cost, and every job type, from launch videos and ads to invitations and captions" },
+        { skill: "invideo-media", description: "Uploads, stock, checking media, voice and music craft" },
+        { skill: "invideo-generate", description: "Images, video, voice, music, sound and 3D from AI models" },
+        { skill: "invideo-timeline", description: "Frame math, tracks, keyframes, color, effects and the mix" },
+        { skill: "invideo-pipeline", description: "Many videos from data, scripted runs, CI, several agents in one project" },
+        { skill: "higgsfield-to-invideo", description: "Finish Higgsfield clips: cuts, captions, music" },
+        { skill: "runway-to-invideo", description: "Finish Runway clips: cuts, captions, music" },
+        { skill: "magnific-to-invideo", description: "Finish Magnific video: layout, captions, music" },
+        { skill: "remotion-to-invideo", description: "Finish a Remotion composition: cuts, captions, music" },
+        { skill: "hyperframes-to-invideo", description: "Finish a HyperFrames composition: cuts, captions, music" },
+        { skill: "openedit-to-invideo", description: "Finish an OpenEdit plan: cuts, captions, music" },
+      ],
+      resources: [
+        { label: "Setup and fixes (docs.invideo.io/start/antigravity)", url: "https://docs.invideo.io/start/antigravity", kind: "link" },
+        { label: "All docs (docs.invideo.io)", url: "https://docs.invideo.io", kind: "link" },
+        { label: "Support (help.invideo.io)", url: "https://help.invideo.io", kind: "link" },
+      ],
     },
   },
   "kling-ai": {
-    version: "1.1.0",
+    version: "1.4.0",
     developer: "Kling AI",
+    developerUrl: "https://klingai.com",
     websiteUrl: "https://klingai.com",
+    repositoryUrl: "https://github.com/klingai-dev/antigravity-plugin",
     prompts: [
-      "Generate a hero product illustration using Kling Image 4.0",
-      "Animate this static keyframe into a 5-second camera pan video",
-      "Create consistent character variants across three aspect ratios",
+      "Show my Kling AI models and credit balance.",
+      "Prepare a Kling Image 4.0 product photo of a ceramic mug in soft morning light. Show me the settings before generating.",
+      "Prepare a 5-second 1080p HDR video with Kling 4.0 of neon reflecting on a rain-soaked street. Show me the settings and wait for approval.",
+    ],
+    commands: [
+      { command: "/kling-ai", description: "Handle Kling AI / 可灵 requests, including prompt-only planning, missing-asset next steps, generation, subjects, motion library, uploads, credits, and tasks.", tokens: 184 },
+      { command: "/kling-ai-generate-image", description: "Write or refine Kling AI image prompts, including prompt-only requests, or generate and edit images with Kling Image 4.0.", tokens: 176 },
+      { command: "/kling-ai-generate-video", description: "Write Kling AI / 可灵 video prompts and storyboards, prepare video settings including HDR for approval, and generate Kling 4.0 and Flash videos.", tokens: 182 },
+    ],
+    mcpServers: [
+      {
+        name: "kling-ai",
+        url: "https://kling.ai/mcp/plugin",
+        domain: "kling.ai",
+        authBadge: "OAUTH",
+        tokens: 610,
+        tools: [
+          { name: "list_models_and_credits", description: "Inspect available Kling AI image/video models, HDR capabilities, and current credit balance.", tokens: 145 },
+          { name: "generate_image", description: "Generate or edit images with Kling Image 4.0 and Series Mode after confirming settings.", tokens: 165 },
+          { name: "generate_video", description: "Generate Kling 4.0 and Kling 4.0 Flash videos (including 1080p HDR and reference frames).", tokens: 165 },
+          { name: "get_task_status", description: "Poll a Kling AI generation ID and retrieve completed media links.", tokens: 135 },
+        ],
+      },
     ],
     overviewDoc: {
       heading: "Kling AI",
-      lead: "Generate and edit high-resolution images and cinematic video clips using [Kling AI](https://klingai.com) models.",
-      skillsTable: [
-        { skill: "kling-ai", description: "Image generation, inpainting, image-to-video motion control, and aspect-ratio adaptation workflows." },
+      lead: "Create images and videos from chat with your Kling AI Global account. The plugin includes a connection to Kling's remote MCP server and three Skills for image generation, video generation, and managing subjects and tasks.",
+      sections: [
+        {
+          heading: "Quick start",
+          body: [
+            "To install and connect the plugin via chat, paste this prompt:",
+            "",
+            "```text",
+            "Help me install the Kling AI plugin. Run:",
+            "",
+            "agy plugin install https://github.com/klingai-dev/antigravity-plugin",
+            "",
+            "Confirm that the plugin is enabled and that its `kling-ai` MCP server uses https://kling.ai/mcp/plugin.",
+            "Then guide me through signing in to my Kling AI Global account in the browser.",
+            "",
+            "After I authorize access, verify the connection with a read-only check of my available models and credit",
+            "balance. Once the check succeeds, let me know I'm ready to create with Kling AI.",
+            "```",
+          ].join("\n"),
+        },
+        {
+          heading: "1. Install the plugin",
+          body: [
+            "If you have the CLI (`agy`), run this in your terminal:",
+            "",
+            "```bash",
+            "agy plugin install https://github.com/klingai-dev/antigravity-plugin",
+            "```",
+            "To review a local checkout, run `agy plugin install .` from the repository root, then run `agy plugin list` to check that Kling AI is enabled.",
+          ].join("\n"),
+        },
+        {
+          heading: "2. Sign in to Kling AI",
+          body: [
+            "Sign in to your [Kling AI Global](https://klingai.com) account in the browser and approve access.",
+            "",
+            "The plugin already configures `https://kling.ai/mcp/plugin`. OAuth handles sign-in without an API key. If you already connected Kling manually, keep just one Kling connection active.",
+          ].join("\n"),
+        },
+        {
+          heading: "3. Verify the connection and create something",
+          body: [
+            "Start a chat and try a read-only check first:",
+            "",
+            "> Use Kling AI to show my available models and credit balance. Don't generate anything.",
+            "",
+            "Once Kling AI returns your models and balance, try a generation prompt:",
+            "",
+            "> Prepare a five-second video of waves breaking against a rocky coast at sunrise with Kling 4.0. Show me the settings and wait for my approval before generating.",
+            "",
+            "Generation uses your Kling credits. Review the model, duration, resolution, and any credit estimate before approving. Kling returns a generation ID that you can use to check progress later.",
+          ].join("\n"),
+        },
+        {
+          heading: "Skills",
+          body: [
+            "- **Kling AI:** routing, subjects, motion library, uploads, credits, tasks, and account switching.",
+            "- **Image generation:** prompt writing, image creation and reference editing, including Kling Image 4.0 Series Mode when available.",
+            "- **Video generation:** prompts and storyboards, Kling 4.0 and Kling 4.0 Flash model selection, HDR, multimodal references, and motion control.",
+          ].join("\n"),
+        },
+        {
+          heading: "More prompts",
+          body: [
+            "- **Image** — \"Prepare a Kling Image 4.0 product photo of a ceramic mug on a wooden table in soft morning light. Show me the settings before generating.\"",
+            "- **Reference video** — \"With Kling AI, use my attached photo as the opening frame for a five-second video. Keep the subject in frame as the camera moves closer and ask me to approve before generating.\"",
+            "- **HDR video** — \"Prepare a five-second, 1080p HDR video with Kling 4.0. Neon signs reflect off a rain-soaked street as the camera slowly moves forward. Show me the settings before generating.\"",
+            "- **Reusable subjects** — \"List my Kling Elements and show me the details of the one I select.\"",
+            "- **Task status** — \"Check Kling generation ID `<generation-id>` and show me the result when it is ready.\"",
+            "",
+            "If you choose to prioritize speed or credit savings, ask for **Kling 4.0 Flash** when it is available for your task.",
+          ].join("\n"),
+        },
+        {
+          heading: "Data handling",
+          body: "Prompts, generation settings, reference media, and selected Element IDs are sent to Kling. Local files are uploaded only when needed through Kling's upload flow. Generation and subject storage run on the remote service. Support: `support@kling.ai`.",
+        },
+        {
+          heading: "Validation and reviewer testing",
+          body: [
+            "```bash",
+            "npm test",
+            "agy plugin validate --strict .",
+            "```",
+            "Checks the manifest, starter prompts, version agreement, bundled logo, `serverUrl` connection, three Skill identities, packaged links, and native MCP configuration.",
+          ].join("\n"),
+        },
+        {
+          heading: "Source and format",
+          body: "Version `1.4.0` uses native remote MCP configuration (`https://kling.ai/mcp/plugin`). MIT license.",
+        },
       ],
-      prerequisites: [
-        "1. Set your `KLING_API_KEY` environment variable from the Kling AI developer portal.",
-      ].join("\n"),
-      resources: [{ label: "Kling AI Website", url: "https://klingai.com", kind: "link" }],
     },
   },
   mobbin: {
-    version: "1.0.8",
+    version: "1.5.0",
     developer: "Mobbin",
+    developerUrl: "https://mobbin.com",
     websiteUrl: "https://mobbin.com",
+    repositoryUrl: "https://github.com/mobbin/mobbin-plugin",
+    noOverviewDoc: true,
     prompts: [
-      "Find top iOS onboarding flows with progressive permission prompts",
-      "Compare pricing table patterns across leading SaaS web apps",
-      "Collect checkout micro-interaction references for our mobile redesign",
+      "Find home screen examples from banking apps and save them to a collection",
+      "Compare how AI tools design their pricing sections",
+      "Review my paywall screen against the ones I saved in collections",
+    ],
+    commands: [
+      { command: "/best-practices", description: "Tells your agent what Mobbin can and can't do and how the Mobbin skills work together, so it picks the right workflow.", tokens: 168 },
+      { command: "/plain-writing", description: "Makes every report a Mobbin skill writes read like a person wrote it, in plain interface terms.", tokens: 158 },
+      { command: "/redesign-screen", description: "Redesign any screen from patterns real apps ship. Share a screenshot, your code or a design file, and the target goals.", tokens: 182 },
+      { command: "/search", description: "Gets better results from every Mobbin search, so the references match what you're working on.", tokens: 166 },
     ],
     mcpServers: [
       {
         name: "mobbin",
-        url: "https://mcp.mobbin.com/mcp",
-        domain: "mcp.mobbin.com",
+        url: "https://api.mobbin.com/mcp",
+        domain: "api.mobbin.com",
         authBadge: "OAUTH",
         tokens: 520,
         tools: [
@@ -1778,16 +1958,6 @@ export const PLUGIN_ENRICHMENT: Record<string, PluginEnrichment> = {
         ],
       },
     ],
-    overviewDoc: {
-      heading: "Mobbin",
-      lead: "Ground UI design and product flows in 600,000+ real-world app screens and patterns from [Mobbin](https://mobbin.com).",
-      skillsTable: [
-        { skill: "mobbin", description: "Search production UI patterns, onboarding flows, settings layouts, and component benchmarks." },
-      ],
-      mcpServerSummary:
-        "- `mobbin` (`https://mcp.mobbin.com/mcp`): Exposes `search_screens` and `get_flow`.",
-      resources: [{ label: "Mobbin Website", url: "https://mobbin.com", kind: "link" }],
-    },
   },
 
   // ── Science ────────────────────────────────────────────────────────────────

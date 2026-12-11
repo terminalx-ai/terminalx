@@ -81,4 +81,18 @@ describe("marketplacePlugins Rust persistence", () => {
       "google-maps-platform",
     ]);
   });
+
+  it("exposes Design, Creative & Media slash commands when enabled and hides them when disabled", async () => {
+    const mod = await import("./marketplacePlugins");
+    const enabled = mod.getActivePluginSlashCommands({
+      added: ["mobbin", "canva"],
+      disabled: ["canva"],
+    });
+    expect(enabled.map((cmd) => cmd.name)).toEqual([
+      "best-practices",
+      "plain-writing",
+      "redesign-screen",
+      "search",
+    ]);
+  });
 });

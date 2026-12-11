@@ -11,6 +11,8 @@ import {
   type RefObject,
   type SyntheticEvent,
 } from "react";
+import { PluginGlyph } from "@/components/skills/PluginLogo";
+import { findCatalogPluginForCommand } from "@/lib/pluginCatalog";
 import { leadingCommandChip, slashCommandIcon, type SlashIconSource } from "./slashCommands";
 
 /**
@@ -49,6 +51,11 @@ export function useCommandChip({
   const [scrollTop, setScrollTop] = useState(0);
   const prefix = chip ? draft.slice(0, chip.length) : "";
 
+  const source = chip ? (sourceOf?.(chip.name) ?? "builtin") : "builtin";
+  const plugin = chip && source !== "app" && source !== "builtin"
+    ? findCatalogPluginForCommand(chip.name)
+    : null;
+
   useLayoutEffect(() => {
     const el = field.current;
     const measure = measureRef.current;
@@ -70,7 +77,7 @@ export function useCommandChip({
         ? prev
         : next,
     );
-  }, [chip?.name, prefix, field]);
+  }, [chip?.name, prefix, field, plugin?.name]);
 
   const textStyle: CSSProperties | undefined = chip && box.cover > 0 ? { textIndent: Math.max(0, box.cover - box.prefix) } : undefined;
 
@@ -112,7 +119,6 @@ export function useCommandChip({
 
   const onScroll = (event: SyntheticEvent<HTMLTextAreaElement>) => setScrollTop(event.currentTarget.scrollTop);
 
-  const source = chip ? (sourceOf?.(chip.name) ?? "builtin") : "builtin";
   const overlay: ReactNode = chip ? (
     <span aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden" data-command-chip-layer>
       <span ref={measureRef} className="invisible absolute left-0 top-0 whitespace-pre">
@@ -122,7 +128,8 @@ export function useCommandChip({
         ref={coverRef}
         data-testid="composer-command-chip"
         data-command-chip={chip.name}
-        className="absolute flex items-center bg-composer pr-1"
+        data-plugin-chip={plugin?.name}
+        className={plugin ? "absolute flex items-center bg-composer pr-1.5" : "absolute flex items-center bg-composer pr-1"}
         style={{
           left: box.left,
           top: box.top - scrollTop,
@@ -130,10 +137,17 @@ export function useCommandChip({
           minWidth: box.prefix || undefined,
         }}
       >
-        <span className="inline-flex h-5 min-w-0 max-w-[12rem] items-center gap-1 rounded-control bg-veil-strong px-1.5 font-mono text-xs leading-none text-foreground">
-          {createElement(slashCommandIcon(chip.name, source), { className: "size-3.5 shrink-0 text-muted-foreground" })}
-          <span className="min-w-0 truncate">{chip.name}</span>
-        </span>
+        {plugin ? (
+          <span className="inline-flex h-5 min-w-0 max-w-[14rem] items-center gap-1.5 font-sans text-sm font-medium leading-none text-accent">
+            <PluginGlyph name={plugin.name} icon={plugin.icon} tint={plugin.tint} className="size-4 shrink-0" />
+            <span className="min-w-0 truncate">{chip.name}</span>
+          </span>
+        ) : (
+          <span className="inline-flex h-5 min-w-0 max-w-[12rem] items-center gap-1 rounded-control bg-veil-strong px-1.5 font-mono text-xs leading-none text-foreground">
+            {createElement(slashCommandIcon(chip.name, source), { className: "size-3.5 shrink-0 text-muted-foreground" })}
+            <span className="min-w-0 truncate">{chip.name}</span>
+          </span>
+        )}
       </span>
     </span>
   ) : null;

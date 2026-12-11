@@ -59,6 +59,7 @@ import { PickerMenu, type PickerItem } from "./PickerMenu";
 import { APP_SLASH_COMMANDS, buildSlashPickerItems, parseAppSlashCommand, SNIPPET_PREFIX, SWARM_SLASH_COMMAND, type AppSlashCommandName } from "./slashCommands";
 import { useCommandChip } from "./CommandChip";
 import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
+import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
 import { buildMentionPickerItems, formatPathMention, formatSubagentMention, parseMentionItem } from "./mentionSources";
 import { LinkedDirsBar } from "./LinkedDirsBar";
 import { FastModeChip, FastModeMenuRow, FastModeNoticeBar, supportsFastMode } from "./FastModeControls";
@@ -926,12 +927,13 @@ export function Composer({
   const contextQuotaIndicator = useSyncExternalStore(subscribePrefs, () => getPrefs().contextQuotaIndicator, () => getPrefs().contextQuotaIndicator);
   const useRichEditor = richEditorOverride ?? richComposerPref;
   const commandNames = useMemo(
-    () => new Set([...commands.map((c) => c.name), ...pluginCommands.map((c) => c.name)]),
+    () => new Set([...ALL_PLUGIN_COMMAND_NAMES, ...commands.map((c) => c.name), ...pluginCommands.map((c) => c.name)]),
     [commands, pluginCommands],
   );
   const skillNames = useMemo(
     () =>
       new Set([
+        ...ALL_PLUGIN_COMMAND_NAMES,
         ...commands.filter((c) => c.source === "skill" || c.source === "user" || c.source === "plugin").map((c) => c.name),
         ...pluginCommands.map((c) => c.name),
       ]),
@@ -940,6 +942,7 @@ export function Composer({
   // A leading `/command ` known here shows as a chip in the plain textarea (the rich editor draws its own).
   const chipSources = useMemo(() => {
     const sources = new Map<string, "app" | SlashCommand["source"]>();
+    for (const name of ALL_PLUGIN_COMMAND_NAMES) sources.set(name, "plugin");
     for (const cmd of commands) sources.set(cmd.name, cmd.source);
     for (const cmd of pluginCommands) sources.set(cmd.name, "plugin");
     if (onAppSlashCommand) {
