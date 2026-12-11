@@ -350,6 +350,15 @@ it("renders official Google brand logos, runs loopback Google OAuth on Add, and 
   fireEvent.click(screen.getByRole("button", { name: "Add Google Sheets" }));
   expect(googleSignIn).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "More options for Google Sheets" })).toBeTruthy();
+
+  // Opening an un-added Google plugin (Google Slides) when Google is signed in shows NOT ADDED (not CONNECTED) until added.
+  fireEvent.click(screen.getByRole("button", { name: /^Google Slides/ }));
+  const slidesDetail = screen.getByTestId("plugin-detail-page");
+  fireEvent.click(within(slidesDetail).getByRole("tab", { name: "Accounts" }));
+  expect(within(slidesDetail).getByTestId("plugin-auth-status").textContent).toBe("NOT ADDED");
+  fireEvent.click(within(slidesDetail).getByRole("button", { name: "Add Google Slides" }));
+  expect(within(slidesDetail).getByTestId("plugin-detail-status").textContent).toBe("Added");
+  expect(within(slidesDetail).getByTestId("plugin-auth-status").textContent).toBe("CONNECTED");
 });
 
 /* Non-Google-Workspace catalog shelves are commented out for this release; re-enable alongside pluginCatalog.ts.

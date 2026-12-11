@@ -424,13 +424,17 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
     return marketplaceState.disabled.includes(item.name);
   };
 
-  const startGoogleSignIn = async (scopes: readonly string[]) => {
+  const startGoogleSignIn = async (scopes: readonly string[], autoAddPluginName?: string) => {
     if (googleAuthBusy) return;
     setGoogleAuthBusy(true);
     setGoogleAuthError(null);
     try {
       const next = await googlePluginAuth.signIn(scopes);
-      setGoogleAccounts(Array.isArray(next) ? next : []);
+      const accountsList = Array.isArray(next) ? next : [];
+      setGoogleAccounts(accountsList);
+      if (autoAddPluginName && accountsList.length > 0) {
+        addMarketplacePlugin(autoAddPluginName);
+      }
     } catch (reason) {
       setGoogleAuthError(errorMessage(reason));
     } finally {
@@ -648,7 +652,7 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
           onToggleDisable={() => handleToggleDisablePlugin(current)}
           onRemove={() => handleRemovePlugin(current)}
           onSignIn={() => {
-            if (current.auth) void startGoogleSignIn(current.auth.scopes);
+            if (current.auth) void startGoogleSignIn(current.auth.scopes, current.name);
           }}
           onSetAccountLabel={(email, label) => void handleSetGoogleAccountLabel(email, label)}
           onSignOutAccount={(email) => void handleSignOutGoogleAccount(email)}
@@ -1537,11 +1541,14 @@ function FeaturedCard({
 /** OAuth provider card rendered inside the plugin detail Accounts tab (backed by real Rust loopback OAuth + Keychain). */
 function PluginAuthCard({
   auth,
+  pluginTitle,
+  added,
   accounts,
   oauthConfig: _oauthConfig,
   oauthConfigBusy: _oauthConfigBusy,
   signingIn,
   authError,
+  onAdd,
   onSignIn,
   onSetAccountLabel,
   onSignOutAccount,
@@ -1549,11 +1556,14 @@ function PluginAuthCard({
   onClearOAuthConfig: _onClearOAuthConfig,
 }: {
   auth: PluginAuthConfig;
+  pluginTitle: string;
+  added: boolean;
   accounts: readonly GooglePluginAccount[];
   oauthConfig: GoogleOAuthConfig | null;
   oauthConfigBusy: boolean;
   signingIn: boolean;
   authError: string | null;
+  onAdd: () => void;
   onSignIn: () => void;
   onSetAccountLabel: (email: string, label: string) => void;
   onSignOutAccount: (email: string) => void;
@@ -1568,7 +1578,8 @@ function PluginAuthCard({
   const [clientSecretInput, setClientSecretInput] = useState("");
   */
 
-  const connected = accounts.length > 0;
+  const hasAccount = accounts.length > 0;
+  const connected = added && hasAccount;
   /* Custom Google OAuth client helpers temporarily commented out:
   const missingClientError = !!authError && /client id|not configured/i.test(authError);
   const showCustomForm = customOpen || missingClientError;
@@ -1597,7 +1608,7 @@ function PluginAuthCard({
             connected ? "bg-add/15 text-add" : "bg-veil-raised text-faint",
           )}
         >
-          {signingIn ? "SIGNING IN…" : connected ? "CONNECTED" : "NOT CONNECTED"}
+          {signingIn ? "SIGNING IN…" : connected ? "CONNECTED" : hasAccount ? "NOT ADDED" : "NOT CONNECTED"}
         </span>
       </div>
 
@@ -1695,7 +1706,12 @@ function PluginAuthCard({
       )}
 
       {/* Real OAuth sign-in / Add account button */}
-      <div className="mt-1 flex items-center gap-2">
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        {!added && hasAccount && (
+          <Button size="xs" className="h-7 rounded-full px-3 text-xs" onClick={onAdd}>
+            <Plus className="size-3" aria-hidden /> Add {pluginTitle}
+          </Button>
+        )}
         <button
           type="button"
           disabled={signingIn}
@@ -1703,7 +1719,7 @@ function PluginAuthCard({
           className="inline-flex h-7 items-center gap-1.5 rounded-full border border-hairline bg-transparent px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
         >
           {signingIn && <Loader2 className="size-3 animate-spin" aria-hidden />}
-          {signingIn ? "Waiting for browser sign-in…" : connected ? "Add account" : "Sign in"}
+          {signingIn ? "Waiting for browser sign-in…" : hasAccount ? "Add account" : "Sign in"}
         </button>
       </div>
 
@@ -2458,11 +2474,14 @@ function PluginDetailPage({
             {detail.auth ? (
               <PluginAuthCard
                 auth={detail.auth}
+                pluginTitle={item.title}
+                added={added}
                 accounts={accounts}
                 oauthConfig={oauthConfig}
                 oauthConfigBusy={oauthConfigBusy}
                 signingIn={signingIn}
                 authError={authError}
+                onAdd={onAdd}
                 onSignIn={onSignIn}
                 onSetAccountLabel={onSetAccountLabel}
                 onSignOutAccount={onSignOutAccount}
