@@ -36,12 +36,6 @@ export interface Dictation {
   /** Open the mic for this composer; false when a dictation is already going. `held` is a key being held to talk. */
   start: (opts?: { held?: boolean }) => boolean;
   stop: () => void;
-  /**
-   * The message is being sent: stop the mic, and write nothing more into this
-   * draft. Words still settling when the mic closes are dropped, so the draft
-   * the composer clears stays clear.
-   */
-  finish: () => void;
   /** This dictation runs while a key is held, and stops when it is released. */
   held: boolean;
   /** Snapshot learning at send initiation; call the returned receipt only on success. */
@@ -288,14 +282,6 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
     [target, reanchor],
   );
   const stop = useCallback(() => void stopDictation(), []);
-  const finish = useCallback(() => {
-    if (!dictating) return;
-    // Results still settling have uncertain provenance, as with an edit mid-dictation.
-    learnable.current = false;
-    learning.current = null;
-    over.current = true;
-    void stopDictation();
-  }, [dictating]);
   const toggle = useCallback(() => {
     if (dictating) stop();
     else start();
@@ -320,7 +306,7 @@ export function useDictationInto(target: string, draft: string, onDraftChange: (
     };
   }, []);
 
-  return { state, dictating, available, toggle, start, stop, finish, held: held && dictating, prepareSend };
+  return { state, dictating, available, toggle, start, stop, held: held && dictating, prepareSend };
 }
 
 /**
