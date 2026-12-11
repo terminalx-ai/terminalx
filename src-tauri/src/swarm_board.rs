@@ -2149,6 +2149,30 @@ impl SwarmManager {
                 }
             }
 
+            // S1: When a worker reports [done], move its open active/needs_you overview tasks to review
+            // so the Overview board stays live instead of going stale.
+            if is_done && sender != "coordinator" {
+                if let Some(ref mut published) = inst.overview {
+                    let mut changed = false;
+                    for task in &mut published.overview.tasks {
+                        let owned_by_sender = task
+                            .owners
+                            .iter()
+                            .any(|o| normalize_handle(o) == sender);
+                        if owned_by_sender
+                            && matches!(task.state.as_deref(), Some("active") | Some("needs_you"))
+                        {
+                            task.state = Some("review".to_string());
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        published.revision = published.revision.saturating_add(1);
+                        published.updated_at = now.clone();
+                    }
+                }
+            }
+
             // Enqueue coalesced wakes for every concerned parked member.
             let active_channels = inst.active_channels.clone();
             let concerned_names: Vec<String> = inst
@@ -3232,10 +3256,7 @@ impl SwarmManager {
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
 
-        if matches!(
-            member.workspace_mode,
-            SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch
-        ) {
+        if matches!(member.workspace_mode, SwarmWorkspaceMode::Branch) {
             if let Some(path) = member.worktree_path.as_deref() {
                 cleanup_worker_workspace(&root_dir, &worktrees_dir, Path::new(path));
             }
@@ -3407,12 +3428,12 @@ fn prepare_worker_workspace(
     mode: SwarmWorkspaceMode,
 ) -> Result<Option<String>> {
     match mode {
-        SwarmWorkspaceMode::Inherit => Ok(if root_dir.is_empty() {
+        SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => Ok(if root_dir.is_empty() {
             None
         } else {
             Some(root_dir.to_string())
         }),
-        SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => {
+        SwarmWorkspaceMode::Branch => {
             if root_dir.is_empty() {
                 return Ok(None);
             }
@@ -5130,7 +5151,7 @@ mod tests {
                 "worker-a",
                 "Implementer",
                 "gpt-5.4",
-                SwarmWorkspaceMode::Share,
+                SwarmWorkspaceMode::Branch,
                 "Build isolated feature",
                 None,
             )
@@ -5303,6 +5324,94 @@ mod tests {
 
         let decoded: SwarmBoardEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn done_report_auto_moves_owner_active_and_needs_you_tasks_to_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(dir.path().join("swarms")).unwrap();
+        let swarm = mgr
+            .create_swarm("Sync Swarm", "Keep overview live", dir.path().to_string_lossy())
+            .unwrap();
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "alpha",
+            "Worker",
+            "gpt-5.4",
+            SwarmWorkspaceMode::Inherit,
+            "Build feature",
+            None,
+        )
+        .unwrap();
+        mgr.publish_overview(
+            &swarm.swarm_id,
+            SwarmOverviewInput {
+                version: 1,
+                goal: Some(SwarmOverviewGoal {
+                    title: "Sync Swarm".into(),
+                    line: None,
+                }),
+                tasks: vec![
+                    SwarmOverviewTask {
+                        id: "t1".into(),
+                        title: "Active work".into(),
+                        owners: vec!["alpha".into()],
+                        state: Some("active".into()),
+                        progress: None,
+                        note: None,
+                    },
+                    SwarmOverviewTask {
+                        id: "t2".into(),
+                        title: "Pending approval".into(),
+                        owners: vec!["alpha".into()],
+                        state: Some("needs_you".into()),
+                        progress: None,
+                        note: None,
+                    },
+                ],
+                threads: vec![],
+            },
+        )
+        .unwrap();
+
+        mgr.post_message(&swarm.swarm_id, "alpha", "@coordinator [done] finished both tasks")
+            .unwrap();
+
+        let snap = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap();
+        let ov = snap.overview.expect("overview present");
+        assert_eq!(ov.revision, 2);
+        assert!(ov
+            .overview
+            .tasks
+            .iter()
+            .all(|t| t.state.as_deref() == Some("review")));
+    }
+
+    #[test]
+    fn share_workspace_mode_reuses_root_without_creating_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        let mgr = SwarmManager::with_root(dir.path().join("state")).unwrap();
+        let swarm = mgr
+            .create_swarm("Share Mode", "No extra worktree", repo_dir.to_string_lossy())
+            .unwrap();
+        let worker = mgr
+            .add_worker(
+                &swarm.swarm_id,
+                "shared-w",
+                "Worker",
+                "gpt-5.4",
+                SwarmWorkspaceMode::Share,
+                "Read and edit in shared dir",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            worker.worktree_path.as_deref(),
+            Some(repo_dir.to_string_lossy().as_ref())
+        );
+        assert!(!dir.path().join("state").join("worktrees").exists());
     }
 
     #[test]
