@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
 let openMicrophone: () => void = () => {};
@@ -103,5 +103,135 @@ describe("stopping a dictation that is still starting (a key held to talk, relea
     expect(result.current.phase).toBe("idle");
     expect(result.current.settings).toBe("microphone");
     expect(result.current.error).toBe("Turn TerminalX on in System Settings.");
+  });
+});
+
+describe("Windows / WebView2 Web Speech fallback", () => {
+  const originalSpeechRecognition = (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition;
+  const originalWebkitSpeechRecognition = (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
+
+  beforeEach(() => {
+    vi.resetModules();
+    calls.length = 0;
+    handlers.length = 0;
+    delete (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition;
+    delete (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
+  });
+
+  afterEach(() => {
+    if (originalSpeechRecognition === undefined) {
+      delete (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition;
+    } else {
+      (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition = originalSpeechRecognition;
+    }
+    if (originalWebkitSpeechRecognition === undefined) {
+      delete (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
+    } else {
+      (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition = originalWebkitSpeechRecognition;
+    }
+  });
+
+  it("exposes available=true with Web Speech fallback when native dictation_available is false", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      calls.push(command);
+      if (command === "dictation_available") return false;
+      return undefined;
+    });
+
+    let instance: {
+      continuous: boolean;
+      interimResults: boolean;
+      onstart: (() => void) | null;
+      onresult: ((e: unknown) => void) | null;
+      onerror: ((e: unknown) => void) | null;
+      onend: (() => void) | null;
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      abort: ReturnType<typeof vi.fn>;
+    } | null = null;
+
+    class FakeSpeechRecognition {
+      continuous = false;
+      interimResults = false;
+      lang = "";
+      onstart: (() => void) | null = null;
+      onresult: ((e: unknown) => void) | null = null;
+      onerror: ((e: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      start = vi.fn(() => {
+        this.onstart?.();
+      });
+      stop = vi.fn(() => {
+        this.onend?.();
+      });
+      abort = vi.fn(() => {
+        this.onend?.();
+      });
+      constructor() {
+        instance = this;
+      }
+    }
+
+    (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition = FakeSpeechRecognition;
+
+    const { dictationAvailable, startDictation, stopDictation, useDictation, formatDictationElapsed } = await import("./dictation");
+    const { renderHook, act } = await import("@testing-library/react");
+    const { result } = renderHook(() => useDictation());
+
+    expect(await dictationAvailable()).toBe(true);
+    expect(result.current.available).toBe(true);
+    expect(result.current.engine).toBe("Web Speech");
+    expect(formatDictationElapsed(4)).toBe("0:04");
+    expect(formatDictationElapsed(65)).toBe("1:05");
+
+    await act(async () => {
+      startDictation("new-session");
+      await flush();
+    });
+
+    expect(instance).not.toBeNull();
+    expect(instance!.continuous).toBe(true);
+    expect(instance!.interimResults).toBe(true);
+    expect(result.current.phase).toBe("listening");
+
+    act(() => {
+      instance!.onresult?.({
+        resultIndex: 0,
+        results: {
+          length: 1,
+          0: { isFinal: false, length: 1, 0: { transcript: "hello world" } },
+        },
+      });
+    });
+    expect(result.current.text).toBe("hello world");
+
+    act(() => {
+      instance!.onresult?.({
+        resultIndex: 0,
+        results: {
+          length: 1,
+          0: { isFinal: true, length: 1, 0: { transcript: "hello world." } },
+        },
+      });
+    });
+    expect(result.current.text).toBe("hello world.");
+
+    await act(async () => {
+      await stopDictation();
+    });
+    expect(instance!.stop).toHaveBeenCalledTimes(1);
+    expect(result.current.phase).toBe("idle");
+  });
+
+  it("returns available=false when both native dictation and Web Speech are unavailable", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      calls.push(command);
+      if (command === "dictation_available") return false;
+      return undefined;
+    });
+    const { dictationAvailable } = await import("./dictation");
+    expect(await dictationAvailable()).toBe(false);
   });
 });

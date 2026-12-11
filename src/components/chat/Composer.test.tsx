@@ -2003,11 +2003,11 @@ describe("the composer's model picker (PRO-397)", () => {
     listed.models = [];
   });
 
-  it("surfaces +, Model on the left and Permissions dropdown, Mic, Send on the right while tucking secondary controls into the + popover", async () => {
+  it("surfaces +, Model on the left and Permissions dropdown, AI Editor, Mic, Send on the right while tucking secondary controls into the + popover", async () => {
     show({ files: { key: "repo", search: async () => [] }, contextUsed: 31_000, contextMax: 100_000 });
     const toolbar = document.querySelector("[data-composer-toolbar]")!;
     const order = [...toolbar.querySelectorAll("button")].map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"));
-    expect(order).toEqual(["composer-options-menu", "model-picker", "permission-mode", "composer-mic-button", "Send"]);
+    expect(order).toEqual(["composer-options-menu", "model-picker", "permission-mode", "ai-editor", "composer-mic-button", "Send"]);
     expect(within(toolbar as HTMLElement).getByTestId("permission-mode-label").textContent).toBe("Auto");
     expect(screen.getByTestId("model-picker").textContent).toBe("Opus 5.5high");
 

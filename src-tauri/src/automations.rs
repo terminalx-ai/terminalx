@@ -330,7 +330,7 @@ pub fn definition_from_input(
     if prompt.is_empty() {
         bail!("Prompt is required.");
     }
-    if !matches!(input.harness.as_str(), "claude" | "codex") {
+    if !crate::harness::offered().iter().any(|h| h.id == input.harness) {
         bail!("Choose an offered agent.");
     }
     match input.workspace {
@@ -3004,6 +3004,23 @@ mod tests {
                 enabled.mode, mode,
                 "re-enabling must not touch the saved mode"
             );
+        }
+    }
+
+    #[test]
+    fn offered_agents_including_antigravity_are_accepted_and_unknown_agents_are_rejected() {
+        let now = at("2026-09-05T12:00:00Z");
+        for harness in ["claude", "codex", "antigravity", "opencode", "pi", "gemini"] {
+            let mut input = automation_input(None, false);
+            input.harness = harness.into();
+            let saved = definition_from_input(input, None, now).unwrap();
+            assert_eq!(saved.harness, harness);
+        }
+        for unknown in ["", "not-a-real-agent"] {
+            let mut input = automation_input(None, false);
+            input.harness = unknown.into();
+            let err = definition_from_input(input, None, now).unwrap_err().to_string();
+            assert_eq!(err, "Choose an offered agent.");
         }
     }
 

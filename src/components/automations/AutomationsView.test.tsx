@@ -999,17 +999,17 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
   });
 
   it("validates 5-field cron, picks timezone via Onyx popover, supports Cmd/Ctrl+Enter, and guards dirty close", async () => {
-    const { confirmInApp } = await import("@/lib/confirm");
-    const confirmMock = vi.mocked(confirmInApp);
-    confirmMock.mockReset();
+    const { chooseInApp } = await import("@/lib/confirm");
+    const chooseMock = vi.mocked(chooseInApp);
+    chooseMock.mockReset();
 
     render(<AutomationsView />);
     fireEvent.click(screen.getByRole("button", { name: "New" }));
     await screen.findByTestId("automation-editor-canvas");
 
-    // Clean close does NOT prompt confirmInApp
+    // Clean close does NOT prompt chooseInApp
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(confirmMock).not.toHaveBeenCalled();
+    expect(chooseMock).not.toHaveBeenCalled();
     expect(screen.queryByTestId("automation-editor-canvas")).toBeNull();
 
     // Reopen and validate cron + timezone
@@ -1034,10 +1034,15 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Search timezones" }), { target: { value: "UTC" } });
     fireEvent.click(screen.getByRole("option", { name: "UTC" }));
 
-    // Dirty cancel prompts confirmInApp; declining keeps canvas open
-    confirmMock.mockResolvedValueOnce(false);
+    // Dirty cancel prompts 3-action chooseInApp; keeping editing keeps canvas open
+    chooseMock.mockResolvedValueOnce("cancel");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(chooseMock).toHaveBeenCalledTimes(1));
+    expect(chooseMock).toHaveBeenCalledWith(expect.objectContaining({
+      alternative: "Save as draft",
+      action: "Discard",
+      cancel: "Keep editing",
+    }));
     expect(screen.getByTestId("automation-editor-canvas")).toBeTruthy();
 
     // Ctrl+Enter submits the valid form
@@ -1047,6 +1052,32 @@ describe("Automations UX parity, validation & keyboard ergonomics", () => {
       name: "Cron test",
       schedule: expect.objectContaining({ kind: "cron", cron: "*/15 * * * *", timezone: "UTC" }),
     }));
+  });
+
+  it("saves incomplete new automations as drafts, reopens them, and clears the draft on create", async () => {
+    window.localStorage.clear();
+    render(<AutomationsView />);
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByTestId("automation-editor-canvas");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), { target: { value: "Review PRs every morning" } });
+    fireEvent.click(screen.getByTestId("automation-save-draft"));
+
+    expect(screen.queryByTestId("automation-editor-canvas")).toBeNull();
+    expect(await screen.findByTestId("automation-drafts-section")).toBeTruthy();
+    expect(screen.getByText("Untitled draft")).toBeTruthy();
+    expect(screen.getByText("Draft")).toBeTruthy();
+
+    // Reopen draft with saved prompt prefilled
+    fireEvent.click(screen.getByText("Untitled draft"));
+    await screen.findByTestId("automation-editor-canvas");
+    expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toBe("Review PRs every morning");
+
+    // Fill name and create automation -> clears draft
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "PR reviewer" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("heading", { name: "PR reviewer" })).toBeTruthy();
+    expect(window.localStorage.getItem("terminalx.automationDrafts.v1")).toBe("[]");
   });
 
   it("avoids dangling 'Next' or redundant 'Schedule' subtitle when schedule timing is absent", async () => {

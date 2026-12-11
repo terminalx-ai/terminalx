@@ -2283,7 +2283,7 @@ function PluginDetailPage({
         <header className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3.5">
             <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className={cn("size-11", disabled && "opacity-50")} />
-            <h1 className="truncate text-[22px] font-semibold tracking-tight text-foreground">{item.title}</h1>
+            <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">{item.title}</h1>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">

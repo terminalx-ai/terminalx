@@ -208,12 +208,12 @@ try {
     await failure.scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(shots, `${theme}-failed.png`), fullPage: false });
 
-    // The reset dialog names the turn, the turns that go and the files.
+    // The reset dialog confirms undo and offers to revert file changes.
     await page.evaluate(() => window.draw({ reset: true }));
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('heading', { name: 'Reset the chat to turn 2?' }).waitFor();
-    assert.match(await dialog.innerText(), /Turns 3 and 4 are removed from this chat and from what Claude Code remembers/);
-    assert.match(await dialog.innerText(), /3 files changed since turn 2 go back to how they were then/);
+    await dialog.getByRole('heading', { name: 'Confirm Undo' }).waitFor();
+    assert.match(await dialog.innerText(), /Confirming this undo action will make the following changes:/);
+    assert.match(await dialog.innerText(), /Revert file changes/);
     await page.waitForTimeout(500);
     await page.screenshot({ path: join(shots, `${theme}-reset.png`), fullPage: false });
 

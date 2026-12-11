@@ -37,7 +37,7 @@ const autocorrect = vi.hoisted(() => ({ on: false, listeners: new Set<() => void
 // The last agent chosen is saved like the app saves it: a pick is the agent once it is the saved one.
 const savedAgent = vi.hoisted(() => ({ lastAgent: "claude", lastMode: "bypassPermissions" }));
 vi.mock("@/lib/prefs", () => ({
-  usePrefs: () => ({ useWorktree: true, lastAgent: savedAgent.lastAgent, lastModel: {}, lastEffort: {}, lastMode: savedAgent.lastMode, lastProject: null }),
+  usePrefs: () => ({ useWorktree: true, aiEditor: true, lastAgent: savedAgent.lastAgent, lastModel: {}, lastEffort: {}, lastMode: savedAgent.lastMode, lastProject: null }),
   getPrefs: () => ({ autocorrect: autocorrect.on }),
   setPrefs: vi.fn((patch: { lastAgent?: string }) => { if (patch.lastAgent) savedAgent.lastAgent = patch.lastAgent; }),
   subscribePrefs: (listener: () => void) => {
@@ -815,7 +815,7 @@ describe("the new-session box as designed (PRO-396)", () => {
     const note = await screen.findByText("Sign in to Claude to start a chat. Your draft is kept.");
     expect(note.closest("[data-composer-box]")).toBeTruthy();
     const box = screen.getByRole("textbox").closest("[data-composer-box]")!;
-    expect(box.nextElementSibling).toBeNull();
+    expect(box.nextElementSibling).toBe(screen.getByTestId("home-starter-prompts"));
     expect(screen.queryByTestId("new-session-footer")).toBeNull();
     expect(box.lastElementChild).toBe(screen.getByTestId("new-session-notices"));
   });
@@ -1233,6 +1233,9 @@ describe("full-screen Home / New Session layout", () => {
     expect(screen.getByTestId("agent-menu")).toBeTruthy();
     expect(screen.getByTestId("new-session-add-context")).toBeTruthy();
     expect(screen.getByTestId("new-session-create")).toBeTruthy();
+    const aiEditorBtn = screen.getByTestId("ai-editor");
+    expect(aiEditorBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(aiEditorBtn.getAttribute("title")).toBe("Type something to edit");
     // Secondary triggers stay tucked inside the + popover by default.
     expect(screen.queryByTestId("new-session-slash-trigger")).toBeNull();
     expect(screen.queryByTestId("new-session-mention-trigger")).toBeNull();

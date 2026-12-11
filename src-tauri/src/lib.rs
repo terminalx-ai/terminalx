@@ -1349,6 +1349,7 @@ pub fn run() {
             commands::git_hunk_count,
             commands::generate_commit_message,
             ai_edit::ai_edit,
+            ai_edit::ai_edit_draft,
             ai_edit::ai_edit_cancel,
             side_question::ask_side_question,
             side_question::cancel_side_question,

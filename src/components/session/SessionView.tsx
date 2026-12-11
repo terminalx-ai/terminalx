@@ -501,7 +501,6 @@ const HEADER_ZEN_YIELDS = "@max-[640px]/session-header:hidden";
 const HEADER_HANDOFF_YIELDS = "@max-[580px]/session-header:hidden";
 const HEADER_SPLIT_YIELDS = "@max-[540px]/session-header:hidden";
 const HEADER_OPEN_IN_YIELDS = "@max-[500px]/session-header:hidden";
-const HEADER_TERMINAL_SWITCH_YIELDS = "@max-[460px]/session-header:hidden";
 const HEADER_NEW_TAB_YIELDS = "@max-[420px]/session-header:hidden";
 const HEADER_TIGHT_BUTTONS = "@max-[1040px]/session-header:[&_button:has(>svg:only-child)]:w-8";
 
@@ -1325,7 +1324,7 @@ export const SessionView = memo(function SessionView({
                   size={calmHeader ? "icon-xs" : "icon-sm"}
                   aria-label={continueLabel}
                   data-testid="header-context-handoff"
-                  className={cn(HEADER_HANDOFF_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
+                  className={cn(!compact && HEADER_HANDOFF_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
                   onClick={continueTab}
                 >
                   <SessionContinue />
@@ -1333,7 +1332,7 @@ export const SessionView = memo(function SessionView({
               </WithTooltip>
             )}
             {/* The project's saved actions and preview URLs (PRO-363); a cloud session's are its runtime's, so it has none here. */}
-            {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} className={calmHeader ? HEADER_SPLIT_YIELDS : undefined} />}
+            {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} />}
             {/* A machine session's are the machine's, run there (PRO-403), tucked behind legacy header mode. */}
             {!calmHeader && machine && cloud && !compact && <MachineRunMenu key={`run-menu:${session.id}`} cloud={cloud} />}
             {/* The Git keys and palette rows live here; the calm header mounts them without the pill. */}
@@ -1359,7 +1358,7 @@ export const SessionView = memo(function SessionView({
                   aria-pressed={activeInTerminal}
                   disabled={switching}
                   onClick={() => void toggleTabView(session, activeTab, viewPlace)}
-                  className={cn(calmHeader && !compact && HEADER_TERMINAL_SWITCH_YIELDS, activeInTerminal && "bg-veil-strong text-foreground")}
+                  className={cn(activeInTerminal && "bg-veil-strong text-foreground")}
                 >
                   {activeInTerminal ? <MessageSquare /> : <SquareTerminal />}
                 </Button>
