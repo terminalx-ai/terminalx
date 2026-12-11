@@ -23,7 +23,7 @@ import {
   type TxLiveActivitiesNativeModule,
 } from "../../modules/tx-live-activities";
 import type { SessionSummary } from "../data/host-api";
-import { BOT_QUESTION, type HostNotification } from "./filter";
+import { AUTOMATION_FAILED, BOT_QUESTION, RUN_APPROVAL_GATE, SWARM_NEEDS_YOU, type HostNotification } from "./filter";
 import {
   followedSessions,
   machineOn,
@@ -171,11 +171,17 @@ export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActiv
 
 /** Maps an incoming `HostNotification` event to a live activity turn state, or `null` if unrelated. */
 export function mapNotificationEventToLiveState(event: HostNotification): LiveActivityTurnState | null {
-  if (event.kind === "approval" || event.approval) return "needs_approval";
-  if (event.kind === "question" || event.kind === BOT_QUESTION || event.question || event.botQuestion) {
+  if (event.kind === "approval" || event.kind === RUN_APPROVAL_GATE || event.approval) return "needs_approval";
+  if (
+    event.kind === "question" ||
+    event.kind === BOT_QUESTION ||
+    event.kind === SWARM_NEEDS_YOU ||
+    event.question ||
+    event.botQuestion
+  ) {
     return "needs_answer";
   }
-  if (event.kind === "finished" || event.kind === "failed") return "done";
+  if (event.kind === "finished" || event.kind === "failed" || event.kind === AUTOMATION_FAILED) return "done";
   return null;
 }
 

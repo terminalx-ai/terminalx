@@ -250,7 +250,13 @@ async function reconcileNow(hostId: string, catchUp: boolean): Promise<boolean> 
     return false;
   }
   const offered = await offeredFeatures(delivery.connection);
-  const filter = offered.notificationFilters === 1 ? subscribeFilter(await loadNotificationSettings(), hostId, offered.bots === 1) : null;
+  const filter = offered.notificationFilters === 1
+    ? subscribeFilter(await loadNotificationSettings(), hostId, {
+        bots: offered.bots === 1,
+        swarmOrchestration: offered.swarmOrchestration === 1,
+        automations: offered.automations === 1,
+      })
+    : null;
   if (!current()) return false;
   const filterKey = filter ? JSON.stringify(filter) : null;
   if (delivery.unsubscribe && delivery.filterKey === filterKey && !catchUp) return true;
@@ -297,7 +303,9 @@ async function catchUpMissed(hostId: string, connection: HostConnection, filter:
  * What the Mac offers that the subscription depends on: whether it reads a subscribe filter
  * (`notificationFilters`) and whether it sends its bots' questions (`bots`, PRO-479).
  */
-async function offeredFeatures(connection: HostConnection): Promise<{ notificationFilters?: unknown; bots?: unknown }> {
+async function offeredFeatures(
+  connection: HostConnection,
+): Promise<{ notificationFilters?: unknown; bots?: unknown; swarmOrchestration?: unknown; automations?: unknown }> {
   try {
     const result = await connection.request<Record<string, unknown>>("sync.capabilities");
     return result.ok && result.value && typeof result.value === "object" ? result.value : {};
@@ -370,6 +378,9 @@ export function parseNotification(value: unknown): HostNotification | null {
   const question = parseQuestion(record.question);
   const approval = record.approval && typeof record.approval === "object" && typeof (record.approval as { requestId?: unknown }).requestId === "string" ? { requestId: (record.approval as { requestId: string }).requestId } : null;
   const botQuestion = parseBotQuestion(record.botQuestion);
+  const swarm = parseSwarmNotice(record.swarm);
+  const run = parseRunApprovalNotice(record.run);
+  const automation = parseAutomationFailedNotice(record.automation);
   return {
     seq: record.seq as number,
     epoch: record.epoch,
@@ -382,6 +393,41 @@ export function parseNotification(value: unknown): HostNotification | null {
     ...(question ? { question } : {}),
     ...(approval ? { approval } : {}),
     ...(botQuestion ? { botQuestion } : {}),
+    ...(swarm ? { swarm } : {}),
+    ...(run ? { run } : {}),
+    ...(automation ? { automation } : {}),
+  };
+}
+
+function parseSwarmNotice(value: unknown): HostNotification["swarm"] | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const out: NonNullable<HostNotification["swarm"]> = {
+    ...(typeof record.swarmId === "string" && record.swarmId ? { swarmId: record.swarmId } : {}),
+    ...(typeof record.member === "string" && record.member ? { member: record.member } : {}),
+    ...(Number.isSafeInteger(record.seq) ? { seq: record.seq as number } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function parseRunApprovalNotice(value: unknown): HostNotification["run"] | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.runId !== "string" || !record.runId) return null;
+  return {
+    runId: record.runId,
+    ...(typeof record.pieceId === "string" && record.pieceId ? { pieceId: record.pieceId } : {}),
+  };
+}
+
+function parseAutomationFailedNotice(value: unknown): HostNotification["automation"] | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.automationId !== "string" || !record.automationId) return null;
+  return {
+    automationId: record.automationId,
+    ...(typeof record.runId === "string" && record.runId ? { runId: record.runId } : {}),
+    ...(record.scope === "local" || record.scope === "organization" ? { scope: record.scope } : {}),
   };
 }
 

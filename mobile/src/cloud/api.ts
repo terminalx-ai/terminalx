@@ -44,8 +44,25 @@ export const ORGANIZATION_CREATE_CAPABILITY = "organizations.create.mobile.v1";
 export const WORKSPACE_ARCHIVE_CAPABILITY = "cloud.workspaces.archive.mobile.v1";
 export const WORKSPACE_SETTINGS_CAPABILITY = "cloud.workspaces.settings.mobile.v1";
 export const WORKSPACE_SNAPSHOTS_CAPABILITY = "cloud.workspaces.snapshots.mobile.v1";
+/**
+ * Capability flags for mobile organization cloud schedules / automations routes (PRO-640).
+ * Older servers omit these flags so mobile degrades gracefully without sending unsupported requests.
+ */
+export const ORG_SCHEDULES_CAPABILITY = "cloud.automations.organization.v1";
+export const ORG_SCHEDULES_MOBILE_CAPABILITY = "cloud.schedules.mobile.v1";
 /** Maximum archive retention days accepted by the server (`cloud_workspaces.rs::MAX_ARCHIVE_RETENTION_DAYS`). */
 export const MAX_ARCHIVE_RETENTION_DAYS = 365;
+/** Organization schedule validation bounds matching `src-tauri/src/cloud_workspaces.rs`. */
+export const ORG_SCHEDULE_LIMITS = {
+  nameChars: 80,
+  promptBytes: 32 * 1024,
+  minRunMinutes: 5,
+  maxRunMinutes: 240,
+  defaultRunMinutes: 60,
+} as const;
+/** Modes an org scheduled automation may run in — bypass permissions is never permitted unattended. */
+export const ORG_SCHEDULE_MODES = ["plan", "manual", "auto", "acceptEdits"] as const;
+export type CloudOrgScheduleMode = (typeof ORG_SCHEDULE_MODES)[number];
 /** An organization's name as the server takes it, after trimming (`inputValidation.ORGANIZATION_NAME`). */
 export const ORGANIZATION_NAME = { min: 2, max: 60 } as const;
 
@@ -217,6 +234,16 @@ const REFUSALS: Readonly<Record<string, CloudRefusal>> = {
   cloud_workspace_request_invalid: "invalid-request",
   cloud_workspace_invalid_response: "invalid-response",
   cloud_workspace_unavailable: "unreachable",
+  cloud_workspace_prompt_too_long: "invalid-request",
+  cloud_schedule_not_found: "not-found",
+  cloud_schedule_run_active: "workspace-busy",
+  cloud_schedule_cleanup_pending: "workspace-busy",
+  cloud_schedule_revision_conflict: "workspace-busy",
+  cloud_schedule_needs_approval: "policy-denied",
+  cloud_schedule_runtime_unsupported: "provider-unavailable",
+  cloud_schedule_prompt_shell_command: "invalid-request",
+  cloud_schedule_prompt_slash_command: "invalid-request",
+  cloud_schedule_prompt_file_mention: "invalid-request",
 };
 
 const ROLE = z.enum(["manager", "driver", "viewer", "none"]);
@@ -698,6 +725,174 @@ export type GithubLiveRepository = z.infer<typeof githubLiveRepositorySchema>;
 /** One entry of the organization's set as it is saved. */
 export interface GithubRepositoryChoice { installationId: string; githubRepositoryId: number }
 
+// ── Organization Cloud Schedules / Automations (PRO-640; saas contract §24) ──
+
+const orgScheduleTimingSchema = z.object({
+  preset: z.enum(["hourly", "daily", "weekdays", "weekly"]),
+  hour: z.number().int().min(0).max(23).default(0),
+  minute: z.number().int().min(0).max(59),
+  weekdays: z.array(z.string()).default([]),
+  timezone: z.string().min(1),
+});
+export type CloudOrgScheduleTiming = z.infer<typeof orgScheduleTimingSchema>;
+
+const orgScheduleGithubFilterSchema = z.object({
+  field: z.enum(["label", "author", "baseBranch"]),
+  operator: z.enum(["is", "is-not"]),
+  value: z.string().min(1),
+});
+export type CloudOrgScheduleGithubFilter = z.infer<typeof orgScheduleGithubFilterSchema>;
+
+const orgScheduleGithubTriggerSchema = z.object({
+  repositoryId: z.string().min(1),
+  event: z.enum(["opened", "pushed", "merged"]),
+  filters: z.array(orgScheduleGithubFilterSchema).default([]),
+  allowForkPullRequests: z.boolean().default(false),
+});
+export type CloudOrgScheduleGithubTrigger = z.infer<typeof orgScheduleGithubTriggerSchema>;
+
+/** Read-only webhook metadata: never exposes a raw webhook secret. */
+const orgScheduleWebhookTriggerSchema = z.object({
+  url: HTTPS_URL.optional().catch(undefined),
+  path: z.string().optional(),
+  secretUpdatedAt: millis.nullish(),
+});
+export type CloudOrgScheduleWebhookTrigger = z.infer<typeof orgScheduleWebhookTriggerSchema>;
+
+const orgScheduleEstimateSchema = z.object({
+  currency: z.string(),
+  hourlyMicros: micros,
+  perRunMaxMinutes: z.number().int().nonnegative().nullish(),
+  createPerRunMinutes: z.number().int().nonnegative().nullish(),
+  perRunMaxMicros: micros,
+  monthlyRuns: z.number().int().nonnegative(),
+  monthlyMaxMicros: micros,
+  keepsMachineRunning: z.boolean().default(false),
+  runningSlots: z.number().int().nonnegative().default(1),
+  maxRunsPerDay: z.number().int().nonnegative(),
+});
+export type CloudOrgScheduleEstimate = z.infer<typeof orgScheduleEstimateSchema>;
+
+const orgScheduleCreatorSchema = z.object({
+  userId: z.string().min(1),
+  displayName: z.string().nullish(),
+});
+export type CloudOrgScheduleCreator = z.infer<typeof orgScheduleCreatorSchema>;
+
+const orgScheduleRunSchema = z.object({
+  id: z.string().min(1),
+  scheduledFor: millis,
+  trigger: z.string().default(""),
+  workspaceId: z.string().nullish(),
+  workBranch: z.string().nullish(),
+  archiveAt: millis.nullish(),
+  archivedAt: millis.nullish(),
+  state: z.string().min(1),
+  category: z.string().nullish(),
+  sessionId: z.string().nullish(),
+  tabId: z.string().nullish(),
+  startedAt: millis.nullish(),
+  finishedAt: millis.nullish(),
+});
+export type CloudOrgScheduleRun = z.infer<typeof orgScheduleRunSchema>;
+
+const orgScheduleSchema = z.object({
+  id: z.string().min(1),
+  updatedAt: millis.nullish(),
+  consoleUrl: HTTPS_URL.nullish().catch(undefined),
+  workspaceId: z.string().min(1),
+  name: z.string(),
+  createdBy: z.string().default(""),
+  creator: orgScheduleCreatorSchema.nullish(),
+  agent: z.string().min(1),
+  model: z.string().nullish(),
+  effort: z.string().nullish(),
+  mode: z.string().nullish(),
+  promptBytes: z.number().int().nonnegative().default(0),
+  schedule: orgScheduleTimingSchema.nullish(),
+  githubTrigger: orgScheduleGithubTriggerSchema.nullish(),
+  webhookTrigger: orgScheduleWebhookTriggerSchema.nullish(),
+  workspaceMode: z.enum(["existing", "fresh"]).catch("existing"),
+  archiveAfterDays: z.number().int().positive().nullish(),
+  archiveOnPrMerge: z.boolean().default(false),
+  missedRunPolicy: z.string().default("skip"),
+  completionPolicy: z.string().default("suspend"),
+  maxRunMinutes: z.number().int().positive().default(ORG_SCHEDULE_LIMITS.defaultRunMinutes),
+  /** `"active"` or `"paused"`. */
+  state: z.string().min(1),
+  pausedReason: z.string().nullish(),
+  nextRunAt: millis.nullish(),
+  lastRunAt: millis.nullish(),
+  estimate: orgScheduleEstimateSchema.nullish(),
+  lastRun: orgScheduleRunSchema.nullish(),
+});
+export type CloudOrgSchedule = z.infer<typeof orgScheduleSchema>;
+
+const orgSchedulesListSchema = z.object({
+  schedules: z.array(orgScheduleSchema),
+});
+
+const orgScheduleAnswerSchema = z.object({
+  schedule: orgScheduleSchema,
+});
+
+const orgScheduleDetailSchema = z.object({
+  schedule: orgScheduleSchema,
+  runs: z.array(orgScheduleRunSchema).default([]),
+});
+
+const orgScheduleRunNowSchema = z.object({
+  run: orgScheduleRunSchema,
+  duplicate: z.boolean().default(false),
+});
+export type CloudOrgScheduleRunNowResult = z.infer<typeof orgScheduleRunNowSchema>;
+
+/** Input to create an organization cloud schedule / automation (`POST /cloud-schedules`). */
+export interface CloudOrgScheduleCreateInput {
+  workspaceId: string;
+  name: string;
+  agent: string;
+  model?: string | null;
+  effort?: string | null;
+  /** Must be one of `ORG_SCHEDULE_MODES` — `"bypass"` is always rejected. */
+  mode: CloudOrgScheduleMode;
+  prompt: string;
+  schedule?: CloudOrgScheduleTiming | null;
+  githubTrigger?: CloudOrgScheduleGithubTrigger | null;
+  webhookTrigger?: Record<string, never> | null;
+  workspaceMode?: "existing" | "fresh";
+  archiveAfterDays?: number | null;
+  archiveOnPrMerge?: boolean;
+  missedRunPolicy?: "skip" | "run-once";
+  completionPolicy?: "suspend" | "keep";
+  maxRunMinutes?: number;
+  /** Explicit acknowledgement that scheduled runs may start billed compute. */
+  confirmProviderSpend: true;
+}
+
+/** Input to update an organization cloud schedule (`PATCH /cloud-schedules/:id`). */
+export interface CloudOrgScheduleUpdateInput {
+  workspaceId?: string;
+  name?: string;
+  agent?: string;
+  model?: string | null;
+  effort?: string | null;
+  mode?: CloudOrgScheduleMode;
+  prompt?: string;
+  schedule?: CloudOrgScheduleTiming | null;
+  githubTrigger?: CloudOrgScheduleGithubTrigger | null;
+  webhookTrigger?: Record<string, never> | null;
+  workspaceMode?: "existing" | "fresh";
+  archiveAfterDays?: number | null;
+  archiveOnPrMerge?: boolean;
+  missedRunPolicy?: "skip" | "run-once";
+  completionPolicy?: "suspend" | "keep";
+  maxRunMinutes?: number;
+  /** Optimistic concurrency guard matching `schedule.updatedAt`. */
+  expectedUpdatedAt?: number;
+  confirmProviderSpend?: true;
+}
+
 export interface CloudApiOptions {
   /** `https://login.terminalx.ai`. */
   origin: string;
@@ -733,6 +928,9 @@ export class CloudApi {
   /** Whether the server exposes mobile workspace snapshots listing, from the last capabilities read. */
   private phoneWorkspaceSnapshots = false;
 
+  /** Whether the server exposes mobile organization schedules / automations routes, from the last capabilities read. */
+  private phoneOrgSchedules = false;
+
   constructor(private readonly options: CloudApiOptions) {
     this.fetcher = options.fetch ?? fetch;
     // An answer in a shape this app does not know is one thing to every caller: `cloud_workspace_invalid_response`.
@@ -763,6 +961,9 @@ export class CloudApi {
     this.phoneArchive = parsed.capabilities?.flags[WORKSPACE_ARCHIVE_CAPABILITY] === true;
     this.phoneWorkspaceSettings = parsed.capabilities?.flags[WORKSPACE_SETTINGS_CAPABILITY] === true;
     this.phoneWorkspaceSnapshots = parsed.capabilities?.flags[WORKSPACE_SNAPSHOTS_CAPABILITY] === true;
+    this.phoneOrgSchedules =
+      parsed.capabilities?.flags[ORG_SCHEDULES_CAPABILITY] === true ||
+      parsed.capabilities?.flags[ORG_SCHEDULES_MOBILE_CAPABILITY] === true;
     return parsed.organizations;
   }
 
@@ -847,6 +1048,11 @@ export class CloudApi {
   /** Whether this server supports listing workspace snapshots from mobile, as of the last organizations read. */
   listsWorkspaceSnapshots(): boolean {
     return this.phoneWorkspaceSnapshots;
+  }
+
+  /** Whether this server supports managing organization cloud schedules / automations from mobile, as of the last organizations read. */
+  managesOrgSchedules(): boolean {
+    return this.phoneOrgSchedules;
   }
 
   /**
@@ -1272,6 +1478,108 @@ export class CloudApi {
     return read(githubAppSchema, await this.request("PUT", `${base(orgId)}/github-app/repositories`, body));
   }
 
+  // ── Organization Cloud Schedules / Automations (PRO-640) ──
+
+  /**
+   * List organization cloud schedules / automations, optionally filtered to one workspace.
+   * Works even when the user's local Mac is offline; never wakes any workspace.
+   */
+  async listOrgSchedules(orgId: string, options: { workspaceId?: string } = {}): Promise<CloudOrgSchedule[]> {
+    const workspaceId = options.workspaceId?.trim();
+    if (options.workspaceId !== undefined && !workspaceId) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const query = workspaceId ? `?workspaceId=${id(workspaceId)}` : "";
+    const answer = read(orgSchedulesListSchema, await this.request("GET", `${base(orgId)}/cloud-schedules${query}`));
+    if (workspaceId && answer.schedules.some((item) => item.workspaceId !== workspaceId)) {
+      throw invalidResponse();
+    }
+    return answer.schedules;
+  }
+
+  /**
+   * Create an organization cloud schedule / automation.
+   * Enforces non-bypass permission modes, prompt/name bounds, trigger presence, and explicit spend confirmation.
+   */
+  async createOrgSchedule(orgId: string, input: CloudOrgScheduleCreateInput): Promise<CloudOrgSchedule> {
+    if (input.confirmProviderSpend !== true) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const body = orgScheduleCreateBody(input);
+    const answer = read(orgScheduleAnswerSchema, await this.request("POST", `${base(orgId)}/cloud-schedules`, body));
+    if (answer.schedule.workspaceId !== input.workspaceId.trim()) throw invalidResponse();
+    return answer.schedule;
+  }
+
+  /**
+   * Update an organization cloud schedule / automation (`PATCH /cloud-schedules/:scheduleId`).
+   * Supports optimistic concurrency via `expectedUpdatedAt`.
+   */
+  async updateOrgSchedule(orgId: string, scheduleId: string, patch: CloudOrgScheduleUpdateInput): Promise<CloudOrgSchedule> {
+    const cleanId = scheduleId.trim();
+    if (!cleanId) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    const body = orgScheduleUpdateBody(patch);
+    const answer = read(orgScheduleAnswerSchema, await this.request("PATCH", `${base(orgId)}/cloud-schedules/${id(cleanId)}`, body));
+    if (answer.schedule.id !== cleanId) throw invalidResponse();
+    return answer.schedule;
+  }
+
+  /** Delete an organization cloud schedule, its prompt, and its run history. */
+  async deleteOrgSchedule(orgId: string, scheduleId: string): Promise<void> {
+    const cleanId = scheduleId.trim();
+    if (!cleanId) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    await this.request("DELETE", `${base(orgId)}/cloud-schedules/${id(cleanId)}`);
+  }
+
+  /**
+   * Enable (`resume`) or disable (`pause`) an organization cloud schedule.
+   * Resuming sends `confirmProviderSpend: true` because active schedules can start billed compute.
+   */
+  async setOrgScheduleEnabled(
+    orgId: string,
+    scheduleId: string,
+    enabled: boolean,
+    options: { confirmProviderSpend?: true } = {},
+  ): Promise<CloudOrgSchedule> {
+    const cleanId = scheduleId.trim();
+    if (!cleanId) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    const action = enabled ? "resume" : "pause";
+    const body = enabled ? { confirmProviderSpend: options.confirmProviderSpend ?? true } : {};
+    const answer = read(orgScheduleAnswerSchema, await this.request("POST", `${base(orgId)}/cloud-schedules/${id(cleanId)}/${action}`, body));
+    if (answer.schedule.id !== cleanId) throw invalidResponse();
+    return answer.schedule;
+  }
+
+  /**
+   * Trigger an immediate manual run of an organization cloud schedule.
+   * Requires an idempotency key so retries never launch duplicate billed compute runs.
+   */
+  async runOrgScheduleNow(
+    orgId: string,
+    scheduleId: string,
+    idempotencyKey: string,
+    options: { confirmProviderSpend?: true } = {},
+  ): Promise<CloudOrgScheduleRunNowResult> {
+    const cleanId = scheduleId.trim();
+    if (!cleanId || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    const body = { confirmProviderSpend: options.confirmProviderSpend ?? true };
+    return read(
+      orgScheduleRunNowSchema,
+      await this.request("POST", `${base(orgId)}/cloud-schedules/${id(cleanId)}/run-now`, body, { "Idempotency-Key": idempotencyKey }),
+    );
+  }
+
+  /** List recent runs for an organization cloud schedule (newest first). */
+  async listOrgScheduleRuns(orgId: string, scheduleId: string): Promise<CloudOrgScheduleRun[]> {
+    const cleanId = scheduleId.trim();
+    if (!cleanId) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    const answer = read(orgScheduleDetailSchema, await this.request("GET", `${base(orgId)}/cloud-schedules/${id(cleanId)}`));
+    if (answer.schedule.id !== cleanId) throw invalidResponse();
+    return answer.runs;
+  }
+
   private async request(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, headers: Record<string, string> = {}, secrets: readonly string[] = []): Promise<unknown> {
     const token = await this.options.accessToken();
     if (!token) throw new NotSentSignedOutError();
@@ -1379,4 +1687,126 @@ function credentialFor(provider: CloudCredentialProvider, body: unknown): CloudC
 function firstRun(setup: CloudFirstRunSetup) {
   const repositories = (setup.repositories ?? []).map((repository) => ({ sourceProvider: "github" as const, cloneUrl: repository.cloneUrl, ...(repository.ref ? { ref: repository.ref } : {}) }));
   return { version: 1 as const, credentialIds: [...setup.credentialIds], ...(repositories.length ? { repositories } : {}) };
+}
+
+function isValidOrgScheduleMode(mode: unknown): mode is CloudOrgScheduleMode {
+  return typeof mode === "string" && (ORG_SCHEDULE_MODES as readonly string[]).includes(mode);
+}
+
+function validateOrgSchedulePrompt(prompt: string): void {
+  if (!prompt.trim() || prompt.includes("\u0000") || new TextEncoder().encode(prompt).length > ORG_SCHEDULE_LIMITS.promptBytes) {
+    throw new CloudApiError("cloud_workspace_prompt_too_long", 422);
+  }
+}
+
+function validateOrgScheduleName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed || [...trimmed].length > ORG_SCHEDULE_LIMITS.nameChars || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new CloudApiError("cloud_workspace_request_invalid", 422);
+  }
+  return trimmed;
+}
+
+function validateOrgScheduleRunMinutes(minutes: number): void {
+  if (!Number.isInteger(minutes) || minutes < ORG_SCHEDULE_LIMITS.minRunMinutes || minutes > ORG_SCHEDULE_LIMITS.maxRunMinutes) {
+    throw new CloudApiError("cloud_workspace_request_invalid", 422);
+  }
+}
+
+function orgScheduleCreateBody(input: CloudOrgScheduleCreateInput): Record<string, unknown> {
+  const workspaceId = input.workspaceId.trim();
+  const name = validateOrgScheduleName(input.name);
+  if (!workspaceId || !/^[a-z0-9-]{1,32}$/.test(input.agent) || !isValidOrgScheduleMode(input.mode)) {
+    throw new CloudApiError("cloud_workspace_request_invalid", 422);
+  }
+  validateOrgSchedulePrompt(input.prompt);
+  const maxRunMinutes = input.maxRunMinutes ?? ORG_SCHEDULE_LIMITS.defaultRunMinutes;
+  validateOrgScheduleRunMinutes(maxRunMinutes);
+  const triggerCount = [input.schedule, input.githubTrigger, input.webhookTrigger].filter((v) => v !== undefined && v !== null).length;
+  if (triggerCount !== 1) {
+    throw new CloudApiError("cloud_workspace_request_invalid", 422);
+  }
+  if (
+    input.archiveAfterDays !== undefined &&
+    input.archiveAfterDays !== null &&
+    (!Number.isInteger(input.archiveAfterDays) || input.archiveAfterDays < 1 || input.archiveAfterDays > MAX_ARCHIVE_RETENTION_DAYS)
+  ) {
+    throw new CloudApiError("cloud_workspace_request_invalid", 422);
+  }
+  return {
+    workspaceId,
+    name,
+    agent: input.agent,
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.effort ? { effort: input.effort } : {}),
+    mode: input.mode,
+    prompt: input.prompt,
+    ...(input.schedule ? { schedule: input.schedule } : {}),
+    ...(input.githubTrigger ? { githubTrigger: input.githubTrigger } : {}),
+    ...(input.webhookTrigger ? { webhookTrigger: {} } : {}),
+    ...(input.workspaceMode ? { workspaceMode: input.workspaceMode } : {}),
+    ...(input.archiveAfterDays !== undefined && input.archiveAfterDays !== null ? { archiveAfterDays: input.archiveAfterDays } : {}),
+    ...(input.archiveOnPrMerge !== undefined ? { archiveOnPrMerge: input.archiveOnPrMerge } : {}),
+    missedRunPolicy: input.missedRunPolicy ?? "skip",
+    completionPolicy: input.completionPolicy ?? "suspend",
+    maxRunMinutes,
+    confirmProviderSpend: true,
+  };
+}
+
+function orgScheduleUpdateBody(patch: CloudOrgScheduleUpdateInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (patch.workspaceId !== undefined) {
+    const workspaceId = patch.workspaceId.trim();
+    if (!workspaceId) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    body.workspaceId = workspaceId;
+  }
+  if (patch.name !== undefined) body.name = validateOrgScheduleName(patch.name);
+  if (patch.agent !== undefined) {
+    if (!/^[a-z0-9-]{1,32}$/.test(patch.agent)) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    body.agent = patch.agent;
+  }
+  if (patch.model !== undefined) body.model = patch.model;
+  if (patch.effort !== undefined) body.effort = patch.effort;
+  if (patch.mode !== undefined) {
+    if (!isValidOrgScheduleMode(patch.mode)) throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    body.mode = patch.mode;
+  }
+  if (patch.prompt !== undefined) {
+    validateOrgSchedulePrompt(patch.prompt);
+    body.prompt = patch.prompt;
+  }
+  if (patch.schedule !== undefined) body.schedule = patch.schedule;
+  if (patch.githubTrigger !== undefined) body.githubTrigger = patch.githubTrigger;
+  if (patch.webhookTrigger !== undefined) body.webhookTrigger = patch.webhookTrigger ? {} : null;
+  if (patch.workspaceMode !== undefined) body.workspaceMode = patch.workspaceMode;
+  if (patch.archiveAfterDays !== undefined) {
+    if (
+      patch.archiveAfterDays !== null &&
+      (!Number.isInteger(patch.archiveAfterDays) || patch.archiveAfterDays < 1 || patch.archiveAfterDays > MAX_ARCHIVE_RETENTION_DAYS)
+    ) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    body.archiveAfterDays = patch.archiveAfterDays;
+  }
+  if (patch.archiveOnPrMerge !== undefined) body.archiveOnPrMerge = patch.archiveOnPrMerge;
+  if (patch.missedRunPolicy !== undefined) body.missedRunPolicy = patch.missedRunPolicy;
+  if (patch.completionPolicy !== undefined) body.completionPolicy = patch.completionPolicy;
+  if (patch.maxRunMinutes !== undefined) {
+    validateOrgScheduleRunMinutes(patch.maxRunMinutes);
+    body.maxRunMinutes = patch.maxRunMinutes;
+  }
+  if (Object.keys(body).length === 0) {
+    throw new CloudApiError("cloud_workspace_request_invalid", 422);
+  }
+  if (patch.expectedUpdatedAt !== undefined) {
+    if (!Number.isSafeInteger(patch.expectedUpdatedAt) || patch.expectedUpdatedAt <= 0) {
+      throw new CloudApiError("cloud_workspace_request_invalid", 422);
+    }
+    body.expectedUpdatedAt = patch.expectedUpdatedAt;
+  }
+  if (patch.confirmProviderSpend !== undefined) {
+    body.confirmProviderSpend = patch.confirmProviderSpend;
+  }
+  return body;
 }
