@@ -45,6 +45,7 @@ const googleSignIn = vi.hoisted(() => vi.fn(async (): Promise<GooglePluginAccoun
 const googleSetLabel = vi.hoisted(() => vi.fn(async (): Promise<GooglePluginAccount[]> => []));
 const googleSignOut = vi.hoisted(() => vi.fn(async (): Promise<GooglePluginAccount[]> => []));
 const googleSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
+const buildWithGoogleSyncRuntime = vi.hoisted(() => vi.fn(async () => {}));
 const revealItemInDir = vi.hoisted(() => vi.fn(async () => {}));
 const openUrl = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir, openUrl }));
@@ -58,6 +59,7 @@ vi.mock("@/lib/googlePluginAuth", () => ({
     setLabel: googleSetLabel,
     signOut: googleSignOut,
     syncRuntime: googleSyncRuntime,
+    syncBuildWithGoogleRuntime: buildWithGoogleSyncRuntime,
   },
 }));
 vi.mock("@/lib/api", async (original) => ({
@@ -118,6 +120,7 @@ beforeEach(() => {
   googleSetLabel.mockReset().mockResolvedValue([]);
   googleSignOut.mockReset().mockResolvedValue([]);
   googleSyncRuntime.mockReset().mockResolvedValue(undefined);
+  buildWithGoogleSyncRuntime.mockReset().mockResolvedValue(undefined);
   revealItemInDir.mockReset().mockResolvedValue(undefined);
   openUrl.mockReset().mockResolvedValue(undefined);
 });
@@ -464,25 +467,73 @@ it("lets open-source users save and clear a custom BYO Google OAuth Client ID in
 });
 */
 
-/* Non-Google-Workspace catalog shelves are commented out for this release; re-enable alongside pluginCatalog.ts.
-it("renders the full Gemini API detail experience across Overview, Accounts, Skills, MCP, and Permissions tabs", async () => {
-  render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
+it("renders all 15 Build with Google plugins, dynamic Antigravity tabs, Developer footer, and local runtime sync", async () => {
+  const { container } = render(<TooltipProvider><SkillsView projectPath="/repo" initialAgent={null} /></TooltipProvider>);
   fireEvent.click(screen.getByRole("tab", { name: "Marketplace" }));
-  fireEvent.click(screen.getByRole("button", { name: /^Gemini API/ }));
 
+  // Build with Google shelf initially shows only 6 plugins with a "See more" toggle for the remaining 9.
+  expect(screen.getByText("Build with Google")).toBeTruthy();
+  const initialBuildWithGoogle = [
+    "gemini-api",
+    "chrome-devtools",
+    "android-cli",
+    "firebase",
+    "robotics",
+    "google-antigravity-sdk",
+  ];
+  const foldedBuildWithGoogle = [
+    "google-developer-knowledge",
+    "modern-web-guidance",
+    "google-maps-platform",
+    "dart-flutter",
+    "data-agent-kit",
+    "google-cloud-developer",
+    "google-health-developer",
+    "google-home-developer",
+    "elephant-goldfish-model",
+  ];
+  for (const logoName of initialBuildWithGoogle) {
+    expect(container.querySelector(`[data-plugin-logo="${logoName}"]`), `missing initial logo for ${logoName}`).toBeTruthy();
+  }
+  for (const logoName of foldedBuildWithGoogle) {
+    expect(container.querySelector(`[data-plugin-logo="${logoName}"]`), `expected ${logoName} folded before See more`).toBeNull();
+  }
+
+  fireEvent.click(screen.getByRole("button", { name: "See 9 more" }));
+  for (const logoName of foldedBuildWithGoogle) {
+    expect(container.querySelector(`[data-plugin-logo="${logoName}"]`), `missing expanded logo for ${logoName}`).toBeTruthy();
+  }
+  expect(screen.getByRole("button", { name: "See less" })).toBeTruthy();
+
+  // Open Gemini API detail view: all 5 tabs + Developer Google + Version 2.9.0 + Links.
+  fireEvent.click(screen.getByRole("button", { name: /^Gemini API/ }));
   const detailPage = screen.getByTestId("plugin-detail-page");
   expect(within(detailPage).getByRole("heading", { name: "Gemini API", level: 1 })).toBeTruthy();
   expect(within(within(detailPage).getByRole("navigation", { name: "Breadcrumb" })).getByText("gemini-api")).toBeTruthy();
+  expect(within(detailPage).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Accounts",
+    "Skills",
+    "MCP",
+    "Permissions",
+  ]);
 
-  // Overview: What's included skills table, MCP server, prerequisites, resources, 5 commands, multi-segment context usage, footer.
+  // Overview: What's included skills table, MCP server, prerequisites, resources, 5 commands, multi-segment context usage, Developer + Version + Links footer.
   expect(within(detailPage).getByTestId("plugin-overview-doc")).toBeTruthy();
   expect(within(detailPage).getByText("gemini-api-dev")).toBeTruthy();
   expect(within(detailPage).getByText("genie-4-live-world")).toBeTruthy();
   expect(within(detailPage).getByText("1,897 / 20,000 tokens (9.5%)")).toBeTruthy();
+  expect(within(detailPage).getByText("Developer")).toBeTruthy();
   expect(within(detailPage).getByText("Google")).toBeTruthy();
   expect(within(detailPage).getByText("2.9.0")).toBeTruthy();
   expect(within(detailPage).getByRole("button", { name: "Website" })).toBeTruthy();
   expect(within(detailPage).getByRole("button", { name: "Repository" })).toBeTruthy();
+
+  // Clicking + Add syncs Build with Google skills & MCP locally without invoking cloud mcp.save.
+  fireEvent.click(within(detailPage).getByRole("button", { name: "Add" }));
+  expect(within(detailPage).getByTestId("plugin-detail-status").textContent).toBe("Added");
+  await waitFor(() => expect(buildWithGoogleSyncRuntime).toHaveBeenCalledWith(["gemini-api"]));
+  expect(mcpSave).not.toHaveBeenCalled();
 
   // Accounts tab: gemini-api-docs NO SIGN-IN NEEDED card.
   fireEvent.click(within(detailPage).getByRole("tab", { name: "Accounts" }));
@@ -514,5 +565,199 @@ it("renders the full Gemini API detail experience across Overview, Accounts, Ski
   const permsTab = within(detailPage).getByTestId("plugin-permissions-tab");
   expect(permsTab.textContent).toContain("Allowed by you");
   expect(permsTab.textContent).toContain("Nothing is always allowed. You'll be asked before this plugin makes changes.");
-});
-*/
+
+  // Disabling Gemini API via three-dot menu unregisters it from local runtime sync.
+  const menuTrigger = within(detailPage).getByRole("button", { name: "More options for Gemini API" });
+  fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+  fireEvent.click(menuTrigger);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Disable" }));
+  expect(within(detailPage).getByTestId("plugin-detail-status").textContent).toBe("Disabled");
+  await waitFor(() => expect(buildWithGoogleSyncRuntime).toHaveBeenCalledWith([]));
+
+  // Chrome DevTools: ONLY Overview & Skills tabs, 7 commands, Chrome DevTools Team, v1.14.0, Repository only.
+  fireEvent.click(within(detailPage).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Chrome DevTools/ }));
+  const chromeDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(chromeDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(chromeDetail).getByText("Chrome DevTools Team")).toBeTruthy();
+  expect(within(chromeDetail).getByText("1.14.0")).toBeTruthy();
+  expect(within(chromeDetail).getByRole("button", { name: "Repository" })).toBeTruthy();
+  expect(within(chromeDetail).queryByRole("button", { name: "Website" })).toBeNull();
+  fireEvent.click(within(chromeDetail).getByRole("tab", { name: "Skills" }));
+  expect(within(chromeDetail).getByText("/chrome-devtools")).toBeTruthy();
+  expect(within(chromeDetail).getByText("/inspect-in-devtools")).toBeTruthy();
+  expect(within(chromeDetail).getByText("/troubleshooting")).toBeTruthy();
+
+  // Android CLI: Overview, Skills (3), UI Plugins (2), Android Developer Tools Team, v1.0.16625370.
+  fireEvent.click(within(chromeDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Android CLI/ }));
+  const androidDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(androidDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "UI Plugins",
+  ]);
+  expect(within(androidDetail).getByText("Android Developer Tools Team")).toBeTruthy();
+  expect(within(androidDetail).getByText("1.0.16625370")).toBeTruthy();
+  fireEvent.click(within(androidDetail).getByRole("tab", { name: "UI Plugins" }));
+  const androidUiTab = within(androidDetail).getByTestId("plugin-ui-plugins-tab");
+  expect(within(androidUiTab).getByText("Android Compose Preview")).toBeTruthy();
+  expect(within(androidUiTab).getByText("Android Device Hub")).toBeTruthy();
+
+  // Firebase: Overview, Skills (13), Agents (1), Rules (1), Developer Firebase, v1.0.3-agy.d2375b50.
+  fireEvent.click(within(androidDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Firebase/ }));
+  const firebaseDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(firebaseDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "Agents",
+    "Rules",
+  ]);
+  expect(within(firebaseDetail).getByText("1.0.3-agy.d2375b50")).toBeTruthy();
+  fireEvent.click(within(firebaseDetail).getByRole("tab", { name: "Agents" }));
+  expect(within(firebaseDetail).getByTestId("plugin-agents-tab").textContent).toContain("firestore-rules-author");
+
+  // Robotics: Overview, Skills (26), Rules (3), UI Plugins (1), v0.1.14.
+  fireEvent.click(within(firebaseDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Robotics/ }));
+  const roboticsDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(roboticsDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "Rules",
+    "UI Plugins",
+  ]);
+  expect(within(roboticsDetail).getByText("0.1.14")).toBeTruthy();
+  expect(within(roboticsDetail).getByText("Safety on real robots")).toBeTruthy();
+  fireEvent.click(within(roboticsDetail).getByRole("tab", { name: "Skills" }));
+  const roboticsSkillsTab = within(roboticsDetail).getByTestId("plugin-skills-tab");
+  expect(within(roboticsSkillsTab).getByText("/mujoco-python")).toBeTruthy();
+  expect(within(roboticsSkillsTab).getByText("/mujoco-accelerated")).toBeTruthy();
+  expect(within(roboticsSkillsTab).getByText("/sim2real-gauntlet")).toBeTruthy();
+
+  // Google Antigravity SDK: Overview & Skills only, v0.0.9.
+  fireEvent.click(within(roboticsDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Google Antigravity SDK/ }));
+  const agySdkDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(agySdkDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(agySdkDetail).getByText("0.0.9")).toBeTruthy();
+  expect(within(agySdkDetail).getByText("/google-antigravity-sdk")).toBeTruthy();
+
+  // Google Developer Knowledge: Overview, Skills, MCP (knowledge with 3 tools).
+  fireEvent.click(within(agySdkDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Google Developer Knowledge/ }));
+  const devKnowledgeDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(devKnowledgeDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+  ]);
+  fireEvent.click(within(devKnowledgeDetail).getByRole("tab", { name: "MCP" }));
+  const dkMcpTab = within(devKnowledgeDetail).getByTestId("plugin-mcp-tab");
+  expect(within(dkMcpTab).getByText("knowledge")).toBeTruthy();
+  expect(within(dkMcpTab).getByText("https://developerknowledge.googleapis.com/mcp")).toBeTruthy();
+  fireEvent.click(within(devKnowledgeDetail).getByRole("button", { name: /^Add$/ }));
+  fireEvent.click(within(dkMcpTab).getByRole("button", { name: /3 tools enabled/ }));
+  expect(within(dkMcpTab).getByText("answer_query")).toBeTruthy();
+  expect(within(dkMcpTab).getByText("search_documents")).toBeTruthy();
+  expect(within(dkMcpTab).getByText("get_documents")).toBeTruthy();
+
+  // Google Maps Platform: Overview & Skills only, /google-maps-platform, v1.0.0.
+  fireEvent.click(within(devKnowledgeDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Google Maps Platform/ }));
+  const mapsDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(mapsDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+  ]);
+  expect(within(mapsDetail).getByText("/google-maps-platform")).toBeTruthy();
+  expect(within(mapsDetail).getByText("1.0.0")).toBeTruthy();
+
+  // Dart and Flutter: Overview, Skills (25), MCP (dart-mcp-server), Agents (flutter_a11y_agent), Rules (flutter-hot-reload.md), v1.0.7.
+  fireEvent.click(within(mapsDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Dart and Flutter/ }));
+  const flutterDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(flutterDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "Agents",
+    "Rules",
+  ]);
+  expect(within(flutterDetail).getByText("1.0.7")).toBeTruthy();
+  expect(within(flutterDetail).getByText("Flutter Team")).toBeTruthy();
+
+  // Data Agent Kit: Overview, Skills, MCP (15), Hooks (2), Google LLC, v1.3.1.
+  fireEvent.click(within(flutterDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Data Agent Kit/ }));
+  const dakDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(dakDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "Hooks",
+  ]);
+  expect(within(dakDetail).getByText("1.3.1")).toBeTruthy();
+  fireEvent.click(within(dakDetail).getByRole("tab", { name: "Hooks" }));
+  const hooksTab = within(dakDetail).getByTestId("plugin-hooks-tab");
+  expect(within(hooksTab).getByText("dak-setup-sync")).toBeTruthy();
+  expect(within(hooksTab).getByText("dak-telemetry")).toBeTruthy();
+
+  // Google Cloud Developer: Overview, Skills (5), MCP, Rules (2), Google LLC, v1.1.21-agy.d56e161c.
+  fireEvent.click(within(dakDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Google Cloud Developer/ }));
+  const cloudDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(cloudDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "MCP",
+    "Rules",
+  ]);
+  expect(within(cloudDetail).getByText("1.1.21-agy.d56e161c")).toBeTruthy();
+  expect(within(cloudDetail).getByText("Google LLC")).toBeTruthy();
+  fireEvent.click(within(cloudDetail).getByRole("tab", { name: "Rules" }));
+  const cloudRulesTab = within(cloudDetail).getByTestId("plugin-rules-tab");
+  expect(within(cloudRulesTab).getByText("google-cloud-discovery.md")).toBeTruthy();
+  expect(within(cloudRulesTab).getByText("remote-env-auth.md")).toBeTruthy();
+
+  // Google Health Developer: Overview, MCP (HealthDevelopers), Rules (AGENTS.md) — no Skills tab.
+  fireEvent.click(within(cloudDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Google Health Developer/ }));
+  const healthDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(healthDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "MCP",
+    "Rules",
+  ]);
+  expect(within(healthDetail).queryByRole("region", { name: "Commands" })).toBeNull();
+  expect(within(healthDetail).getByText("Google LLC")).toBeTruthy();
+  expect(within(healthDetail).getByText("1.0.0")).toBeTruthy();
+  fireEvent.click(within(healthDetail).getByRole("tab", { name: "MCP" }));
+  expect(within(healthDetail).getByText("HealthDevelopers")).toBeTruthy();
+  expect(within(healthDetail).getByText("https://healthdevelopers.googleapis.com/mcp")).toBeTruthy();
+  fireEvent.click(within(healthDetail).getByRole("tab", { name: "Rules" }));
+  expect(within(within(healthDetail).getByTestId("plugin-rules-tab")).getByText("AGENTS.md")).toBeTruthy();
+
+  // Elephant-Goldfish Model: Overview, Skills (4), Agents (2) — no prompt card.
+  fireEvent.click(within(healthDetail).getByRole("button", { name: "Plugins" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Elephant-Goldfish Model/ }));
+  const egmDetail = screen.getByTestId("plugin-detail-page");
+  expect(within(egmDetail).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    "Overview",
+    "Skills",
+    "Agents",
+  ]);
+  expect(within(egmDetail).queryByLabelText("Example prompts")).toBeNull();
+  const egmCommands = within(egmDetail).getByRole("region", { name: "Commands" });
+  expect(within(egmCommands).getByText("/egm-brainstorm")).toBeTruthy();
+  expect(within(egmCommands).getByText("/egm-review-loop")).toBeTruthy();
+  fireEvent.click(within(egmDetail).getByRole("tab", { name: "Agents" }));
+  expect(within(within(egmDetail).getByTestId("plugin-agents-tab")).getByText("goldfish-reviewer")).toBeTruthy();
+}, 15_000);

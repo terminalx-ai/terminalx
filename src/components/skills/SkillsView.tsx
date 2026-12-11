@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   EllipsisVertical,
   ExternalLink,
@@ -44,6 +45,7 @@ import {
 import { AUTH_LABELS, agentsLabel, checkedOnOpen, mcp, recommendedAdded, sharingOrganizations, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
 import {
   ALL_CATALOG_ITEMS,
+  BUILD_WITH_GOOGLE_PLUGIN_NAMES,
   CATALOG,
   CONTEXT_TOKEN_BUDGET,
   FEATURED,
@@ -58,7 +60,73 @@ import type { DiscoveredSkill, SkillDetail, SkillSource } from "@/types/skills";
 type AgentFilter = "claude" | "codex" | "both" | null;
 type CustomizationsTab = "marketplace" | "installed";
 type InstalledCategory = "all" | "skills" | "plugins" | "mcp";
-type PluginDetailTab = "overview" | "accounts" | "skills" | "mcp" | "permissions";
+type PluginDetailTab = "overview" | "accounts" | "skills" | "mcp" | "agents" | "rules" | "hooks" | "ui-plugins" | "permissions";
+
+function PluginDocCodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(code).catch(() => {});
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <div className="my-2.5 overflow-hidden rounded-lg border border-hairline bg-well">
+      <div className="flex items-center justify-between border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground">
+        <span className="font-mono">{lang || "text"}</span>
+        <button
+          type="button"
+          aria-label={`Copy ${lang || "code"} snippet`}
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          {copied ? <Check className="size-3 text-add" aria-hidden /> : <Copy className="size-3" aria-hidden />}
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+      <pre className="overflow-x-auto px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground/95">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+/**
+ * Renders plugin README markdown while extracting fenced code blocks into lightweight
+ * copyable cards so plugin detail pages never rely on Streamdown's lazy syntax-highlighter chunk.
+ */
+function PluginDocContent({ text }: { text: string }) {
+  const parts = useMemo(() => {
+    const out: Array<{ kind: "md"; text: string } | { kind: "code"; lang: string; code: string }> = [];
+    const fence = /```([\w-]*)\r?\n([\s\S]*?)```/g;
+    let cursor = 0;
+    for (const match of text.matchAll(fence)) {
+      const idx = match.index ?? 0;
+      if (idx > cursor) {
+        const chunk = text.slice(cursor, idx).trim();
+        if (chunk) out.push({ kind: "md", text: chunk });
+      }
+      out.push({ kind: "code", lang: match[1] ?? "", code: (match[2] ?? "").replace(/\r?\n$/, "") });
+      cursor = idx + match[0].length;
+    }
+    if (cursor < text.length) {
+      const tail = text.slice(cursor).trim();
+      if (tail) out.push({ kind: "md", text: tail });
+    }
+    return out;
+  }, [text]);
+
+  return (
+    <div className="flex flex-col gap-2">
+      {parts.map((part, index) =>
+        part.kind === "code" ? (
+          <PluginDocCodeBlock key={`code-${index}`} lang={part.lang} code={part.code} />
+        ) : (
+          <Markdown key={`md-${index}`} text={part.text} webLinksOnly remoteImages={false} />
+        ),
+      )}
+    </div>
+  );
+}
 
 function openExternalLink(url: string): void {
   void Promise.resolve()
@@ -194,6 +262,31 @@ export function SkillsView({ projectPath, initialAgent }: { projectPath: string 
       .then(() => invalidateLocalCommands())
       .catch(() => {});
   }, [enabledGooglePluginsKey]);
+
+  // Sync managed Build with Google SKILL.md files and HTTP/stdio MCP entries
+  // locally into ~/.claude and ~/.codex whenever enabled plugins change.
+  const enabledBuildWithGoogleKey = useMemo(() => {
+    const disabledSet = new Set(marketplaceState.disabled);
+    const active = marketplaceState.added
+      .filter((name) => BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(name) && !disabledSet.has(name))
+      .sort();
+    return active.join(",");
+  }, [marketplaceState.added, marketplaceState.disabled]);
+
+  const syncedBuildWithGoogleKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof googlePluginAuth?.syncBuildWithGoogleRuntime !== "function") return;
+    if (syncedBuildWithGoogleKeyRef.current === null && enabledBuildWithGoogleKey === "") {
+      syncedBuildWithGoogleKeyRef.current = "";
+      return;
+    }
+    if (syncedBuildWithGoogleKeyRef.current === enabledBuildWithGoogleKey) return;
+    syncedBuildWithGoogleKeyRef.current = enabledBuildWithGoogleKey;
+    const enabledList = enabledBuildWithGoogleKey ? enabledBuildWithGoogleKey.split(",") : [];
+    void Promise.resolve(googlePluginAuth.syncBuildWithGoogleRuntime(enabledList))
+      .then(() => invalidateLocalCommands())
+      .catch(() => {});
+  }, [enabledBuildWithGoogleKey]);
 
   useEffect(() => {
     let live = true;
@@ -1374,7 +1467,9 @@ function PluginCard({
         onClick={onSelect}
         className="flex min-w-0 flex-1 items-center gap-3.5 rounded-lg py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
-        <PluginLogo name={item.name} icon={item.icon} tint={item.tint} boxClassName={cn(disabled && "opacity-50")} />
+        <span className={cn("flex size-10 shrink-0 items-center justify-center", disabled && "opacity-50")}>
+          <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-8" />
+        </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             <span className={cn("truncate text-sm font-medium text-foreground", disabled && "text-muted-foreground")}>{item.title}</span>
@@ -1454,10 +1549,9 @@ function CatalogSection({
         <button
           type="button"
           onClick={onToggle}
-          className="mt-2 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+          className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
-          <Plus aria-hidden className={cn("size-3.5 transition-transform", expanded && "rotate-45")} />
-          {expanded ? "See less" : hidden === 1 ? "See 1 more" : `See ${hidden} more`}
+          {expanded ? "See less" : `See ${hidden} more`}
         </button>
       )}
     </section>
@@ -2079,18 +2173,36 @@ function PluginDetailPage({
 }) {
   const [subTab, setSubTab] = useState<PluginDetailTab>(initialTab);
   const [commandsOpen, setCommandsOpen] = useState(true);
+  const [agentsOpen, setAgentsOpen] = useState(true);
+  const [rulesOpen, setRulesOpen] = useState(true);
+  const [hooksOpen, setHooksOpen] = useState(true);
   const [mcpServersOpen, setMcpServersOpen] = useState(true);
   const [skillsBreakdownOpen, setSkillsBreakdownOpen] = useState(false);
+  const [rulesBreakdownOpen, setRulesBreakdownOpen] = useState(false);
   const [mcpBreakdownOpen, setMcpBreakdownOpen] = useState(false);
   const [expandedMcpServers, setExpandedMcpServers] = useState<Record<string, boolean>>({});
   const [expandedSkillCmd, setExpandedSkillCmd] = useState<string | null>(null);
+  const [expandedRuleName, setExpandedRuleName] = useState<string | null>(null);
 
   const detail = useMemo(() => resolvePluginDetail(item), [item]);
   const hasMcpTab = detail.mcpServers.length > 0 || !!mcpRow;
+  const hasRemoteMcp = detail.mcpServers.some(
+    (server) => server.url.startsWith("http://") || server.url.startsWith("https://"),
+  );
+  const hasAccountsTab = !!detail.auth || item.name === "gemini-api" || (added && hasRemoteMcp) || !!item.mcp || !!mcpRow;
+  const hasSkillsTab = detail.commands.length > 0;
+  const hasAgentsTab = detail.agents.length > 0;
+  const hasRulesTab = detail.rules.length > 0;
+  const hasHooksTab = detail.hooks.length > 0;
+  const hasUiPluginsTab = detail.uiPlugins.length > 0;
+  const hasPermissionsTab = !!detail.auth || item.name === "gemini-api" || (added && hasMcpTab);
+  const showDeveloper = BUILD_WITH_GOOGLE_PLUGIN_NAMES.has(item.name) && !!detail.developer;
   const skillPctNum = (detail.skillTokens / CONTEXT_TOKEN_BUDGET) * 100;
+  const rulePctNum = (detail.ruleTokens / CONTEXT_TOKEN_BUDGET) * 100;
   const mcpPctNum = (detail.mcpTokens / CONTEXT_TOKEN_BUDGET) * 100;
   const totalPctNum = (detail.totalTokens / CONTEXT_TOKEN_BUDGET) * 100;
   const skillPctLabel = skillPctNum.toFixed(1);
+  const rulePctLabel = rulePctNum.toFixed(1);
   const mcpPctLabel = mcpPctNum.toFixed(1);
   const totalPctLabel = totalPctNum.toFixed(1);
   const hasNoSignInMcp = !detail.auth && detail.mcpServers.some((server) => server.noSignInNeeded);
@@ -2099,12 +2211,16 @@ function PluginDetailPage({
     () =>
       ([
         ["overview", "Overview"],
-        ["accounts", "Accounts"],
-        ["skills", "Skills"],
+        ...(hasAccountsTab ? ([["accounts", "Accounts"]] as const) : []),
+        ...(hasSkillsTab ? ([["skills", "Skills"]] as const) : []),
         ...(hasMcpTab ? ([["mcp", "MCP"]] as const) : []),
-        ["permissions", "Permissions"],
+        ...(hasAgentsTab ? ([["agents", "Agents"]] as const) : []),
+        ...(hasRulesTab ? ([["rules", "Rules"]] as const) : []),
+        ...(hasHooksTab ? ([["hooks", "Hooks"]] as const) : []),
+        ...(hasUiPluginsTab ? ([["ui-plugins", "UI Plugins"]] as const) : []),
+        ...(hasPermissionsTab ? ([["permissions", "Permissions"]] as const) : []),
       ] as const),
-    [hasMcpTab],
+    [hasAccountsTab, hasSkillsTab, hasMcpTab, hasAgentsTab, hasRulesTab, hasHooksTab, hasUiPluginsTab, hasPermissionsTab],
   );
 
   return (
@@ -2128,7 +2244,7 @@ function PluginDetailPage({
         <header className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3.5">
             <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className={cn("size-11", disabled && "opacity-50")} />
-            <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">{item.title}</h1>
+            <h1 className="truncate text-[22px] font-semibold tracking-tight text-foreground">{item.title}</h1>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -2136,7 +2252,7 @@ function PluginDetailPage({
               <>
                 <span
                   data-testid="plugin-detail-status"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-full border border-hairline bg-veil-raised/80 px-3 text-xs font-medium text-muted-foreground"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-hairline bg-veil-raised/80 px-3.5 text-xs font-medium text-muted-foreground"
                 >
                   {!disabled && <Check className="size-3.5" aria-hidden />}
                   {disabled ? "Disabled" : "Added"}
@@ -2149,34 +2265,36 @@ function PluginDetailPage({
                 />
               </>
             ) : (
-              <Button size="sm" className="h-7 rounded-full px-3.5 text-xs" onClick={onAdd}>
-                <Plus className="size-3.5" aria-hidden /> Add
+              <Button size="sm" className="h-8 rounded-full px-4 text-xs font-medium" onClick={onAdd}>
+                Add
               </Button>
             )}
           </div>
         </header>
 
-        <p className="mt-2.5 text-xs leading-relaxed text-muted-foreground">{item.description}</p>
+        <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{item.description}</p>
 
-        {/* Example prompts card */}
-        <div className="mt-5 flex flex-col gap-1 rounded-xl border border-hairline bg-veil-card/40 px-2.5 py-2.5">
-          {detail.prompts.map((prompt) => (
-            <div
-              key={prompt}
-              className="group/prompt flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-xs text-foreground/90 transition-colors hover:bg-surface-hover/60"
-            >
-              <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-5" />
-              <span className="min-w-0 flex-1">{prompt}</span>
-              <ArrowRight
-                aria-hidden
-                className="size-3.5 shrink-0 text-faint opacity-0 transition-opacity group-hover/prompt:opacity-100"
-              />
-            </div>
-          ))}
-        </div>
+        {/* Example prompts card (only rendered when the plugin defines suggested prompts) */}
+        {detail.prompts.length > 0 && (
+          <div className="mt-5 flex flex-col gap-1 rounded-xl border border-hairline bg-transparent px-3 py-3">
+            {detail.prompts.map((prompt) => (
+              <div
+                key={prompt}
+                className="group/prompt flex items-center gap-3 rounded-lg px-2 py-2 text-sm text-foreground/95 transition-colors hover:bg-surface-hover/60"
+              >
+                <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-5" />
+                <span className="min-w-0 flex-1">{prompt}</span>
+                <ArrowRight
+                  aria-hidden
+                  className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/prompt:opacity-100"
+                />
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Sub-navigation pills */}
-        <div role="tablist" aria-label="Plugin sections" className="mt-6 flex flex-wrap items-center gap-1">
+        <div role="tablist" aria-label="Plugin sections" className="mt-6 flex flex-wrap items-center gap-1.5">
           {tabs.map(([tab, label]) => (
             <button
               key={tab}
@@ -2185,9 +2303,9 @@ function PluginDetailPage({
               aria-selected={subTab === tab}
               onClick={() => setSubTab(tab)}
               className={cn(
-                "rounded-full px-3 py-1 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                "rounded-full px-3.5 py-1.5 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                 subTab === tab
-                  ? "bg-selected text-foreground shadow-[inset_0_0_0_1px_var(--ring)]"
+                  ? "bg-selected/70 text-foreground shadow-[inset_0_0_0_1px_var(--ring)]"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -2197,38 +2315,102 @@ function PluginDetailPage({
         </div>
 
         {subTab === "overview" && (
-          <div className="mt-5 flex flex-col">
-            {detail.overviewDoc ? (
-              <div className="flex flex-col" data-testid="plugin-overview-doc">
-                <h2 className="text-base font-semibold text-foreground">{detail.overviewDoc.heading}</h2>
-                <div className="mt-2 text-xs leading-relaxed text-foreground/90">
+          <div className="mt-6 flex flex-col">
+            {detail.overviewDoc && (
+              <div className="mb-7 flex flex-col" data-testid="plugin-overview-doc">
+                {detail.overviewDoc.heroLogo && (
+                  <div className="my-6 flex justify-center">
+                    <PluginGlyph name={item.name} icon={item.icon} tint={item.tint} className="size-20" />
+                  </div>
+                )}
+                <h2 className="text-xl font-semibold tracking-tight text-foreground">{detail.overviewDoc.heading}</h2>
+                <div className="mt-2.5 text-sm leading-relaxed text-foreground/90">
                   <Markdown text={detail.overviewDoc.lead} webLinksOnly remoteImages={false} />
                 </div>
 
+                {detail.overviewDoc.sections && detail.overviewDoc.sections.length > 0 && (
+                  <div className="flex flex-col">
+                    {detail.overviewDoc.sections.map((sec) => (
+                      <section key={sec.heading} className="mt-7">
+                        <h3 className="text-base font-semibold text-foreground">{sec.heading}</h3>
+                        {sec.variant === "warning" ? (
+                          <div className="mt-2.5 rounded-lg border border-warning/35 bg-warning/10 px-4 py-3 text-sm leading-relaxed text-foreground/95">
+                            <PluginDocContent text={sec.body} />
+                          </div>
+                        ) : sec.variant === "tip" ? (
+                          <div className="mt-2.5 border-l-2 border-add pl-4 py-1 text-sm leading-relaxed text-foreground/90">
+                            <p className="mb-1 text-2xs font-semibold uppercase tracking-wide text-add">TIP</p>
+                            <PluginDocContent text={sec.body} />
+                          </div>
+                        ) : sec.variant === "note" ? (
+                          <div className="mt-2.5 border-l-2 border-accent pl-4 py-1 text-sm leading-relaxed text-foreground/90">
+                            <p className="mb-1 text-2xs font-semibold uppercase tracking-wide text-accent">NOTE</p>
+                            <PluginDocContent text={sec.body} />
+                          </div>
+                        ) : (
+                          <div className="mt-2.5 text-sm leading-relaxed text-foreground/90">
+                            <PluginDocContent text={sec.body} />
+                          </div>
+                        )}
+                      </section>
+                    ))}
+                  </div>
+                )}
+
+                {detail.overviewDoc.commandRefTable && detail.overviewDoc.commandRefTable.length > 0 && (
+                  <section className="mt-7">
+                    <h3 className="text-base font-semibold text-foreground">📖 Command Reference</h3>
+                    <div className="mt-3 overflow-hidden rounded-lg border border-hairline">
+                      <table className="w-full border-collapse text-left text-sm">
+                        <thead>
+                          <tr className="border-b border-hairline bg-veil-card/30">
+                            <th className="w-[34%] px-4 py-3 text-xs font-semibold text-foreground">Command</th>
+                            <th className="px-4 py-3 text-xs font-semibold text-foreground">Description</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-hairline">
+                          {detail.overviewDoc.commandRefTable.map((row) => (
+                            <tr key={row.command}>
+                              <td className="px-4 py-3 align-middle">
+                                <code className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent">
+                                  {row.command}
+                                </code>
+                              </td>
+                              <td className="px-4 py-3 align-top text-sm leading-relaxed text-foreground/90">
+                                <Markdown text={row.description} webLinksOnly remoteImages={false} />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                )}
+
                 {(detail.overviewDoc.skillsTable?.length || detail.overviewDoc.mcpServerSummary) && (
-                  <section className="mt-6">
-                    <h3 className="text-sm font-semibold text-foreground">What&apos;s included</h3>
+                  <section className="mt-7">
+                    <h3 className="text-base font-semibold text-foreground">What&apos;s included</h3>
 
                     {detail.overviewDoc.skillsTable && detail.overviewDoc.skillsTable.length > 0 && (
-                      <div className="mt-3">
-                        <h4 className="text-xs font-semibold text-foreground">Skills</h4>
-                        <div className="mt-2.5 overflow-hidden rounded-lg border border-hairline">
-                          <table className="w-full border-collapse text-left text-xs">
+                      <div className="mt-3.5">
+                        <h4 className="text-sm font-semibold text-foreground">Skills</h4>
+                        <div className="mt-3 overflow-hidden rounded-lg border border-hairline">
+                          <table className="w-full border-collapse text-left text-sm">
                             <thead>
-                              <tr className="border-b border-hairline bg-veil-card/40">
-                                <th className="w-[34%] px-3.5 py-2.5 text-2xs font-semibold text-foreground">Skill</th>
-                                <th className="px-3.5 py-2.5 text-2xs font-semibold text-foreground">Description</th>
+                              <tr className="border-b border-hairline bg-veil-card/30">
+                                <th className="w-[34%] px-4 py-3 text-xs font-semibold text-foreground">Skill</th>
+                                <th className="px-4 py-3 text-xs font-semibold text-foreground">Description</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-hairline">
                               {detail.overviewDoc.skillsTable.map((row) => (
-                                <tr key={row.skill} className="align-top">
-                                  <td className="px-3.5 py-3">
-                                    <code className="inline-block rounded bg-veil-raised px-1.5 py-0.5 font-mono text-2xs text-accent">
+                                <tr key={row.skill}>
+                                  <td className="px-4 py-3.5 align-middle">
+                                    <code className="inline-block rounded bg-veil-raised px-2 py-0.5 font-mono text-xs text-accent">
                                       {row.skill}
                                     </code>
                                   </td>
-                                  <td className="px-3.5 py-3 text-xs leading-relaxed text-foreground/90">
+                                  <td className="px-4 py-3.5 align-top text-sm leading-relaxed text-foreground/90">
                                     <Markdown text={row.description} webLinksOnly remoteImages={false} />
                                   </td>
                                 </tr>
@@ -2240,9 +2422,9 @@ function PluginDetailPage({
                     )}
 
                     {detail.overviewDoc.mcpServerSummary && (
-                      <div className="mt-5">
-                        <h4 className="text-xs font-semibold text-foreground">MCP server</h4>
-                        <div className="mt-2 text-xs leading-relaxed text-foreground/90">
+                      <div className="mt-6">
+                        <h4 className="text-sm font-semibold text-foreground">MCP server</h4>
+                        <div className="mt-2.5 text-sm leading-relaxed text-foreground/90">
                           <Markdown text={detail.overviewDoc.mcpServerSummary} webLinksOnly remoteImages={false} />
                         </div>
                       </div>
@@ -2251,18 +2433,18 @@ function PluginDetailPage({
                 )}
 
                 {detail.overviewDoc.prerequisites && (
-                  <section className="mt-6">
-                    <h3 className="text-sm font-semibold text-foreground">Prerequisites</h3>
-                    <div className="mt-2 text-xs leading-relaxed text-foreground/90">
+                  <section className="mt-7">
+                    <h3 className="text-base font-semibold text-foreground">Prerequisites</h3>
+                    <div className="mt-2.5 text-sm leading-relaxed text-foreground/90">
                       <Markdown text={detail.overviewDoc.prerequisites} webLinksOnly remoteImages={false} />
                     </div>
                   </section>
                 )}
 
                 {detail.overviewDoc.examplePrompts && detail.overviewDoc.examplePrompts.length > 0 && (
-                  <section className="mt-6">
-                    <h3 className="text-sm font-semibold text-foreground">Example prompts</h3>
-                    <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-4 text-xs leading-relaxed text-foreground/90">
+                  <section className="mt-7">
+                    <h3 className="text-base font-semibold text-foreground">Example prompts</h3>
+                    <ul className="mt-2.5 flex list-disc flex-col gap-2 pl-5 text-sm leading-relaxed text-foreground/90">
                       {detail.overviewDoc.examplePrompts.map((prompt) => (
                         <li key={prompt}>
                           <Markdown text={prompt} webLinksOnly remoteImages={false} />
@@ -2273,9 +2455,9 @@ function PluginDetailPage({
                 )}
 
                 {detail.overviewDoc.resources && detail.overviewDoc.resources.length > 0 && (
-                  <section className="mt-6">
-                    <h3 className="text-sm font-semibold text-foreground">Resources</h3>
-                    <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-4 text-xs">
+                  <section className="mt-7">
+                    <h3 className="text-base font-semibold text-foreground">Resources</h3>
+                    <ul className="mt-2.5 flex list-disc flex-col gap-2 pl-5 text-sm">
                       {detail.overviewDoc.resources.map((res) => (
                         <li key={res.url} className="text-foreground/90">
                           <button
@@ -2283,75 +2465,81 @@ function PluginDetailPage({
                             onClick={() => openExternalLink(res.url)}
                             className="inline-flex items-center gap-1.5 text-left text-accent outline-none hover:underline focus-visible:underline"
                           >
-                            {res.kind === "github" && <Github aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+                            {res.kind === "github" && <Github aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
                             <span>{res.label}</span>
-                            <ExternalLink aria-hidden className="size-3 shrink-0 opacity-75" />
+                            <ExternalLink aria-hidden className="size-3.5 shrink-0 opacity-75" />
                           </button>
                         </li>
                       ))}
                     </ul>
                   </section>
                 )}
+
+                {detail.overviewDoc.footerNote && (
+                  <div className="mt-6 text-sm text-muted-foreground">
+                    <Markdown text={detail.overviewDoc.footerNote} webLinksOnly remoteImages={false} />
+                  </div>
+                )}
               </div>
-            ) : (
-              <p className="text-xs leading-relaxed text-foreground/90">{detail.overview}</p>
             )}
 
             {/* Collapsible Commands section */}
-            <section className="mt-6" aria-label="Commands">
-              <button
-                type="button"
-                aria-expanded={commandsOpen}
-                onClick={() => setCommandsOpen((open) => !open)}
-                className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-              >
-                <span className="text-sm font-semibold text-foreground">Commands</span>
-                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-2xs font-medium tabular-nums text-muted-foreground">
-                  {detail.commands.length}
-                </span>
-                {commandsOpen ? (
-                  <ChevronDown aria-hidden className="size-3.5 text-faint" />
-                ) : (
-                  <ChevronRight aria-hidden className="size-3.5 text-faint" />
-                )}
-              </button>
+            {detail.commands.length > 0 && (
+              <section aria-label="Commands">
+                <button
+                  type="button"
+                  aria-expanded={commandsOpen}
+                  onClick={() => setCommandsOpen((open) => !open)}
+                  className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                >
+                  <span className="text-base font-semibold text-foreground">Commands</span>
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-xs font-medium tabular-nums text-muted-foreground">
+                    {detail.commands.length}
+                  </span>
+                  {commandsOpen ? (
+                    <ChevronDown aria-hidden className="size-4 text-faint" />
+                  ) : (
+                    <ChevronRight aria-hidden className="size-4 text-faint" />
+                  )}
+                </button>
 
-              {commandsOpen && (
-                <div className="mt-2.5 flex flex-col gap-2">
-                  {detail.commands.map((cmd) => (
-                    <div key={cmd.command} className="flex items-baseline gap-2.5 text-xs">
-                      <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
-                      <span className="min-w-0 flex-1 truncate text-muted-foreground">{cmd.description}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
+                {commandsOpen && (
+                  <div className="mt-3 flex flex-col gap-3">
+                    {detail.commands.map((cmd) => (
+                      <div key={cmd.command} className="flex items-baseline gap-3 text-sm">
+                        <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">{cmd.description}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
 
             {/* Collapsible MCP servers section */}
             {detail.mcpServers.length > 0 && (
-              <section className="mt-6" aria-label="MCP servers">
+              <section className={detail.commands.length > 0 ? "mt-7" : ""} aria-label="MCP servers">
                 <button
                   type="button"
                   aria-expanded={mcpServersOpen}
                   onClick={() => setMcpServersOpen((open) => !open)}
                   className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
-                  <span className="text-sm font-semibold text-foreground">MCP servers</span>
-                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-2xs font-medium tabular-nums text-muted-foreground">
+                  <span className="text-base font-semibold text-foreground">MCP servers</span>
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-xs font-medium tabular-nums text-muted-foreground">
                     {detail.mcpServers.length}
                   </span>
                   {mcpServersOpen ? (
-                    <ChevronDown aria-hidden className="size-3.5 text-faint" />
+                    <ChevronDown aria-hidden className="size-4 text-faint" />
                   ) : (
-                    <ChevronRight aria-hidden className="size-3.5 text-faint" />
+                    <ChevronRight aria-hidden className="size-4 text-faint" />
                   )}
                 </button>
 
                 {mcpServersOpen && (
-                  <div className="mt-2.5 flex flex-col gap-2">
+                  <div className="mt-3 flex flex-col gap-2.5">
                     {detail.mcpServers.map((server) => (
-                      <div key={server.name} className="flex items-baseline gap-2.5 text-xs">
+                      <div key={server.name} className="flex items-baseline gap-3 text-sm">
                         <span className="shrink-0 font-semibold text-foreground">{server.name}</span>
                         <span className="min-w-0 flex-1 truncate text-muted-foreground">{server.url}</span>
                       </div>
@@ -2361,69 +2549,216 @@ function PluginDetailPage({
               </section>
             )}
 
-            {/* Multi-segment Context usage bar */}
-            <section className="mt-7" aria-label="Context usage">
-              <h2 className="text-xs font-semibold text-foreground">
+            {/* Collapsible Agents section */}
+            {detail.agents.length > 0 && (
+              <section className="mt-7" aria-label="Agents">
+                <button
+                  type="button"
+                  aria-expanded={agentsOpen}
+                  onClick={() => setAgentsOpen((open) => !open)}
+                  className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                >
+                  <span className="text-base font-semibold text-foreground">Agents</span>
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-xs font-medium tabular-nums text-muted-foreground">
+                    {detail.agents.length}
+                  </span>
+                  {agentsOpen ? (
+                    <ChevronDown aria-hidden className="size-4 text-faint" />
+                  ) : (
+                    <ChevronRight aria-hidden className="size-4 text-faint" />
+                  )}
+                </button>
+
+                {agentsOpen && (
+                  <div className="mt-3 flex flex-col gap-3">
+                    {detail.agents.map((agent) => (
+                      <div key={agent.name} className="flex items-baseline gap-3 text-sm">
+                        <span className="shrink-0 font-mono font-semibold text-foreground">{agent.name}</span>
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">{agent.description}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Collapsible Rules section */}
+            {detail.rules.length > 0 && (
+              <section className="mt-7" aria-label="Rules">
+                <button
+                  type="button"
+                  aria-expanded={rulesOpen}
+                  onClick={() => setRulesOpen((open) => !open)}
+                  className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                >
+                  <span className="text-base font-semibold text-foreground">Rules</span>
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-xs font-medium tabular-nums text-muted-foreground">
+                    {detail.rules.length}
+                  </span>
+                  {rulesOpen ? (
+                    <ChevronDown aria-hidden className="size-4 text-faint" />
+                  ) : (
+                    <ChevronRight aria-hidden className="size-4 text-faint" />
+                  )}
+                </button>
+
+                {rulesOpen && (
+                  <div className="mt-3 flex flex-col gap-3">
+                    {detail.rules.map((rule) => (
+                      <div key={rule.name} className="flex items-baseline gap-3 text-sm">
+                        <span className="shrink-0 font-mono font-semibold text-foreground">{rule.name}</span>
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">{rule.description}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Collapsible Hooks section */}
+            {detail.hooks.length > 0 && (
+              <section className="mt-7" aria-label="Hooks">
+                <button
+                  type="button"
+                  aria-expanded={hooksOpen}
+                  onClick={() => setHooksOpen((open) => !open)}
+                  className="-mx-1.5 inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                >
+                  <span className="text-base font-semibold text-foreground">Hooks</span>
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-veil-raised px-1.5 text-xs font-medium tabular-nums text-muted-foreground">
+                    {detail.hooks.length}
+                  </span>
+                  {hooksOpen ? (
+                    <ChevronDown aria-hidden className="size-4 text-faint" />
+                  ) : (
+                    <ChevronRight aria-hidden className="size-4 text-faint" />
+                  )}
+                </button>
+
+                {hooksOpen && (
+                  <div className="mt-3 flex flex-col gap-3">
+                    {detail.hooks.map((hook) => (
+                      <div key={hook.name} className="flex items-baseline gap-2.5 text-sm">
+                        <span className="shrink-0 font-mono font-semibold text-foreground">{hook.name}</span>
+                        <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground">
+                          {hook.event}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{hook.command}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Multi-segment Context usage bar (shown when plugin is added or on Gemini API reference) */}
+            {(added || item.name === "gemini-api") && (
+            <section className="mt-8" aria-label="Context usage">
+              <h2 className="text-sm font-semibold text-foreground">
                 Context usage{" "}
                 <span className="font-normal text-muted-foreground">({detail.totalTokens.toLocaleString()} tokens)</span>
               </h2>
-              <div className="mt-2 flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+              <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>Customizations</span>
                 <span className="tabular-nums">
                   {detail.totalTokens.toLocaleString()} / {CONTEXT_TOKEN_BUDGET.toLocaleString()} tokens ({totalPctLabel}%)
                 </span>
               </div>
-              <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-veil-raised">
+              <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-veil-raised">
                 {detail.skillTokens > 0 && (
                   <div
                     className="h-full bg-accent transition-all"
                     style={{ width: `${Math.min(100, Math.max(1.5, skillPctNum))}%` }}
                   />
                 )}
+                {detail.ruleTokens > 0 && (
+                  <div
+                    className="h-full bg-[#a78bfa] transition-all"
+                    style={{ width: `${Math.min(100 - Math.min(100, skillPctNum), Math.max(1.5, rulePctNum))}%` }}
+                  />
+                )}
                 {detail.mcpTokens > 0 && (
                   <div
                     className="h-full bg-add transition-all"
-                    style={{ width: `${Math.min(100 - Math.min(100, skillPctNum), Math.max(1.5, mcpPctNum))}%` }}
+                    style={{ width: `${Math.min(100 - Math.min(100, skillPctNum + rulePctNum), Math.max(1.5, mcpPctNum))}%` }}
                   />
                 )}
               </div>
 
               {/* Skills breakdown row */}
-              <div className="mt-2.5 flex items-center justify-between gap-2 text-2xs">
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  <span aria-hidden className="size-1.5 rounded-full bg-accent" />
-                  <span>Skills</span>
-                  <span className="tabular-nums text-faint">
-                    ({detail.skillTokens.toLocaleString()} tokens) {skillPctLabel}%
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSkillsBreakdownOpen((open) => !open)}
-                  className="font-medium text-accent outline-none hover:underline focus-visible:underline"
-                >
-                  {skillsBreakdownOpen
-                    ? "Hide breakdown"
-                    : `Show ${detail.commands.length} ${detail.commands.length === 1 ? "breakdown" : "breakdowns"}`}
-                </button>
-              </div>
-              {skillsBreakdownOpen && (
-                <div className="mt-2 flex flex-col gap-1.5 rounded-xl border border-hairline bg-veil-card/40 px-3.5 py-2.5 text-2xs">
-                  {detail.commands.map((cmd) => (
-                    <div key={cmd.command} className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-foreground">{cmd.command}</span>
-                      <span className="tabular-nums text-muted-foreground">{cmd.tokens.toLocaleString()} tokens</span>
+              {detail.commands.length > 0 && (
+                <>
+                  <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-2 text-muted-foreground">
+                      <span aria-hidden className="size-2 rounded-full bg-accent" />
+                      <span>Skills</span>
+                      <span className="tabular-nums text-faint">
+                        ({detail.skillTokens.toLocaleString()} tokens) {skillPctLabel}%
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSkillsBreakdownOpen((open) => !open)}
+                      className="font-medium text-accent outline-none hover:underline focus-visible:underline"
+                    >
+                      {skillsBreakdownOpen
+                        ? "Hide breakdown"
+                        : `Show ${detail.commands.length} ${detail.commands.length === 1 ? "breakdown" : "breakdowns"}`}
+                    </button>
+                  </div>
+                  {skillsBreakdownOpen && (
+                    <div className="mt-2 flex flex-col gap-1.5 rounded-xl border border-hairline bg-veil-card/40 px-3.5 py-2.5 text-xs">
+                      {detail.commands.map((cmd) => (
+                        <div key={cmd.command} className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-foreground">{cmd.command}</span>
+                          <span className="tabular-nums text-muted-foreground">{cmd.tokens.toLocaleString()} tokens</span>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  )}
+                </>
+              )}
+
+              {/* Rules breakdown row */}
+              {detail.ruleTokens > 0 && (
+                <>
+                  <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-2 text-muted-foreground">
+                      <span aria-hidden className="size-2 rounded-full bg-[#a78bfa]" />
+                      <span>Rules</span>
+                      <span className="tabular-nums text-faint">
+                        ({detail.ruleTokens.toLocaleString()} tokens) {rulePctLabel}%
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRulesBreakdownOpen((open) => !open)}
+                      className="font-medium text-accent outline-none hover:underline focus-visible:underline"
+                    >
+                      {rulesBreakdownOpen
+                        ? "Hide breakdown"
+                        : `Show ${detail.rules.length} ${detail.rules.length === 1 ? "breakdown" : "breakdowns"}`}
+                    </button>
+                  </div>
+                  {rulesBreakdownOpen && (
+                    <div className="mt-2 flex flex-col gap-1.5 rounded-xl border border-hairline bg-veil-card/40 px-3.5 py-2.5 text-xs">
+                      {detail.rules.map((rule) => (
+                        <div key={rule.name} className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-foreground">{rule.name}</span>
+                          <span className="tabular-nums text-muted-foreground">{rule.tokens.toLocaleString()} tokens</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
 
               {/* MCP Tools breakdown row */}
               {detail.mcpTokens > 0 && (
                 <>
-                  <div className="mt-2 flex items-center justify-between gap-2 text-2xs">
-                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                      <span aria-hidden className="size-1.5 rounded-full bg-add" />
+                  <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-2 text-muted-foreground">
+                      <span aria-hidden className="size-2 rounded-full bg-add" />
                       <span>Mcp Tools</span>
                       <span className="tabular-nums text-faint">
                         ({detail.mcpTokens.toLocaleString()} tokens) {mcpPctLabel}%
@@ -2440,7 +2775,7 @@ function PluginDetailPage({
                     </button>
                   </div>
                   {mcpBreakdownOpen && (
-                    <div className="mt-2 flex flex-col gap-1.5 rounded-xl border border-hairline bg-veil-card/40 px-3.5 py-2.5 text-2xs">
+                    <div className="mt-2 flex flex-col gap-1.5 rounded-xl border border-hairline bg-veil-card/40 px-3.5 py-2.5 text-xs">
                       {detail.mcpServers.map((server) => (
                         <div key={server.name} className="flex flex-col gap-1">
                           <div className="flex items-center justify-between gap-2">
@@ -2462,6 +2797,7 @@ function PluginDetailPage({
                 </>
               )}
             </section>
+            )}
           </div>
         )}
 
@@ -2561,23 +2897,100 @@ function PluginDetailPage({
                 ))}
               </div>
             ) : (
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-veil-card/40 p-4">
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-foreground">{item.provider} connection</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    Configure an MCP endpoint or credentials for this plugin.
-                  </p>
+              <div
+                data-testid="plugin-no-signin-card"
+                className="flex flex-col gap-1.5 rounded-xl border border-hairline bg-veil-card/40 p-4"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-foreground">{detail.slug}</span>
+                  <span className="rounded bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium uppercase tracking-wide text-muted-foreground">
+                    SKILLS
+                  </span>
+                  <span className="rounded bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium uppercase tracking-wide text-muted-foreground">
+                    NO SIGN-IN NEEDED
+                  </span>
                 </div>
-                <Button size="xs" variant="outline" className="shrink-0 rounded-full" onClick={onConfigureMcp}>
-                  Configure MCP…
-                </Button>
+                <p className="text-xs text-muted-foreground">Used for: /{detail.slug} (Skills)</p>
+                <p className="text-xs text-muted-foreground">
+                  Runs locally with no TerminalX account required. Check Overview → Prerequisites for local CLI or API key setup.
+                </p>
               </div>
             )}
           </div>
         )}
 
+        {subTab === "agents" && (
+          <div className="mt-6 flex flex-col gap-3" data-testid="plugin-agents-tab">
+            {detail.agents.map((agent) => (
+              <div key={agent.name} className="flex items-baseline gap-3 text-sm">
+                <span className="shrink-0 font-mono font-semibold text-foreground">{agent.name}</span>
+                <span className="min-w-0 flex-1 text-muted-foreground">{agent.description}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {subTab === "hooks" && (
+          <div className="mt-6 flex flex-col gap-3" data-testid="plugin-hooks-tab">
+            {detail.hooks.map((hook) => (
+              <div key={hook.name} className="flex items-baseline gap-2.5 text-sm">
+                <span className="shrink-0 font-mono font-semibold text-foreground">{hook.name}</span>
+                <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground">
+                  {hook.event}
+                </span>
+                <span className="min-w-0 flex-1 font-mono text-xs text-muted-foreground">{hook.command}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {subTab === "ui-plugins" && (
+          <div className="mt-6 flex flex-col gap-3" data-testid="plugin-ui-plugins-tab">
+            {detail.uiPlugins.map((panel) => (
+              <div key={panel.name} className="flex items-baseline gap-3 text-sm">
+                <span className="shrink-0 font-semibold text-foreground">{panel.name}</span>
+                <span className="min-w-0 flex-1 text-muted-foreground">{panel.description}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {subTab === "rules" && (
+          <div className="mt-6 flex flex-col gap-2.5" data-testid="plugin-rules-tab">
+            {detail.rules.map((rule) => {
+              const expanded = expandedRuleName === rule.name;
+              return (
+                <button
+                  key={rule.name}
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => setExpandedRuleName((cur) => (cur === rule.name ? null : rule.name))}
+                  className="flex flex-col rounded-lg px-2 py-2 text-left outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                >
+                  <span className="flex w-full items-baseline gap-3 text-sm">
+                    <span className="shrink-0 font-mono font-semibold text-foreground">{rule.name}</span>
+                    {rule.trigger && (
+                      <span className="shrink-0 rounded bg-veil-raised px-1.5 py-0.5 font-mono text-3xs font-medium text-muted-foreground">
+                        {rule.trigger}
+                      </span>
+                    )}
+                    <span className={cn("min-w-0 flex-1 text-muted-foreground", !expanded && "truncate")}>
+                      {rule.description}
+                    </span>
+                  </span>
+                  {expanded && (
+                    <span className="mt-1 text-xs tabular-nums text-faint">
+                      Context budget: {rule.tokens.toLocaleString()} tokens
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {subTab === "skills" && (
-          <div className="mt-5 flex flex-col gap-2" data-testid="plugin-skills-tab">
+          <div className="mt-6 flex flex-col gap-2.5" data-testid="plugin-skills-tab">
             {detail.commands.map((cmd) => {
               const expanded = expandedSkillCmd === cmd.command;
               return (
@@ -2586,16 +2999,16 @@ function PluginDetailPage({
                   type="button"
                   aria-expanded={expanded}
                   onClick={() => setExpandedSkillCmd((cur) => (cur === cmd.command ? null : cmd.command))}
-                  className="flex flex-col rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                  className="flex flex-col rounded-lg px-2 py-2 text-left outline-none transition-colors hover:bg-surface-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
-                  <span className="flex w-full items-baseline gap-2.5 text-xs">
+                  <span className="flex w-full items-baseline gap-3 text-sm">
                     <span className="shrink-0 font-mono font-semibold text-foreground">{cmd.command}</span>
                     <span className={cn("min-w-0 flex-1 text-muted-foreground", !expanded && "truncate")}>
                       {cmd.description}
                     </span>
                   </span>
                   {expanded && (
-                    <span className="mt-1 text-2xs tabular-nums text-faint">
+                    <span className="mt-1 text-xs tabular-nums text-faint">
                       Context budget: {cmd.tokens.toLocaleString()} tokens
                     </span>
                   )}
@@ -2620,7 +3033,7 @@ function PluginDetailPage({
         )}
 
         {subTab === "mcp" && (
-          <div className="mt-5 flex flex-col gap-3" data-testid="plugin-mcp-tab">
+          <div className="mt-6 flex flex-col gap-3" data-testid="plugin-mcp-tab">
             {detail.mcpServers.map((server) => {
               const isOpen = !!expandedMcpServers[server.name];
               const isServerDisabled = disabled || !!mcpRow?.off;
@@ -2632,34 +3045,37 @@ function PluginDetailPage({
                   ? "bg-warning"
                   : "bg-add";
               const toolCount = server.tools.length;
+              const showLiveTools = (added || !!mcpRow || item.name === "gemini-api") && toolCount > 0;
               return (
                 <div key={server.name} className="flex flex-col gap-2">
-                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2.5 text-sm">
                     <span className="font-semibold text-foreground">{server.name}</span>
-                    <span
-                      aria-label={isServerDisabled ? "Disabled" : isUnreachable ? "Unreachable" : "Enabled"}
-                      className={cn("size-2 rounded-full", dotClass)}
-                    />
-                    {toolCount > 0 ? (
-                      <button
-                        type="button"
-                        aria-expanded={isOpen}
-                        onClick={() =>
-                          setExpandedMcpServers((prev) => ({ ...prev, [server.name]: !prev[server.name] }))
-                        }
-                        className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                      >
-                        {isOpen ? (
-                          <ChevronDown aria-hidden className="size-3.5" />
-                        ) : (
-                          <ChevronRight aria-hidden className="size-3.5" />
-                        )}
-                        <span>
-                          {toolCount} {toolCount === 1 ? "tool" : "tools"} enabled
-                        </span>
-                      </button>
+                    {showLiveTools ? (
+                      <>
+                        <span
+                          aria-label={isServerDisabled ? "Disabled" : isUnreachable ? "Unreachable" : "Enabled"}
+                          className={cn("size-2 rounded-full", dotClass)}
+                        />
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          onClick={() =>
+                            setExpandedMcpServers((prev) => ({ ...prev, [server.name]: !prev[server.name] }))
+                          }
+                          className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                        >
+                          {isOpen ? (
+                            <ChevronDown aria-hidden className="size-4" />
+                          ) : (
+                            <ChevronRight aria-hidden className="size-4" />
+                          )}
+                          <span>
+                            {toolCount} {toolCount === 1 ? "tool" : "tools"} enabled
+                          </span>
+                        </button>
+                      </>
                     ) : (
-                      <span className="text-muted-foreground">{server.url}</span>
+                      <span className="min-w-0 truncate text-muted-foreground">{server.url}</span>
                     )}
                     {mcpRow && (
                       <div className="ml-auto flex items-center gap-1.5">
@@ -2713,58 +3129,62 @@ function PluginDetailPage({
         )}
 
         {subTab === "permissions" && (
-          <div className="mt-5 flex flex-col gap-4" data-testid="plugin-permissions-tab">
-            <div className="flex flex-col gap-1.5">
-              <p className="text-xs font-medium text-muted-foreground">Allowed by you</p>
-              <p className="text-xs text-muted-foreground">
-                Nothing is always allowed. You&apos;ll be asked before this plugin makes changes.
-              </p>
-            </div>
-            {detail.hasDeclaredPermissions && (
-              <div className="flex flex-col gap-2 rounded-xl border border-hairline bg-veil-card/40 p-4">
-                <p className="text-xs font-medium text-foreground">Declared permissions</p>
-                <ul className="mt-0.5 flex flex-col gap-1.5">
-                  {detail.permissions.map((perm) => (
-                    <li key={perm} className="flex items-start gap-2 text-xs text-muted-foreground">
-                      <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full bg-faint" />
-                      <span>{perm}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+          <div className="mt-6 flex flex-col gap-2" data-testid="plugin-permissions-tab">
+            <p className="text-sm font-medium text-muted-foreground">Allowed by you</p>
+            <p className="text-sm text-muted-foreground">
+              Nothing is always allowed. You&apos;ll be asked before this plugin makes changes.
+            </p>
           </div>
         )}
 
-        {/* Footer: Version and external Links */}
-        <footer className="mt-7 flex flex-wrap items-start justify-between gap-6 border-t border-hairline pt-4">
-          <div>
-            <p className="text-2xs text-muted-foreground">Version</p>
-            <p className="mt-0.5 text-xs font-semibold tabular-nums text-foreground">{detail.version}</p>
+        {/* Footer: Developer (Build with Google), Version, and external Links */}
+        <footer className="mt-8 flex flex-wrap items-start justify-between gap-6 border-t border-hairline pt-5">
+          <div className="flex flex-wrap items-start gap-10">
+            {showDeveloper && (
+              <div>
+                <p className="text-xs text-muted-foreground">Developer</p>
+                {detail.developerUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => openExternalLink(detail.developerUrl!)}
+                    className="mt-1 inline-flex items-center gap-1 text-sm font-semibold text-foreground outline-none transition-colors hover:text-accent focus-visible:underline"
+                  >
+                    <span>{detail.developer}</span>
+                    <ExternalLink aria-hidden className="size-3.5 text-muted-foreground" />
+                  </button>
+                ) : (
+                  <p className="mt-1 text-sm font-semibold text-foreground">{detail.developer}</p>
+                )}
+              </div>
+            )}
+            <div>
+              <p className="text-xs text-muted-foreground">Version</p>
+              <p className="mt-1 text-sm font-semibold tabular-nums text-foreground">{detail.version}</p>
+            </div>
           </div>
 
           {(detail.websiteUrl || detail.repositoryUrl) && (
             <div>
-              <p className="text-2xs text-muted-foreground">Links</p>
-              <div className="mt-0.5 flex items-center gap-4">
+              <p className="text-xs text-muted-foreground">Links</p>
+              <div className="mt-1 flex items-center gap-4">
                 {detail.websiteUrl && (
                   <button
                     type="button"
                     onClick={() => openExternalLink(detail.websiteUrl!)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-foreground outline-none transition-colors hover:text-accent focus-visible:underline"
+                    className="inline-flex items-center gap-1 text-sm font-semibold text-foreground outline-none transition-colors hover:text-accent focus-visible:underline"
                   >
                     <span>Website</span>
-                    <ExternalLink aria-hidden className="size-3 text-muted-foreground" />
+                    <ExternalLink aria-hidden className="size-3.5 text-muted-foreground" />
                   </button>
                 )}
                 {detail.repositoryUrl && (
                   <button
                     type="button"
                     onClick={() => openExternalLink(detail.repositoryUrl!)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-foreground outline-none transition-colors hover:text-accent focus-visible:underline"
+                    className="inline-flex items-center gap-1 text-sm font-semibold text-foreground outline-none transition-colors hover:text-accent focus-visible:underline"
                   >
                     <span>Repository</span>
-                    <ExternalLink aria-hidden className="size-3 text-muted-foreground" />
+                    <ExternalLink aria-hidden className="size-3.5 text-muted-foreground" />
                   </button>
                 )}
               </div>

@@ -123,10 +123,11 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
   ),
   "android-cli": ({ className }) => (
     <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="android-cli">
-      <path d="M4 16.5a8 8 0 0 1 16 0H4Z" fill="#3DDC84" />
-      <path d="M7.8 9.2 6.2 6.5M16.2 9.2l1.6-2.7" stroke="#3DDC84" strokeWidth="1.6" strokeLinecap="round" />
-      <circle cx="9.2" cy="13.2" r="1" fill="#0B1B13" />
-      <circle cx="14.8" cy="13.2" r="1" fill="#0B1B13" />
+      <path d="M2.6 9.5 6.4 13l-3.8 3.5" fill="none" stroke="#4285F4" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M8.5 16.5a6.5 6.5 0 0 1 13 0h-13Z" fill="#3DDC84" />
+      <path d="M11.6 10.6 10.3 8.3M18.4 10.6l1.3-2.3" stroke="#3DDC84" strokeWidth="1.4" strokeLinecap="round" />
+      <circle cx="12.7" cy="13.8" r="0.85" fill="#0B1B13" />
+      <circle cx="17.3" cy="13.8" r="0.85" fill="#0B1B13" />
     </svg>
   ),
   firebase: ({ className }) => (
@@ -149,6 +150,95 @@ const BRAND_LOGOS: Record<string, BrandRenderer> = {
       <path d="M15.4 8.6a5.4 5.4 0 0 0-9.6 1.5l2.8 1.6a2.4 2.4 0 0 1 4.4-.5l2.4-2.6Z" fill="#EA4335" />
       <path d="M6.5 18.5h5.5v-3H6.5a1.5 1.5 0 0 1 0-3v-2.4a4.2 4.2 0 0 0 0 8.4Z" fill="#34A853" />
       <path d="M12 18.5h5.3a3.8 3.8 0 0 0 2.7-6.4l-2.2 2.1a1.1 1.1 0 0 1-.5 1.3H12v3Z" fill="#FBBC04" />
+    </svg>
+  ),
+  "google-developer-knowledge": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="google-developer-knowledge">
+      <path d="M3.2 12 9.4 6.2c.6-.55 1.55-.5 2.1.1s.5 1.55-.1 2.1L7.5 12l-4.3 0Z" fill="#4285F4" />
+      <path d="M3.2 12 9.4 17.8c.6.55 1.55.5 2.1-.1s.5-1.55-.1-2.1L7.5 12H3.2Z" fill="#EA4335" />
+      <path d="M20.8 12 14.6 6.2c-.6-.55-1.55-.5-2.1.1s-.5 1.55.1 2.1L16.5 12h4.3Z" fill="#FBBC04" />
+      <path d="M20.8 12 14.6 17.8c-.6.55-1.55.5-2.1-.1s-.5-1.55.1-2.1L16.5 12h4.3Z" fill="#34A853" />
+    </svg>
+  ),
+  robotics: ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="robotics">
+      <rect x="4.5" y="4" width="15" height="10" rx="5" fill="none" stroke="#4285F4" strokeWidth="2.1" />
+      <circle cx="9.5" cy="9" r="1.4" fill="#4285F4" />
+      <circle cx="14.5" cy="9" r="1.4" fill="#4285F4" />
+      <rect x="6" y="16.5" width="12" height="3.5" rx="1.2" fill="none" stroke="#4285F4" strokeWidth="2" />
+    </svg>
+  ),
+  "google-antigravity-sdk": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="google-antigravity-sdk">
+      <defs>
+        <linearGradient id="tx-agy-arch-grad" x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#4285F4" />
+          <stop offset="40%" stopColor="#EA4335" />
+          <stop offset="70%" stopColor="#FBBC04" />
+          <stop offset="100%" stopColor="#34A853" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M4.2 19.6c3.2-4.8 5.2-12.5 7.8-15.2 2.6 2.7 4.6 10.4 7.8 15.2-2.7-1.2-5.1-3.4-7.8-3.4s-5.1 2.2-7.8 3.4Z"
+        fill="url(#tx-agy-arch-grad)"
+      />
+      <path
+        d="M8.8 15.2c1.1-2.4 2.1-5.6 3.2-7.4 1.1 1.8 2.1 5 3.2 7.4-1.1-.6-2.1-.9-3.2-.9s-2.1.3-3.2.9Z"
+        fill="#0B0F17"
+        opacity="0.32"
+      />
+    </svg>
+  ),
+  "modern-web-guidance": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="modern-web-guidance">
+      <path
+        d="M9.5 4.5C7.8 4.5 7 5.5 7 7v2.4c0 1.2-.8 2.1-2 2.6 1.2.5 2 1.4 2 2.6V17c0 1.5.8 2.5 2.5 2.5"
+        fill="none"
+        stroke="#4285F4"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M14.5 4.5C16.2 4.5 17 5.5 17 7v2.4c0 1.2.8 2.1 2 2.6-1.2.5-2 1.4-2 2.6V17c0 1.5-.8 2.5-2.5 2.5"
+        fill="none"
+        stroke="#4285F4"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path d="M12 8.2c.4 2.1 1.7 3.4 3.8 3.8-2.1.4-3.4 1.7-3.8 3.8-.4-2.1-1.7-3.4-3.8-3.8 2.1-.4 3.4-1.7 3.8-3.8Z" fill="#FBBC04" />
+    </svg>
+  ),
+  "data-agent-kit": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="data-agent-kit">
+      <path d="M7.5 17.8h9.2a3.6 3.6 0 0 0 .5-7.15A5 5 0 0 0 7.9 9.5a3.8 3.8 0 0 0-.4 8.3Z" fill="none" stroke="#4285F4" strokeWidth="1.9" strokeLinejoin="round" />
+      <path d="M16.7 10.65A5 5 0 0 0 7.9 9.5" fill="none" stroke="#EA4335" strokeWidth="1.9" strokeLinecap="round" />
+      <path d="M4.2 13.5h5.2M5.5 16h3.2" stroke="#FBBC04" strokeWidth="1.8" strokeLinecap="round" />
+      <path d="M15.8 11.4c.25 1.1.9 1.75 2 2-1.1.25-1.75.9-2 2-.25-1.1-.9-1.75-2-2 1.1-.25 1.75-.9 2-2Z" fill="#34A853" />
+    </svg>
+  ),
+  "google-health-developer": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="google-health-developer">
+      <path d="M3.2 12 9.4 6.2c.6-.55 1.55-.5 2.1.1s.5 1.55-.1 2.1L7.5 12l-4.3 0Z" fill="#4285F4" />
+      <path d="M3.2 12 9.4 17.8c.6.55 1.55.5 2.1-.1s.5-1.55-.1-2.1L7.5 12H3.2Z" fill="#EA4335" />
+      <path d="M20.8 12 14.6 6.2c-.6-.55-1.55-.5-2.1.1s-.5 1.55.1 2.1L16.5 12h4.3Z" fill="#FBBC04" />
+      <path d="M20.8 12 14.6 17.8c-.6.55-1.55.5-2.1-.1s-.5-1.55.1-2.1L16.5 12h4.3Z" fill="#34A853" />
+    </svg>
+  ),
+  "google-home-developer": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="google-home-developer">
+      <path d="M12 3.4 4.2 10.4v2.6L12 6l7.8 7v-2.6L12 3.4Z" fill="#EA4335" />
+      <path d="M4.2 10.4V19a1.4 1.4 0 0 0 1.4 1.4h2.6v-7.8l-4-2.2Z" fill="#FBBC04" />
+      <path d="M19.8 10.4V19a1.4 1.4 0 0 1-1.4 1.4h-2.6v-7.8l4-2.2Z" fill="#4285F4" />
+      <path d="M5.6 20.4h12.8v-3H5.6v3Z" fill="#34A853" />
+    </svg>
+  ),
+  "elephant-goldfish-model": ({ className }) => (
+    <svg viewBox="0 0 24 24" aria-hidden className={className} data-plugin-logo="elephant-goldfish-model">
+      <path d="M4 13.5c0-3 2-5.2 4.8-5.2 2.2 0 3.7 1.3 3.7 3.4v4.6h-2v-2.2H8.4v2.2h-2v-2.4c-1.4-.2-2.4-.9-2.4-2.4Z" fill="#4285F4" />
+      <path d="M11.6 10.8c1.1 0 1.9.7 1.9 1.9 0 1-.5 1.8-1.4 2.1" fill="none" stroke="#4285F4" strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M14.2 12.2c1.2-2.2 3.6-2.8 5.2-1.2l2.1-1.6-.6 3.1.6 3.1-2.1-1.6c-1.6 1.6-4 1-5.2-1.8Z" fill="#FA7B17" />
     </svg>
   ),
   "google-maps-platform": ({ className }) => (

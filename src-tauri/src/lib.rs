@@ -172,6 +172,7 @@ mod checkpoint_worker;
 mod github_pat;
 mod google_plugin_oauth;
 pub mod google_workspace_mcp;
+mod build_with_google_plugins;
 mod marketplace_plugins;
 mod linear_oauth;
 mod fork_allocation;
@@ -1007,6 +1008,7 @@ pub fn run() {
             google_plugin_oauth::google_plugin_set_label,
             google_plugin_oauth::google_plugin_sign_out,
             google_workspace_mcp::google_plugin_sync_runtime,
+            build_with_google_plugins::build_with_google_sync_runtime,
             marketplace_plugins::marketplace_plugins_get,
             marketplace_plugins::marketplace_plugins_set,
             commands::nudge_send,
