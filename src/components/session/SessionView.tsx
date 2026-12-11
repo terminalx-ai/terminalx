@@ -1324,7 +1324,7 @@ export const SessionView = memo(function SessionView({
                   size={calmHeader ? "icon-xs" : "icon-sm"}
                   aria-label={continueLabel}
                   data-testid="header-context-handoff"
-                  className={cn(HEADER_HANDOFF_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
+                  className={cn(!compact && HEADER_HANDOFF_YIELDS, calmHeader && "text-muted-foreground hover:text-foreground")}
                   onClick={continueTab}
                 >
                   <SessionContinue />
