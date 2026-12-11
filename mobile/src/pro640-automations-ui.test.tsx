@@ -1,0 +1,1041 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CloudOrgSchedule, CloudOrgScheduleRun } from "@mobile/cloud/api";
+import type {
+  AutomationRun,
+  DeviceScope,
+  ResidentPersonaView,
+  SanitizedAutomation,
+} from "@mobile/data/host-api";
+import { themePalette } from "@mobile/ui/theme";
+import { defaultSettings } from "@mobile/notifications/model";
+import {
+  formatDuration,
+  formatNextRun,
+  formatRelativeTime,
+  orgRoleCanManage,
+  presetToCronPreview,
+  runStatusMeta,
+  summarizeResident,
+  triggerBadgeMeta,
+} from "@mobile/components/automations/automation-format";
+import { normalizeLocalAutomation, normalizeOrgSchedule } from "@mobile/data/use-automations";
+
+const waitFor = <T,>(cb: () => T | Promise<T>, opts?: { timeout?: number; interval?: number }) =>
+  vi.waitFor(cb, { interval: 1, ...opts });
+
+const mocks = vi.hoisted(() => ({
+  app: {} as any,
+  cloudCatalog: null as any,
+  cloudSnapshot: {
+    organizations: [] as any[],
+    loading: false,
+    error: null as string | null,
+    refreshedAt: null as number | null,
+    saved: false,
+    titles: {} as Record<string, string>,
+    deletesOrganizations: false,
+  },
+  theme: { name: "Den" as const, palette: {} as any, setName: vi.fn() },
+  params: {} as Record<string, string | undefined>,
+  push: vi.fn(),
+  replace: vi.fn(),
+  back: vi.fn(),
+  alert: vi.fn(),
+  notifications: null as any,
+}));
+
+vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => mocks.app }));
+vi.mock("@mobile/cloud/CloudProvider", () => ({
+  useCloudCatalog: () => mocks.cloudCatalog,
+  useCatalogSnapshot: () => mocks.cloudSnapshot,
+}));
+vi.mock("@mobile/ui/theme", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@mobile/ui/theme")>();
+  return {
+    ...actual,
+    useTheme: () => ({
+      palette: mocks.theme.palette,
+      name: mocks.theme.name,
+      setName: mocks.theme.setName,
+    }),
+  };
+});
+vi.mock("expo-router", async () => {
+  const { useEffect } = await import("react");
+  return {
+    Stack: {
+      Screen: ({ options }: { options?: { title?: string } }) => (
+        <div data-testid="stack-screen-title">{options?.title ?? ""}</div>
+      ),
+    },
+    useLocalSearchParams: () => mocks.params,
+    useRouter: () => ({
+      push: mocks.push,
+      replace: mocks.replace,
+      back: mocks.back,
+    }),
+    useFocusEffect: (cb: () => void) => {
+      useEffect(() => {
+        cb();
+      }, []);
+    },
+  };
+});
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid-pro640-test" }));
+vi.mock("expo-constants", () => ({
+  default: { expoConfig: { version: "0.2.32", ios: { buildNumber: "118" } } },
+}));
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: {
+    getItem: vi.fn(async () => null),
+    setItem: vi.fn(async () => undefined),
+    removeItem: vi.fn(async () => undefined),
+  },
+}));
+vi.mock("@mobile/notifications/store", () => ({
+  useNotificationSettings: () => mocks.notifications,
+}));
+vi.mock("@mobile/ui/text-size", () => ({
+  useLargeText: () => false,
+  withTextSizePage: <T,>(Component: T) => Component,
+  HEADING_MAX_POINTS: 28,
+  HEADING_SENTENCE_MAX_POINTS: 22,
+  LARGE_TITLE_MAX_SCALE: 1.4,
+  maxScaleFor: () => 1.4,
+}));
+vi.mock("@mobile/ui/glass", () => ({
+  Glass: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  GlassIconButton: ({ label, onPress, disabled, testID }: any) => (
+    <button
+      type="button"
+      data-testid={testID}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {label}
+    </button>
+  ),
+  LargeTitle: ({ title }: { title: string }) => <h1>{title}</h1>,
+}));
+vi.mock("@mobile/ui/primitives", () => ({
+  Button: ({ label, onPress, disabled, testID }: any) => (
+    <button type="button" data-testid={testID} disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+  Card: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>,
+  EmptyState: ({ title, detail, busy }: any) => (
+    <div data-busy={busy ? "true" : undefined}>
+      <span>{title}</span>
+      <span>{detail}</span>
+    </div>
+  ),
+  Screen: ({ children }: any) => <div>{children}</div>,
+  SectionTitle: ({ children }: { children: string }) => <h2>{children}</h2>,
+  StatusDot: () => null,
+}));
+vi.mock("react-native", () => {
+  const View = ({ children, testID, accessibilityRole }: any) => (
+    <div data-testid={testID} role={accessibilityRole}>
+      {children}
+    </div>
+  );
+  return {
+    View,
+    ScrollView: View,
+    KeyboardAvoidingView: View,
+    Modal: ({ visible, children }: any) => (visible ? <div data-testid="modal-root">{children}</div> : null),
+    RefreshControl: () => null,
+    Text: ({ children, testID }: any) => <span data-testid={testID}>{children}</span>,
+    TextInput: ({ testID, accessibilityLabel, value, onChangeText, placeholder, editable = true }: any) => (
+      <input
+        data-testid={testID}
+        aria-label={accessibilityLabel}
+        value={value ?? ""}
+        placeholder={placeholder}
+        disabled={!editable}
+        onChange={(event) => onChangeText?.(event.currentTarget.value)}
+      />
+    ),
+    Pressable: ({ children, onPress, disabled, testID, accessibilityLabel, accessibilityState }: any) => (
+      <button
+        type="button"
+        data-testid={testID}
+        aria-label={accessibilityLabel}
+        aria-pressed={accessibilityState?.selected}
+        disabled={disabled}
+        onClick={onPress}
+      >
+        {typeof children === "function" ? children({ pressed: false }) : children}
+      </button>
+    ),
+    Switch: ({ testID, accessibilityLabel, value, disabled, onValueChange }: any) => (
+      <input
+        type="checkbox"
+        role="switch"
+        data-testid={testID}
+        aria-label={accessibilityLabel}
+        checked={Boolean(value)}
+        disabled={Boolean(disabled)}
+        onChange={(event) => onValueChange?.(event.currentTarget.checked)}
+      />
+    ),
+    Platform: { OS: "ios" },
+    Alert: { alert: mocks.alert },
+    useColorScheme: () => "dark",
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
+    StyleSheet: {
+      create: (styles: unknown) => styles,
+      hairlineWidth: 1,
+      absoluteFill: {},
+    },
+  };
+});
+
+import AutomationsListScreen from "../app/automations/index";
+import AutomationDetailScreen from "../app/automations/[automationId]";
+import AutomationEditScreen from "../app/automations/edit";
+import SettingsScreen from "../app/(tabs)/settings";
+
+const sampleLocal = (overrides: Partial<SanitizedAutomation> = {}): SanitizedAutomation => ({
+  id: "loc-linear",
+  name: "Linear Triage & Fix",
+  enabled: true,
+  projectId: "proj-1",
+  projectName: "raccoon",
+  isDuty: false,
+  harness: "claude",
+  model: "claude-sonnet-4-6",
+  mode: "auto",
+  prompt: "Reproduce {{issue.identifier}} in a clean worktree and fix root cause.",
+  workspace: "newWorktree",
+  reuseSession: false,
+  archiveOnComplete: true,
+  keepLatestRunVisible: true,
+  schedule: {
+    kind: "preset",
+    preset: "weekdays",
+    hour: 9,
+    minute: 0,
+    weekdays: [],
+    timezone: "UTC",
+    dtstart: "2026-12-11T09:00:00Z",
+  },
+  precheck: { command: "./scripts/check-new-triage.sh --quiet", timeoutSeconds: 30 },
+  missedRunGraceMinutes: 15,
+  runTimeoutMinutes: 20,
+  nextRunAt: new Date(Date.now() + 8 * 60_000).toISOString(),
+  lastRunAt: new Date(Date.now() - 24 * 60_000).toISOString(),
+  lastOutcome: "completed",
+  eventTrigger: {
+    source: {
+      kind: "linearIssue",
+      teamId: "team-1",
+      teamName: "Procyonlabs",
+      labels: ["bug"],
+      report: { comment: true, moveToStateName: "In Review", commentOnFailure: true },
+    },
+    pollIntervalMinutes: 10,
+    maxRunsPerTick: 2,
+    maxRunsPerDay: 48,
+  },
+  created: "2026-12-01T00:00:00Z",
+  modified: "2026-12-11T10:00:00Z",
+  ...overrides,
+});
+
+const sampleOrg = (overrides: Partial<CloudOrgSchedule> = {}): CloudOrgSchedule => ({
+  id: "org-sched-1",
+  updatedAt: 1700000000000,
+  workspaceId: "ws-1",
+  name: "Nightly Dependency Audit",
+  createdBy: "usr-1",
+  agent: "codex",
+  model: "gpt-5.4",
+  mode: "acceptEdits",
+  promptBytes: 128,
+  schedule: { preset: "daily", hour: 2, minute: 0, weekdays: [], timezone: "UTC" },
+  workspaceMode: "existing",
+  archiveOnPrMerge: false,
+  missedRunPolicy: "skip",
+  completionPolicy: "suspend",
+  maxRunMinutes: 60,
+  state: "active",
+  nextRunAt: Date.now() + 3 * 3600_000,
+  lastRunAt: Date.now() - 7 * 3600_000,
+  lastRun: {
+    id: "org-run-1",
+    scheduledFor: Date.now() - 7 * 3600_000,
+    trigger: "schedule",
+    state: "completed",
+    sessionId: "sess-org-1",
+    tabId: "tab-org-1",
+    startedAt: Date.now() - 7 * 3600_000,
+    finishedAt: Date.now() - 7 * 3600_000 + 185_000,
+  },
+  ...overrides,
+});
+
+const sampleResident = (overrides: Partial<ResidentPersonaView> = {}): ResidentPersonaView => ({
+  id: "res-shepherd",
+  name: "Release Shepherd",
+  role: "Tracks release branches and CI health",
+  model: "claude-sonnet-4-6",
+  enabled: true,
+  sessionGeneration: 2,
+  habits: [
+    {
+      id: "h-1",
+      name: "Morning check",
+      cronExpression: "0 9 * * 1-5",
+      timezone: "UTC",
+      prompt: "Check release branch",
+      enabled: true,
+      quietIfNothingToReport: true,
+      lastRunAt: null,
+    },
+  ],
+  heartbeat: {
+    enabled: true,
+    intervalMinutes: 30,
+    missedBeatGraceMinutes: 5,
+    maxBackoffMinutes: 240,
+    quietStreak: 0,
+    lastBeatAt: null,
+    lastActivityAt: null,
+    recentReports: [],
+  },
+  heartbeatStatus: { kind: "scheduled", nextBeatAt: "2026-12-12T10:30:00Z", effectiveIntervalMinutes: 30 },
+  nextHabits: [],
+  operatorScope: {
+    enabled: true,
+    allowedTools: ["read_file"],
+    allowedRepoPaths: ["src/"],
+    denyDestructive: true,
+    maxConcurrentSessions: 2,
+  },
+  rotationPolicy: {
+    thresholdRatio: 0.8,
+    keepRecentExchanges: 2,
+    maxEarlierExchanges: 10,
+    maxHandoffChars: 12000,
+  },
+  activeSessions: 1,
+  ...overrides,
+});
+
+const sampleRuns: AutomationRun[] = [
+  {
+    runId: "run-142",
+    runNumber: 142,
+    automationId: "loc-linear",
+    trigger: "linearIssue",
+    startedAt: "2026-12-12T03:00:00Z",
+    endedAt: null,
+    status: "running",
+    sessionId: "sess-142",
+    tabId: "tab-142",
+    issue: { provider: "linear", id: "i1", identifier: "PRO-644", title: "Fix sync", url: "https://linear.app" },
+    repeatCount: 0,
+  },
+  {
+    runId: "run-141",
+    runNumber: 141,
+    automationId: "loc-linear",
+    trigger: "manual",
+    startedAt: "2026-12-12T01:00:00Z",
+    endedAt: "2026-12-12T01:04:18Z",
+    status: "completed",
+    sessionId: "sess-141",
+    tabId: "tab-141",
+    changedFiles: 3,
+    issue: { provider: "linear", id: "i2", identifier: "PRO-641", title: "Artifacts", url: "https://linear.app" },
+    repeatCount: 0,
+  },
+  {
+    runId: "run-140",
+    runNumber: 140,
+    automationId: "loc-linear",
+    trigger: "scheduled",
+    startedAt: "2026-12-11T23:00:00Z",
+    endedAt: "2026-12-11T23:00:00Z",
+    status: "skippedPrecheck",
+    precheck: { exitCode: 0, stdoutTail: "", stderrTail: "", truncated: false, timedOut: false, durationMs: 400 },
+    repeatCount: 0,
+  },
+  {
+    runId: "run-139",
+    runNumber: 139,
+    automationId: "loc-linear",
+    trigger: "linearIssue",
+    startedAt: "2026-12-11T12:00:00Z",
+    endedAt: "2026-12-11T12:02:00Z",
+    status: "failed",
+    sessionId: "sess-139",
+    error: "Vitest failed (exit 1)",
+    repeatCount: 0,
+  },
+];
+
+function makeHostApiMocks(opts: {
+  supported?: boolean;
+  scope?: DeviceScope;
+  automations?: SanitizedAutomation[];
+  residents?: ResidentPersonaView[];
+  runs?: AutomationRun[];
+  failList?: boolean;
+} = {}) {
+  const {
+    supported = true,
+    scope = "driver",
+    automations = [sampleLocal()],
+    residents = [sampleResident()],
+    runs = sampleRuns,
+    failList = false,
+  } = opts;
+
+  return {
+    features: vi.fn(async () => ({ macSettings: 1, ...(supported ? { automations: 1 } : {}) })),
+    onFeaturesChanged: vi.fn(() => () => {}),
+    onSettingsChanged: vi.fn(() => () => {}),
+    macSettings: vi.fn(async () => ({ nativeCodex: false })),
+    setNativeCodex: vi.fn(),
+    hasAutomations: vi.fn(async () => supported),
+    deviceScope: vi.fn(async () => scope),
+    newSessionOptions: vi.fn(async () => ({
+      projects: [{ id: "proj-1", name: "raccoon", git: true, lastUsed: true }],
+      agents: [
+        { id: "claude", name: "Claude", available: true, installHint: "", effort: true, permissionModes: true, models: [] },
+        { id: "codex", name: "Codex", available: true, installHint: "", effort: true, permissionModes: true, models: [] },
+      ],
+      modes: [{ id: "auto", label: "Auto" }],
+      defaultMode: "auto",
+      nativeCodex: true,
+      defaultAgent: "claude",
+      defaultModel: "claude-sonnet-4-6",
+    })),
+    automationsList: vi.fn(async () => {
+      if (failList) throw new Error("GitHub CLI token expired (HTTP 401)");
+      return { automations };
+    }),
+    automationsGet: vi.fn(async ({ id }: { id: string }) => ({
+      automation: automations.find((a) => a.id === id) ?? automations[0]!,
+    })),
+    automationsRuns: vi.fn(async () => ({ automationId: automations[0]?.id ?? "loc-1", runs })),
+    automationsSetEnabled: vi.fn(async ({ id, enabled }: { id: string; enabled: boolean }) => ({
+      ok: true as const,
+      value: { automation: { ...(automations.find((a) => a.id === id) ?? sampleLocal()), id, enabled } },
+    })),
+    automationsRunNow: vi.fn(async ({ id }: { id: string }) => ({
+      ok: true as const,
+      value: {
+        run: {
+          runId: "run-now-1",
+          runNumber: 143,
+          automationId: id,
+          trigger: "manual" as const,
+          startedAt: new Date().toISOString(),
+          status: "running" as const,
+          sessionId: "sess-143",
+          repeatCount: 0,
+        },
+      },
+    })),
+    automationsDelete: vi.fn(async ({ id }: { id: string }) => ({
+      ok: true as const,
+      value: { id, deleted: true as const },
+    })),
+    automationsCreate: vi.fn(async ({ input }: any) => ({
+      ok: true as const,
+      value: {
+        automation: sampleLocal({
+          id: "loc-created",
+          name: input.name,
+          prompt: input.prompt,
+          harness: input.harness,
+          model: input.model ?? "",
+          schedule: input.schedule,
+          precheck: input.precheck ?? null,
+          runTimeoutMinutes: input.runTimeoutMinutes ?? null,
+          missedRunGraceMinutes: input.missedRunGraceMinutes ?? 0,
+        }),
+      },
+    })),
+    automationsUpdate: vi.fn(async ({ id, input }: any) => ({
+      ok: true as const,
+      value: {
+        automation: sampleLocal({
+          id,
+          name: input.name,
+          prompt: input.prompt,
+          precheck: input.precheck ?? null,
+        }),
+      },
+    })),
+    residentsList: vi.fn(async () => ({ residents })),
+    residentsSetEnabled: vi.fn(async ({ id, enabled }: { id: string; enabled: boolean }) => ({
+      ok: true as const,
+      value: { resident: { ...(residents.find((r) => r.id === id) ?? sampleResident()), id, enabled } },
+    })),
+    residentsUpdate: vi.fn(async (params: any) => ({
+      ok: true as const,
+      value: {
+        resident: {
+          ...(residents.find((r) => r.id === params.id) ?? sampleResident()),
+          ...params,
+        },
+      },
+    })),
+  };
+}
+
+function makeCloudApiMocks(opts: {
+  managesOrg?: boolean;
+  schedules?: CloudOrgSchedule[];
+  runs?: CloudOrgScheduleRun[];
+  failList?: boolean;
+} = {}) {
+  const {
+    managesOrg = true,
+    schedules = [sampleOrg()],
+    runs = [sampleOrg().lastRun!],
+    failList = false,
+  } = opts;
+
+  return {
+    accountDeletion: vi.fn(async () => ({ notice: null, deletion: null })),
+    acknowledgeAccountDeletionNotice: vi.fn(async () => undefined),
+    managesOrgSchedules: vi.fn(() => managesOrg),
+    listOrgSchedules: vi.fn(async () => {
+      if (failList) throw new Error("Cloud schedules unreachable");
+      return schedules;
+    }),
+    setOrgScheduleEnabled: vi.fn(async (_orgId: string, id: string, enabled: boolean) => ({
+      ...(schedules.find((s) => s.id === id) ?? sampleOrg()),
+      id,
+      state: enabled ? "active" : "paused",
+      pausedReason: enabled ? null : "by-user",
+    })),
+    runOrgScheduleNow: vi.fn(async () => ({
+      run: {
+        id: "org-run-now",
+        scheduledFor: Date.now(),
+        trigger: "manual",
+        state: "queued",
+      },
+      duplicate: false,
+    })),
+    deleteOrgSchedule: vi.fn(async () => undefined),
+    listOrgScheduleRuns: vi.fn(async () => runs),
+    createOrgSchedule: vi.fn(async (_orgId: string, input: any) =>
+      sampleOrg({
+        id: "org-sched-created",
+        name: input.name,
+        workspaceId: input.workspaceId,
+        agent: input.agent,
+      }),
+    ),
+    updateOrgSchedule: vi.fn(async (_orgId: string, id: string, patch: any) =>
+      sampleOrg({
+        id,
+        name: patch.name ?? "Updated Org Schedule",
+      }),
+    ),
+  };
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  setter.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+describe("PRO-640 automation formatting helpers", () => {
+  it("resolves all trigger badge kinds, run status buckets, durations, cron preview, and resident summaries", () => {
+    const cronAuto = normalizeLocalAutomation(
+      sampleLocal({
+        eventTrigger: null,
+        issueTrigger: null,
+        schedule: { kind: "cron", cron: "0 9 * * 1-5", weekdays: [], timezone: "UTC", dtstart: "2026-12-01T00:00:00Z" },
+      }),
+    );
+    expect(triggerBadgeMeta(cronAuto)).toMatchObject({ label: "Cron · 0 9 * * 1-5", icon: "cron" });
+
+    const ghIssueAuto = normalizeLocalAutomation(
+      sampleLocal({
+        eventTrigger: null,
+        issueTrigger: {
+          provider: "github",
+          repo: "procyon/raccoon",
+          query: "label:repro",
+          pollIntervalMinutes: 15,
+          maxRunsPerTick: 1,
+          runOnExisting: false,
+          report: { comment: true, addLabels: [], removeLabels: [], openPr: false, onFailure: { comment: true, addLabels: [] } },
+        },
+      }),
+    );
+    expect(triggerBadgeMeta(ghIssueAuto)).toMatchObject({ label: "GitHub Issue", detail: "label:repro", icon: "githubIssue" });
+
+    const ghPrAuto = normalizeLocalAutomation(
+      sampleLocal({
+        eventTrigger: {
+          source: { kind: "githubPullRequest", repo: "procyon/raccoon", events: ["opened", "checkFailed"], labels: [] },
+          pollIntervalMinutes: 5,
+          maxRunsPerTick: 2,
+        },
+      }),
+    );
+    expect(triggerBadgeMeta(ghPrAuto)).toMatchObject({ label: "GitHub PR", detail: "opened · checkFailed", icon: "githubPr" });
+
+    const linearAuto = normalizeLocalAutomation(sampleLocal());
+    expect(triggerBadgeMeta(linearAuto)).toMatchObject({ label: "Linear Issue", detail: "Procyonlabs · bug", icon: "linearIssue" });
+
+    const orgAuto = normalizeOrgSchedule(sampleOrg(), "org-1");
+    expect(triggerBadgeMeta(orgAuto)).toMatchObject({ icon: "schedule", tone: "accent" });
+
+    expect(runStatusMeta("completed")).toMatchObject({ label: "Completed", bucket: "ok" });
+    expect(runStatusMeta("failed")).toMatchObject({ label: "Failed", bucket: "failed" });
+    expect(runStatusMeta("skippedPrecheck")).toMatchObject({ label: "Nothing new", bucket: "skipped" });
+    expect(runStatusMeta("running")).toMatchObject({ label: "Running", bucket: "running" });
+    expect(runStatusMeta("timedOut")).toMatchObject({ label: "Timed Out", bucket: "failed" });
+
+    expect(formatDuration("2026-12-12T01:00:00Z", "2026-12-12T01:04:18Z")).toBe("4m 18s");
+    expect(formatRelativeTime("2026-12-12T02:00:00Z", Date.parse("2026-12-12T03:00:00Z"))).toBe("1h ago");
+    expect(formatNextRun("2026-12-12T03:12:00Z", Date.parse("2026-12-12T03:00:00Z"))).toBe("Next in 12m");
+    expect(presetToCronPreview("weekdays", 9, 0, [])).toBe("0 9 * * 1-5");
+    expect(presetToCronPreview("weekly", 8, 30, ["MON", "FRI"])).toBe("30 8 * * MON,FRI");
+    expect(orgRoleCanManage("owner")).toBe(true);
+    expect(orgRoleCanManage("admin")).toBe(true);
+    expect(orgRoleCanManage("member")).toBe(false);
+    expect(summarizeResident(sampleResident())).toMatchObject({ statusLabel: "Active", tone: "success" });
+  });
+});
+
+describe("PRO-640 Automations & Resident Personas UI", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const render = async (node: ReactNode) => {
+    await act(async () => {
+      root.render(node);
+    });
+  };
+
+  beforeEach(() => {
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    mocks.push.mockReset();
+    mocks.replace.mockReset();
+    mocks.back.mockReset();
+    mocks.alert.mockReset();
+    mocks.params = {};
+    mocks.theme = { name: "Den", palette: themePalette("Den", "dark"), setName: vi.fn() };
+    mocks.notifications = { ...defaultSettings(), allow: true };
+
+    const hostApi = makeHostApiMocks();
+    const cloudApi = makeCloudApiMocks();
+    mocks.app = {
+      session: { user: { userId: "u-1", displayName: "Paresh", email: "paresh@procyonlabs.io" } },
+      activeHost: { id: "studio", label: "Mac Studio", customName: "Mac Studio", hostName: "Mac Studio" },
+      hosts: [{ id: "studio", label: "Mac Studio", customName: "Mac Studio", hostName: "Mac Studio" }],
+      connectionStage: "connected",
+      api: hostApi,
+    };
+    mocks.cloudCatalog = { api: cloudApi };
+    mocks.cloudSnapshot = {
+      organizations: [
+        {
+          organization: { orgId: "org-1", name: "Procyonlabs", role: "owner", isPersonal: false },
+          workspaces: [{ workspace: { id: "ws-1", orgId: "org-1", name: "cloud-prod", state: "running" } }],
+          error: null,
+          loaded: true,
+        },
+      ],
+      loading: false,
+      error: null,
+      refreshedAt: Date.now(),
+      saved: false,
+      titles: {},
+      deletesOrganizations: false,
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("renders list screen with All/Local/Organization filters, trigger badges, toggles, and Resident Personas edit sheet (Dark & Light Den)", async () => {
+    const cronAuto = sampleLocal({
+      id: "loc-cron",
+      name: "Morning Sentry Digest",
+      eventTrigger: null,
+      schedule: { kind: "cron", cron: "0 9 * * 1-5", weekdays: [], timezone: "UTC", dtstart: "2026-12-01T00:00:00Z" },
+      lastOutcome: "skippedPrecheck",
+    });
+    const ghIssueAuto = sampleLocal({
+      id: "loc-gh-issue",
+      name: "Bug Repro Verifier",
+      eventTrigger: null,
+      issueTrigger: {
+        provider: "github",
+        repo: "procyon/raccoon",
+        query: "label:repro",
+        pollIntervalMinutes: 15,
+        maxRunsPerTick: 1,
+        runOnExisting: false,
+        report: { comment: true, addLabels: [], removeLabels: [], openPr: false, onFailure: { comment: true, addLabels: [] } },
+      },
+      lastOutcome: "failed",
+    });
+    const ghPrAuto = sampleLocal({
+      id: "loc-gh-pr",
+      name: "PR Review & CI Triage",
+      eventTrigger: {
+        source: { kind: "githubPullRequest", repo: "procyon/raccoon", events: ["checkFailed", "opened"], labels: [] },
+        pollIntervalMinutes: 5,
+        maxRunsPerTick: 2,
+      },
+    });
+    mocks.app.api = makeHostApiMocks({
+      automations: [sampleLocal(), cronAuto, ghIssueAuto, ghPrAuto],
+      residents: [sampleResident()],
+    });
+
+    await render(<AutomationsListScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='automation-row-loc-linear']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='automation-row-org-sched-1']")).not.toBeNull();
+    });
+
+    // Verify all trigger badge kinds render
+    expect(container.textContent).toContain("Linear Issue");
+    expect(container.textContent).toContain("Cron · 0 9 * * 1-5");
+    expect(container.textContent).toContain("GitHub Issue");
+    expect(container.textContent).toContain("GitHub PR");
+    expect(container.textContent).toContain("Schedule · Daily at 02:00");
+
+    // Scope filter: Organization only hides local rows & Resident Personas
+    await act(async () => {
+      (container.querySelector("[data-testid='scope-filter-organization']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='automation-row-org-sched-1']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='automation-row-loc-linear']")).toBeNull();
+    expect(container.querySelector("[data-testid='resident-personas-section']")).toBeNull();
+
+    // Scope filter: Local shows local rows & Resident Personas
+    await act(async () => {
+      (container.querySelector("[data-testid='scope-filter-local']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='automation-row-loc-linear']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='automation-row-org-sched-1']")).toBeNull();
+    expect(container.querySelector("[data-testid='resident-personas-section']")).not.toBeNull();
+    expect(container.textContent).toContain("Release Shepherd");
+    expect(container.textContent).toContain("1 active session");
+
+    // Toggle local automation switch
+    const toggle = container.querySelector("[data-testid='automation-switch-loc-linear']") as HTMLInputElement;
+    await act(async () => {
+      toggle.click();
+    });
+    expect(mocks.app.api.automationsSetEnabled).toHaveBeenCalledWith({ id: "loc-linear", enabled: false });
+
+    // Toggle Resident Persona switch
+    const resSwitch = container.querySelector("[data-testid='resident-switch-res-shepherd']") as HTMLInputElement;
+    await act(async () => {
+      resSwitch.click();
+    });
+    expect(mocks.app.api.residentsSetEnabled).toHaveBeenCalledWith({ id: "res-shepherd", enabled: false });
+
+    // Open Resident Persona edit sheet (Driver) and save changes
+    await act(async () => {
+      (container.querySelector("[data-testid='resident-open-res-shepherd']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='resident-edit-sheet']")).not.toBeNull();
+
+    const nameInput = container.querySelector("[data-testid='resident-name-input']") as HTMLInputElement;
+    await act(async () => {
+      setInputValue(nameInput, "Release Captain");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='resident-save-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.app.api.residentsUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "res-shepherd", name: "Release Captain" }),
+    );
+
+    // + New Automation CTA navigates to /automations/edit
+    await act(async () => {
+      (container.querySelector("[data-testid='cta-new-automation-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.push).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: "/automations/edit" }),
+    );
+
+    // Light Den theme renders cleanly without errors
+    mocks.theme.palette = themePalette("Den", "light");
+    await render(<AutomationsListScreen />);
+    expect(container.querySelector("[data-testid='automation-row-loc-linear']")).not.toBeNull();
+  });
+
+  it("keeps Organization schedules manageable with informative offline banner when local Mac is offline", async () => {
+    mocks.app.connectionStage = "disconnected";
+    await render(<AutomationsListScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='offline-local-banner']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='automation-row-org-sched-1']")).not.toBeNull();
+    });
+
+    expect(container.textContent).toContain("Mac Studio is offline");
+    expect(container.textContent).toContain("TerminalX Cloud");
+
+    const orgSwitch = container.querySelector("[data-testid='automation-switch-org-sched-1']") as HTMLInputElement;
+    expect(orgSwitch.disabled).toBe(false);
+    await act(async () => {
+      orgSwitch.click();
+    });
+    expect(mocks.cloudCatalog.api.setOrgScheduleEnabled).toHaveBeenCalledWith("org-1", "org-sched-1", false);
+  });
+
+  it("gates local controls on Viewer devices and renders clean empty & error states", async () => {
+    mocks.app.api = makeHostApiMocks({ scope: "viewer", automations: [sampleLocal()], residents: [sampleResident()] });
+    mocks.cloudCatalog = null;
+    mocks.cloudSnapshot.organizations = [];
+
+    await render(<AutomationsListScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='automations-viewer-notice']")).not.toBeNull();
+    });
+
+    expect((container.querySelector("[data-testid='automation-switch-loc-linear']") as HTMLInputElement).disabled).toBe(true);
+    expect((container.querySelector("[data-testid='resident-switch-res-shepherd']") as HTMLInputElement).disabled).toBe(true);
+
+    // Error state
+    mocks.app.api = makeHostApiMocks({ failList: true });
+    await render(<AutomationsListScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='automations-error-card']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("HTTP 401");
+
+    // Empty state
+    mocks.app.api = makeHostApiMocks({ automations: [], residents: [] });
+    await render(<AutomationsListScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='automations-empty-state']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("No automations yet");
+  });
+
+  it("renders Detail screen with policy pills, prompt/precheck, Run Now, Delete confirmation, and tap-to-open Run History", async () => {
+    mocks.params = { automationId: "loc-linear", source: "local" };
+    await render(<AutomationDetailScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='automation-detail-card']")).not.toBeNull();
+      expect(container.querySelector("[data-testid='run-row-run-141']")).not.toBeNull();
+    });
+
+    expect(container.textContent).toContain("Linear Triage & Fix");
+    expect(container.textContent).toContain("./scripts/check-new-triage.sh --quiet");
+    expect(container.textContent).toContain("Timeout: 20m");
+    expect(container.textContent).toContain("Grace: 15m");
+    expect(container.textContent).toContain("Running");
+    expect(container.textContent).toContain("Completed");
+    expect(container.textContent).toContain("Nothing new");
+    expect(container.textContent).toContain("Failed");
+    expect(container.textContent).toContain("4m 18s");
+
+    // Tap run with sessionId -> navigates to /session/[sessionId]
+    await act(async () => {
+      (container.querySelector("[data-testid='run-row-run-141']") as HTMLButtonElement).click();
+    });
+    expect(mocks.push).toHaveBeenCalledWith({
+      pathname: "/session/[sessionId]",
+      params: { sessionId: "sess-141", tabId: "tab-141" },
+    });
+
+    // Run without sessionId (precheck skipped) is not a button
+    expect(container.querySelector("[data-testid='run-row-run-140']")?.tagName).toBe("DIV");
+
+    // Driver Run Now button
+    await act(async () => {
+      (container.querySelector("[data-testid='detail-run-now-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.app.api.automationsRunNow).toHaveBeenCalledWith({ id: "loc-linear" });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='run-row-run-now-1']")).not.toBeNull();
+    });
+
+    // Edit button navigates to /automations/edit?id=loc-linear
+    await act(async () => {
+      (container.querySelector("[data-testid='detail-edit-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.push).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pathname: "/automations/edit",
+        params: expect.objectContaining({ id: "loc-linear", source: "local" }),
+      }),
+    );
+
+    // Delete with confirmation
+    await act(async () => {
+      (container.querySelector("[data-testid='detail-delete-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.alert).toHaveBeenCalledWith(
+      'Delete "Linear Triage & Fix"?',
+      expect.any(String),
+      expect.any(Array),
+    );
+    const buttons = mocks.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
+    await act(async () => {
+      buttons.find((b) => b.text === "Delete")?.onPress?.();
+    });
+    expect(mocks.app.api.automationsDelete).toHaveBeenCalledWith({ id: "loc-linear" });
+    expect(mocks.back).toHaveBeenCalled();
+  });
+
+  it("creates Local (Cron/Event) and Organization automations and edits existing automations in Edit form", async () => {
+    mocks.params = { scope: "local" };
+    await render(<AutomationEditScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='edit-name-input']")).not.toBeNull();
+    });
+
+    // Fill local automation with Cron + precheck + timeout/grace
+    await act(async () => {
+      setInputValue(container.querySelector("[data-testid='edit-name-input']") as HTMLInputElement, "Morning Digest");
+      (container.querySelector("[data-testid='edit-trigger-cron']") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      setInputValue(container.querySelector("[data-testid='edit-cron-input']") as HTMLInputElement, "30 8 * * 1-5");
+      setInputValue(container.querySelector("[data-testid='edit-prompt-input']") as HTMLInputElement, "Summarize overnight errors");
+      setInputValue(container.querySelector("[data-testid='edit-precheck-input']") as HTMLInputElement, "./scripts/has-errors.sh");
+      (container.querySelector("[data-testid='edit-timeout-30']") as HTMLButtonElement).click();
+      (container.querySelector("[data-testid='edit-grace-30']") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='edit-save-button']") as HTMLButtonElement).click();
+    });
+
+    expect(mocks.app.api.automationsCreate).toHaveBeenCalledWith({
+      input: expect.objectContaining({
+        name: "Morning Digest",
+        prompt: "Summarize overnight errors",
+        schedule: expect.objectContaining({ kind: "cron", cron: "30 8 * * 1-5" }),
+        precheck: { command: "./scripts/has-errors.sh", timeoutSeconds: 30 },
+        runTimeoutMinutes: 30,
+        missedRunGraceMinutes: 30,
+      }),
+    });
+    expect(mocks.replace).toHaveBeenCalledWith({
+      pathname: "/automations/[automationId]",
+      params: { automationId: "loc-created", source: "local" },
+    });
+
+    // Create Organization schedule (fresh mount)
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    mocks.replace.mockReset();
+    mocks.params = { scope: "organization", orgId: "org-1" };
+    await render(<AutomationEditScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='edit-scope-organization']")).not.toBeNull();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='edit-scope-organization']") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='edit-preset-daily']") as HTMLButtonElement).click();
+      setInputValue(container.querySelector("[data-testid='edit-name-input']") as HTMLInputElement, "Cloud Nightly");
+      setInputValue(container.querySelector("[data-testid='edit-prompt-input']") as HTMLInputElement, "Audit dependencies");
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='edit-save-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.cloudCatalog.api.createOrgSchedule).toHaveBeenCalledWith(
+      "org-1",
+      expect.objectContaining({
+        workspaceId: "ws-1",
+        name: "Cloud Nightly",
+        prompt: "Audit dependencies",
+        confirmProviderSpend: true,
+      }),
+    );
+
+    // Edit existing local automation (fresh mount)
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    mocks.params = { id: "loc-linear", source: "local" };
+    await render(<AutomationEditScreen />);
+    await waitFor(() => {
+      expect((container.querySelector("[data-testid='edit-name-input']") as HTMLInputElement).value).toBe(
+        "Linear Triage & Fix",
+      );
+    });
+    await act(async () => {
+      setInputValue(
+        container.querySelector("[data-testid='edit-name-input']") as HTMLInputElement,
+        "Linear Triage v2",
+      );
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='edit-save-button']") as HTMLButtonElement).click();
+    });
+    expect(mocks.app.api.automationsUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "loc-linear",
+        input: expect.objectContaining({ name: "Linear Triage v2" }),
+      }),
+    );
+  });
+
+  it("shows Automations & Personas entry row in Settings when local or org automations are supported and hides it otherwise", async () => {
+    // Supported via local host
+    await render(<SettingsScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='settings-automations-row']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("Automations & Personas");
+    await act(async () => {
+      (container.querySelector("[data-testid='settings-automations-row']") as HTMLButtonElement).click();
+    });
+    expect(mocks.push).toHaveBeenCalledWith("/automations");
+
+    // Supported via org cloud schedules even when local Mac is disconnected
+    mocks.push.mockReset();
+    mocks.app.connectionStage = "disconnected";
+    mocks.app.api = makeHostApiMocks({ supported: false });
+    await render(<SettingsScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='settings-automations-row']")).not.toBeNull();
+    });
+
+    // Hidden when neither local nor org supports automations
+    mocks.cloudCatalog = { api: makeCloudApiMocks({ managesOrg: false }) };
+    await render(<SettingsScreen />);
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='settings-automations-row']")).toBeNull();
+    });
+  });
+});

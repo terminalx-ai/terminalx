@@ -1,0 +1,1867 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Cloud, Laptop, Lock, Trash2 } from "lucide-react-native";
+import {
+  ORG_SCHEDULE_MODES,
+  type CloudOrgScheduleCreateInput,
+  type CloudOrgScheduleMode,
+  type CloudOrgScheduleUpdateInput,
+} from "@mobile/cloud/api";
+import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
+import type {
+  AutomationWorkspace,
+  NewSessionOptions,
+  PhoneAutomationInput,
+  PullRequestEvent,
+  SchedulePreset,
+} from "@mobile/data/host-api";
+import {
+  useAutomations,
+  type AutomationSource,
+} from "@mobile/data/use-automations";
+import { useApp } from "@mobile/state/AppProvider";
+import { hostDisplayName } from "@mobile/store/host-name";
+import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
+import { Notice } from "@mobile/ui/Notice";
+import { Button, Card } from "@mobile/ui/primitives";
+import { withTextSizePage } from "@mobile/ui/text-size";
+import { useTheme } from "@mobile/ui/theme";
+import {
+  orgRoleCanManage,
+  parseCommaList,
+  presetToCronPreview,
+  toneColors,
+} from "@mobile/components/automations/automation-format";
+
+const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
+
+type FormTriggerKind = "schedule" | "cron" | "githubIssue" | "githubPr" | "linearIssue" | "webhook";
+
+const LOCAL_TRIGGER_OPTIONS: readonly { key: FormTriggerKind; label: string }[] = [
+  { key: "schedule", label: "Schedule" },
+  { key: "cron", label: "Cron" },
+  { key: "githubIssue", label: "GitHub Issue" },
+  { key: "githubPr", label: "GitHub PR" },
+  { key: "linearIssue", label: "Linear Issue" },
+];
+
+const ORG_TRIGGER_OPTIONS: readonly { key: FormTriggerKind; label: string }[] = [
+  { key: "schedule", label: "Schedule" },
+  { key: "githubPr", label: "GitHub PR" },
+  { key: "webhook", label: "Webhook" },
+];
+
+const SCHEDULE_PRESETS: readonly { key: SchedulePreset; label: string }[] = [
+  { key: "hourly", label: "Hourly" },
+  { key: "daily", label: "Daily" },
+  { key: "weekdays", label: "Weekdays" },
+  { key: "weekly", label: "Weekly" },
+];
+
+const WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] as const;
+const LOCAL_PR_EVENTS: readonly PullRequestEvent[] = ["opened", "pushed", "reviewRequested", "checkFailed"];
+const ORG_PR_EVENTS = ["opened", "pushed", "merged"] as const;
+const DEFAULT_AGENTS = ["claude", "codex", "cursor"] as const;
+const TIMEOUT_PRESETS: readonly (number | null)[] = [10, 20, 30, 60, null];
+const GRACE_PRESETS: readonly number[] = [0, 15, 30, 60];
+
+function AutomationEditScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{
+    id?: string;
+    source?: string;
+    scope?: string;
+    orgId?: string;
+  }>();
+  const app = useApp();
+  const cloudCatalog = useCloudCatalog();
+  const cloudSnapshot = useCatalogSnapshot(cloudCatalog);
+  const { palette } = useTheme();
+  const insets = useSafeAreaInsets();
+
+  const editingId = params.id ?? null;
+  const isEditing = Boolean(editingId);
+  const initialSource: AutomationSource =
+    params.source === "organization" || params.scope === "organization" ? "organization" : "local";
+
+  const organizations = useMemo(
+    () => cloudSnapshot.organizations.map((entry) => entry.organization),
+    [cloudSnapshot.organizations],
+  );
+  const [selectedOrgId, setSelectedOrgId] = useState<string | null>(
+    params.orgId ?? organizations[0]?.orgId ?? null,
+  );
+
+  useEffect(() => {
+    if (selectedOrgId && organizations.some((org) => org.orgId === selectedOrgId)) return;
+    if (params.orgId) {
+      setSelectedOrgId(params.orgId);
+      return;
+    }
+    const preferred =
+      organizations.find((org) => orgRoleCanManage(org.role)) ?? organizations[0] ?? null;
+    setSelectedOrgId(preferred?.orgId ?? null);
+  }, [organizations, params.orgId, selectedOrgId]);
+
+  const activeOrgEntry = useMemo(
+    () => cloudSnapshot.organizations.find((entry) => entry.organization.orgId === selectedOrgId) ?? null,
+    [cloudSnapshot.organizations, selectedOrgId],
+  );
+  const orgWorkspaces = useMemo(
+    () => activeOrgEntry?.workspaces.map((item) => item.workspace) ?? [],
+    [activeOrgEntry],
+  );
+
+  const linked = app.connectionStage === "connected" && Boolean(app.activeHost);
+  const hostName = app.activeHost ? hostDisplayName(app.activeHost) : "Local Mac";
+
+  const state = useAutomations({
+    hostApi: linked ? app.api : null,
+    cloudApi: cloudCatalog?.api ?? null,
+    orgId: selectedOrgId,
+  });
+
+  const existing = useMemo(() => {
+    if (!editingId) return null;
+    return (
+      state.automations.find(
+        (item) =>
+          item.id === editingId &&
+          (!params.source || item.source === params.source),
+      ) ?? null
+    );
+  }, [editingId, params.source, state.automations]);
+
+  const [sessionOptions, setSessionOptions] = useState<NewSessionOptions | null>(null);
+
+  useEffect(() => {
+    if (!linked || typeof app.api?.newSessionOptions !== "function") return;
+    let active = true;
+    void app.api
+      .newSessionOptions()
+      .then((opts) => {
+        if (active && opts) setSessionOptions(opts);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [app.api, linked]);
+
+  // Core form fields
+  const [source, setSource] = useState<AutomationSource>(initialSource);
+  const [name, setName] = useState("");
+  const [projectId, setProjectId] = useState<string | undefined>(undefined);
+  const [workspaceId, setWorkspaceId] = useState<string>("");
+  const [workspace, setWorkspace] = useState<AutomationWorkspace>("newWorktree");
+  const [agent, setAgent] = useState("claude");
+  const [model, setModel] = useState("");
+  const [orgMode, setOrgMode] = useState<CloudOrgScheduleMode>("auto");
+
+  // Trigger fields
+  const [triggerKind, setTriggerKind] = useState<FormTriggerKind>("schedule");
+  const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>("weekdays");
+  const [hour, setHour] = useState("9");
+  const [minute, setMinute] = useState("0");
+  const [weekdays, setWeekdays] = useState<string[]>(["MON"]);
+  const [timezone, setTimezone] = useState("UTC");
+  const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
+
+  // GitHub Issue / PR / Linear event trigger fields
+  const [githubRepo, setGithubRepo] = useState("");
+  const [githubQuery, setGithubQuery] = useState("is:open");
+  const [prEvents, setPrEvents] = useState<PullRequestEvent[]>(["opened", "checkFailed"]);
+  const [orgPrEvent, setOrgPrEvent] = useState<"opened" | "pushed" | "merged">("opened");
+  const [orgAllowForks, setOrgAllowForks] = useState(false);
+  const [prBase, setPrBase] = useState("");
+  const [linearTeamId, setLinearTeamId] = useState("");
+  const [linearTeamName, setLinearTeamName] = useState("");
+  const [linearState, setLinearState] = useState("");
+  const [eventLabels, setEventLabels] = useState("");
+  const [pollIntervalMinutes, setPollIntervalMinutes] = useState("10");
+  const [maxRunsPerDay, setMaxRunsPerDay] = useState("48");
+
+  // Prompt & Reliability policy
+  const [prompt, setPrompt] = useState("");
+  const [precheckCommand, setPrecheckCommand] = useState("");
+  const [precheckTimeoutSeconds, setPrecheckTimeoutSeconds] = useState("30");
+  const [runTimeoutMinutes, setRunTimeoutMinutes] = useState<number | null>(20);
+  const [missedRunGraceMinutes, setMissedRunGraceMinutes] = useState<number>(15);
+  const [archiveOnComplete, setArchiveOnComplete] = useState(true);
+  const [keepLatestRunVisible, setKeepLatestRunVisible] = useState(true);
+
+  // Org-specific reliability policy
+  const [orgMaxRunMinutes, setOrgMaxRunMinutes] = useState("60");
+  const [orgMissedPolicy, setOrgMissedPolicy] = useState<"skip" | "run-once">("skip");
+  const [orgCompletionPolicy, setOrgCompletionPolicy] = useState<"suspend" | "keep">("suspend");
+  const [confirmSpend, setConfirmSpend] = useState(true);
+
+  const [hydratedKey, setHydratedKey] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Default project / workspace once options load in create mode
+  useEffect(() => {
+    if (isEditing) return;
+    if (!projectId && sessionOptions?.projects.length) {
+      const def = sessionOptions.projects.find((p) => p.lastUsed) ?? sessionOptions.projects[0];
+      if (def) setProjectId(def.id);
+    }
+    if (!model && sessionOptions?.defaultModel) {
+      setModel(sessionOptions.defaultModel);
+    }
+    if (sessionOptions?.defaultAgent && agent === "claude") {
+      setAgent(sessionOptions.defaultAgent);
+    }
+  }, [agent, isEditing, model, projectId, sessionOptions]);
+
+  useEffect(() => {
+    if (isEditing) return;
+    if (!workspaceId && orgWorkspaces.length > 0) {
+      setWorkspaceId(orgWorkspaces[0]!.id);
+    }
+  }, [isEditing, orgWorkspaces, workspaceId]);
+
+  // Hydrate form when editing an existing automation
+  useEffect(() => {
+    if (!existing || hydratedKey === existing.key) return;
+    setHydratedKey(existing.key);
+    setSource(existing.source);
+    setName(existing.name);
+    setAgent(existing.agent || "claude");
+    setModel(existing.model ?? "");
+
+    if (existing.source === "local" && existing.local) {
+      const auto = existing.local;
+      setProjectId(auto.projectId ?? undefined);
+      setWorkspace(auto.workspace);
+      setPrompt(auto.prompt);
+      setPrecheckCommand(auto.precheck?.command ?? "");
+      setPrecheckTimeoutSeconds(String(auto.precheck?.timeoutSeconds ?? 30));
+      setRunTimeoutMinutes(auto.runTimeoutMinutes ?? null);
+      setMissedRunGraceMinutes(auto.missedRunGraceMinutes ?? 0);
+      setArchiveOnComplete(auto.archiveOnComplete);
+      setKeepLatestRunVisible(auto.keepLatestRunVisible);
+      setTimezone(auto.schedule.timezone || "UTC");
+      setHour(String(auto.schedule.hour ?? 9));
+      setMinute(String(auto.schedule.minute ?? 0));
+      if (auto.schedule.preset) setSchedulePreset(auto.schedule.preset);
+      if (auto.schedule.weekdays.length > 0) setWeekdays(auto.schedule.weekdays);
+      if (auto.schedule.cron) setCronExpr(auto.schedule.cron);
+
+      if (auto.issueTrigger) {
+        setTriggerKind("githubIssue");
+        setGithubRepo(auto.issueTrigger.repo);
+        setGithubQuery(auto.issueTrigger.query);
+        setPollIntervalMinutes(String(auto.issueTrigger.pollIntervalMinutes));
+        if (auto.issueTrigger.maxRunsPerDay) setMaxRunsPerDay(String(auto.issueTrigger.maxRunsPerDay));
+      } else if (auto.eventTrigger?.source.kind === "githubPullRequest") {
+        const src = auto.eventTrigger.source;
+        setTriggerKind("githubPr");
+        setGithubRepo(src.repo);
+        setPrEvents(src.events.length > 0 ? src.events : ["opened"]);
+        setPrBase(src.base ?? "");
+        setEventLabels(src.labels.join(", "));
+        setPollIntervalMinutes(String(auto.eventTrigger.pollIntervalMinutes));
+        if (auto.eventTrigger.maxRunsPerDay) setMaxRunsPerDay(String(auto.eventTrigger.maxRunsPerDay));
+      } else if (auto.eventTrigger?.source.kind === "linearIssue") {
+        const src = auto.eventTrigger.source;
+        setTriggerKind("linearIssue");
+        setLinearTeamId(src.teamId);
+        setLinearTeamName(src.teamName ?? "");
+        setLinearState(src.state ?? "");
+        setEventLabels(src.labels.join(", "));
+        setPollIntervalMinutes(String(auto.eventTrigger.pollIntervalMinutes));
+        if (auto.eventTrigger.maxRunsPerDay) setMaxRunsPerDay(String(auto.eventTrigger.maxRunsPerDay));
+      } else if (auto.schedule.kind === "cron") {
+        setTriggerKind("cron");
+      } else {
+        setTriggerKind("schedule");
+      }
+    } else if (existing.source === "organization" && existing.organization) {
+      const org = existing.organization;
+      setWorkspaceId(org.workspaceId);
+      setOrgMode(
+        org.mode && (ORG_SCHEDULE_MODES as readonly string[]).includes(org.mode)
+          ? (org.mode as CloudOrgScheduleMode)
+          : "auto",
+      );
+      setOrgMaxRunMinutes(String(org.maxRunMinutes ?? 60));
+      setOrgMissedPolicy(org.missedRunPolicy === "run-once" ? "run-once" : "skip");
+      setOrgCompletionPolicy(org.completionPolicy === "keep" ? "keep" : "suspend");
+      if (org.githubTrigger) {
+        setTriggerKind("githubPr");
+        setGithubRepo(org.githubTrigger.repositoryId);
+        setOrgPrEvent(org.githubTrigger.event);
+        setOrgAllowForks(org.githubTrigger.allowForkPullRequests);
+      } else if (org.webhookTrigger) {
+        setTriggerKind("webhook");
+      } else if (org.schedule) {
+        setTriggerKind("schedule");
+        setSchedulePreset(org.schedule.preset);
+        setHour(String(org.schedule.hour));
+        setMinute(String(org.schedule.minute));
+        if (org.schedule.weekdays.length > 0) setWeekdays(org.schedule.weekdays);
+        setTimezone(org.schedule.timezone);
+      }
+    }
+  }, [existing, hydratedKey]);
+
+  const handleSelectSource = (next: AutomationSource) => {
+    if (isEditing) return;
+    setSource(next);
+    setError(null);
+    if (next === "organization" && (triggerKind === "cron" || triggerKind === "githubIssue" || triggerKind === "linearIssue")) {
+      setTriggerKind("schedule");
+    }
+    if (next === "local" && triggerKind === "webhook") {
+      setTriggerKind("schedule");
+    }
+  };
+
+  const canManageOrg = activeOrgEntry
+    ? orgRoleCanManage(activeOrgEntry.organization.role)
+    : state.orgSupported;
+
+  const canSaveForScope =
+    source === "local"
+      ? state.localSupported && state.canDriveLocal && !state.localOffline
+      : state.orgSupported && canManageOrg && confirmSpend;
+
+  const parsedHour = Math.max(0, Math.min(23, Number.parseInt(hour, 10) || 0));
+  const parsedMinute = Math.max(0, Math.min(59, Number.parseInt(minute, 10) || 0));
+  const cronPreview = useMemo(
+    () =>
+      triggerKind === "cron"
+        ? cronExpr.trim() || "0 9 * * 1-5"
+        : presetToCronPreview(schedulePreset, parsedHour, parsedMinute, weekdays),
+    [cronExpr, parsedHour, parsedMinute, schedulePreset, triggerKind, weekdays],
+  );
+
+  const toggleWeekday = (day: string) => {
+    setWeekdays((prev) =>
+      prev.includes(day)
+        ? prev.length > 1
+          ? prev.filter((d) => d !== day)
+          : prev
+        : [...prev, day],
+    );
+  };
+
+  const togglePrEvent = (evt: PullRequestEvent) => {
+    setPrEvents((prev) =>
+      prev.includes(evt)
+        ? prev.length > 1
+          ? prev.filter((item) => item !== evt)
+          : prev
+        : [...prev, evt],
+    );
+  };
+
+  const handleSave = async () => {
+    if (submitting || !canSaveForScope) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setError("Name is required.");
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+
+    try {
+      if (source === "local") {
+        const trimmedPrompt = prompt.trim();
+        if (!trimmedPrompt) {
+          setError("Prompt is required.");
+          return;
+        }
+        const pollMins = Math.max(1, Number.parseInt(pollIntervalMinutes, 10) || 10);
+        const dailyCap = Number.parseInt(maxRunsPerDay, 10);
+        const precheckCmd = precheckCommand.trim();
+        const precheckSecs = Math.max(1, Number.parseInt(precheckTimeoutSeconds, 10) || 30);
+
+        const schedule =
+          triggerKind === "cron"
+            ? {
+                kind: "cron" as const,
+                cron: cronExpr.trim() || "0 9 * * 1-5",
+                weekdays: [],
+                timezone: timezone.trim() || "UTC",
+                dtstart: existing?.local?.schedule.dtstart ?? new Date().toISOString(),
+              }
+            : {
+                kind: "preset" as const,
+                preset: schedulePreset,
+                hour: parsedHour,
+                minute: parsedMinute,
+                weekdays: schedulePreset === "weekly" ? weekdays : [],
+                timezone: timezone.trim() || "UTC",
+                dtstart: existing?.local?.schedule.dtstart ?? new Date().toISOString(),
+              };
+
+        if (triggerKind === "githubIssue" && !githubRepo.trim()) {
+          setError("GitHub repository (owner/repo) is required.");
+          return;
+        }
+        if (triggerKind === "githubPr" && !githubRepo.trim()) {
+          setError("GitHub repository (owner/repo) is required.");
+          return;
+        }
+        if (triggerKind === "linearIssue" && !linearTeamId.trim()) {
+          setError("Linear team ID is required.");
+          return;
+        }
+
+        const input: PhoneAutomationInput = {
+          name: trimmedName,
+          enabled: existing ? existing.enabled : true,
+          ...(projectId ? { projectId } : {}),
+          harness: agent.trim() || "claude",
+          ...(model.trim() ? { model: model.trim() } : {}),
+          mode: existing?.local?.mode ?? "auto",
+          prompt: trimmedPrompt,
+          workspace,
+          archiveOnComplete,
+          keepLatestRunVisible,
+          schedule,
+          precheck: precheckCmd ? { command: precheckCmd, timeoutSeconds: precheckSecs } : null,
+          missedRunGraceMinutes,
+          runTimeoutMinutes,
+          issueTrigger:
+            triggerKind === "githubIssue"
+              ? {
+                  provider: "github",
+                  repo: githubRepo.trim(),
+                  query: githubQuery.trim() || "is:open",
+                  pollIntervalMinutes: pollMins,
+                  maxRunsPerTick: 2,
+                  runOnExisting: false,
+                  report: {
+                    comment: true,
+                    addLabels: [],
+                    removeLabels: [],
+                    openPr: false,
+                    onFailure: { comment: true, addLabels: [] },
+                  },
+                  ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
+                }
+              : null,
+          eventTrigger:
+            triggerKind === "githubPr"
+              ? {
+                  source: {
+                    kind: "githubPullRequest",
+                    repo: githubRepo.trim(),
+                    events: prEvents,
+                    base: prBase.trim() || null,
+                    labels: parseCommaList(eventLabels),
+                  },
+                  pollIntervalMinutes: pollMins,
+                  maxRunsPerTick: 2,
+                  ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
+                }
+              : triggerKind === "linearIssue"
+                ? {
+                    source: {
+                      kind: "linearIssue",
+                      teamId: linearTeamId.trim(),
+                      teamName: linearTeamName.trim() || null,
+                      state: linearState.trim() || null,
+                      labels: parseCommaList(eventLabels),
+                      report: { comment: true, commentOnFailure: true },
+                    },
+                    pollIntervalMinutes: pollMins,
+                    maxRunsPerTick: 2,
+                    ...(Number.isFinite(dailyCap) && dailyCap > 0 ? { maxRunsPerDay: dailyCap } : {}),
+                  }
+                : null,
+        };
+
+        const res = isEditing && editingId
+          ? await state.updateLocalAutomation(editingId, input)
+          : await state.createLocalAutomation(input);
+
+        if (!res.ok) {
+          setError(res.message);
+          return;
+        }
+        router.replace({
+          pathname: "/automations/[automationId]",
+          params: { automationId: res.value.id, source: "local" },
+        });
+        return;
+      }
+
+      // Organization Cloud Schedule create / update
+      const targetWorkspaceId = workspaceId.trim();
+      if (!targetWorkspaceId) {
+        setError("Select or enter a cloud workspace ID.");
+        return;
+      }
+      const parsedMaxMin = Number.parseInt(orgMaxRunMinutes, 10) || 60;
+      const orgScheduleTiming =
+        triggerKind === "schedule"
+          ? {
+              preset: schedulePreset,
+              hour: parsedHour,
+              minute: parsedMinute,
+              weekdays: schedulePreset === "weekly" ? weekdays : [],
+              timezone: timezone.trim() || "UTC",
+            }
+          : null;
+      const orgGithubTrigger =
+        triggerKind === "githubPr"
+          ? {
+              repositoryId: githubRepo.trim(),
+              event: orgPrEvent,
+              filters: [],
+              allowForkPullRequests: orgAllowForks,
+            }
+          : null;
+      const orgWebhookTrigger = triggerKind === "webhook" ? ({} as Record<string, never>) : null;
+
+      if (triggerKind === "githubPr" && !githubRepo.trim()) {
+        setError("Repository ID is required for GitHub PR triggers.");
+        return;
+      }
+
+      if (isEditing && editingId) {
+        const patch: CloudOrgScheduleUpdateInput = {
+          workspaceId: targetWorkspaceId,
+          name: trimmedName,
+          agent: agent.trim() || "claude",
+          model: model.trim() || null,
+          mode: orgMode,
+          ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
+          schedule: orgScheduleTiming,
+          githubTrigger: orgGithubTrigger,
+          webhookTrigger: orgWebhookTrigger,
+          missedRunPolicy: orgMissedPolicy,
+          completionPolicy: orgCompletionPolicy,
+          maxRunMinutes: parsedMaxMin,
+          ...(existing?.organization?.updatedAt ? { expectedUpdatedAt: existing.organization.updatedAt } : {}),
+          confirmProviderSpend: true,
+        };
+        const res = await state.updateOrgAutomation(editingId, patch);
+        if (!res.ok) {
+          setError(res.message);
+          return;
+        }
+        router.replace({
+          pathname: "/automations/[automationId]",
+          params: {
+            automationId: res.value.id,
+            source: "organization",
+            ...(selectedOrgId ? { orgId: selectedOrgId } : {}),
+          },
+        });
+      } else {
+        const trimmedPrompt = prompt.trim();
+        if (!trimmedPrompt) {
+          setError("Prompt is required.");
+          return;
+        }
+        const input: CloudOrgScheduleCreateInput = {
+          workspaceId: targetWorkspaceId,
+          name: trimmedName,
+          agent: agent.trim() || "claude",
+          model: model.trim() || null,
+          mode: orgMode,
+          prompt: trimmedPrompt,
+          ...(orgScheduleTiming ? { schedule: orgScheduleTiming } : {}),
+          ...(orgGithubTrigger ? { githubTrigger: orgGithubTrigger } : {}),
+          ...(orgWebhookTrigger ? { webhookTrigger: orgWebhookTrigger } : {}),
+          missedRunPolicy: orgMissedPolicy,
+          completionPolicy: orgCompletionPolicy,
+          maxRunMinutes: parsedMaxMin,
+          confirmProviderSpend: true,
+        };
+        const res = await state.createOrgAutomation(input);
+        if (!res.ok) {
+          setError(res.message);
+          return;
+        }
+        router.replace({
+          pathname: "/automations/[automationId]",
+          params: {
+            automationId: res.value.id,
+            source: "organization",
+            ...(selectedOrgId ? { orgId: selectedOrgId } : {}),
+          },
+        });
+      }
+    } catch (cause: unknown) {
+      setError(cause instanceof Error ? cause.message : "Could not save automation.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const confirmDelete = () => {
+    if (!existing) return;
+    Alert.alert(
+      `Delete "${existing.name}"?`,
+      "This removes the automation schedule and stops future runs.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: () => {
+            void state.deleteAutomation(existing).then((res) => {
+              if (!res.ok) setError(res.message);
+              else router.replace("/automations");
+            });
+          },
+        },
+      ],
+    );
+  };
+
+  const accentColors = toneColors(palette, "accent");
+  const triggerOptions = source === "local" ? LOCAL_TRIGGER_OPTIONS : ORG_TRIGGER_OPTIONS;
+  const agentOptions =
+    sessionOptions?.agents.length
+      ? sessionOptions.agents.map((a) => a.id)
+      : [...DEFAULT_AGENTS];
+
+  return (
+    <KeyboardAvoidingView
+      behavior={keyboardAvoidingBehavior()}
+      style={[styles.page, { backgroundColor: palette.page }]}
+    >
+      <Stack.Screen
+        options={{ title: isEditing ? "Edit Automation" : "New Automation", headerShown: false }}
+      />
+
+      {/* Sticky Form Header */}
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: insets.top + 6,
+            backgroundColor: palette.page,
+            borderBottomColor: palette.border,
+          },
+        ]}
+      >
+        <Pressable
+          testID="edit-cancel-button"
+          accessibilityRole="button"
+          onPress={() => router.back()}
+          style={[styles.headerAction, { backgroundColor: palette.raised, borderColor: palette.border }]}
+        >
+          <Text style={[styles.cancelText, { color: palette.ink }]}>Cancel</Text>
+        </Pressable>
+
+        <Text accessibilityRole="header" numberOfLines={1} style={[styles.headerTitle, { color: palette.ink }]}>
+          {isEditing ? "Edit Automation" : "New Automation"}
+        </Text>
+
+        <Pressable
+          testID="edit-save-button"
+          accessibilityRole="button"
+          disabled={!canSaveForScope || submitting}
+          onPress={() => void handleSave()}
+          style={[
+            styles.saveAction,
+            {
+              backgroundColor: palette.accent,
+              opacity: !canSaveForScope || submitting ? 0.45 : 1,
+            },
+          ]}
+        >
+          <Text style={[styles.saveText, { color: palette.accentInk }]}>
+            {submitting ? "Saving…" : "Save"}
+          </Text>
+        </Pressable>
+      </View>
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {!canSaveForScope ? (
+          <Notice
+            testID="edit-scope-blocked-notice"
+            tone="warning"
+            title={source === "local" ? "Local automation unavailable" : "Organization schedule unavailable"}
+            text={
+              source === "local"
+                ? state.localOffline
+                  ? `${hostName} is offline. Switch to Organization to create a cloud schedule, or reconnect your computer.`
+                  : !state.canDriveLocal
+                    ? "Only a Driver device can create or edit local automations."
+                    : "Update TerminalX on this computer to manage local automations."
+                : "Organization schedules require an organization admin/owner role and cloud schedule support."
+            }
+            icon={(color) => <Lock size={16} color={color} />}
+          />
+        ) : null}
+
+        {error ? <Notice testID="edit-form-error" tone="danger" text={error} /> : null}
+
+        {/* Section 1: Automation & Scope */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: palette.muted }]}>AUTOMATION &amp; SCOPE</Text>
+          <Card style={styles.card}>
+            <View style={styles.field}>
+              <Text style={[styles.label, { color: palette.muted }]}>Name</Text>
+              <TextInput
+                testID="edit-name-input"
+                accessibilityLabel="Automation name"
+                value={name}
+                onChangeText={setName}
+                placeholder="Linear Triage & Fix"
+                placeholderTextColor={palette.faint}
+                style={[
+                  styles.input,
+                  { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                ]}
+              />
+            </View>
+
+            <View style={styles.field}>
+              <Text style={[styles.label, { color: palette.muted }]}>Run Location</Text>
+              <View style={[styles.segmented, { backgroundColor: palette.raised }]}>
+                <Pressable
+                  testID="edit-scope-local"
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: source === "local", disabled: isEditing }}
+                  disabled={isEditing}
+                  onPress={() => handleSelectSource("local")}
+                  style={[
+                    styles.segmentBtn,
+                    source === "local"
+                      ? { backgroundColor: palette.card, borderColor: palette.border, borderWidth: StyleSheet.hairlineWidth }
+                      : null,
+                  ]}
+                >
+                  <Laptop size={13} color={source === "local" ? palette.accent : palette.muted} />
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.segmentText,
+                      { color: source === "local" ? palette.ink : palette.muted, fontWeight: source === "local" ? "600" : "500" },
+                    ]}
+                  >
+                    Local · {hostName}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  testID="edit-scope-organization"
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: source === "organization", disabled: isEditing }}
+                  disabled={isEditing}
+                  onPress={() => handleSelectSource("organization")}
+                  style={[
+                    styles.segmentBtn,
+                    source === "organization"
+                      ? { backgroundColor: palette.card, borderColor: palette.border, borderWidth: StyleSheet.hairlineWidth }
+                      : null,
+                  ]}
+                >
+                  <Cloud size={13} color={source === "organization" ? palette.accent : palette.muted} />
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.segmentText,
+                      { color: source === "organization" ? palette.ink : palette.muted, fontWeight: source === "organization" ? "600" : "500" },
+                    ]}
+                  >
+                    Organization
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {/* Local Project & Workspace */}
+            {source === "local" ? (
+              <>
+                {sessionOptions?.projects.length ? (
+                  <View style={styles.field}>
+                    <Text style={[styles.label, { color: palette.muted }]}>Project</Text>
+                    <View style={styles.chips}>
+                      {sessionOptions.projects.map((proj) => {
+                        const active = projectId === proj.id;
+                        return (
+                          <Pressable
+                            key={proj.id}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
+                            onPress={() => setProjectId(proj.id)}
+                            style={[
+                              styles.chip,
+                              active
+                                ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                                : { backgroundColor: palette.raised, borderColor: palette.border },
+                            ]}
+                          >
+                            <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                              {proj.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Workspace</Text>
+                  <View style={styles.chips}>
+                    {(
+                      [
+                        { id: "newWorktree", label: "New worktree" },
+                        { id: "session", label: "Existing session" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = workspace === opt.id;
+                      return (
+                        <Pressable
+                          key={opt.id}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setWorkspace(opt.id)}
+                          style={[
+                            styles.chip,
+                            active
+                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                              : { backgroundColor: palette.raised, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              </>
+            ) : (
+              /* Organization Cloud Workspace & Mode */
+              <>
+                {organizations.length > 1 ? (
+                  <View style={styles.field}>
+                    <Text style={[styles.label, { color: palette.muted }]}>Organization</Text>
+                    <View style={styles.chips}>
+                      {organizations.map((org) => {
+                        const active = org.orgId === selectedOrgId;
+                        return (
+                          <Pressable
+                            key={org.orgId}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
+                            onPress={() => setSelectedOrgId(org.orgId)}
+                            style={[
+                              styles.chip,
+                              active
+                                ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                                : { backgroundColor: palette.raised, borderColor: palette.border },
+                            ]}
+                          >
+                            <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                              {org.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Cloud Workspace</Text>
+                  {orgWorkspaces.length > 0 ? (
+                    <View style={styles.chips}>
+                      {orgWorkspaces.map((ws) => {
+                        const active = workspaceId === ws.id;
+                        return (
+                          <Pressable
+                            key={ws.id}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
+                            onPress={() => setWorkspaceId(ws.id)}
+                            style={[
+                              styles.chip,
+                              active
+                                ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                                : { backgroundColor: palette.raised, borderColor: palette.border },
+                            ]}
+                          >
+                            <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                              {ws.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : (
+                    <TextInput
+                      testID="edit-org-workspace-input"
+                      accessibilityLabel="Cloud workspace ID"
+                      value={workspaceId}
+                      onChangeText={setWorkspaceId}
+                      autoCapitalize="none"
+                      placeholder="ws-..."
+                      placeholderTextColor={palette.faint}
+                      style={[
+                        styles.input,
+                        { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                      ]}
+                    />
+                  )}
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Permission Mode</Text>
+                  <View style={styles.chips}>
+                    {ORG_SCHEDULE_MODES.map((m) => {
+                      const active = orgMode === m;
+                      return (
+                        <Pressable
+                          key={m}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setOrgMode(m)}
+                          style={[
+                            styles.chip,
+                            active
+                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                              : { backgroundColor: palette.raised, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                            {m}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              </>
+            )}
+
+            {/* Agent & Model */}
+            <View style={styles.field}>
+              <Text style={[styles.label, { color: palette.muted }]}>Agent</Text>
+              <View style={styles.chips}>
+                {agentOptions.map((item) => {
+                  const active = agent === item;
+                  return (
+                    <Pressable
+                      key={item}
+                      testID={`edit-agent-${item}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => setAgent(item)}
+                      style={[
+                        styles.chip,
+                        active
+                          ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                          : { backgroundColor: palette.raised, borderColor: palette.border },
+                      ]}
+                    >
+                      <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                        {item}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={styles.field}>
+              <Text style={[styles.label, { color: palette.muted }]}>Model</Text>
+              <TextInput
+                testID="edit-model-input"
+                accessibilityLabel="Model"
+                value={model}
+                onChangeText={setModel}
+                autoCapitalize="none"
+                placeholder="claude-sonnet-4-6"
+                placeholderTextColor={palette.faint}
+                style={[
+                  styles.input,
+                  { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                ]}
+              />
+            </View>
+          </Card>
+        </View>
+
+        {/* Section 2: Trigger Picker */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: palette.muted }]}>TRIGGER</Text>
+          <Card style={styles.card}>
+            <View style={styles.chips}>
+              {triggerOptions.map((opt) => {
+                const active = triggerKind === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    testID={`edit-trigger-${opt.key}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => setTriggerKind(opt.key)}
+                    style={[
+                      styles.chip,
+                      active
+                        ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                        : { backgroundColor: palette.raised, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: active ? palette.accent : palette.muted, fontWeight: active ? "600" : "500" },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Schedule Presets */}
+            {triggerKind === "schedule" ? (
+              <View
+                style={[
+                  styles.subBox,
+                  { backgroundColor: palette.raised, borderColor: palette.border },
+                ]}
+              >
+                <View style={styles.subBoxHeader}>
+                  <Text style={[styles.subBoxTitle, { color: palette.ink }]}>Schedule Preset</Text>
+                  <Text testID="edit-cron-preview" style={[styles.cronPreview, { color: palette.accent }]}>
+                    {cronPreview}
+                  </Text>
+                </View>
+
+                <View style={styles.presetGrid}>
+                  {SCHEDULE_PRESETS.map((preset) => {
+                    const active = schedulePreset === preset.key;
+                    return (
+                      <Pressable
+                        key={preset.key}
+                        testID={`edit-preset-${preset.key}`}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => setSchedulePreset(preset.key)}
+                        style={[
+                          styles.presetBtn,
+                          active
+                            ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                            : { backgroundColor: palette.card, borderColor: palette.border },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.presetText,
+                            { color: active ? palette.accent : palette.muted },
+                          ]}
+                        >
+                          {preset.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <View style={styles.timeRow}>
+                  {schedulePreset !== "hourly" ? (
+                    <View style={styles.timeField}>
+                      <Text style={[styles.smallLabel, { color: palette.muted }]}>Hour (0-23)</Text>
+                      <TextInput
+                        testID="edit-hour-input"
+                        accessibilityLabel="Schedule hour"
+                        value={hour}
+                        onChangeText={setHour}
+                        keyboardType="number-pad"
+                        style={[
+                          styles.smallInput,
+                          { backgroundColor: palette.card, borderColor: palette.border, color: palette.ink },
+                        ]}
+                      />
+                    </View>
+                  ) : null}
+                  <View style={styles.timeField}>
+                    <Text style={[styles.smallLabel, { color: palette.muted }]}>Minute (0-59)</Text>
+                    <TextInput
+                      testID="edit-minute-input"
+                      accessibilityLabel="Schedule minute"
+                      value={minute}
+                      onChangeText={setMinute}
+                      keyboardType="number-pad"
+                      style={[
+                        styles.smallInput,
+                        { backgroundColor: palette.card, borderColor: palette.border, color: palette.ink },
+                      ]}
+                    />
+                  </View>
+                  <View style={styles.timeFieldWide}>
+                    <Text style={[styles.smallLabel, { color: palette.muted }]}>Timezone</Text>
+                    <TextInput
+                      testID="edit-timezone-input"
+                      accessibilityLabel="Schedule timezone"
+                      value={timezone}
+                      onChangeText={setTimezone}
+                      placeholder="UTC"
+                      placeholderTextColor={palette.faint}
+                      style={[
+                        styles.smallInput,
+                        { backgroundColor: palette.card, borderColor: palette.border, color: palette.ink },
+                      ]}
+                    />
+                  </View>
+                </View>
+
+                {schedulePreset === "weekly" ? (
+                  <View style={styles.chips}>
+                    {WEEKDAYS.map((day) => {
+                      const active = weekdays.includes(day);
+                      return (
+                        <Pressable
+                          key={day}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => toggleWeekday(day)}
+                          style={[
+                            styles.chip,
+                            active
+                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                              : { backgroundColor: palette.card, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                            {day}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* Custom Cron */}
+            {triggerKind === "cron" ? (
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: palette.muted }]}>Cron Expression</Text>
+                <TextInput
+                  testID="edit-cron-input"
+                  accessibilityLabel="Cron expression"
+                  value={cronExpr}
+                  onChangeText={setCronExpr}
+                  autoCapitalize="none"
+                  placeholder="0 9 * * 1-5"
+                  placeholderTextColor={palette.faint}
+                  style={[
+                    styles.input,
+                    styles.monoInput,
+                    { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                  ]}
+                />
+                <Text style={[styles.helperText, { color: palette.muted }]}>
+                  5-field cron (minute hour day month weekday) in {timezone || "UTC"}.
+                </Text>
+              </View>
+            ) : null}
+
+            {/* GitHub Issue Trigger */}
+            {triggerKind === "githubIssue" ? (
+              <View style={styles.eventFields}>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>GitHub Repository</Text>
+                  <TextInput
+                    testID="edit-github-repo-input"
+                    accessibilityLabel="GitHub repository"
+                    value={githubRepo}
+                    onChangeText={setGithubRepo}
+                    autoCapitalize="none"
+                    placeholder="owner/repo"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Issue Query</Text>
+                  <TextInput
+                    testID="edit-github-query-input"
+                    accessibilityLabel="GitHub issue query"
+                    value={githubQuery}
+                    onChangeText={setGithubQuery}
+                    autoCapitalize="none"
+                    placeholder="is:open label:bug"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+              </View>
+            ) : null}
+
+            {/* GitHub PR Trigger */}
+            {triggerKind === "githubPr" ? (
+              <View style={styles.eventFields}>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>
+                    {source === "local" ? "GitHub Repository" : "Repository ID"}
+                  </Text>
+                  <TextInput
+                    testID="edit-github-pr-repo-input"
+                    accessibilityLabel="GitHub PR repository"
+                    value={githubRepo}
+                    onChangeText={setGithubRepo}
+                    autoCapitalize="none"
+                    placeholder={source === "local" ? "owner/repo" : "repo-id"}
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>PR Events</Text>
+                  <View style={styles.chips}>
+                    {source === "local"
+                      ? LOCAL_PR_EVENTS.map((evt) => {
+                          const active = prEvents.includes(evt);
+                          return (
+                            <Pressable
+                              key={evt}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: active }}
+                              onPress={() => togglePrEvent(evt)}
+                              style={[
+                                styles.chip,
+                                active
+                                  ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                                  : { backgroundColor: palette.raised, borderColor: palette.border },
+                              ]}
+                            >
+                              <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                                {evt}
+                              </Text>
+                            </Pressable>
+                          );
+                        })
+                      : ORG_PR_EVENTS.map((evt) => {
+                          const active = orgPrEvent === evt;
+                          return (
+                            <Pressable
+                              key={evt}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: active }}
+                              onPress={() => setOrgPrEvent(evt)}
+                              style={[
+                                styles.chip,
+                                active
+                                  ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                                  : { backgroundColor: palette.raised, borderColor: palette.border },
+                              ]}
+                            >
+                              <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                                {evt}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                  </View>
+                </View>
+
+                {source === "local" ? (
+                  <View style={styles.field}>
+                    <Text style={[styles.label, { color: palette.muted }]}>Base Branch (optional)</Text>
+                    <TextInput
+                      accessibilityLabel="PR base branch"
+                      value={prBase}
+                      onChangeText={setPrBase}
+                      autoCapitalize="none"
+                      placeholder="main"
+                      placeholderTextColor={palette.faint}
+                      style={[
+                        styles.input,
+                        { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                      ]}
+                    />
+                  </View>
+                ) : (
+                  <View style={styles.switchRow}>
+                    <Text style={[styles.rowLabel, { color: palette.ink }]}>Allow fork pull requests</Text>
+                    <Switch
+                      accessibilityLabel="Allow fork pull requests"
+                      value={orgAllowForks}
+                      onValueChange={setOrgAllowForks}
+                      trackColor={{ false: palette.selected, true: palette.accent }}
+                    />
+                  </View>
+                )}
+              </View>
+            ) : null}
+
+            {/* Linear Issue Trigger */}
+            {triggerKind === "linearIssue" ? (
+              <View style={styles.eventFields}>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Linear Team ID</Text>
+                  <TextInput
+                    testID="edit-linear-team-input"
+                    accessibilityLabel="Linear team ID"
+                    value={linearTeamId}
+                    onChangeText={setLinearTeamId}
+                    autoCapitalize="none"
+                    placeholder="team-123"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Team Name (optional)</Text>
+                  <TextInput
+                    accessibilityLabel="Linear team name"
+                    value={linearTeamName}
+                    onChangeText={setLinearTeamName}
+                    placeholder="Procyonlabs"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Labels (comma-separated)</Text>
+                  <TextInput
+                    testID="edit-event-labels-input"
+                    accessibilityLabel="Trigger labels"
+                    value={eventLabels}
+                    onChangeText={setEventLabels}
+                    autoCapitalize="none"
+                    placeholder="bug, mobile"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+              </View>
+            ) : null}
+
+            {/* Local Event Trigger Poll Interval & Daily Cap */}
+            {source === "local" && (triggerKind === "githubIssue" || triggerKind === "githubPr" || triggerKind === "linearIssue") ? (
+              <View style={styles.timeRow}>
+                <View style={styles.timeField}>
+                  <Text style={[styles.smallLabel, { color: palette.muted }]}>Poll (min)</Text>
+                  <TextInput
+                    accessibilityLabel="Poll interval minutes"
+                    value={pollIntervalMinutes}
+                    onChangeText={setPollIntervalMinutes}
+                    keyboardType="number-pad"
+                    style={[
+                      styles.smallInput,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+                <View style={styles.timeField}>
+                  <Text style={[styles.smallLabel, { color: palette.muted }]}>Max runs/day</Text>
+                  <TextInput
+                    accessibilityLabel="Max runs per day"
+                    value={maxRunsPerDay}
+                    onChangeText={setMaxRunsPerDay}
+                    keyboardType="number-pad"
+                    style={[
+                      styles.smallInput,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+              </View>
+            ) : null}
+          </Card>
+        </View>
+
+        {/* Section 3: Prompt */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: palette.muted }]}>PROMPT</Text>
+          <Card style={styles.card}>
+            <TextInput
+              testID="edit-prompt-input"
+              accessibilityLabel="Automation prompt"
+              value={prompt}
+              onChangeText={setPrompt}
+              multiline
+              placeholder={
+                isEditing && source === "organization"
+                  ? "Leave blank to keep the existing cloud prompt, or enter a replacement…"
+                  : "Reproduce {{issue.identifier}} in a fresh worktree, add a failing test, implement the fix, and report the diff summary."
+              }
+              placeholderTextColor={palette.faint}
+              style={[
+                styles.input,
+                styles.promptInput,
+                { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+              ]}
+            />
+          </Card>
+        </View>
+
+        {/* Section 4: Precheck & Reliability Policy */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: palette.muted }]}>
+            PRECHECK &amp; RELIABILITY POLICY
+          </Text>
+          <Card style={styles.card}>
+            {source === "local" ? (
+              <>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Precheck Command (optional)</Text>
+                  <TextInput
+                    testID="edit-precheck-input"
+                    accessibilityLabel="Precheck command"
+                    value={precheckCommand}
+                    onChangeText={setPrecheckCommand}
+                    autoCapitalize="none"
+                    placeholder="./scripts/check-new-triage.sh --quiet"
+                    placeholderTextColor={palette.faint}
+                    style={[
+                      styles.input,
+                      styles.monoInput,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                  <Text style={[styles.helperText, { color: palette.muted }]}>
+                    Exit 0 with empty stdout skips the run as &ldquo;Nothing new&rdquo; without spending tokens.
+                  </Text>
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Run Timeout</Text>
+                  <View style={styles.chips}>
+                    {TIMEOUT_PRESETS.map((mins) => {
+                      const active = runTimeoutMinutes === mins;
+                      return (
+                        <Pressable
+                          key={String(mins)}
+                          testID={`edit-timeout-${mins ?? "none"}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setRunTimeoutMinutes(mins)}
+                          style={[
+                            styles.chip,
+                            active
+                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                              : { backgroundColor: palette.raised, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                            {mins === null ? "No limit" : `${mins}m`}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Missed-Run Grace Policy</Text>
+                  <View style={styles.chips}>
+                    {GRACE_PRESETS.map((mins) => {
+                      const active = missedRunGraceMinutes === mins;
+                      return (
+                        <Pressable
+                          key={mins}
+                          testID={`edit-grace-${mins}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setMissedRunGraceMinutes(mins)}
+                          style={[
+                            styles.chip,
+                            active
+                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                              : { backgroundColor: palette.raised, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                            {mins === 0 ? "Skip missed" : `Run within ${mins}m`}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={[styles.switchGroup, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                  <View style={styles.switchRow}>
+                    <Text style={[styles.rowLabel, { color: palette.ink }]}>Archive completed sessions</Text>
+                    <Switch
+                      accessibilityLabel="Archive completed sessions"
+                      value={archiveOnComplete}
+                      onValueChange={setArchiveOnComplete}
+                      trackColor={{ false: palette.selected, true: palette.accent }}
+                    />
+                  </View>
+                  <View style={[styles.switchRow, styles.divided, { borderTopColor: palette.border }]}>
+                    <Text style={[styles.rowLabel, { color: palette.ink }]}>Keep latest run visible</Text>
+                    <Switch
+                      accessibilityLabel="Keep latest run visible"
+                      value={keepLatestRunVisible}
+                      onValueChange={setKeepLatestRunVisible}
+                      trackColor={{ false: palette.selected, true: palette.accent }}
+                    />
+                  </View>
+                </View>
+              </>
+            ) : (
+              <>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Max Run Duration (5-240 min)</Text>
+                  <TextInput
+                    testID="edit-org-max-minutes-input"
+                    accessibilityLabel="Max run minutes"
+                    value={orgMaxRunMinutes}
+                    onChangeText={setOrgMaxRunMinutes}
+                    keyboardType="number-pad"
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.raised, borderColor: palette.border, color: palette.ink },
+                    ]}
+                  />
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>Missed-Run Policy</Text>
+                  <View style={styles.chips}>
+                    {(["skip", "run-once"] as const).map((policy) => {
+                      const active = orgMissedPolicy === policy;
+                      return (
+                        <Pressable
+                          key={policy}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setOrgMissedPolicy(policy)}
+                          style={[
+                            styles.chip,
+                            active
+                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                              : { backgroundColor: palette.raised, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                            {policy === "skip" ? "Skip missed" : "Run once"}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.muted }]}>After Run Completes</Text>
+                  <View style={styles.chips}>
+                    {(["suspend", "keep"] as const).map((policy) => {
+                      const active = orgCompletionPolicy === policy;
+                      return (
+                        <Pressable
+                          key={policy}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => setOrgCompletionPolicy(policy)}
+                          style={[
+                            styles.chip,
+                            active
+                              ? { backgroundColor: accentColors.bg, borderColor: accentColors.border }
+                              : { backgroundColor: palette.raised, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? palette.accent : palette.muted }]}>
+                            {policy === "suspend" ? "Suspend compute" : "Keep running"}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={[styles.switchGroup, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                  <View style={styles.switchRow}>
+                    <Text style={[styles.rowLabel, { color: palette.ink }]}>
+                      Confirm cloud compute spend for scheduled runs
+                    </Text>
+                    <Switch
+                      testID="edit-org-confirm-spend-switch"
+                      accessibilityLabel="Confirm cloud compute spend"
+                      value={confirmSpend}
+                      onValueChange={setConfirmSpend}
+                      trackColor={{ false: palette.selected, true: palette.accent }}
+                    />
+                  </View>
+                </View>
+              </>
+            )}
+          </Card>
+
+          {isEditing && existing ? (
+            <Button
+              testID="edit-delete-button"
+              label="Delete Automation"
+              kind="danger"
+              disabled={state.mutating}
+              icon={(color) => <Trash2 size={16} color={color} />}
+              onPress={confirmDelete}
+            />
+          ) : null}
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  page: {
+    flex: 1,
+  },
+  header: {
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  headerAction: {
+    minHeight: 38,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelText: {
+    fontSize: 14,
+    fontWeight: "500",
+  },
+  headerTitle: {
+    flex: 1,
+    textAlign: "center",
+    fontSize: 17,
+    fontWeight: "600",
+    letterSpacing: -0.2,
+  },
+  saveAction: {
+    minHeight: 38,
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  saveText: {
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  scroll: {
+    flex: 1,
+  },
+  content: {
+    padding: 16,
+    gap: 16,
+  },
+  section: {
+    gap: 8,
+  },
+  sectionTitle: {
+    fontSize: 12,
+    fontWeight: "600",
+    letterSpacing: 0.7,
+    marginLeft: 4,
+  },
+  card: {
+    padding: 14,
+    gap: 14,
+  },
+  field: {
+    gap: 6,
+  },
+  label: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  smallLabel: {
+    fontSize: 11.5,
+    fontWeight: "500",
+  },
+  input: {
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+  },
+  monoInput: {
+    fontFamily: MONO,
+    fontSize: 13,
+  },
+  promptInput: {
+    minHeight: 96,
+    textAlignVertical: "top",
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  helperText: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  segmented: {
+    flexDirection: "row",
+    padding: 3,
+    borderRadius: 11,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    minHeight: 36,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  segmentText: {
+    fontSize: 13,
+    flexShrink: 1,
+  },
+  chips: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  chip: {
+    minHeight: 34,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  chipText: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
+  subBox: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    gap: 10,
+  },
+  subBoxHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  subBoxTitle: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  cronPreview: {
+    fontFamily: MONO,
+    fontSize: 12,
+  },
+  presetGrid: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  presetBtn: {
+    flex: 1,
+    minHeight: 32,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 4,
+  },
+  presetText: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  timeRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  timeField: {
+    flex: 1,
+    gap: 4,
+  },
+  timeFieldWide: {
+    flex: 1.5,
+    gap: 4,
+  },
+  smallInput: {
+    minHeight: 38,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    fontSize: 14,
+  },
+  eventFields: {
+    gap: 10,
+  },
+  switchGroup: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+  },
+  switchRow: {
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  divided: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  rowLabel: {
+    fontSize: 14,
+    fontWeight: "500",
+    flex: 1,
+  },
+});
+
+export default withTextSizePage(AutomationEditScreen);
