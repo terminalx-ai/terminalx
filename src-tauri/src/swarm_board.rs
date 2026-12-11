@@ -2103,7 +2103,7 @@ impl SwarmManager {
             .filter(|c| !c.is_empty() && c != "*");
         let now = Utc::now().to_rfc3339();
 
-        let (message, tx) = {
+        let (message, tx, updated_overview) = {
             let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
             let inst = swarms
                 .get_mut(swarm_id)
@@ -2149,6 +2149,31 @@ impl SwarmManager {
                 }
             }
 
+            // S1: When a worker reports [done], move its open active overview tasks to review
+            // (preserving needs_you tasks that still await user input), persist overview.json,
+            // and emit OverviewPublished so the live UI updates immediately.
+            let mut updated_overview = None;
+            if is_done && sender != "coordinator" {
+                if let Some(ref mut published) = inst.overview {
+                    let mut changed = false;
+                    for task in &mut published.overview.tasks {
+                        let owned_by_sender = task
+                            .owners
+                            .iter()
+                            .any(|o| normalize_handle(o) == sender);
+                        if owned_by_sender && task.state.as_deref() == Some("active") {
+                            task.state = Some("review".to_string());
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        published.revision = published.revision.saturating_add(1);
+                        published.updated_at = now.clone();
+                        updated_overview = Some(published.clone());
+                    }
+                }
+            }
+
             // Enqueue coalesced wakes for every concerned parked member.
             let active_channels = inst.active_channels.clone();
             let concerned_names: Vec<String> = inst
@@ -2168,8 +2193,11 @@ impl SwarmManager {
             inst.plan.updated_at = now;
             inst.persist_board_atomic()?;
             inst.persist_state_files()?;
+            if updated_overview.is_some() {
+                inst.persist_overview()?;
+            }
 
-            (message, inst.tx.clone())
+            (message, inst.tx.clone(), updated_overview)
         };
 
         self.emit_event(
@@ -2179,6 +2207,16 @@ impl SwarmManager {
                 message: message.clone(),
             },
         );
+
+        if let Some(overview) = updated_overview {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::OverviewPublished {
+                    swarm_id: swarm_id.to_string(),
+                    overview,
+                },
+            );
+        }
 
         Ok(message)
     }
@@ -3232,13 +3270,10 @@ impl SwarmManager {
             (updated, root_dir, worktrees_dir, inst.tx.clone())
         };
 
-        if matches!(
-            member.workspace_mode,
-            SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch
-        ) {
-            if let Some(path) = member.worktree_path.as_deref() {
-                cleanup_worker_workspace(&root_dir, &worktrees_dir, Path::new(path));
-            }
+        // Clean up any isolated worktree under worktrees_dir regardless of workspace_mode
+        // so legacy Share-mode worktrees from older builds are also removed safely.
+        if let Some(path) = member.worktree_path.as_deref() {
+            cleanup_worker_workspace(&root_dir, &worktrees_dir, Path::new(path));
         }
 
         self.emit_event(
@@ -3407,12 +3442,12 @@ fn prepare_worker_workspace(
     mode: SwarmWorkspaceMode,
 ) -> Result<Option<String>> {
     match mode {
-        SwarmWorkspaceMode::Inherit => Ok(if root_dir.is_empty() {
+        SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => Ok(if root_dir.is_empty() {
             None
         } else {
             Some(root_dir.to_string())
         }),
-        SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => {
+        SwarmWorkspaceMode::Branch => {
             if root_dir.is_empty() {
                 return Ok(None);
             }
@@ -5130,7 +5165,7 @@ mod tests {
                 "worker-a",
                 "Implementer",
                 "gpt-5.4",
-                SwarmWorkspaceMode::Share,
+                SwarmWorkspaceMode::Branch,
                 "Build isolated feature",
                 None,
             )
@@ -5303,6 +5338,111 @@ mod tests {
 
         let decoded: SwarmBoardEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn done_report_auto_moves_owner_active_and_needs_you_tasks_to_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(dir.path().join("swarms")).unwrap();
+        let swarm = mgr
+            .create_swarm("Sync Swarm", "Keep overview live", dir.path().to_string_lossy())
+            .unwrap();
+        mgr.add_worker(
+            &swarm.swarm_id,
+            "alpha",
+            "Worker",
+            "gpt-5.4",
+            SwarmWorkspaceMode::Inherit,
+            "Build feature",
+            None,
+        )
+        .unwrap();
+        mgr.publish_overview(
+            &swarm.swarm_id,
+            SwarmOverviewInput {
+                version: 1,
+                goal: Some(SwarmOverviewGoal {
+                    title: "Sync Swarm".into(),
+                    line: None,
+                }),
+                tasks: vec![
+                    SwarmOverviewTask {
+                        id: "t1".into(),
+                        title: "Active work".into(),
+                        owners: vec!["alpha".into()],
+                        state: Some("active".into()),
+                        progress: None,
+                        note: None,
+                    },
+                    SwarmOverviewTask {
+                        id: "t2".into(),
+                        title: "Pending approval".into(),
+                        owners: vec!["alpha".into()],
+                        state: Some("needs_you".into()),
+                        progress: None,
+                        note: None,
+                    },
+                ],
+                threads: vec![],
+            },
+        )
+        .unwrap();
+
+        let mut rx = mgr.subscribe_all();
+        mgr.post_message(&swarm.swarm_id, "alpha", "@coordinator [done] finished active task")
+            .unwrap();
+
+        let snap = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap();
+        let ov = snap.overview.expect("overview present");
+        assert_eq!(ov.revision, 2);
+        assert_eq!(ov.overview.tasks[0].state.as_deref(), Some("review"));
+        assert_eq!(
+            ov.overview.tasks[1].state.as_deref(),
+            Some("needs_you"),
+            "needs_you tasks must stay open until the user answers"
+        );
+        // Verify OverviewPublished was emitted and persisted to overview.json
+        let mut saw_overview_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, SwarmBoardEvent::OverviewPublished { .. }) {
+                saw_overview_event = true;
+            }
+        }
+        assert!(saw_overview_event, "expected OverviewPublished event on auto-move");
+        let ov_path = dir
+            .path()
+            .join("swarms")
+            .join(&swarm.swarm_id)
+            .join("overview.json");
+        let saved_ov = fs::read_to_string(&ov_path).expect("overview.json persisted");
+        assert!(saved_ov.contains("\"review\""));
+    }
+
+    #[test]
+    fn share_workspace_mode_reuses_root_without_creating_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        let mgr = SwarmManager::with_root(dir.path().join("state")).unwrap();
+        let swarm = mgr
+            .create_swarm("Share Mode", "No extra worktree", repo_dir.to_string_lossy())
+            .unwrap();
+        let worker = mgr
+            .add_worker(
+                &swarm.swarm_id,
+                "shared-w",
+                "Worker",
+                "gpt-5.4",
+                SwarmWorkspaceMode::Share,
+                "Read and edit in shared dir",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            worker.worktree_path.as_deref(),
+            Some(repo_dir.to_string_lossy().as_ref())
+        );
+        assert!(!dir.path().join("state").join("worktrees").exists());
     }
 
     #[test]

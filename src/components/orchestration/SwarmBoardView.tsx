@@ -727,18 +727,43 @@ export function SwarmBoardView({
     onToggleExpand?.(next);
   };
 
+  // Track owners that posted a [done] report after the overview was last published (S1/S2 live sync).
+  const ownersDoneAfterOverview = useMemo(() => {
+    const done = new Set<string>();
+    const cutoffMs = effectiveOverview?.updatedAt ? Date.parse(effectiveOverview.updatedAt) : Number.NaN;
+    if (!Number.isFinite(cutoffMs)) return done;
+    for (const msg of state.messages) {
+      const msgMs = Date.parse(msg.timestamp);
+      if (!Number.isFinite(msgMs) || msgMs <= cutoffMs) continue;
+      if (/\[done\]/i.test(msg.text)) {
+        done.add(normalizeHandle(msg.sender));
+      }
+    }
+    return done;
+  }, [effectiveOverview?.updatedAt, state.messages]);
+
   // Unified tasks & threads for Overview (prefers published overview, falls back to plan tasks & threads)
   const { unifiedTasks, unifiedThreads } = useMemo(() => {
     if (effectiveOverview) {
       const ov = effectiveOverview.overview;
-      const taskList: UnifiedTask[] = ov.tasks.map((t: SwarmOverviewTask) => ({
-        id: t.id,
-        title: t.title,
-        owners: t.owners,
-        state: reconcileOverviewTaskState(t.state, t.owners, workerByHandle),
-        progress: t.progress,
-        note: t.note,
-      }));
+      const taskList: UnifiedTask[] = ov.tasks.map((t: SwarmOverviewTask) => {
+        let reconciled = reconcileOverviewTaskState(t.state, t.owners, workerByHandle);
+        if (
+          (reconciled === "active" || reconciled === "needs_you") &&
+          t.owners.length > 0 &&
+          t.owners.every((o) => ownersDoneAfterOverview.has(normalizeHandle(o)))
+        ) {
+          reconciled = "review";
+        }
+        return {
+          id: t.id,
+          title: t.title,
+          owners: t.owners,
+          state: reconciled,
+          progress: t.progress,
+          note: t.note,
+        };
+      });
       const taskById = new Map(taskList.map((t) => [t.id, t]));
       const assignedIds = new Set<string>();
 
@@ -792,7 +817,7 @@ export function SwarmBoardView({
     });
 
     return { unifiedTasks: planList, unifiedThreads: threadsList };
-  }, [effectiveOverview, tasks, state.threads, workerByHandle]);
+  }, [effectiveOverview, tasks, state.threads, workerByHandle, ownersDoneAfterOverview]);
 
   // Open tasks (active, review, blocked, needs-you, or non-done tasks owned by a working
   // worker), split into Running, Needs you and Blocked groups. Never include tasks whose
@@ -1406,18 +1431,20 @@ export function SwarmBoardView({
       data-testid="swarm-board-view"
       data-expanded={isExpanded ? "true" : "false"}
       className={cn(
-        "@container flex h-full min-h-0 flex-col bg-background text-foreground",
+        "@container flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden bg-background text-foreground",
         isExpanded && "fixed inset-3 z-(--z-dialog) overflow-hidden rounded-2xl border border-hairline shadow-elevated",
         className,
       )}
     >
       {/* 2-Line Ultra-Clean Sticky Header */}
-      <header className="shrink-0 border-b border-hairline bg-background">
+      <header className="min-w-0 shrink-0 border-b border-hairline bg-background">
         {/* Line 1: Title + Live status + subtle expand icon */}
-        <div className="mx-auto flex max-w-[760px] items-center justify-between gap-2 px-4 pt-3 pb-1">
-          <h2 className="text-sm font-semibold tracking-tight text-foreground">Swarm</h2>
+        <div className="mx-auto flex w-full min-w-0 max-w-[760px] items-center justify-between gap-2 px-4 pt-3 pb-1">
+          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-foreground">
+            {effectiveOverview?.overview.goal?.title || state.title || "Swarm"}
+          </h2>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <span
               data-testid="swarm-live-indicator"
               className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
@@ -1478,7 +1505,7 @@ export function SwarmBoardView({
             tabs[nextIdx]?.focus();
             tabs[nextIdx]?.click();
           }}
-          className="mx-auto flex max-w-[760px] items-center gap-5 overflow-x-auto px-4 scrollbar-none"
+          className="mx-auto flex w-full min-w-0 max-w-[760px] items-center gap-3.5 overflow-x-auto px-4 scrollbar-none sm:gap-5"
         >
           {(
             [
@@ -1538,12 +1565,33 @@ export function SwarmBoardView({
                   GOAL
                 </span>
                 {effectiveOverview && (
-                  <span
-                    data-testid="swarm-overview-revision"
-                    className="font-mono text-2xs tabular-nums text-muted-foreground"
-                  >
-                    rev #{effectiveOverview.revision}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2 text-2xs text-muted-foreground">
+                    {effectiveOverview.updatedAt && (() => {
+                      const updatedMs = Date.parse(effectiveOverview.updatedAt);
+                      if (!Number.isFinite(updatedMs)) return null;
+                      const mins = Math.max(0, Math.floor((Date.now() - updatedMs) / 60_000));
+                      const label =
+                        mins < 1
+                          ? "updated just now"
+                          : mins < 60
+                            ? `updated ${mins}m ago`
+                            : `updated ${Math.floor(mins / 60)}h ago`;
+                      return (
+                        <span
+                          data-testid="swarm-overview-updated"
+                          className="tabular-nums text-muted-foreground"
+                        >
+                          {label}
+                        </span>
+                      );
+                    })()}
+                    <span
+                      data-testid="swarm-overview-revision"
+                      className="font-mono tabular-nums text-muted-foreground"
+                    >
+                      rev #{effectiveOverview.revision}
+                    </span>
+                  </div>
                 )}
               </div>
               <p className="mt-1 text-sm font-semibold leading-snug text-foreground">
@@ -2954,14 +3002,15 @@ export function SwarmBoardView({
                   type="range"
                   aria-label="Replay position"
                   min={0}
-                  max={state.messages.length}
-                  value={effectiveReplayCount}
+                  max={state.messages.length > 0 ? state.messages.length : 1}
+                  value={state.messages.length > 0 ? effectiveReplayCount : replayIndex === null ? 1 : 0}
+                  disabled={state.messages.length === 0}
                   onChange={(e) => {
                     setReplayPlaying(false);
                     const val = Number(e.target.value);
                     setReplayIndex(val >= state.messages.length ? null : val);
                   }}
-                  className="h-1 flex-1 cursor-pointer accent-foreground"
+                  className="h-1 min-w-0 flex-1 cursor-pointer accent-foreground disabled:cursor-default disabled:opacity-60"
                 />
 
                 <button

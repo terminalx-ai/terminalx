@@ -286,10 +286,18 @@ impl SwarmHost {
             );
 
         let snap = self.manager.get_swarm_snapshot(swarm_id)?;
-        let live_count = snap.workers.iter().filter(|m| m.is_live()).count();
+        // S6: Only actively working members count toward the concurrent member cap;
+        // finished or parked (waiting/stopped) members do not block new workers.
+        let live_count = snap
+            .workers
+            .iter()
+            .filter(|m| {
+                m.is_live() && (m.name == "coordinator" || m.state == SwarmMemberState::Working)
+            })
+            .count();
         if live_count >= max_members as usize {
             bail!(
-                "Swarm member limit reached ({live_count}/{max_members}). Kill a finished worker or raise orchestrator.swarmMaxMembers."
+                "Swarm member limit reached ({live_count}/{max_members}). Wait for a worker to finish, kill one, or raise orchestrator.swarmMaxMembers."
             );
         }
 
@@ -383,10 +391,8 @@ impl SwarmHost {
                 .as_ref()
                 .and_then(|m| m.permission_mode.clone());
             let isolated_worktree = match workspace_mode {
-                SwarmWorkspaceMode::Share | SwarmWorkspaceMode::Branch => {
-                    member.worktree_path.clone()
-                }
-                SwarmWorkspaceMode::Inherit => None,
+                SwarmWorkspaceMode::Branch => member.worktree_path.clone(),
+                SwarmWorkspaceMode::Inherit | SwarmWorkspaceMode::Share => None,
             };
 
             let spawn_req = SpawnWorkerTabRequest {
@@ -494,7 +500,28 @@ impl SwarmHost {
         since: u64,
         mode: SwarmWakeMode,
     ) -> Result<SwarmMember> {
-        let member = self.manager.park(swarm_id, name, since, mode)?;
+        let member = match self.manager.park(swarm_id, name, since, mode) {
+            Ok(member) => member,
+            Err(err)
+                if format!("{err:#}").contains(crate::swarm_board::ERR_READ_REQUIRED_BEFORE_PARK) =>
+            {
+                // S8: Only auto-catch-up when there are no unread messages after `since` that
+                // mention the member or @all; never silently drop unread messages.
+                let unread = self.manager.read_board(swarm_id, Some(since), None, None)?;
+                let handle = name.trim().trim_start_matches('@').to_ascii_lowercase();
+                let has_unread_for_member = unread.iter().any(|m| {
+                    m.sender != handle
+                        && (m.mentions.iter().any(|t| t == &handle || t == "all")
+                            || mode == SwarmWakeMode::Anything)
+                });
+                if has_unread_for_member {
+                    return Err(err);
+                }
+                let _ = self.manager.read_for_member(swarm_id, name, since, Some(0))?;
+                self.manager.park(swarm_id, name, since, mode)?
+            }
+            Err(err) => return Err(err),
+        };
         self.pump(swarm_id);
         Ok(member)
     }
@@ -1331,8 +1358,10 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("limit reached"), "{err}");
 
-        // After killing w1, w2 succeeds.
-        host.kill_worker(&snap.swarm_id, "w1").unwrap();
+        // After w1 finishes and parks (Waiting), it no longer consumes a running slot, so w2 succeeds.
+        host.manager()
+            .update_member_state(&snap.swarm_id, "w1", SwarmMemberState::Waiting)
+            .unwrap();
         let w2 = host
             .spawn_worker(
                 &snap.swarm_id,
@@ -1345,6 +1374,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(w2.name, "w2");
+
+        // Killing w2 also frees its slot.
+        host.kill_worker(&snap.swarm_id, "w2").unwrap();
+        let w3 = host
+            .spawn_worker(
+                &snap.swarm_id,
+                SpawnWorkerInput {
+                    name: "w3".into(),
+                    brief: "Third worker".into(),
+                    max_members: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(w3.name, "w3");
     }
 
     #[test]
