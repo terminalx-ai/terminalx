@@ -29,10 +29,27 @@ import { resumeLogDetail } from "./resume";
 
 export const WORKSPACE_PROTOCOL = "terminalx-workspace-rpc/1";
 /**
- * What a phone asks for: agent sessions (`session/3` is Stop as an interrupt, #427), the content key, sharing, and the
- * person's own bots that live there (`bots/1`, PRO-482: their questions and the answers to them). No terminals, files or Git.
+ * What a phone asks for: agent sessions (`session/3` is Stop as an interrupt, #427), read-only files and Git (`fs/1`,
+ * `git/1`, PRO-626), the content key, sharing, and the person's own bots that live there (`bots/1`, PRO-482: their
+ * questions and the answers to them). No terminals.
  */
-export const PHONE_CAPABILITIES = ["session/1", "session/2", "session/3", "keys/1", "collab/1", "agents/1", "bots/1"] as const;
+export const PHONE_CAPABILITIES = ["session/1", "session/2", "session/3", "fs/1", "git/1", "keys/1", "collab/1", "agents/1", "bots/1"] as const;
+
+/** Negotiated read-only workspace inspection capabilities granted by the runtime in `rpc.hello` (PRO-626). */
+export interface CloudCapabilities {
+  hasFiles: boolean;
+  hasGit: boolean;
+}
+
+/** Whether the connected runtime granted `fs/1` and/or `git/1` during `rpc.hello`. */
+export function cloudCapabilities(connection: WorkspaceConnectionState): CloudCapabilities {
+  if (connection.state !== "connected") return { hasFiles: false, hasGit: false };
+  const granted = connection.capabilities;
+  return {
+    hasFiles: Array.isArray(granted) && granted.includes("fs/1"),
+    hasGit: Array.isArray(granted) && granted.includes("git/1"),
+  };
+}
 
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 const BACKOFF_FIRST_MS = 250;

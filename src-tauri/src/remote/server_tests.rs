@@ -4298,3 +4298,134 @@ async fn workspace_ssh_does_not_offer_an_uninitialized_listener() {
     assert_eq!(call(&f.rpc, &peer, "rpc.hello", hello).await.unwrap()["capabilities"], json!(["ports/1"]));
     assert_eq!(code(call(&f.rpc, &peer, "ssh.open", json!({})).await), "capability_not_granted");
 }
+
+/// PRO-626: a phone (`terminalx-mobile`, `participate` scope) that negotiates
+/// `fs/1` and `git/1` may call all read-only file and git methods (for viewer,
+/// driver and manager roles), while every filesystem write, `fs.watch`, and
+/// every git write/network operation remains strictly blocked.
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_participate_allows_readonly_fs_and_git_and_blocks_writes_and_watch() {
+    let f = fixture();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "T"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        crate::git::run(&f.root, args).unwrap();
+    }
+    std::fs::write(f.root.join("README.md"), "hello world\n").unwrap();
+    std::fs::write(f.root.join("logo.png"), [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]).unwrap();
+    crate::git::run(&f.root, &["add", "."]).unwrap();
+    crate::git::run(&f.root, &["commit", "-q", "-m", "initial"]).unwrap();
+    let head_tree = crate::git::head_tree(&f.root).unwrap();
+    std::fs::write(f.root.join("README.md"), "hello updated\n").unwrap();
+
+    f.rpc.set_collaboration(members(json!([
+        { "userId": "owner", "role": "manager", "canApprove": true },
+        { "userId": "driver", "role": "driver", "canApprove": false },
+        { "userId": "viewer", "role": "viewer", "canApprove": false },
+    ])));
+
+    for (device, user) in [("phone-viewer", "viewer"), ("phone-driver", "driver"), ("phone-manager", "owner")] {
+        let (phone, _events) = Peer::for_user(device.into(), Authority::Participate, Some(user.into()));
+        let hello = call(
+            &f.rpc,
+            &phone,
+            "rpc.hello",
+            json!({
+                "protocol": PROTOCOL,
+                "client": { "app": MOBILE_APP, "version": "1.0.0" },
+                "want": ["session/1", "fs/1", "git/1", "collab/1"],
+            }),
+        )
+        .await
+        .unwrap();
+        let granted: Vec<&str> = hello["capabilities"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(granted.contains(&"fs/1") && granted.contains(&"git/1"), "{user}: {granted:?}");
+
+        // Read-only fs/1 methods succeed.
+        assert!(call(&f.rpc, &phone, "fs.list", json!({})).await.is_ok(), "{user}: fs.list");
+        assert_eq!(call(&f.rpc, &phone, "fs.read", json!({ "path": "README.md" })).await.unwrap()["text"], "hello updated\n");
+        assert!(call(&f.rpc, &phone, "fs.stat", json!({ "path": "README.md" })).await.is_ok(), "{user}: fs.stat");
+        assert!(call(&f.rpc, &phone, "fs.search", json!({ "searchId": format!("search-{user}"), "query": "updated" })).await.is_ok(), "{user}: fs.search");
+        assert!(call(&f.rpc, &phone, "fs.cancel", json!({ "searchId": format!("search-{user}") })).await.is_ok(), "{user}: fs.cancel");
+
+        // Read-only git/1 methods succeed.
+        assert!(call(&f.rpc, &phone, "git.repositories", json!({})).await.is_ok(), "{user}: git.repositories");
+        assert!(call(&f.rpc, &phone, "git.status", json!({})).await.is_ok(), "{user}: git.status");
+        assert!(call(&f.rpc, &phone, "git.workingChanges", json!({})).await.is_ok(), "{user}: git.workingChanges");
+        assert!(call(&f.rpc, &phone, "git.diff", json!({})).await.is_ok(), "{user}: git.diff");
+        assert!(call(&f.rpc, &phone, "git.fileContents", json!({ "path": "README.md", "base": head_tree })).await.is_ok(), "{user}: git.fileContents");
+        assert!(call(&f.rpc, &phone, "git.mediaContent", json!({ "path": "logo.png" })).await.is_ok(), "{user}: git.mediaContent");
+        assert!(call(&f.rpc, &phone, "git.reviewRange", json!({ "uncommitted": true })).await.is_ok(), "{user}: git.reviewRange");
+        assert!(call(&f.rpc, &phone, "git.changesBetween", json!({ "base": head_tree })).await.is_ok(), "{user}: git.changesBetween");
+        assert!(call(&f.rpc, &phone, "git.log", json!({ "limit": 5 })).await.is_ok(), "{user}: git.log");
+        assert!(call(&f.rpc, &phone, "git.branches", json!({})).await.is_ok(), "{user}: git.branches");
+        assert!(call(&f.rpc, &phone, "git.branchBase", json!({ "base": "main" })).await.is_ok(), "{user}: git.branchBase");
+        assert!(call(&f.rpc, &phone, "git.branchDiffSize", json!({ "base": "main" })).await.is_ok(), "{user}: git.branchDiffSize");
+
+        // Filesystem writes and fs.watch remain strictly blocked.
+        for (method, params) in [
+            ("fs.write", json!({ "path": "README.md", "text": "x", "clientRequestId": "phone-write-001" })),
+            ("fs.writePart", json!({ "uploadId": "up-1", "offset": 0, "dataB64": "eA==", "clientRequestId": "phone-write-002" })),
+            ("fs.delete", json!({ "path": "README.md", "clientRequestId": "phone-write-003" })),
+            ("fs.rename", json!({ "from": "README.md", "to": "OLD.md", "clientRequestId": "phone-write-004" })),
+            ("fs.mkdir", json!({ "path": "sub", "clientRequestId": "phone-write-005" })),
+            ("fs.watch", json!({})),
+        ] {
+            assert_eq!(code(call(&f.rpc, &phone, method, params).await), "forbidden", "{user} must be refused {method}");
+        }
+
+        // Git writes and network operations remain strictly blocked.
+        for (method, params) in [
+            ("git.stage", json!({ "paths": ["README.md"], "clientRequestId": "phone-git-001" })),
+            ("git.unstage", json!({ "paths": ["README.md"], "clientRequestId": "phone-git-002" })),
+            ("git.commit", json!({ "message": "nope", "author": { "name": "T", "email": "t@example.com" }, "clientRequestId": "phone-git-003" })),
+            ("git.push", json!({ "clientRequestId": "phone-git-004" })),
+            ("git.fetch", json!({ "clientRequestId": "phone-git-005" })),
+            ("git.pull", json!({ "clientRequestId": "phone-git-006" })),
+            ("git.checkout", json!({ "branch": "main", "clientRequestId": "phone-git-007" })),
+        ] {
+            assert_eq!(code(call(&f.rpc, &phone, method, params).await), "forbidden", "{user} must be refused {method}");
+        }
+    }
+
+    // An unshared phone user cannot read files or git state.
+    let (stranger, _events) = Peer::for_user("phone-stranger".into(), Authority::Participate, Some("stranger".into()));
+    call(
+        &f.rpc,
+        &stranger,
+        "rpc.hello",
+        json!({ "protocol": PROTOCOL, "client": { "app": MOBILE_APP, "version": "1.0.0" }, "want": ["fs/1", "git/1"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code(call(&f.rpc, &stranger, "fs.list", json!({})).await), "forbidden");
+    assert_eq!(code(call(&f.rpc, &stranger, "git.status", json!({})).await), "forbidden");
+
+    // A phone that did not negotiate fs/1 or git/1 still gets capability_not_granted.
+    let (older, _events) = Peer::for_user("phone-older".into(), Authority::Participate, Some("driver".into()));
+    call(
+        &f.rpc,
+        &older,
+        "rpc.hello",
+        json!({ "protocol": PROTOCOL, "client": { "app": MOBILE_APP, "version": "1.0.0" }, "want": ["session/1"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code(call(&f.rpc, &older, "fs.list", json!({})).await), "capability_not_granted");
+    assert_eq!(code(call(&f.rpc, &older, "git.status", json!({})).await), "capability_not_granted");
+
+    // A desktop participate viewer keeps fs.watch access.
+    let (desktop_viewer, _events) = Peer::for_user("desk-viewer".into(), Authority::Participate, Some("viewer".into()));
+    call(
+        &f.rpc,
+        &desktop_viewer,
+        "rpc.hello",
+        json!({ "protocol": PROTOCOL, "client": { "app": "terminalx-desktop", "version": "1.0.0" }, "want": ["fs/1"] }),
+    )
+    .await
+    .unwrap();
+    assert!(call(&f.rpc, &desktop_viewer, "fs.watch", json!({})).await.is_ok());
+}
