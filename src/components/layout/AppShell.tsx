@@ -67,6 +67,7 @@ import { ArchiveNotices } from "@/components/ui/ArchiveNotices";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { reportError } from "@/lib/errorToasts";
 import { NotificationsOffCard } from "@/components/ui/NotificationsOffCard";
+import { StarReminder, StarReminderSlot } from "@/components/ui/StarReminder";
 import { CloudEditorOpenHost } from "@/components/cloud/CloudEditorOpen";
 import { startMachineConnections } from "@/lib/machineConnections";
 import { updateMachineSession } from "@/lib/machineCatalog";
@@ -685,6 +686,9 @@ export function AppShell() {
                 />
               </ErrorBoundary>
             )}
+                {/* Floats beside the conversation, clear of the composer, taking no space; with no room beside it, it
+                    shows as a notice in a view's own slot, or in the shell's fallback slot above the status bar. */}
+                <StarReminder />
               </div>
             </div>
             </div>
@@ -713,6 +717,9 @@ export function AppShell() {
           </>
         )}
       </div>
+
+      {/* The star reminder's notice when no card fits beside the conversation and the view has no slot of its own. */}
+      <StarReminderSlot fallback />
 
       {/* Notifications-off prompt (PRO-327): docked in-flow right above the status bar so it never overlaps
           centered approval cards (e.g. SecretRequestCard) or the composer's Send/Stop controls at any viewport.

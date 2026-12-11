@@ -12,7 +12,7 @@ import { setPrefs } from "@/lib/prefs";
 vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "light" }) }));
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
 vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn().mockResolvedValue("page") }));
-vi.mock("@/lib/editors", () => ({ fileKind: () => "text", openFile: vi.fn() }));
+vi.mock("@/lib/editors", () => ({ fileKind: () => "text", hasFileTabs: () => false, openFile: vi.fn(), openPanelFile: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn(), revealItemInDir: vi.fn() }));
 
 const context = { sessionId: "render-origin", cwd: "/workspace" };
@@ -388,5 +388,37 @@ describe("MarkdownTable floating controls", () => {
     expect(screen.getByRole("button", { name: "Copy table" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Download table" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "View fullscreen" })).toBeTruthy();
+  });
+});
+
+describe("step results in assistant text", () => {
+  const step = JSON.stringify({ ok: false, action: "navigate", intent: "Open the docs", error: "page.goto: net::ERR_NAME_NOT_RESOLVED at https://docs.example.test/guide", saved_to: "/Users/someone/.cache/steps/out.json" });
+
+  it("renders a recognised step fence as a step row, with its raw output redacted", async () => {
+    const { container } = render(<Markdown text={"Tried it:\n\n```json\n" + step + "\n```"} linkContext={context} />);
+    const row = await screen.findByTestId("step-result");
+    expect(row.getAttribute("data-ok")).toBe("false");
+    expect(container.querySelector("pre")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByTestId("step-result-raw").textContent).toContain("Show raw output");
+    expect(container.textContent).not.toContain("/Users/someone");
+  });
+
+  it("renders an untyped step fence as a step row too", async () => {
+    render(<Markdown text={"```\n" + step + "\n```"} linkContext={context} />);
+    expect(await screen.findByTestId("step-result")).toBeTruthy();
+  });
+
+  it("leaves an ordinary json fence as a code block", async () => {
+    const { container } = render(<Markdown text={'```json\n{"name": "terminalx", "ok": true}\n```'} linkContext={context} />);
+    await waitFor(() => expect(container.querySelector("pre")).not.toBeNull());
+    expect(screen.queryByTestId("step-result")).toBeNull();
+    expect(container.querySelector("pre code")?.textContent).toContain('"name": "terminalx"');
+  });
+
+  it("keeps untrusted text's step fence literal", async () => {
+    const { container } = render(<Markdown text={"```json\n" + step + "\n```"} webLinksOnly linkContext={context} />);
+    await waitFor(() => expect(container.querySelector("pre")).not.toBeNull());
+    expect(screen.queryByTestId("step-result")).toBeNull();
   });
 });

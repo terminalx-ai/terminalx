@@ -88,8 +88,8 @@ describe("new-chat entry points", () => {
     await boot([session("here", "/repos/web", new Date().toISOString())]);
     const onNewSession = vi.fn();
     render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={store.openHome} onNewSession={onNewSession} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
-    // The titlebar pairs Hide sidebar on the left with compact Home and Search icons on the right.
-    expect(within(screen.getByTestId("sidebar-titlebar")).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Hide sidebar", "Home", "Search"]);
+    // The titlebar keeps Home and Search on the left, then Hide sidebar at the right end.
+    expect(within(screen.getByTestId("sidebar-titlebar")).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Home", "Search", "Hide sidebar"]);
     fireEvent.click(within(screen.getByRole("toolbar", { name: "Destinations" })).getByRole("button", { name: "New session" }));
     expect(onNewSession).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "New chat in web" }));
@@ -1700,14 +1700,14 @@ describe("calm sidebar status pills", () => {
     const defaultList = screen.getByTestId("conversation-list");
     expect(defaultList.querySelectorAll('[data-testid="row-status-pill"]')).toHaveLength(0);
     expect(defaultList.querySelectorAll("[data-session-status]")).toHaveLength(0);
-    // …yet a row that needs you still says so with one quiet dot, a working row a calm blue pulse, an idle row none.
+    // …yet a row that needs you still says so with one still amber pinwheel, a working row a turning one, an idle row none.
     const dotOf = (id: string) => defaultList.querySelector(`[data-row-sessions="${id}"] [data-testid="row-status-dot"]`);
     expect(dotOf("waiting-clean")?.getAttribute("data-status-tone")).toBe("waiting");
-    expect(dotOf("waiting-clean")?.className).toContain("bg-warning");
+    expect(dotOf("waiting-clean")?.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("needs-you");
     expect(dotOf("waiting-clean")?.className).toContain("group-hover/row:opacity-0");
     expect(dotOf("waiting-diff")?.getAttribute("data-status-tone")).toBe("waiting");
     expect(dotOf("working-1")?.getAttribute("data-status-tone")).toBe("working");
-    expect(dotOf("working-1")?.className).toContain("bg-info");
+    expect(dotOf("working-1")?.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("working");
     expect(dotOf("working-1")?.className).toContain("group-hover/row:opacity-0");
     expect(dotOf("idle-1")).toBeNull();
     unmount();
@@ -1864,7 +1864,7 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     expect(within(headerGroup).queryByLabelText("Pinned")).toBeNull();
   });
 
-  it("shows subtle live working/waiting/error dots by default while keeping idle rows clean", async () => {
+  it("shows one trailing status pinwheel on active rows by default and lines every title up with idle rows", async () => {
     const now = new Date().toISOString();
     const working = session("w1", "/repos/web", now, {
       title: "Active task",
@@ -1887,12 +1887,23 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     await boot([working, waiting, idle]);
     mount();
     const list = screen.getByTestId("conversation-list");
-    const workingDot = list.querySelector('[data-row-sessions~="w1"] [data-testid="live-row-status"]');
-    const waitingDot = list.querySelector('[data-row-sessions~="wait1"] [data-testid="live-row-status"]');
-    const idleDot = list.querySelector('[data-row-sessions~="i1"] [data-testid="live-row-status"]');
-    expect(workingDot?.getAttribute("data-live-status")).toBe("working");
-    expect(waitingDot?.getAttribute("data-live-status")).toBe("waiting");
-    expect(idleDot).toBeNull();
+    // Rows used to lead with a second live dot as well; an active row now carries one mark, after its title.
+    expect(list.querySelectorAll('[data-testid="live-row-status"]')).toHaveLength(0);
+    const row = (id: string) => list.querySelector(`[data-row-sessions~="${id}"]`) as HTMLElement;
+    const trailing = (id: string) => row(id).querySelector('[data-testid="row-status-dot"] [data-status-pinwheel]')?.getAttribute("data-status-pinwheel") ?? null;
+    expect(trailing("w1")).toBe("working");
+    expect(trailing("wait1")).toBe("needs-you");
+    expect(trailing("i1")).toBeNull();
+    // Nothing visible sits before the title, so an active row's title starts where an idle row's does.
+    const leading = (id: string) => {
+      const title = row(id).querySelector("[data-row-title]") as HTMLElement;
+      return [...title.parentElement!.children].slice(0, [...title.parentElement!.children].indexOf(title)).filter((el) => !(el as HTMLElement).hidden).map((el) => el.outerHTML);
+    };
+    expect(leading("w1")).toEqual([]);
+    expect(leading("wait1")).toEqual([]);
+    expect(leading("i1")).toEqual([]);
+    // Screen readers still hear each row's status.
+    expect(row("w1").querySelector("[hidden]")?.textContent).toMatch(/^Working\./);
   });
 
   it("extracts Windows backslash basenames in View -> Advanced -> Filters -> Project", async () => {

@@ -4281,6 +4281,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tauri-winrt-notification",
  "tempfile",
  "terminalx-dictation-detector",
  "thiserror 2.0.20",

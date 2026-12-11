@@ -421,6 +421,10 @@
     background: var(--pill-bg, var(--pill-neutral-bg));
     color: var(--pill-fg, var(--pill-neutral-fg));
   }
+  /* Chat pills keep their fill without the outline; the compound selector outranks the pill's own shadow. */
+  .tx-status-pill.tx-pill-flat {
+    box-shadow: none;
+  }
   .tx-pill-working {
     --pill-bg: var(--pill-working-bg);
     --pill-fg: var(--pill-working-fg);
@@ -569,6 +573,127 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   .running-dot-4 {
     animation: none;
     opacity: 0.75;
+  }
+}
+
+/* ---------- Status pinwheel (StatusPinwheel.tsx) ----------
+   Four dots on four arms. Each state's still frame is the base style below, so with motion off (reduced motion,
+   screen reader mode) the glyph shows that frame. Motion is transform and opacity only, inside a fixed box. */
+
+.status-pinwheel-rotor {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+}
+
+.status-pinwheel-dot {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  transform: translateY(-5.2px);
+}
+
+/* Stopped: a tight square, set back. */
+.status-pinwheel[data-status-pinwheel="stopped"] .status-pinwheel-rotor,
+.status-pinwheel[data-status-pinwheel="failed"] .status-pinwheel-rotor {
+  transform: rotate(45deg);
+}
+.status-pinwheel[data-status-pinwheel="stopped"] .status-pinwheel-dot {
+  transform: translateY(-3.6px) scale(0.95);
+  opacity: 0.85;
+}
+
+/* Failed: a wide cross. */
+.status-pinwheel[data-status-pinwheel="failed"] .status-pinwheel-dot {
+  transform: translateY(-5.4px);
+}
+
+/* Done: the four dots are one. */
+.status-pinwheel[data-status-pinwheel="done"] .status-pinwheel-dot {
+  transform: translateY(0) scale(1.8);
+}
+
+/* Subagent: two opposite dots out, the other two small and dim at the centre. */
+.status-pinwheel[data-status-pinwheel="subagent"] .status-pinwheel-rotor > g:nth-child(even) .status-pinwheel-dot {
+  transform: translateY(0) scale(0.84);
+  opacity: 0.55;
+}
+
+@keyframes status-pinwheel-turn {
+  0% { transform: rotate(0deg); }
+  12.5% { transform: rotate(45deg); }
+  25% { transform: rotate(90deg); }
+  37.5% { transform: rotate(135deg); }
+  50% { transform: rotate(180deg); }
+  62.5% { transform: rotate(225deg); }
+  75% { transform: rotate(270deg); }
+  87.5% { transform: rotate(315deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes status-pinwheel-orbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes status-pinwheel-pull {
+  0%, 100% { transform: translateY(-5.2px); }
+  50% { transform: translateY(-2.6px); }
+}
+
+@keyframes status-pinwheel-breathe {
+  0%, 100% { transform: translateY(-5.2px); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes status-pinwheel-push {
+  0%, 100% { transform: translateY(-5.2px); }
+  50% { transform: translateY(-6.3px); }
+}
+
+@keyframes status-pinwheel-collapse {
+  from { transform: translateY(-5.2px) scale(1); }
+  to { transform: translateY(0) scale(1.8); }
+}
+
+/* Working: a quarter turn in eighth steps while the dots pull in and push out. */
+.status-pinwheel[data-motion="live"][data-status-pinwheel="working"] .status-pinwheel-rotor {
+  animation: status-pinwheel-turn 1.84s ease-in-out infinite;
+}
+.status-pinwheel[data-motion="live"][data-status-pinwheel="working"] .status-pinwheel-dot {
+  animation: status-pinwheel-pull 0.46s ease-in-out infinite;
+}
+
+/* Retrying: the same, backwards and faster. */
+.status-pinwheel[data-motion="live"][data-status-pinwheel="retrying"] .status-pinwheel-rotor {
+  animation: status-pinwheel-turn 1.28s ease-in-out infinite reverse;
+}
+.status-pinwheel[data-motion="live"][data-status-pinwheel="retrying"] .status-pinwheel-dot {
+  animation: status-pinwheel-pull 0.32s ease-in-out infinite;
+}
+
+/* Thinking: breathes in and out without turning. */
+.status-pinwheel[data-motion="live"][data-status-pinwheel="thinking"] .status-pinwheel-dot {
+  animation: status-pinwheel-breathe 1.4s ease-in-out infinite;
+}
+
+/* Subagent: the two outer dots orbit the dim centre. */
+.status-pinwheel[data-motion="live"][data-status-pinwheel="subagent"] .status-pinwheel-rotor {
+  animation: status-pinwheel-orbit 1.8s linear infinite;
+}
+
+/* Needs you: one push out as it arrives, then still. */
+.status-pinwheel[data-motion="live"][data-status-pinwheel="needs-you"] .status-pinwheel-dot {
+  animation: status-pinwheel-push 0.38s ease-in-out 1;
+}
+
+/* Done: one short collapse into the centre dot as it arrives. */
+.status-pinwheel[data-motion="live"][data-status-pinwheel="done"] .status-pinwheel-dot {
+  animation: status-pinwheel-collapse 0.3s ease-in-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pinwheel .status-pinwheel-rotor,
+  .status-pinwheel .status-pinwheel-dot {
+    animation: none !important;
   }
 }
 

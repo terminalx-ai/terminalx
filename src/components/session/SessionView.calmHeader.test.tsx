@@ -75,7 +75,7 @@ beforeEach(() => {
   backend.pages = [];
   git.snapshot = snapshot();
   noteExperimentalSettings({ nativeCodex: false });
-  setPrefs({ tabStrip: true, panelOpen: false, shortcuts: {} });
+  setPrefs({ tabStrip: true, panelOpen: false, zenMode: false, shortcuts: {} });
 });
 
 afterEach(() => { cleanup(); resetExperimentalSettingsForTests(); });
@@ -152,6 +152,41 @@ describe("the calm local header", () => {
     expect(within(popover).getByTestId("overview-action-files")).toBeTruthy();
     expect(within(popover).getByTestId("overview-action-terminal")).toBeTruthy();
     expect(within(popover).getByTestId("overview-action-plugins")).toBeTruthy();
+  });
+
+  it("holds the star reminder's notice in the page flow right under the header, which stays at the top", async () => {
+    const { createPortal } = await import("react-dom");
+    const { StarNagCard } = await import("@/components/ui/StarReminder");
+    await show();
+    const slot = document.querySelector<HTMLElement>("[data-star-reminder-slot]")!;
+    expect(slot).toBeTruthy();
+    const view = { revision: 1, visible: true, mode: "direct" as const, busy: false, error: null };
+    render(<>{createPortal(<StarNagCard variant="notice" view={view} onAction={() => undefined} onDismiss={() => undefined} />, slot)}</>);
+    const notice = within(slot).getByRole("complementary");
+    const header = document.querySelector<HTMLElement>("[data-conversation-column] > header")!;
+    const column = header.parentElement!;
+    // The header stays the column's first child, so the window's corner and drag strip stay where they were.
+    expect(column.firstElementChild).toBe(header);
+    expect(header.nextElementSibling).toBe(slot);
+    expect(notice.closest(".absolute, .fixed")).toBeNull();
+    // Keyboard order: the header's controls, then the notice.
+    expect(header.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("offers Zen mode right after the Right Panel toggle, sized like it, and turns zen mode on", async () => {
+    const { getPrefs } = await import("@/lib/prefs");
+    await show();
+    const toggle = screen.getByRole("button", { name: "Toggle panel" });
+    const zen = screen.getByRole("button", { name: "Zen mode" });
+    expect(toggle.nextElementSibling).toBe(zen);
+    expect(zen.getAttribute("aria-pressed")).toBe("false");
+    // The calm header's small icon size, the same as the toggle's.
+    expect(toggle.className).toContain("size-6");
+    expect(zen.className).toContain("size-6");
+    fireEvent.click(zen);
+    expect(getPrefs().zenMode).toBe(true);
+    // Zen mode draws its own quiet bar in place of the header.
+    expect(await screen.findByTestId("zen-mode-bar")).toBeTruthy();
   });
 
   it("extends the calm single-row header to paired-machine sessions with only the machine chip, title, overview menu, and panel toggle", async () => {

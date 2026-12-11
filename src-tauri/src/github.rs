@@ -35,6 +35,11 @@ fn gh() -> Result<Command> {
     Ok(c)
 }
 
+/// Whether the GitHub CLI can be run at all (installed and found on the login PATH).
+pub fn gh_available() -> bool {
+    crate::binpath::resolve("gh").is_some()
+}
+
 /// How long one `gh` call may take. Without a limit, a call that hangs on the
 /// network would hold whatever is waiting on it for good: a panel, or the
 /// issue pipeline's step and its poller.

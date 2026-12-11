@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { BarChart3, ChevronRight, Cpu, History, Loader2, RefreshCw, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert } from "@/icons";
 import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
@@ -479,6 +479,21 @@ function usageResetLabel(reset: number, now: number): string {
     : `Resets in ${formatResetCountdown(reset, now, "")}`;
 }
 
+/** The Detailed card header: the soonest of several resets, so it never reads as every limit's. */
+function nextResetLabel(reset: number, now: number): string {
+  return reset <= now ? usageResetLabel(reset, now) : `Next reset in ${formatResetCountdown(reset, now, "")}`;
+}
+
+/** A Detailed row's own reset column; an untouched limit with no window yet says so. */
+function rowResetText(window: UsageWindow, now: number): string {
+  const reset = effectiveReset(window, now);
+  if (reset != null) return reset <= now ? "Expired" : formatResetCountdown(reset, now, "");
+  return window.usedPercent === 0 ? "Not used yet" : "";
+}
+
+/** Width of the agent details panel plus its gap from the popover and a viewport margin. */
+const DETAIL_PANEL_SPACE = 300 + 6 + 8;
+
 /**
  * What follows "N% used" in the bar. Account windows are told apart by their
  * reset countdown alone; a scoped window shows its name instead, so Fable
@@ -682,6 +697,8 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
   const keymap = useKeymap();
   const [open, setOpen] = useState(false);
   const [detailAgent, setDetailAgent] = useState<UsageAgent | null>(null);
+  const [detailSide, setDetailSide] = useState<"left" | "right">("right");
+  const contentRef = useRef<HTMLDivElement>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
@@ -717,6 +734,21 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
     for (const key of unseen) expiredRefreshAttempted.current.add(key);
     void Promise.resolve(refreshUsage()).catch(() => {});
   }, [settings.usage, usageRefreshing, expiredRefreshKey]);
+  // The details panel sits beside the popover; it moves to the left when the
+  // right edge of the viewport leaves no room for it.
+  const detailOpen = open && detailAgent != null;
+  useLayoutEffect(() => {
+    if (!detailOpen) return;
+    const place = () => {
+      const rect = contentRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const roomRight = window.innerWidth - rect.right;
+      setDetailSide(roomRight < DETAIL_PANEL_SPACE && rect.left > roomRight ? "left" : "right");
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [detailOpen]);
   const isSidebarIcon = variant === "sidebar-icon";
   if (!isSidebarIcon && (!settings.usage || (!providerProbePending && !AGENTS.some((agent) => available.has(agent))))) return null;
 
@@ -860,11 +892,17 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
           sideOffset={5}
           collisionPadding={12}
           sticky="always"
+          ref={contentRef}
           data-usage-popover
           data-status-context-exempt
           onContextMenu={(event) => { suppressNativeContextMenu(event); event.stopPropagation(); }}
-          className="relative z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[380px] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto overscroll-contain rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline outline-none scrollbar-thin data-[state=open]:animate-fade-in"
+          className="relative z-(--z-menu) flex w-[380px] max-w-[calc(100vw-1rem)] flex-col rounded-panel bg-popover text-popover-foreground shadow-elevated hairline outline-none data-[state=open]:animate-fade-in max-[760px]:max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] max-[760px]:overflow-y-auto max-[760px]:overscroll-contain max-[760px]:scrollbar-thin"
         >
+          {/* The card scrolls here, not on Content, so the details panel beside it is never clipped. Stacked below 760px, Content scrolls both. */}
+          <div
+            data-usage-scroll
+            className="max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-panel p-3.5 scrollbar-thin max-[760px]:max-h-none max-[760px]:overflow-visible"
+          >
           <div className="flex items-center gap-2 px-1 pb-3">
             <div className="min-w-0 flex-1">
               <div className="text-xs font-medium leading-none text-foreground">Usage</div>
@@ -917,8 +955,9 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
             <ul className="overflow-hidden rounded-control bg-surface-subtle ring-1 ring-inset ring-border-subtle">
               {groups.map(({ agent, windows: agentWindows, tightest }, index) => {
                 // Compact pairs the tightest window's percent with that window's own reset;
-                // Detailed lists every window, so its headline reset is the soonest one.
+                // Detailed lists every window with its own reset, so its headline is the soonest one.
                 const reset = compactMode ? effectiveReset(tightest, now) : nextReset(agentWindows, now);
+                const resetLabel = reset == null ? null : compactMode ? usageResetLabel(reset, now) : nextResetLabel(reset, now);
                 const lastKnown = agentWindows.some((window) => usageStale(window, now));
                 return (
                   <li key={agent} className={cn(index > 0 && "border-t border-hairline")}>
@@ -926,7 +965,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
                       type="button"
                       data-usage-compact-agent={compactMode ? agent : undefined}
                       aria-expanded={detailAgent === agent}
-                      aria-label={`${agentName(agent)}${reset == null ? "" : `, ${usageResetLabel(reset, now)}`}`}
+                      aria-label={`${agentName(agent)}${resetLabel == null ? "" : `, ${resetLabel}`}`}
                       onClick={() => setDetailAgent((current) => current === agent ? null : agent)}
                       className={cn(
                         "group/agent flex w-full flex-col gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
@@ -942,7 +981,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
                           </span>
                         ) : null}
                         <span className="ml-auto truncate text-2xs tabular-nums text-faint">
-                          {reset != null ? usageResetLabel(reset, now) : null}
+                          {resetLabel}
                         </span>
                         {compactMode ? (
                           <span className={cn("shrink-0 text-xs font-medium tabular-nums", usageTextClass(tightest, now))}>
@@ -952,7 +991,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
                         <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", detailAgent === agent && "text-muted-foreground")} />
                       </div>
                       {!compactMode ? (
-                        <div className="grid w-full grid-cols-[minmax(2.75rem,auto)_minmax(4.5rem,1fr)_2.5rem] items-center gap-x-3 gap-y-2 pl-[22px] pr-[22px]">
+                        <div className="grid w-full grid-cols-[minmax(2.75rem,auto)_minmax(3.5rem,1fr)_2.5rem_4.5rem] items-center gap-x-3 gap-y-2 pl-[22px] pr-[22px]">
                           {orderedWindows(agentWindows).map((window) => {
                             const isTightest = window.key === tightest.key;
                             const percent = Math.round(shownPercent(window, settings.percent));
@@ -968,6 +1007,9 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
                                 </span>
                                 <span className={cn("text-right text-2xs font-medium tabular-nums", isTightest ? usageTextClass(window, now) : "text-muted-foreground")}>
                                   {percent}%
+                                </span>
+                                <span data-usage-row-reset={window.key} title={rowResetText(window, now) || undefined} className="truncate text-right text-2xs tabular-nums text-faint">
+                                  {rowResetText(window, now)}
                                 </span>
                               </Fragment>
                             );
@@ -1006,9 +1048,11 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
               ]}
             />
           </div>
+          </div>
           {detailGroup ? (
             <AgentUsageDetail
               agent={detailGroup.agent}
+              side={detailSide}
               windows={detailGroup.windows}
               now={now}
               percent={settings.percent}
@@ -1050,6 +1094,7 @@ function UsageCluster({ tier, variant = "status-bar", onOpenAgentSettings, onOpe
 
 function AgentUsageDetail({
   agent,
+  side,
   windows,
   now,
   percent,
@@ -1061,6 +1106,7 @@ function AgentUsageDetail({
   onOpenAgentSettings,
 }: {
   agent: UsageAgent;
+  side: "left" | "right";
   windows: UsageWindow[];
   now: number;
   percent: StatusBarSettings["percent"];
@@ -1090,7 +1136,14 @@ function AgentUsageDetail({
   const stuck = (refresh?.refused ?? []).filter((refused) => refused.reason !== "olderObservation"
     && windows.some((window) => window.key === refused.key && window.updatedAt <= answeredAt));
   return (
-    <aside data-usage-detail={agent} className="absolute bottom-0 left-[calc(100%+6px)] max-h-[var(--radix-popover-content-available-height)] w-[300px] overflow-y-auto rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline scrollbar-thin max-[760px]:static max-[760px]:mt-2 max-[760px]:w-full">
+    <aside
+      data-usage-detail={agent}
+      data-usage-detail-side={side}
+      className={cn(
+        "absolute bottom-0 max-h-[var(--radix-popover-content-available-height)] w-[300px] overflow-x-hidden overflow-y-auto rounded-panel bg-popover p-3.5 text-popover-foreground shadow-elevated hairline scrollbar-thin max-[760px]:static max-[760px]:mx-3.5 max-[760px]:mb-3.5 max-[760px]:max-h-none max-[760px]:w-auto max-[760px]:overflow-visible",
+        side === "left" ? "right-[calc(100%+6px)]" : "left-[calc(100%+6px)]",
+      )}
+    >
       <div className="flex items-center gap-2">
         <AgentMark id={agent} className="size-4 text-muted-foreground" decorative brand />
         <span className="text-xs font-medium">{agentName(agent)}</span>

@@ -1741,7 +1741,7 @@ export function Composer({
                   <span
                     key={chip.id}
                     data-testid={`paste-chip-${chip.id}`}
-                    className="inline-flex max-w-full items-center gap-1 rounded-control border border-border-control bg-surface-subtle px-2 py-0.5 text-xs text-foreground transition-colors"
+                    className="inline-flex max-w-full items-center gap-1 rounded-control bg-veil-strong px-2 py-0.5 text-xs text-foreground transition-colors"
                   >
                     <FileText aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                     <button
@@ -1825,7 +1825,7 @@ export function Composer({
                 key={dir}
                 title={dir}
                 data-testid="linked-dir-chip"
-                className="inline-flex max-w-full items-center gap-1 rounded-md border border-info/30 bg-info/10 px-2 py-0.5 text-xs text-info"
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-info/15 px-2 py-0.5 text-xs text-info"
               >
                 <FolderOpen aria-hidden className="size-3 shrink-0" />
                 <span className="truncate font-mono">Linked {dir}</span>

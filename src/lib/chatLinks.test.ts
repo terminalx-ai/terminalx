@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fs, type LocalPathInfo } from "@/lib/api";
-import { openBrowserTab } from "@/lib/browser";
+import { focusBrowserPage, openBrowserPage, openBrowserTab } from "@/lib/browser";
 import { editorLinkContext, getEditors, openFile } from "@/lib/editors";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getPrefs, setPrefs } from "@/lib/prefs";
@@ -10,7 +10,7 @@ import { getActiveSwarmId, setActiveSwarmId } from "@/lib/swarmCommand";
 import { openChatLink, parseChatLink } from "./chatLinks";
 
 vi.mock("@/lib/api", () => ({ fs: { inspectPath: vi.fn(), openPath: vi.fn() } }));
-vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn() }));
+vi.mock("@/lib/browser", () => ({ openBrowserTab: vi.fn(), openBrowserPage: vi.fn(async () => "panel-page"), focusBrowserPage: vi.fn(async () => undefined) }));
 vi.mock("@/lib/shellScroll", () => ({ scrollToInOwnScroller: vi.fn() }));
 vi.mock("@/lib/editors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/editors")>();
@@ -75,6 +75,7 @@ describe("chat link routing", () => {
     await openChatLink(parseChatLink("https://example.test"), context);
     expect(openUrl).not.toHaveBeenCalled();
     expect(openBrowserTab).not.toHaveBeenCalled();
+    expect(openBrowserPage).not.toHaveBeenCalled();
   });
 
   it("opens web URLs only in the selected system browser", async () => {
@@ -88,8 +89,18 @@ describe("chat link routing", () => {
     setPrefs({ linkBrowser: "terminalx" });
     const destination = parseChatLink("https://example.test/a?q=1#x");
     await openChatLink(destination, context);
-    expect(openBrowserTab).toHaveBeenCalledWith("origin-session", "/workspace", "https://example.test/a?q=1#x");
+    expect(openBrowserPage).toHaveBeenCalledWith("/workspace", "https://example.test/a?q=1#x", { showInPanel: true });
+    expect(focusBrowserPage).toHaveBeenCalledWith("panel-page");
+    expect(takePanelTab()).toBe("browser");
+    expect(openBrowserTab).not.toHaveBeenCalled();
     expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("opens the side panel's Browser tab even while bringing the page to the front has not answered", async () => {
+    setPrefs({ linkBrowser: "terminalx" });
+    vi.mocked(focusBrowserPage).mockImplementationOnce(() => new Promise<void>(() => {}));
+    await openChatLink(parseChatLink("https://example.test/slow"), context);
+    expect(takePanelTab()).toBe("browser");
   });
 
   it("opens text and media internally with line references", async () => {
@@ -112,7 +123,7 @@ describe("chat link routing", () => {
 
     expect(previewContext).toEqual({ sessionId: "origin-session", cwd: "/workspace", basePath: "/tmp" });
     await openChatLink(parseChatLink("https://example.test/from-preview"), previewContext);
-    expect(openBrowserTab).toHaveBeenLastCalledWith("origin-session", "/workspace", "https://example.test/from-preview");
+    expect(openBrowserPage).toHaveBeenLastCalledWith("/workspace", "https://example.test/from-preview", { showInPanel: true });
 
     vi.mocked(fs.inspectPath).mockResolvedValueOnce(info({ path: "/tmp/nested/Next.md", root: "/tmp/nested", rel: "Next.md" }));
     await openChatLink(parseChatLink("nested/Next.md"), previewContext);

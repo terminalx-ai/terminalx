@@ -546,6 +546,25 @@ describe("a turn's order and its failure", () => {
     expect(screen.getByTestId("retry-in-new-chat-unavailable").getAttribute("title")).toBe("not from here");
   });
 
+  it("shows a stopped turn's final reply as an answer, not as an error card", () => {
+    const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "aborted", ts: "2026-10-03T00:01:00Z", durationMs: 4000 }, work: [{ kind: "text", key: "f9", seq: 9, text: "Found **two** causes so far." }] } as unknown as Turn;
+    const { container } = render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
+    expect(screen.queryByTestId("turn-failure")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(container.textContent).toContain("Found two causes so far.");
+    expect(container.textContent).not.toContain("**two**");
+    expect(screen.getByTestId("turn-footer").textContent).toContain("Stopped after 4s");
+  });
+
+  it("does not turn a stopped turn's leftover words into an error card", () => {
+    const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "aborted", ts: "2026-10-03T00:01:00Z" }, finalText: "Partial **answer**", work: [] } as unknown as Turn;
+    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
+    expect(screen.queryByTestId("turn-failure")).toBeNull();
+    cleanup();
+    render(<TurnBlock turn={{ ...value, completed: { ...value.completed!, status: "error" } }} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-failure").getAttribute("role")).toBe("alert");
+  });
+
   it("keeps an earlier error that said something else as its own row", () => {
     const value = { ...turn([]), toolCount: 0, editedFiles: 0, completed: { seq: 9, status: "error", ts: "2026-10-03T00:01:00Z" }, finalText: "Gave up", work: [{ kind: "error", key: "e8", seq: 8, text: "Hook failed" }] } as unknown as Turn;
     render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
@@ -1541,5 +1560,51 @@ describe("hierarchical collapsible chat timeline across Claude and Codex", () =>
     const foldBody = screen.getByTestId("turn-fold-body");
     expect(foldBody.className).not.toContain("pl-3");
     expect(within(foldBody).getByTestId("running-steps-box")).toBeTruthy();
+  });
+});
+
+describe("the status pinwheel in a turn", () => {
+  const pinwheelIn = (el: Element) => el.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel") ?? null;
+
+  it("leads the live fold header: thinking while only thinking, working once a tool runs", () => {
+    setPrefs({ foldToolCalls: true });
+    const now = Date.now();
+    const baseTurn = { ...turn([]), live: true, toolCount: 0, work: [] } as unknown as Turn;
+    const thinking = [{ kind: "thinking" as const, ref: { messageId: "m1", index: 0 }, text: "Planning", partialJson: "", done: false, startedAt: now - 3_000 }];
+    const view = render(<TurnBlock turn={baseTurn} sessionId="s" cwd="/repo" stream={thinking} working progressing workingSince={now - 3_000} />);
+    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("thinking");
+    expect(screen.getByTestId("turn-fold").textContent).toMatch(/^Thinking for [34]s$/);
+    const toolTurn = {
+      ...baseTurn,
+      toolCount: 1,
+      work: [{ kind: "tool", key: "c1", call: { callId: "c1", name: "Bash", toolType: "shell", seq: 2, input: { command: "pnpm test", description: "run tests" } } }],
+    } as unknown as Turn;
+    view.rerender(<TurnBlock turn={toolTurn} sessionId="s" cwd="/repo" stream={[]} working progressing workingSince={now - 14_000} />);
+    expect(pinwheelIn(screen.getByTestId("turn-fold"))).toBe("working");
+    expect(screen.getByTestId("turn-fold").querySelector("[data-status-pinwheel]")?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("marks a subagent as waiting while it runs and done once it returns, keeping its name", () => {
+    setPrefs({ foldToolCalls: false });
+    const withSubagent = (done: boolean) => ({ ...turn([]), toolCount: 0, editedFiles: 0, completed: { status: "ok", ts: "2026-10-03T00:01:00Z" }, work: [{ kind: "subagent", key: "sa1", seq: 2, label: "Review the docs", done }] }) as unknown as Turn;
+    const { container, rerender } = render(<TurnBlock turn={withSubagent(false)} sessionId="s" stream={[]} working={false} />);
+    expect(container.textContent).toContain("Review the docs");
+    expect(container.querySelector('[data-status-pinwheel="subagent"]')).not.toBeNull();
+    rerender(<TurnBlock turn={withSubagent(true)} sessionId="s" stream={[]} working={false} />);
+    expect(container.textContent).toContain("Review the docs");
+    expect(container.querySelector('[data-status-pinwheel="done"]')).not.toBeNull();
+    expect(container.querySelector('[data-status-pinwheel="subagent"]')).toBeNull();
+  });
+
+  it("shows a stopped or failed turn's footer with the pinwheel, and a finished one with its check", () => {
+    const settled = (status: string) => ({ ...turn([]), toolCount: 0, editedFiles: 0, completed: { status, ts: "2026-10-03T00:01:00Z", durationMs: 14_000 }, work: [{ kind: "text", key: "a", seq: 2, text: "Done." }] }) as unknown as Turn;
+    render(<TurnBlock turn={settled("aborted")} sessionId="s" stream={[]} working={false} />);
+    expect(pinwheelIn(screen.getByTestId("turn-footer"))).toBe("stopped");
+    cleanup();
+    render(<TurnBlock turn={settled("failed")} sessionId="s" stream={[]} working={false} />);
+    expect(pinwheelIn(screen.getByTestId("turn-footer"))).toBe("failed");
+    cleanup();
+    render(<TurnBlock turn={settled("ok")} sessionId="s" stream={[]} working={false} />);
+    expect(pinwheelIn(screen.getByTestId("turn-footer"))).toBeNull();
   });
 });

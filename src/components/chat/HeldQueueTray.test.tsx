@@ -261,3 +261,13 @@ it("#1328: someone else's held message names its sender; a manager may send or d
     expect([label, button.hasAttribute("disabled"), button.getAttribute("title")]).toEqual([label, true, notYours]);
   }
 });
+
+it("draws the count, paused and attachment chips without an outline", () => {
+  render(<HeldQueueTray queue={{ ...initial, paused: true }} busy onChange={vi.fn()} />);
+  const outline = (el: Element) => [...el.classList].filter((c) => /^(border|ring)(-|$)/.test(c));
+  expect(outline(screen.getByTestId("held-count"))).toEqual([]);
+  expect(outline(screen.getByTestId("held-paused"))).toEqual([]);
+  const attachment = screen.getByTitle("screenshot.png");
+  expect(outline(attachment)).toEqual([]);
+  expect(attachment.className).toContain("bg-veil-strong");
+});

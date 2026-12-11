@@ -35,7 +35,7 @@ fn finish_session(core: &mut Core, session: &str, now: i64) {
 }
 fn show(core: &mut Core, status: StarStatus, now: i64) {
     let ticket = core.begin_check(now).expect("eligible");
-    core.checked(ticket, status, now).unwrap();
+    core.checked(ticket, status, false, now).unwrap();
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn async_completion_result_waits_for_typing_and_new_activity_without_another_loo
     let ticket = c.begin_check(1200).unwrap();
     c.active.insert("other/tab".into());
     c.quiet_since = 1300;
-    c.checked(ticket, StarStatus::NotStarred, 1400).unwrap();
+    c.checked(ticket, StarStatus::NotStarred, false, 1400).unwrap();
     assert!(!c.view.visible);
     assert_eq!(c.begin_check(5000), None);
     c.active.clear();
@@ -266,7 +266,7 @@ fn simultaneous_triggers_share_a_check_and_dismissal_invalidates_its_result() {
     let ticket = c.begin_check(1200).unwrap();
     assert_eq!(c.begin_check(1200), None);
     c.defer(1300).unwrap();
-    c.checked(ticket, StarStatus::NotStarred, 1400).unwrap();
+    c.checked(ticket, StarStatus::NotStarred, false, 1400).unwrap();
     assert!(!c.view.visible);
     assert!(c.prepared.is_none());
     assert!(!c.checking);
@@ -427,4 +427,24 @@ fn the_reminder_takes_the_runtimes_count_without_opening_the_lease() {
         assert!(core.begin_check(0).is_some(), "live starts after it still count");
     }
     finish(&root.join("runtime-quit"), runtime);
+}
+
+#[test]
+fn unknown_lookup_still_offers_a_direct_star_when_gh_can_try_it() {
+    // A failed or slow lookup is not a reason to send the reader to a browser:
+    // starring is idempotent, and a failed attempt falls back to the browser.
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = core(&dir);
+    launches(&mut c, 35, 0);
+    let ticket = c.begin_check(0).expect("eligible");
+    c.checked(ticket, StarStatus::Unknown, true, 0).unwrap();
+    assert_eq!(c.view.mode, Some(Mode::Direct));
+    assert!(c.view.visible);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = core(&dir);
+    launches(&mut c, 35, 0);
+    let ticket = c.begin_check(0).expect("eligible");
+    c.checked(ticket, StarStatus::Unknown, false, 0).unwrap();
+    assert_eq!(c.view.mode, Some(Mode::Browser));
 }

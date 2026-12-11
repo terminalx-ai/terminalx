@@ -66,6 +66,7 @@ import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMar
 import { requestUncommittedScope } from "@/lib/onDemandReview";
 import {
   closeEditor,
+  getEditors,
   isPanelEditor,
   isReviewEditor,
   openPanelFile,
@@ -100,7 +101,7 @@ import { pathInFileRoot, type FileSource } from "@/lib/workspaceFiles";
 import type { RemovableWorkspace } from "@/lib/workspaceRemoval";
 import type { AgentEvent } from "@/types/events";
 import type { WorkStatus } from "@/types/session";
-import { onPanelOverview, onPanelTab, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelTab, type PanelTab } from "@/lib/panelTab";
+import { onPanelFile, onPanelOverview, onPanelTab, rememberPanelTab, rememberedPanelTab, showPanelTab, takePanelFile, takePanelTab, type PanelTab } from "@/lib/panelTab";
 import { onPrLinksChanged } from "@/lib/prLinks";
 import { WindowControls } from "./WindowControls";
 import { ArtifactsTab } from "@/components/teamArtifacts/ArtifactsTab";
@@ -396,7 +397,17 @@ export const RightPanel = memo(function RightPanel({
     return (persistedPanelTerminalIdsBySession.get(sessionId) ?? []).filter((id) => liveIds.has(id));
   });
   const [openSubagents, setOpenSubagents] = useState<SwarmWorker[]>([]);
+  // A file the chat opened (`showPanelFile`) before this panel was drawn.
+  const initialFileRef = useRef<string | null | undefined>(undefined);
+  if (initialFileRef.current === undefined) {
+    const asked = takePanelFile();
+    initialFileRef.current =
+      asked && editorsState.editors.some((entry) => entry.id === asked && entry.sessionId === editorScopeId && isPanelEditor(entry))
+        ? asked
+        : null;
+  }
   const [activeAuxTab, setActiveAuxTab] = useState<AuxPanelTab | null>(() => {
+    if (initialFileRef.current) return `file:${initialFileRef.current}`;
     if (initialCoreTab) return null;
     const saved = persistedActiveAuxTabBySession.get(editorScopeId);
     if (saved?.startsWith("file:")) {
@@ -1001,6 +1012,17 @@ export const RightPanel = memo(function RightPanel({
         setTab(asked);
       }),
     [setTab],
+  );
+
+  useEffect(
+    () =>
+      onPanelFile((id) => {
+        const entry = getEditors().editors.find((candidate) => candidate.id === id);
+        if (!entry || entry.sessionId !== editorScopeId || !isPanelEditor(entry)) return;
+        takePanelFile();
+        setActiveAuxTab(`file:${id}`);
+      }),
+    [editorScopeId],
   );
 
   useEffect(

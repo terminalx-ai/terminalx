@@ -631,3 +631,35 @@ it("stops spinning unresolved rows when paused and orders completed calls ahead 
   expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
   expect(screen.getByTestId("tool-paused")).toBeDefined();
 });
+
+it("shows a browser step result as a step row, not raw JSON", () => {
+  const call: ToolCall = {
+    callId: "step-1",
+    name: "browser_subagent",
+    toolType: "other",
+    seq: 9,
+    input: {},
+    result: {
+      text: "```json\n" + JSON.stringify({ ok: false, action: "script", intent: "Retry loading the PR page", saved_to: "/home/someone/.gemini/brain/outputs/step_4.json",
+        error: { code: "ACTION_FAILED", message: "page.goto(\"https://github.com/acme/app/pull/7\"): Navigation timeout of 10000ms exceeded" }, has_screenshot: false }) + "\n```",
+      isError: false,
+    },
+  };
+  const { container } = render(<ToolCallRow call={call} defaultOpen />);
+  const step = screen.getByTestId("step-result");
+  expect(step.getAttribute("data-ok")).toBe("false");
+  expect(step.textContent).toContain("github.com › acme/app/pull/7");
+  expect(screen.getByTestId("step-result-summary").textContent).toBe("Timed out after 10 s");
+  expect(container.querySelector("pre")).toBeNull();
+  expect(container.textContent).not.toContain("someone");
+});
+
+it("prettifies and folds long JSON output it has no card for", () => {
+  const output = JSON.stringify(Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`key${i}`, i])));
+  const call: ToolCall = { callId: "json-1", name: "list_things", toolType: "other", seq: 10, input: {}, result: { text: output, isError: false } };
+  render(<ToolCallRow call={call} defaultOpen />);
+  const folded = screen.getByTestId("folded-json");
+  expect(folded.textContent!.split("\n")).toHaveLength(12);
+  expect(folded.textContent).toContain('  "key0": 0,');
+  expect(screen.getByRole("button", { name: "Show all 22 lines" })).toBeTruthy();
+});

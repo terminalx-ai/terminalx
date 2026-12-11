@@ -1,4 +1,5 @@
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
+import { pinwheelForStatus, StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
 import { thisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
@@ -82,7 +83,7 @@ import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { showRunView, useRunsByLead } from "@/lib/orchestration";
 import { familyHolds, nestWorkers, workerTitle } from "@/lib/runFamily";
 import { rowMeta, StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { statusText, statusTooltip, type StatusDescription } from "@terminalx/portable/sessionStatus";
+import { statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { useSessionRowStatus } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
@@ -2650,8 +2651,8 @@ export function ConversationRow({
             className="flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"
           >
             <span className="flex w-full min-w-0 items-center gap-2">
-              {/* Subtle live working/waiting/error dot on active rows by default; full status icons stay behind visibility.showStatusMarks. */}
-              {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : <LiveRowStatusDot status={rowStatus} />}
+              {/* Leading status icons stay behind visibility.showStatusMarks; by default a row's status is its one trailing mark, so titles line up. */}
+              {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
               <span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(session.manualStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground")}>{title}</span>
@@ -2673,14 +2674,10 @@ export function ConversationRow({
                   title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
                   data-testid="row-status-dot"
                   data-status-tone={calmMark.tone}
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    yieldsToRowActions,
-                    calmMark.tone === "waiting" && "bg-warning",
-                    calmMark.tone === "error" && "bg-destructive",
-                    calmMark.tone === "working" && "bg-info motion-safe:animate-pulse",
-                  )}
-                />
+                  className={cn("inline-flex shrink-0", yieldsToRowActions)}
+                >
+                  <StatusPinwheel state={pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone]} decorative />
+                </span>
               )}
               {removed && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>removed</span>}
               {session.archived && !inArchive && <span className={cn("tx-status-pill tx-pill-neutral shrink-0 text-xs", yieldsToRowActions)}>archived</span>}
@@ -2762,29 +2759,4 @@ export function ConversationRow({
 }
 const NO_PEERS: SessionEntry[] = [];
 
-function liveStatusTone(status: StatusDescription): "working" | "waiting" | "error" | null {
-  if (status.icon === "working") return "working";
-  if (status.icon === "approval" || status.icon === "attention") return "waiting";
-  if (status.icon === "failing") return "error";
-  return null;
-}
-
-/** Subtle 6px live indicator for working, waiting, or failing rows while keeping idle rows calm and uncluttered. */
-function LiveRowStatusDot({ status }: { status: StatusDescription }) {
-  const tone = liveStatusTone(status);
-  if (!tone) return null;
-  return (
-    <span
-      aria-hidden
-      title={statusTooltip(status)}
-      data-testid="live-row-status"
-      data-live-status={tone}
-      className={cn(
-        "size-1.5 shrink-0 rounded-full",
-        tone === "working" && "bg-info ring-2 ring-info/25 animate-pulse-soft",
-        tone === "waiting" && "bg-warning ring-2 ring-warning/25",
-        tone === "error" && "bg-destructive ring-2 ring-destructive/25",
-      )}
-    />
-  );
-}
+const TONE_PINWHEEL = { working: "working", waiting: "needs-you", error: "failed" } as const satisfies Record<string, PinwheelState>;

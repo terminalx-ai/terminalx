@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { parseStepResult, prettyJson } from "@/lib/stepResult";
+import { FoldedJson, StepResultRow } from "./StepResultRow";
 import { ArrowUpFromLine, Check, ChevronRight, CircleAlert, Clock, Copy, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, ListChecks, Loader2, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -500,6 +502,13 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
   const pending = !done;
   const failed = call.result?.isError;
   const shell = isShell(call);
+  // A browser step's result reads as a step (#12), and other JSON output is prettified and folded.
+  const resultText = call.result?.text;
+  const step = useMemo(
+    () => (shell || !resultText || call.edits?.length ? null : parseStepResult(resultText, { name: call.name, input: call.input, isError: failed })),
+    [shell, resultText, call.edits?.length, call.name, call.input, failed],
+  );
+  const prettyOutput = useMemo(() => (step || shell || !resultText ? null : prettyJson(resultText)), [step, shell, resultText]);
   const command = shell ? callTarget(call) ?? "" : "";
   const cleanedCommand = shell ? cleanShellCommandLabel(command) : "";
   const describedShell = shell ? extractShellDescription(call, command) : null;
@@ -539,6 +548,8 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
   // The agent's own safety check held this call for a person (#775): which one, and whether it was let past.
   const safetyCheck = call.result?.safetyCheck;
   const SafetyIcon = failed ? ShieldX : ShieldCheck;
+
+  if (step) return <StepResultRow result={step} durationMs={callDuration(call)} linkContext={linkContext} className="-mx-2" />;
 
   const leadingVisual = pending ? (
     paused ? (
@@ -680,7 +691,10 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
             </div>
           )}
           {/* An edit's diff is its result: the tool's "ok" is only shown when the edit failed. */}
-          {!shell && call.result?.text && (!call.edits?.length || failed) && (
+          {prettyOutput && (!call.edits?.length || failed) && (
+            <FoldedJson json={prettyOutput} failed={!!failed} linkContext={linkContext} className="mt-1" sectionProps={{ ...outputSection, "data-chat-search-tool": "" }} />
+          )}
+          {!shell && !prettyOutput && call.result?.text && (!call.edits?.length || failed) && (
             <pre
               className={cn(
                 "mt-1 max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin rounded-xl border border-hairline bg-well/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",

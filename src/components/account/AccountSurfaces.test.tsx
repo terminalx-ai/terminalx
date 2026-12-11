@@ -94,10 +94,11 @@ describe("TerminalX account surfaces", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     const dialog = await screen.findByRole("dialog", { name: "Finish signing in" });
     const field = within(dialog).getByLabelText("Sign-in link");
-    // Put away, the sidebar brings it back for the same sign-in rather than starting another.
+    // Put away, the sidebar's menu brings it back for the same sign-in rather than starting another.
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Finish signing in" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Finish signing in" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Paste the sign-in link" }));
     await screen.findByRole("dialog", { name: "Finish signing in" });
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "account_sign_in")).toHaveLength(1);
     void field;
