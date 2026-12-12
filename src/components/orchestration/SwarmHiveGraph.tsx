@@ -344,11 +344,12 @@ function shortHandle(handle: string, maxLen = 14): string {
   return handle.length > maxLen ? `${handle.slice(0, maxLen - 1)}…` : handle;
 }
 
-/** Compute vertices for a flat-top hexagon centered at `(cx, cy)` with circumradius `r`. */
+/** Compute vertices for a flat-top hexagon centered at `(cx, cy)` with circumradius `r`,
+ * starting at the top-left vertex (-120°) so perimeter progress sweeps clockwise across the top edge first. */
 function flatHexVertices(cx: number, cy: number, r: number): Array<[number, number]> {
   const pts: Array<[number, number]> = [];
   for (let i = 0; i < 6; i++) {
-    const angle = (Math.PI / 3) * i;
+    const angle = (-2 * Math.PI) / 3 + (Math.PI / 3) * i;
     pts.push([cx + r * Math.cos(angle), cy + r * Math.sin(angle)]);
   }
   return pts;
@@ -358,24 +359,34 @@ function pointsToString(pts: ReadonlyArray<[number, number]>): string {
   return pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
 }
 
-function wrapHexTitle(title: string, maxChars = 15): string[] {
-  const words = title.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return ["Swarm"];
-  const lines: string[] = [];
-  let cur = "";
-  for (const word of words) {
-    if (!cur) {
-      cur = word.length > maxChars ? `${word.slice(0, maxChars - 1)}…` : word;
-    } else if (cur.length + 1 + word.length <= maxChars) {
-      cur = `${cur} ${word}`;
-    } else {
-      lines.push(cur);
-      cur = word.length > maxChars ? `${word.slice(0, maxChars - 1)}…` : word;
-      if (lines.length === 1) break;
+function wrapHexTitle(title: string, maxChars = 18): string[] {
+  const cleaned = title.trim().replace(/\s+/g, " ");
+  if (!cleaned) return ["Swarm"];
+  if (cleaned.length <= maxChars) return [cleaned];
+
+  const words = cleaned.split(" ");
+  if (words.length === 1) return [`${cleaned.slice(0, maxChars - 1)}…`];
+
+  // Find a balanced two-line split so short trailing words/numbers (e.g. "Batch 1") never sit orphaned.
+  let bestSplit = 1;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < words.length; i += 1) {
+    const left = words.slice(0, i).join(" ");
+    const right = words.slice(i).join(" ");
+    const overflow = Math.max(0, left.length - maxChars) + Math.max(0, right.length - maxChars);
+    const orphanPenalty = right.length <= 2 ? 20 : 0;
+    const score = overflow * 10 + Math.abs(left.length - right.length) + orphanPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestSplit = i;
     }
   }
-  if (cur && lines.length < 2) lines.push(cur);
-  return lines;
+
+  const line1Raw = words.slice(0, bestSplit).join(" ");
+  const line2Raw = words.slice(bestSplit).join(" ");
+  const clamp = (text: string) =>
+    text.length > maxChars ? `${text.slice(0, maxChars - 1).trimEnd()}…` : text;
+  return [clamp(line1Raw), clamp(line2Raw)];
 }
 
 interface HiveClusterCell {
@@ -443,12 +454,21 @@ function buildHiveClusterCells(
       });
     }
 
-    // Place any unassigned non-coordinator workers into the first workstream
+    // Place any unassigned non-coordinator workers (e.g. retired helpers) into a dedicated "Other" cell.
     const remaining = nonCoordWorkers.filter(
       (w) => !assignedHandles.has(normalizeHandle(w.name)),
     );
-    if (remaining.length > 0 && workstreams.length > 0) {
-      workstreams[0].workers.push(...remaining);
+    if (remaining.length > 0) {
+      const retiredCount = remaining.filter(
+        (w) => w.state === "killed" || w.state === "stopped",
+      ).length;
+      workstreams.push({
+        id: "other",
+        title: "Other",
+        done: retiredCount,
+        total: remaining.length,
+        workers: remaining,
+      });
     }
   } else if (threads && threads.length > 0) {
     const remaining = [...nonCoordWorkers];
@@ -620,7 +640,18 @@ export function SwarmHoneycombGraph({
 }: SwarmHoneycombGraphProps) {
   const [zoom, setZoom] = useState(1);
   const [hoveredHandle, setHoveredHandle] = useState<string | null>(null);
+  const [selectedCellId, setSelectedCellId] = useState<string | null>(null);
   const activeHandle = hoveredHandle ?? (selectedWorker ? normalizeHandle(selectedWorker) : null);
+
+  const failedHandles = useMemo(() => {
+    const failed = new Set<string>();
+    for (const t of overview?.tasks ?? []) {
+      if (t.state === "failed") {
+        for (const o of t.owners) failed.add(normalizeHandle(o));
+      }
+    }
+    return failed;
+  }, [overview?.tasks]);
 
   const { cells, viewBox } = useMemo(
     () => buildHiveClusterCells(workers, threads, tasks, overview),
@@ -636,6 +667,61 @@ export function SwarmHoneycombGraph({
     if (!from || mentions.length === 0) return null;
     return { from, to: mentions[0] };
   }, [messages]);
+
+  // Pre-compute bee slot positions across all cells so message beams and waiting connectors link exact centers.
+  const beeLayout = useMemo(() => {
+    const centers = new Map<string, { x: number; y: number }>();
+    const cellSlots = new Map<
+      string,
+      {
+        visible: Array<{ worker: SwarmWorker; bx: number; by: number; beeSize: number }>;
+        overflow: number;
+      }
+    >();
+
+    for (const cell of cells) {
+      const maxVisible = cell.isHub ? 1 : 5;
+      const visibleWorkers = cell.workers.slice(0, maxVisible);
+      const overflow = Math.max(0, cell.workers.length - maxVisible);
+      const count = visibleWorkers.length;
+      const totalSlots = count + (overflow > 0 ? 1 : 0);
+      const cols = cell.isHub ? 1 : totalSlots <= 2 ? Math.max(1, totalSlots) : 3;
+      const beeSize = cell.isHub ? 32 : totalSlots > 2 ? 16 : 20;
+      const gapX = totalSlots > 2 ? 12 : 18;
+      const gapY = totalSlots > 2 ? 10 : 12;
+
+      const slots = visibleWorkers.map((w, idx) => {
+        const row = Math.floor(idx / cols);
+        const col = idx % cols;
+        const rowCount = Math.min(cols, totalSlots - row * cols);
+        const bx = cell.isHub
+          ? cell.x - beeSize / 2
+          : cell.x + (col - (rowCount - 1) / 2) * (beeSize + gapX) - beeSize / 2;
+        const by = cell.isHub
+          ? cell.y - 22
+          : cell.y - 6 + row * (beeSize + gapY);
+        centers.set(normalizeHandle(w.name), { x: bx + beeSize / 2, y: by + beeSize / 2 });
+        return { worker: w, bx, by, beeSize };
+      });
+
+      cellSlots.set(cell.id, { visible: slots, overflow });
+    }
+
+    return { centers, cellSlots };
+  }, [cells]);
+
+  const waitingConnectors = useMemo(() => {
+    const coordCenter = beeLayout.centers.get("coordinator");
+    if (!coordCenter) return [];
+    const list: Array<{ handle: string; from: { x: number; y: number }; to: { x: number; y: number } }> = [];
+    for (const w of workers) {
+      const handle = normalizeHandle(w.name);
+      if (w.state !== "blocked" || handle === "coordinator") continue;
+      const pos = beeLayout.centers.get(handle);
+      if (pos) list.push({ handle, from: pos, to: coordCenter });
+    }
+    return list;
+  }, [workers, beeLayout]);
 
   if (workers.length === 0) {
     return (
@@ -704,21 +790,45 @@ export function SwarmHoneycombGraph({
               const pts = flatHexVertices(cell.x, cell.y, cell.r);
               const perimeter = cell.r * 6;
               const progressLen = Math.max(0, Math.min(1, cell.progressRatio)) * perimeter;
-              const titleLines = wrapHexTitle(cell.title, 15);
+              const titleLines = wrapHexTitle(cell.title, 18);
               const hasSelectedWorker = cell.workers.some(
                 (w) => normalizeHandle(w.name) === activeHandle,
               );
+              const isCellSelected = selectedCellId === cell.id;
+              const slotInfo = beeLayout.cellSlots.get(cell.id) ?? { visible: [], overflow: 0 };
 
               return (
-                <g key={cell.id} data-testid={`swarm-honeycomb-group-${cell.id}`}>
+                <g
+                  key={cell.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${cell.title}, ${cell.subtitle}`}
+                  aria-pressed={isCellSelected}
+                  data-testid={`swarm-honeycomb-group-${cell.id}`}
+                  data-selected={isCellSelected ? "true" : "false"}
+                  className="cursor-pointer outline-none"
+                  onClick={() => setSelectedCellId((prev) => (prev === cell.id ? null : cell.id))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedCellId((prev) => (prev === cell.id ? null : cell.id));
+                    } else if (e.key === "Escape" && isCellSelected) {
+                      setSelectedCellId(null);
+                    }
+                  }}
+                >
                   {/* Hex base polygon */}
                   <polygon
                     points={pointsToString(pts)}
                     className={cn(
-                      cell.progressRatio >= 1 ? "fill-add/10" : "fill-card/90",
-                      hasSelectedWorker ? "stroke-accent" : "stroke-hairline-strong",
+                      isCellSelected
+                        ? "fill-accent/12 stroke-accent"
+                        : cell.progressRatio >= 1
+                          ? "fill-add/10 stroke-hairline-strong"
+                          : "fill-card/90 stroke-hairline-strong",
+                      !isCellSelected && hasSelectedWorker && "stroke-accent",
                     )}
-                    strokeWidth={hasSelectedWorker ? 1.8 : 1.25}
+                    strokeWidth={isCellSelected ? 2.2 : hasSelectedWorker ? 1.8 : 1.25}
                   />
 
                   {/* Green completion progress perimeter */}
@@ -782,85 +892,273 @@ export function SwarmHoneycombGraph({
                     </>
                   )}
 
-                  {/* Bees placed neatly inside the cell */}
-                  {cell.workers.map((w, idx) => {
-                    const handle = normalizeHandle(w.name);
-                    const isCoord = handle === "coordinator";
-                    const beeSize = cell.isHub ? 32 : cell.workers.length > 3 ? 18 : 22;
-                    const cols = Math.min(2, cell.workers.length);
-                    const row = Math.floor(idx / cols);
-                    const col = idx % cols;
-                    const rowCount = Math.min(cols, cell.workers.length - row * cols);
-                    const bx = cell.isHub
-                      ? cell.x - beeSize / 2
-                      : cell.x + (col - (rowCount - 1) / 2) * (beeSize + 8) - beeSize / 2;
-                    const by = cell.isHub
-                      ? cell.y - 22
-                      : cell.y + 2 + row * (beeSize + 2);
-                    const palette = getBeePalette(w.name, isCoord);
-                    const isSelected = activeHandle === handle;
-                    const model = getWorkerEffectiveModel(w);
-                    const isBeamSource = latestBeam?.from === handle;
+                  {/* Bees placed neatly inside the cell with handle labels */}
+                  {slotInfo.visible.length > 0 ? (
+                    <>
+                      {slotInfo.visible.map(({ worker: w, bx, by, beeSize }) => {
+                        const handle = normalizeHandle(w.name);
+                        const isCoord = handle === "coordinator";
+                        const palette = getBeePalette(w.name, isCoord);
+                        const isSelected = activeHandle === handle;
+                        const model = getWorkerEffectiveModel(w);
+                        const isBeamSource = latestBeam?.from === handle;
+                        const isRetired = w.state === "killed";
+                        const hasError = w.state === "stopped" || failedHandles.has(handle);
 
-                    return (
-                      <g
-                        key={w.id}
-                        data-testid={`swarm-honeycomb-cell-${handle}`}
-                        data-worker-state={w.state}
-                        className="cursor-pointer"
-                        onMouseEnter={() => setHoveredHandle(handle)}
-                        onMouseLeave={() => setHoveredHandle(null)}
-                        onClick={() => onSelectWorker?.(w)}
-                      >
-                        <title>
-                          @{w.name} ({w.state}
-                          {model ? ` · ${model}` : ""})
-                        </title>
-                        {(isSelected || isBeamSource) && (
-                          <circle
-                            cx={bx + beeSize / 2}
-                            cy={by + beeSize / 2}
-                            r={beeSize * 0.62}
-                            fill="none"
-                            className="stroke-accent/70"
-                            strokeWidth={1.25}
-                          />
-                        )}
-                        <PixelBeeGlyph
-                          palette={palette}
-                          isCoordinator={isCoord}
-                          x={bx}
-                          y={by}
-                          size={beeSize}
-                          sleeping={w.state === "waiting" || w.state === "stopped"}
+                        return (
+                          <g
+                            key={w.id}
+                            data-testid={`swarm-honeycomb-cell-${handle}`}
+                            data-worker-state={w.state}
+                            className="cursor-pointer"
+                            opacity={isRetired ? 0.45 : 1}
+                            onMouseEnter={() => setHoveredHandle(handle)}
+                            onMouseLeave={() => setHoveredHandle(null)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectWorker?.(w);
+                            }}
+                          >
+                            <title>
+                              @{w.name} ({w.state}
+                              {model ? ` · ${model}` : ""})
+                            </title>
+                            {(isSelected || isBeamSource) && (
+                              <circle
+                                cx={bx + beeSize / 2}
+                                cy={by + beeSize / 2}
+                                r={beeSize * 0.62}
+                                fill="none"
+                                className="stroke-accent/70"
+                                strokeWidth={1.25}
+                              />
+                            )}
+                            <PixelBeeGlyph
+                              palette={palette}
+                              isCoordinator={isCoord}
+                              x={bx}
+                              y={by}
+                              size={beeSize}
+                              sleeping={w.state === "waiting" || isRetired}
+                            />
+                            {hasError ? (
+                              <circle
+                                data-testid={`swarm-honeycomb-dot-error-${handle}`}
+                                cx={bx + beeSize}
+                                cy={by + 2}
+                                r={2.8}
+                                className="fill-destructive stroke-card"
+                                strokeWidth={1}
+                              />
+                            ) : w.state === "working" ? (
+                              <circle
+                                cx={bx + beeSize}
+                                cy={by + 2}
+                                r={2.8}
+                                className="fill-add stroke-card"
+                                strokeWidth={1}
+                              />
+                            ) : w.state === "blocked" ? (
+                              <circle
+                                cx={bx + beeSize}
+                                cy={by + 2}
+                                r={2.8}
+                                className="fill-warning stroke-card"
+                                strokeWidth={1}
+                              />
+                            ) : null}
+                            {!cell.isHub && (
+                              <text
+                                x={bx + beeSize / 2}
+                                y={by + beeSize + 8}
+                                textAnchor="middle"
+                                fontSize={7.5}
+                                className="fill-muted-foreground"
+                              >
+                                {shortHandle(w.name, 10)}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                      {slotInfo.overflow > 0 && (
+                        <text
+                          data-testid="swarm-honeycomb-overflow"
+                          x={cell.x + 28}
+                          y={cell.y + 32}
+                          textAnchor="middle"
+                          fontSize={9}
+                          className="fill-muted-foreground font-semibold"
+                        >
+                          +{slotInfo.overflow}
+                        </text>
+                      )}
+                    </>
+                  ) : (
+                    !cell.isHub && (
+                      <g data-testid="swarm-honeycomb-cell-empty-badge" opacity={0.7}>
+                        <rect
+                          x={cell.x - 28}
+                          y={cell.y + 8}
+                          width={56}
+                          height={18}
+                          rx={9}
+                          className="fill-well stroke-hairline"
+                          strokeWidth={0.8}
                         />
-                        {w.state === "working" && (
-                          <circle
-                            cx={bx + beeSize}
-                            cy={by + 2}
-                            r={3}
-                            className="fill-add stroke-card"
-                            strokeWidth={1}
-                          />
-                        )}
-                        {w.state === "blocked" && (
-                          <circle
-                            cx={bx + beeSize}
-                            cy={by + 2}
-                            r={3}
-                            className="fill-warning stroke-card"
-                            strokeWidth={1}
-                          />
-                        )}
+                        <text
+                          x={cell.x}
+                          y={cell.y + 20}
+                          textAnchor="middle"
+                          fontSize={8}
+                          className="fill-muted-foreground font-medium"
+                        >
+                          Coordinator
+                        </text>
                       </g>
-                    );
-                  })}
+                    )
+                  )}
                 </g>
               );
             })}
           </g>
+
+          {/* Live message beam & waiting-on connectors matching bottom legend */}
+          <g data-testid="swarm-honeycomb-links" className="pointer-events-none">
+            {waitingConnectors.map((conn) => (
+              <line
+                key={`waiting-${conn.handle}`}
+                data-testid={`swarm-honeycomb-waiting-${conn.handle}`}
+                x1={conn.from.x}
+                y1={conn.from.y}
+                x2={conn.to.x}
+                y2={conn.to.y}
+                className="stroke-warning/80"
+                strokeWidth={1.3}
+                strokeDasharray="3.5 2.5"
+                strokeLinecap="round"
+              />
+            ))}
+            {latestBeam &&
+              beeLayout.centers.has(latestBeam.from) &&
+              beeLayout.centers.has(latestBeam.to) && (() => {
+                const a = beeLayout.centers.get(latestBeam.from)!;
+                const b = beeLayout.centers.get(latestBeam.to)!;
+                return (
+                  <g data-testid="swarm-honeycomb-beam">
+                    <line
+                      x1={a.x}
+                      y1={a.y}
+                      x2={b.x}
+                      y2={b.y}
+                      className="stroke-accent"
+                      strokeWidth={1.4}
+                      strokeLinecap="round"
+                    />
+                    <circle cx={b.x} cy={b.y} r={2.5} className="fill-accent" />
+                  </g>
+                );
+              })()}
+          </g>
         </svg>
       </div>
+
+      {/* Selected hex thread detail panel (tasks, members, recent events) */}
+      {(() => {
+        const selectedCell = selectedCellId ? cells.find((c) => c.id === selectedCellId) : null;
+        if (!selectedCell) return null;
+        const memberHandles = new Set(selectedCell.workers.map((w) => normalizeHandle(w.name)));
+        const ovThread = overview?.threads?.find((th) => th.id === selectedCell.id);
+        const cellTasks = ovThread
+          ? ovThread.tasks
+              .map((id) => overview?.tasks?.find((t) => t.id === id))
+              .filter((t): t is NonNullable<typeof t> => Boolean(t))
+          : selectedCell.isHub
+            ? (overview?.tasks ?? [])
+            : [];
+        const recentEvents = messages
+          .filter((m) => {
+            const sender = normalizeHandle(m.sender);
+            if (selectedCell.isHub) return true;
+            if (memberHandles.has(sender)) return true;
+            return getMessageMentions(m).some((h) => memberHandles.has(h));
+          })
+          .slice(-3)
+          .reverse();
+
+        return (
+          <section
+            data-testid="swarm-honeycomb-detail"
+            className="rounded-xl border border-accent/40 bg-card/85 px-3 py-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-semibold text-foreground">{selectedCell.title}</span>
+                <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                  {selectedCell.subtitle}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Close thread details"
+                onClick={() => setSelectedCellId(null)}
+                className="inline-flex h-5 shrink-0 items-center rounded px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+              >
+                Close
+              </button>
+            </div>
+
+            {selectedCell.workers.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {selectedCell.workers.map((w) => (
+                  <button
+                    key={`detail-w-${w.id}`}
+                    type="button"
+                    onClick={() => onSelectWorker?.(w)}
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/70 px-1.5 py-0.5 text-2xs text-foreground transition-colors hover:border-accent/60 hover:bg-well"
+                  >
+                    <span className="font-mono">@{w.name}</span>
+                    <span className="text-muted-foreground">· {w.state}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {cellTasks.length > 0 && (
+              <ul className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
+                {cellTasks.map((t) => (
+                  <li key={t.id} className="flex items-center justify-between gap-2 text-2xs">
+                    <span className="min-w-0 truncate text-foreground">{t.title}</span>
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1.5 py-0.5 font-medium",
+                        t.state === "done"
+                          ? "bg-add/15 text-add"
+                          : t.state === "failed" || t.state === "blocked"
+                            ? "bg-destructive/15 text-destructive"
+                            : "bg-well text-muted-foreground",
+                      )}
+                    >
+                      {t.state}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {recentEvents.length > 0 && (
+              <div className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
+                {recentEvents.map((m) => (
+                  <p key={m.seq} className="truncate text-2xs text-muted-foreground">
+                    <span className="font-mono text-foreground">@{m.sender}</span>{" "}
+                    <span>{m.text}</span>
+                  </p>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Quiet bottom legend matching reference */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-2xs text-muted-foreground">

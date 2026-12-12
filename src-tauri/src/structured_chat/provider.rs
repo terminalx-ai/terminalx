@@ -1104,6 +1104,11 @@ fn reap_child_process(
         thread::sleep(poll);
     }
 
+    // Without Unix process groups there is no polite SIGTERM step: the
+    // `Child::kill` below ends the process directly.
+    #[cfg(not(unix))]
+    let _ = (pid, term_grace);
+
     #[cfg(unix)]
     {
         let pgid = -(pid as libc::pid_t);

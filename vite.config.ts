@@ -260,6 +260,13 @@ const NODE_TESTS = ["packages/**/*.test.ts", "scripts/*.test.mjs", ...NODE_SRC_T
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
+// Node 25+ turns Web Storage on by default, and its global `localStorage` (unusable without
+// --localstorage-file) shadows jsdom's, so test workers switch it off. Node versions that do not
+// know the flag never see it.
+// @ts-expect-error process is a nodejs global
+const nodeFlags: ReadonlySet<string> = process.allowedNodeEnvironmentFlags;
+const TEST_EXEC_ARGV = nodeFlags.has("--no-experimental-webstorage") ? ["--no-experimental-webstorage"] : [];
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [restrictShiki(), react(), tailwindcss(), pdfAssets()],
@@ -307,6 +314,7 @@ export default defineConfig(async () => ({
     },
   },
   test: {
+    execArgv: TEST_EXEC_ARGV,
     projects: [
       {
         extends: true,

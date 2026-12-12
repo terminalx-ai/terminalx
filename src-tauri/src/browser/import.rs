@@ -11,7 +11,6 @@
 //!   path, and decrypted cookie values are never logged or returned to the UI.
 
 use std::collections::{BTreeMap, HashSet};
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -27,6 +26,7 @@ const WEBKIT_EPOCH_OFFSET_SECS: i64 = 11_644_473_600;
 /// Chromium's AES-128-CBC initialization vector: 16 ASCII space bytes.
 const CHROMIUM_CBC_IV: [u8; 16] = [b' '; 16];
 /// Chromium's PBKDF2 salt on macOS and Linux.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 const CHROMIUM_PBKDF2_SALT: &[u8] = b"saltysalt";
 /// Maximum cookie count per source import to keep CDP responsive.
 const MAX_IMPORT_COOKIES: usize = 5_000;
@@ -725,8 +725,11 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Derive Chromium's 16-byte AES-128 key via PBKDF2-HMAC-SHA1.
+/// Derive Chromium's 16-byte AES-128 key via PBKDF2-HMAC-SHA1 (macOS and Linux;
+/// Windows Chromium keys come from DPAPI instead).
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) fn derive_chromium_aes_key(password: &[u8], iterations: u32) -> [u8; 16] {
+    use std::num::NonZeroU32;
     let mut key = [0u8; 16];
     let iters = NonZeroU32::new(iterations).unwrap_or(NonZeroU32::MIN);
     ring::pbkdf2::derive(

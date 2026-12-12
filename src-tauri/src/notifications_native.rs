@@ -409,12 +409,31 @@ fn windows_toast_app_id(exe_dir: &Path, identifier: &str) -> Option<String> {
     (!dev_build).then(|| identifier.to_string())
 }
 
+/// What a Windows toast shows: the title, then the subtitle (when there is one)
+/// and the body as its text lines, with the default sound unless silent.
+#[derive(Debug, PartialEq, Eq)]
+struct WindowsToastContent<'a> {
+    title: &'a str,
+    lines: Vec<&'a str>,
+    sound: bool,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_toast_content(request: &NativeNotificationRequest) -> WindowsToastContent<'_> {
+    let subtitle = request.subtitle.as_deref().filter(|s| !s.is_empty());
+    WindowsToastContent {
+        title: &request.title,
+        lines: subtitle.into_iter().chain(std::iter::once(request.body.as_str())).collect(),
+        sound: !request.silent,
+    }
+}
+
 #[cfg(all(target_os = "windows", feature = "desktop"))]
 mod windows {
     use tauri::AppHandle;
     use tauri_winrt_notification::{Sound, Toast};
 
-    use super::{handle_click, windows_toast_app_id, NativeNotificationRequest};
+    use super::{handle_click, windows_toast_app_id, windows_toast_content, NativeNotificationRequest};
 
     /// Shows a toast whose click brings the app forward and opens the session it
     /// is about. The click handler runs in this process, so it covers clicks on
@@ -432,13 +451,14 @@ mod windows {
                 .and_then(|exe| exe.parent().map(|dir| windows_toast_app_id(dir, &identifier)))
                 .flatten()
                 .unwrap_or_else(|| Toast::POWERSHELL_APP_ID.to_string());
-            let subtitle = request.subtitle.clone().filter(|s| !s.is_empty());
-            let mut toast = Toast::new(&app_id).title(&request.title);
-            toast = match subtitle.as_deref() {
-                Some(sub) => toast.text1(sub).text2(&request.body),
-                None => toast.text1(&request.body),
+            let content = windows_toast_content(&request);
+            let mut toast = Toast::new(&app_id).title(content.title);
+            toast = match content.lines.as_slice() {
+                [first, second, ..] => toast.text1(first).text2(second),
+                [only] => toast.text1(only),
+                [] => toast,
             };
-            toast = toast.sound(if request.silent { None } else { Some(Sound::Default) });
+            toast = toast.sound(if content.sound { Some(Sound::Default) } else { None });
             let target = request.target.clone();
             let click_app = app.clone();
             toast = toast.on_activated(move |_action| {
@@ -862,6 +882,30 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_toast_lays_out_title_subtitle_body_and_sound() {
+        let mut req = NativeNotificationRequest {
+            title: "Claude finished".into(),
+            subtitle: Some("repo-main".into()),
+            body: "Ready for review.".into(),
+            silent: false,
+            target: None,
+        };
+        assert_eq!(
+            windows_toast_content(&req),
+            WindowsToastContent { title: "Claude finished", lines: vec!["repo-main", "Ready for review."], sound: true },
+        );
+        // No subtitle, or an empty one, leaves the body as the only line.
+        for subtitle in [None, Some(String::new())] {
+            req.subtitle = subtitle;
+            req.silent = true;
+            assert_eq!(
+                windows_toast_content(&req),
+                WindowsToastContent { title: "Claude finished", lines: vec!["Ready for review."], sound: false },
+            );
+        }
+    }
 
     #[test]
     fn windows_toast_uses_the_app_identity_only_for_an_installed_binary() {

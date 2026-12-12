@@ -722,12 +722,17 @@ impl ClaudeStreamParser {
                         });
                     } else if self.interrupt_requested || aborted {
                         // The turn was stopped; the provider reports the stop as an
-                        // execution error. Show it as stopped.
-                        log::debug!(
-                            "claude turn interrupted (subtype={:?}, terminal_reason={:?}): {message}",
+                        // execution error. Show it as stopped. A stop nobody here asked
+                        // for is worth a warning: it can hide a provider-side problem. The
+                        // provider's text may echo what was written, so it stays at debug.
+                        log::log!(
+                            stop_log_level(self.interrupt_requested, aborted),
+                            "claude turn interrupted (requested={}, subtype={:?}, terminal_reason={:?})",
+                            self.interrupt_requested,
                             v["subtype"].as_str(),
                             v["terminal_reason"].as_str()
                         );
+                        log::debug!("claude turn interrupted: {message}");
                         out.events.push(StructuredEvent::TurnCompleted {
                             turn_id: None,
                             status: StructuredTurnStatus::Interrupted,
@@ -775,10 +780,21 @@ impl ClaudeStreamParser {
     }
 }
 
+/// How loudly a stopped turn is logged: a stop the user asked for is routine; one
+/// the provider made on its own (`terminal_reason: "aborted_*"`) is a warning.
+fn stop_log_level(interrupt_requested: bool, aborted: bool) -> log::Level {
+    if !interrupt_requested && aborted {
+        log::Level::Warn
+    } else {
+        log::Level::Debug
+    }
+}
+
 /// What an error result says, as text a reader can follow: its `result`, or its
-/// `errors` one per line rather than as a JSON array.
+/// `errors` one per line rather than as a JSON array. A blank `result` says
+/// nothing, so the `errors` are read instead.
 fn error_result_message(v: &Value) -> String {
-    if let Some(result) = v["result"].as_str() {
+    if let Some(result) = v["result"].as_str().filter(|text| !text.trim().is_empty()) {
         return result.to_owned();
     }
     match v["errors"].as_array() {
@@ -1548,6 +1564,63 @@ mod tests {
             }
             other => panic!("expected TurnFailed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn claude_parser_blank_result_falls_back_to_errors() {
+        for blank in ["", "   ", "\n"] {
+            let mut parser = ClaudeStreamParser::new("s1:t1");
+            let line = serde_json::json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "result": blank,
+                "errors": ["Tool execution failed"],
+            })
+            .to_string();
+            let out = parser.parse_line(&line, 10);
+            match &out.events[..] {
+                [StructuredEvent::TurnFailed { message, .. }] => {
+                    assert_eq!(message, "Tool execution failed", "result {blank:?}");
+                }
+                other => panic!("expected TurnFailed, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn claude_parser_blank_result_without_errors_says_the_agent_stopped() {
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"  "}"#,
+            10,
+        );
+        match &out.events[..] {
+            [StructuredEvent::TurnFailed { message, .. }] => {
+                assert_eq!(message, "The agent stopped with an error.");
+            }
+            other => panic!("expected TurnFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn claude_parser_aborted_reason_with_auth_error_requires_auth() {
+        // The provider stopped the turn itself, and the reason is a sign-in problem:
+        // the reader is asked to sign in rather than shown a quiet stop.
+        let mut parser = ClaudeStreamParser::new("s1:t1");
+        let out = parser.parse_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","result":"Invalid API key · Please run /login"}"#,
+            10,
+        );
+        assert_eq!(out.events.len(), 1);
+        assert!(matches!(out.events[0], StructuredEvent::AuthRequired { .. }));
+    }
+
+    #[test]
+    fn claude_stop_log_level_warns_only_for_stops_nobody_asked_for() {
+        assert_eq!(stop_log_level(true, false), log::Level::Debug);
+        assert_eq!(stop_log_level(true, true), log::Level::Debug);
+        assert_eq!(stop_log_level(false, true), log::Level::Warn);
     }
 
     #[test]
