@@ -337,6 +337,15 @@
       scrollbar-color: var(--scrollbar-thumb) transparent;
     }
   }
+  /* Long prompts and tool histories scroll within the transcript at their existing width. */
+  .prompt-bubble,
+  [data-chat-scrollbox] {
+    max-height: min(500px, 50dvh);
+  }
+  [data-chat-scrollbox] {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
   /* A bar the reader can see and drag: the chat transcript and the composer (#1287).
      Pseudo-elements only: WebKit (and Chromium) drop every ::-webkit-scrollbar rule once
      scrollbar-width or scrollbar-color is set, and fall back to the native overlay bar,
@@ -541,38 +550,6 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   }
   100% {
     background-position: 200% 0;
-  }
-}
-
-@keyframes running-dots-pulse {
-  0%, 100% {
-    opacity: 0.25;
-  }
-  40% {
-    opacity: 1;
-  }
-}
-
-.running-dot-1 {
-  animation: running-dots-pulse 1.1s ease-in-out infinite 0s;
-}
-.running-dot-2 {
-  animation: running-dots-pulse 1.1s ease-in-out infinite 0.18s;
-}
-.running-dot-3 {
-  animation: running-dots-pulse 1.1s ease-in-out infinite 0.36s;
-}
-.running-dot-4 {
-  animation: running-dots-pulse 1.1s ease-in-out infinite 0.54s;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .running-dot-1,
-  .running-dot-2,
-  .running-dot-3,
-  .running-dot-4 {
-    animation: none;
-    opacity: 0.75;
   }
 }
 

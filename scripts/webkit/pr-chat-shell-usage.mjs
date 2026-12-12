@@ -129,6 +129,64 @@ const STEP_JSON = String.raw`{
 }`;
 
 const SCENES = {
+  prompt: String.raw`
+import { Chat } from '/src/components/chat/Chat.tsx';
+import { buildTranscript } from '/packages/portable/src/transcript.ts';
+import { setPrefs } from '/src/lib/prefs.ts';
+import { Frame, ev, call, done } from '/proof-shared.tsx';
+export function mount(root, { layout }) {
+  setPrefs({ foldToolCalls: true, transcriptLayout: layout, promptMap: false, turnChanges: false });
+  const text = ['Review the following 108 packages for unused dependencies.', ...Array.from({ length: 108 }, (_, i) =>
+    (i + 1) + '. packages/' + ['client', 'server', 'shared'][i % 3] + '/module-' + (i + 1)
+  ), 'Summarize the findings without changing any files.'].join('\n');
+  const transcript = buildTranscript([
+    ev(0, { type: 'user_message', text: 'Can you check the workspace?', queued: false }),
+    ev(1, { type: 'turn_started' }),
+    ev(2, { type: 'turn_completed', status: 'ok', durationMs: 1000, finalText: 'Which packages would you like me to review?' }),
+    ev(3, { type: 'user_message', text, queued: false }),
+    ev(4, { type: 'turn_started' }),
+    call(5, 'check', 'Bash', 'shell', { command: 'pnpm list --recursive' }),
+    done(6, 'check', '108 packages'),
+    ev(14, { type: 'turn_completed', status: 'ok', durationMs: 10000, finalText: 'I reviewed all 108 packages. No files were changed.' }),
+  ], false);
+  root.render(<Frame><div style={{ height: 'calc(100vh - 48px)', display: 'flex' }}>
+    <Chat cwd="/repo" sessionId="s" transcript={transcript} stream={[]} live={false} progressing={false} answering={false} onAnswerPermission={() => {}} onAnswerQuestions={() => {}} footer={<div className="h-12" />} />
+  </div></Frame>);
+}
+`,
+  activity: String.raw`
+import { Chat } from '/src/components/chat/Chat.tsx';
+import { buildTranscript } from '/packages/portable/src/transcript.ts';
+import { setPrefs } from '/src/lib/prefs.ts';
+import { Frame, ev, call, done } from '/proof-shared.tsx';
+export function mount(root) {
+  setPrefs({ foldToolCalls: true, transcriptLayout: 'chat', promptMap: false, turnChanges: false });
+  const events = [
+    ev(0, { type: 'user_message', text: 'Run the integration tests for all 108 packages and summarize the results.', queued: false }),
+    ev(1, { type: 'turn_started' }),
+  ];
+  const render = (live) => root.render(<Frame><div style={{ height: 'calc(100vh - 48px)', display: 'flex' }}>
+    <Chat cwd="/repo" sessionId="s" transcript={buildTranscript([...events], true)} stream={[]} live={live} progressing={live} answering={false} onAnswerPermission={() => {}} onAnswerQuestions={() => {}} footer={<div className="h-12" />} />
+  </div></Frame>);
+  let count = 0;
+  window.runThrough = (end, finish = false) => {
+    while (count < end) {
+      if (count) events.push(done(count + 1, 'cmd' + count, 'All tests passed.'));
+      count++;
+      events.push(call(count + 1, 'cmd' + count, 'Bash', 'shell', {
+        command: 'pnpm --filter package-' + count + ' test',
+        description: 'test package ' + count + ' of 108',
+      }));
+    }
+    if (finish) {
+      events.push(done(110, 'cmd108', 'All tests passed.'));
+      events.push(ev(111, { type: 'turn_completed', status: 'ok', durationMs: 110000, finalText: 'All 108 packages passed.' }));
+    }
+    render(!finish);
+  };
+  window.runThrough(106);
+}
+`,
   stopped: String.raw`
 import { Chat } from '/src/components/chat/Chat.tsx';
 import { buildTranscript } from '/packages/portable/src/transcript.ts';
@@ -186,6 +244,12 @@ export function mount(root, { variant }) {
     stream = [{ ref: { messageId: 'm1', index: 0 }, kind: 'thinking', text: 'Which of the two timers fires first?', partialJson: '', done: false, startedAt: NOW - 4000 }];
   } else {
     events.push(
+      call(41, 'steps', 'update_steps', 'plan', { steps: [
+        { title: 'Read the test log', status: 'done' },
+        { title: 'Bisect the timer change', status: 'in_progress' },
+        { title: 'Verify the fix', status: 'pending' },
+      ] }),
+      done(42, 'steps', 'OK'),
       ev(42, { type: 'subagent_started', agentId: 'a1', label: 'Read the test log' }),
       ev(43, { type: 'subagent_completed', agentId: 'a1' }),
       ev(44, { type: 'subagent_started', agentId: 'a2', label: 'Bisect the timer change' }),
@@ -508,7 +572,7 @@ try {
     } finally { await page.close(); }
   });
 
-  // 03 (#4): the live turn header's pinwheel (working, thinking), subagent running/done, outcome stopped/failed.
+  // 03 (#4): live header alignment, Steps pinwheel, nested activity alignment, outcome stopped/failed.
   await scene("03", "live-pinwheel", async (theme) => {
     for (const variant of ["working", "thinking"]) {
       const page = await mountScene(browser, "pinwheel", theme, { viewport: { width: 1200, height: 900 }, options: { variant } });
@@ -520,18 +584,152 @@ try {
         check(page.errors.length === 0, `page errors: ${page.errors.join(" | ")}`);
         await need(chat.getByTestId("turn-footer"), "settled turns");
         const live = chat.getByTestId("turn-fold").last();
-        // The live turn's header is its last fold row while it works, and a row of its own while it only thinks.
-        check(await chat.locator(`[data-status-pinwheel="${variant}"]`).count() === 1, `the live header has one ${variant} pinwheel`);
+        check(await live.locator("[data-status-pinwheel], .animate-spin").count() === 0, "the live header has no spinner");
+        const aligned = await live.evaluate((button) => {
+          const label = button.firstElementChild;
+          return /^(Working|Thinking)/.test(label?.textContent.trim()) &&
+            Math.abs(label.getBoundingClientRect().left - button.parentElement.getBoundingClientRect().left) < 1;
+        });
+        check(aligned, "the live label starts at the left edge of the turn");
+        if (variant === "working") {
+          check(await chat.getByTestId("running-steps-box").locator('[data-status-pinwheel="working"]').count() === 1, "the active step keeps its pinwheel");
+        }
         check(await chat.locator('[data-status-pinwheel="stopped"]').count() >= 1, "the stopped turn shows the stopped pinwheel");
         check(await chat.locator('[data-status-pinwheel="failed"]').count() >= 1, "the failed turn shows the failed pinwheel");
         if (variant === "working") {
           if (await live.getAttribute("aria-expanded") === "false") await live.click();
-          await need(chat.getByRole("img", { name: "Subagent running" }), "running subagent pinwheel", 10_000);
-          check(await chat.getByRole("img", { name: "Subagent running" }).count() === 1, "one running subagent pinwheel");
-          check(await chat.getByRole("img", { name: "Subagent done" }).count() === 1, "one done subagent pinwheel");
+          const body = chat.getByTestId("turn-fold-body").last();
+          const group = body.getByTestId("activity-group-body").last();
+          await need(group, "expanded activity rows");
+          check(await body.locator("[data-status-pinwheel], .animate-spin").count() === 0, "nested updates have no spinners");
+          const starts = await group.evaluate((el) => Array.from(el.children, (row) => {
+            const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              if (!node.textContent.trim() || node.parentElement.closest(".sr-only")) continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              return range.getBoundingClientRect().left;
+            }
+          }));
+          check(starts.length === 3 && Math.max(...starts) - Math.min(...starts) < 1, "running and finished subagents line up with commands: " + starts);
+          const left = (locator) => locator.evaluate((node) => node.getBoundingClientRect().left);
+          const heading = await left(live.locator("> span").first());
+          const activity = await left(body.getByTestId("activity-group-toggle").locator("> span").first());
+          check(Math.abs(activity - heading - 16) < 1, "the activity group sits one level below Working");
+          check(Math.abs(starts[0] - activity - 16) < 1, "the updates sit one level below their group");
           await shot(page, "03", "live-pinwheel-subagents", theme);
+          await group.getByTestId("tool-row").click();
+          const card = group.getByTestId("shell-leaf-card");
+          await need(card, "expanded command");
+          check(Math.abs(await left(card) - starts[0] - 16) < 1, "the details sit one level below their command");
+          await shot(page, "03", "expanded-command", theme);
+          await body.hover();
+          const before = await chat.evaluate((el) => el.scrollTop);
+          await page.mouse.wheel(0, -100);
+          await page.waitForTimeout(300);
+          check(await chat.evaluate((el) => el.scrollTop) < before, "short lists let the conversation scroll");
         }
         check(page.errors.length === 0, `page errors: ${page.errors.join(" | ")}`);
+      } finally { await page.close(); }
+    }
+  });
+
+  await scene("15", "long-activity", async (theme) => {
+    const page = await mountScene(browser, "activity", theme, { viewport: { width: 960, height: 760 } });
+    try {
+      const toggle = page.getByTestId("turn-fold");
+      const list = page.getByTestId("turn-fold-body");
+      const rows = list.getByTestId("tool-row");
+      const atBottom = () => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop <= 2);
+      await need(toggle, "live turn");
+      if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+      await need(rows.nth(105), "initial commands");
+      check(await atBottom(), "live activity opens at its newest command");
+      await page.evaluate(() => window.runThrough(107));
+      await need(rows.nth(106), "new command");
+      check(await atBottom(), "activity follows incoming commands");
+      const chat = page.locator("[data-chat-scroller]");
+      const wheelList = async (delta) => {
+        await list.hover();
+        const outer = await chat.evaluate((el) => el.scrollTop);
+        const before = await list.evaluate((el) => el.scrollTop);
+        await page.mouse.wheel(0, delta);
+        await page.waitForTimeout(300);
+        const after = await list.evaluate((el) => el.scrollTop);
+        check((after - before) * delta > 0, "wheel input moves the activity list in the requested direction");
+        check(await chat.evaluate((el) => el.scrollTop) === outer, "scrolling the activity list keeps the conversation in place");
+        return after;
+      };
+      const reading = await wheelList(-2000);
+      await page.evaluate(() => window.runThrough(108));
+      await need(rows.nth(107), "108th command");
+      check(await list.evaluate((el) => el.scrollTop) === reading, "reading earlier commands stays put");
+      await rows.nth(33).click();
+      await need(list.getByTestId("shell-leaf-card"), "expanded command in the middle");
+      check(await list.evaluate((el) => el.clientHeight === 380 && el.scrollHeight > 3000), "long activity uses at most half the window");
+      const header = list.getByTestId("activity-group-toggle");
+      check(Math.abs((await header.boundingBox()).y - (await list.boundingBox()).y) < 1, "the group can be collapsed while reading the middle");
+      await shot(page, "15", "reading", theme);
+      await page.evaluate(() => window.runThrough(108, true));
+      await need(page.getByText("All 108 packages passed.", { exact: true }), "final answer");
+      if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+      await need(rows.nth(107), "all commands after completion");
+      check(await list.evaluate((el) => el.clientHeight === 380), "completed activity stays bounded");
+      check(!await list.getByText("All 108 packages passed.").count(), "answer stays outside the scroll area");
+      await wheelList(400);
+      await wheelList(-10_000);
+      check(await list.evaluate((el) => el.scrollTop === 0), "the first command is reachable by scrolling up");
+      const chatTop = await chat.evaluate((el) => el.scrollTop);
+      check(chatTop > 0, "the conversation itself has room to scroll up");
+      await page.mouse.wheel(0, -200);
+      await page.waitForTimeout(300);
+      check(await chat.evaluate((el) => el.scrollTop) === chatTop, "extra scrolling at the top stays inside the list");
+      await shot(page, "15", "completed", theme);
+      await wheelList(10_000);
+      check(await atBottom(), "the last command is reachable by scrolling down");
+      await page.setViewportSize({ width: 960, height: 1100 });
+      check(await list.evaluate((el) => el.clientHeight === 500), "the list stops growing at 500px");
+      check(await atBottom(), "the last command remains visible after resizing");
+      check(page.errors.length === 0, page.errors.join(" | "));
+    } finally { await page.close(); }
+  });
+
+  await scene("16", "long-prompt", async (theme) => {
+    for (const layout of ["chat", "wide"]) {
+      const page = await mountScene(browser, "prompt", theme, { viewport: { width: 960, height: 760 }, options: { layout } });
+      try {
+        const chat = page.locator("[data-chat-scroller]");
+        const prompts = chat.locator('[data-chat-scrollbox="prompt"]');
+        const prompt = prompts.nth(1);
+        await need(prompt, "long prompt");
+        await page.evaluate(() => document.fonts.ready);
+        check(await prompts.first().evaluate((el) => el.clientHeight === el.scrollHeight && el.clientHeight < 100), "short prompts keep their natural height");
+        const bubble = chat.getByTestId("reader-message").nth(1).locator(".prompt-bubble");
+        const box = await bubble.boundingBox();
+        check(box.height === 380, "the entire prompt bubble fits half a short window");
+        const width = (await chat.getByTestId("reader-message").nth(1).boundingBox()).width;
+        check(layout === "chat" ? box.width <= 560 : box.width === width, "the prompt keeps its original width");
+        check(await prompt.evaluate((el) => el.scrollTop === 0 && el.scrollHeight > 2000 && el.scrollWidth === el.clientWidth), "a long prompt starts on its first line and only scrolls vertically");
+        await prompt.hover();
+        await page.waitForTimeout(150);
+        const outer = await chat.evaluate((el) => el.scrollTop);
+        check(outer > 0, "the conversation has room to scroll up");
+        await shot(page, "16", layout + "-start", theme);
+        await page.mouse.wheel(0, 10_000);
+        await page.waitForTimeout(300);
+        check(await prompt.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2), "the final prompt line is reachable");
+        check(await chat.evaluate((el) => el.scrollTop) === outer, "the conversation stays put while reading the prompt");
+        await shot(page, "16", layout + "-end", theme);
+        await page.mouse.wheel(0, -10_000);
+        await page.waitForTimeout(300);
+        await page.mouse.wheel(0, -200);
+        await page.waitForTimeout(300);
+        check(await prompt.evaluate((el) => el.scrollTop === 0), "scrolling back reveals the first prompt line");
+        check(await chat.evaluate((el) => el.scrollTop) === outer, "scrolling past the first line stays inside the prompt");
+        await page.setViewportSize({ width: 960, height: 1100 });
+        check((await bubble.boundingBox()).height === 500, "the prompt stops growing at 500px");
+        check(page.errors.length === 0, page.errors.join(" | "));
       } finally { await page.close(); }
     }
   });

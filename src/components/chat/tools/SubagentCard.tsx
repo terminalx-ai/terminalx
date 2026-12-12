@@ -137,9 +137,7 @@ export function SubagentCard({
           aria-label={`${open ? "Collapse" : "Expand"} subagent ${description ?? call.name}`}
           className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          {!done ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-          ) : failed ? (
+          {!done ? null : failed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
           ) : (
             <Users className="size-3.5 shrink-0 text-thinking" />
@@ -405,9 +403,7 @@ export function TaskToolCard({ call, defaultOpen, linkContext }: ToolCardProps) 
             aria-label={`${open ? "Collapse" : "Expand"} ${label}${summary ? ` ${summary}` : ""}`}
             className="flex shrink-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
-            {!done ? (
-              <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-            ) : failed ? (
+            {!done ? null : failed ? (
               <CircleAlert className="size-4 shrink-0 text-destructive" />
             ) : (
               <ListTodo className="size-4 shrink-0 text-thinking" />
@@ -416,9 +412,7 @@ export function TaskToolCard({ call, defaultOpen, linkContext }: ToolCardProps) 
           </button>
         ) : (
           <span className="flex shrink-0 items-center gap-2">
-            {!done ? (
-              <Loader2 className="size-4 shrink-0 animate-spin text-warning" />
-            ) : failed ? (
+            {!done ? null : failed ? (
               <CircleAlert className="size-4 shrink-0 text-destructive" />
             ) : (
               <ListTodo className="size-4 shrink-0 text-thinking" />

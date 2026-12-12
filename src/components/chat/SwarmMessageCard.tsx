@@ -304,27 +304,29 @@ export function SwarmLaunchBubble({
     <div
       data-testid="swarm-user-bubble"
       className={cn(
-        "min-w-0 select-text whitespace-pre-wrap wrap-anywhere rounded-[16px] border-[0.5px] bg-raised/90 px-4 py-3 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
+        "min-w-0 flex flex-col prompt-bubble select-text whitespace-pre-wrap wrap-anywhere rounded-[16px] border-[0.5px] bg-raised/90 px-4 py-3 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
         layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
         steered ? "border-info/40" : "border-hairline",
       )}
     >
-      {media}
-      {files}
-      {author}
-      <div {...section} className={cn(dimmed && "text-muted-foreground")}>
-        <span
-          data-testid="swarm-command-tag"
-          className="mr-1.5 whitespace-nowrap font-medium text-foreground"
-        >
-          <CodeSimple className="mr-1 inline size-3.5 align-[-2px] text-muted-foreground" aria-hidden />
-          <span>swarm</span>
-        </span>
-        <span data-testid="swarm-goal-title">
-          <LinkedText text={goal} context={linkContext} mentions />
-        </span>
+      <div data-chat-scrollbox="prompt" className="min-h-0 -mr-3 pr-3 scrollbar-visible">
+        {media}
+        {files}
+        {author}
+        <div {...section} className={cn(dimmed && "text-muted-foreground")}>
+          <span
+            data-testid="swarm-command-tag"
+            className="mr-1.5 whitespace-nowrap font-medium text-foreground"
+          >
+            <CodeSimple className="mr-1 inline size-3.5 align-[-2px] text-muted-foreground" aria-hidden />
+            <span>swarm</span>
+          </span>
+          <span data-testid="swarm-goal-title">
+            <LinkedText text={goal} context={linkContext} mentions />
+          </span>
+        </div>
+        {footerNotes}
       </div>
-      {footerNotes}
     </div>
   );
 }

@@ -202,7 +202,7 @@ it("joins backslash-newline continuations and keeps the cd target", () => {
   render(<ToolCallRow call={{ callId: "sh-cont", name: "Bash", toolType: "shell", seq: 3, input: { command: "cd /repo && \\\n  pnpm test" }, result: { text: "ok", isError: false } }} cwd="/elsewhere" />);
   const row = screen.getByTestId("tool-row");
   expect(row.textContent).toContain("Ran");
-  expect(row.textContent).toContain("run tests");
+  expect(screen.getByRole("button", { name: "Expand Ran tests" })).toBeDefined();
   expect(row.textContent).not.toContain("\\");
   expect(screen.getByTestId("tool-shell-dir").textContent).toBe("in /repo");
 });
@@ -439,6 +439,8 @@ it("humanizes raw shell commands across ls, awk, pipes, git, gh, cargo, vitest, 
   expect(humanizeShellCommand("git commit -m 'Polish leaves'")).toBe("create git commit");
   expect(humanizeShellCommand("git push -u origin main")).toBe("push branch");
   expect(humanizeShellCommand("gh pr view 215 --json title")).toBe("check pull request #215");
+  expect(humanizeShellCommand("gh pr view https://github.com/terminalx-ai/terminalx/pull/1908 --json number,title")).toBe("check pull request #1908");
+  expect(humanizeShellCommand("git remote -v")).toBe("inspect git remotes");
   expect(humanizeShellCommand("gh pr list --state open")).toBe("list pull requests");
   expect(humanizeShellCommand("gh run view 47544176706 --log-failed")).toBe("inspect CI run");
   expect(humanizeShellCommand('rg "tool_use_id" src/ | head -40')).toBe("search codebase");
@@ -545,19 +547,19 @@ it("expands grouped shell command rows into individual human-readable command le
   fireEvent.click(group);
   const childRows = screen.getAllByTestId("tool-row");
   expect(childRows.some((r) => r.textContent?.includes("check git status"))).toBe(true);
-  expect(childRows.some((r) => r.textContent?.includes("run typecheck and build"))).toBe(true);
+  expect(childRows.some((r) => r.textContent?.includes("typecheck and build"))).toBe(true);
 });
 
-it("shows only one spinner for a ToolGroupRow with an active call whether collapsed or expanded", () => {
+it("keeps active tool groups spinner-free when collapsed and expanded", () => {
   const calls: ToolCall[] = [
     { callId: "g-done", name: "Bash", toolType: "shell", seq: 1, input: { command: "git status --short" }, result: { text: "", isError: false } },
     { callId: "g-live", name: "Bash", toolType: "shell", seq: 2, input: { command: "git pull", description: "Pull latest changes" } },
   ];
   const { container } = render(<ToolGroupRow name="Bash" calls={calls} cwd="/repo" />);
-  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
   fireEvent.click(screen.getByTestId("tool-group-row"));
-  expect(screen.getByTestId("tool-running")).toBeDefined();
-  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+  expect(container.querySelector('[data-testid="tool-row"][aria-busy="true"]')).not.toBeNull();
+  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
 });
 
 it("keeps a running shell row label stable across hover, expand, and collapse alongside other shell rows", () => {
@@ -620,13 +622,13 @@ it("stops spinning unresolved rows when paused and orders completed calls ahead 
   fireEvent.click(screen.getByTestId("tool-group-row"));
   const rows = screen.getAllByTestId("tool-row");
   expect(rows.map((r) => r.textContent)).toEqual([
-    expect.stringContaining("run dotnet"),
-    expect.stringContaining("run dotnet"),
+    expect.stringContaining("dotnet"),
+    expect.stringContaining("dotnet"),
     expect.stringContaining("check pull request #276"),
   ]);
-  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(1);
+  expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
 
-  // When paused (e.g. recovery / Needs attention), no spinner animates.
+  // Paused tools still show the clock.
   rerender(<ToolGroupRow name="Bash" calls={calls} cwd="/repo" paused />);
   expect(container.querySelectorAll("svg.animate-spin")).toHaveLength(0);
   expect(screen.getByTestId("tool-paused")).toBeDefined();
@@ -662,4 +664,15 @@ it("prettifies and folds long JSON output it has no card for", () => {
   expect(folded.textContent!.split("\n")).toHaveLength(12);
   expect(folded.textContent).toContain('  "key0": 0,');
   expect(screen.getByRole("button", { name: "Show all 22 lines" })).toBeTruthy();
+});
+
+it.each([
+  [{ command: ["/bin/zsh", "-lc", "git status --short"] }, "check git status"],
+  [{ CommandLine: "gh pr edit 1908 --title 'New title'" }, "update pull request #1908 title"],
+  [{ description: "Verify the release" }, "verify the release"],
+  [null, "shell command"],
+] as const)("gives the command row a target for %j", (input, label) => {
+  const call: ToolCall = { callId: "cmd", name: "commandExecution", toolType: "other", seq: 1, input, result: { text: "ok", isError: false } };
+  render(<ToolCallRow call={call} />);
+  expect(screen.getByRole("button", { name: `Expand Ran ${label}` })).toBeTruthy();
 });
