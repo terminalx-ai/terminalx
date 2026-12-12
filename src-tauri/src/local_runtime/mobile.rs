@@ -1491,7 +1491,7 @@ fn lifecycle_and_tools(
                 let (session, tab) = (string("sessionId")?, string("tabId")?);
                 let entry = crate::store::index::get(session)?;
                 if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
-                let _ = manager.flush_checkpoints();
+                manager.flush_checkpoints();
                 checkpoints_for_tab(session, tab)
             }
             "undoTurn" => {
@@ -1500,7 +1500,7 @@ fn lifecycle_and_tools(
                 if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
                 let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
                 let confirmed = params.get("confirmed").and_then(Value::as_str);
-                let _ = manager.flush_checkpoints();
+                manager.flush_checkpoints();
                 let res = crate::checkpoints::undo(session, tab, seq, confirmed)?;
                 Ok(serde_json::json!({
                     "overlap": res.overlap,
@@ -1514,7 +1514,7 @@ fn lifecycle_and_tools(
                 let entry = crate::store::index::get(session)?;
                 if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
                 let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
-                let _ = manager.flush_checkpoints();
+                manager.flush_checkpoints();
                 crate::checkpoints::keep(session, tab, seq)?;
                 Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "seq": seq, "reviewed": true }))
             }
@@ -1524,7 +1524,7 @@ fn lifecycle_and_tools(
                 if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
                 let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
                 let confirmed = params.get("confirmed").and_then(Value::as_str);
-                let _ = manager.flush_checkpoints();
+                manager.flush_checkpoints();
                 let res = crate::checkpoints::restore_undo(session, tab, seq, confirmed)?;
                 Ok(serde_json::json!({
                     "overlap": res.overlap,
@@ -2127,7 +2127,7 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
     crate::session_ops::prefer_native_codex(&mut tab, false);
     // The title a session started from the window gets: the prompt's first line.
     let title = p.title.filter(|title| !title.trim().is_empty())
-        .or_else(|| p.prompt.trim().lines().next().map(|line| line.chars().take(60).collect()));
+        .or_else(|| crate::store::conversation_titles::initial_title(&p.prompt));
     let account = p.account.as_deref().filter(|id| !id.trim().is_empty());
     let entry = match (p.quick, p.project_id) {
         (true, None) => crate::session_ops::create_quick_chat_blocking_on(&**manager.sink(), NewQuickChat { parent: None, section_id: None, title, cwd: None, tab: Some(tab) }, account)

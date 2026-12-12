@@ -2995,8 +2995,9 @@ impl Terminals {
     }
 
     fn persist_shell_snapshot_best_effort(&self, id: &str) {
-        if let Err(err) = self.save_shell_snapshot(id) {
-            log::warn!("failed to persist terminal snapshot for {id}: {err:#}");
+        // Both the pane ID and the wrapped save error can contain the session ID.
+        if self.save_shell_snapshot(id).is_err() {
+            log::warn!("failed to persist terminal snapshot");
         }
     }
 
@@ -3010,9 +3011,11 @@ impl Terminals {
         let Some(store) = self.resolve_snapshot_store() else {
             return;
         };
-        if let Err(err) = self.save_shell_snapshot_with(&store, session_id, id, &pane.cwd, emulator)
+        if self
+            .save_shell_snapshot_with(&store, session_id, id, &pane.cwd, emulator)
+            .is_err()
         {
-            log::warn!("failed to persist terminal snapshot on close for {id}: {err:#}");
+            log::warn!("failed to persist terminal snapshot on close");
         }
     }
 

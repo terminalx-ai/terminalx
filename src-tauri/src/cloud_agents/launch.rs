@@ -843,7 +843,8 @@ fn valid_github_name(name: &str) -> bool {
 }
 
 fn title_of(claim: &Claim) -> String {
-    let line = claim.title.as_deref().or(claim.prompt.as_deref()).unwrap_or("").lines().next().unwrap_or("").trim();
+    let text = claim.title.as_deref().or_else(|| claim.prompt.as_deref().map(crate::store::conversation_titles::title_request));
+    let line = text.unwrap_or("").lines().next().unwrap_or("").trim();
     if line.chars().count() > 80 {
         format!("{}…", line.chars().take(79).collect::<String>())
     } else if line.is_empty() {

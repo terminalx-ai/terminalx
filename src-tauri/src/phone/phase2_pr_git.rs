@@ -272,12 +272,14 @@ fn summarize_checks(checks: &[crate::github::PrCheck]) -> Value {
     })
 }
 
+type ResolvedSessionPr = (String, Option<String>, Option<PullRequest>, Vec<PullRequest>);
+
 fn resolve_session_pr(
     session_id: &str,
     root: &Path,
     number: Option<u64>,
     url: Option<&str>,
-) -> Result<(String, Option<String>, Option<PullRequest>, Vec<PullRequest>)> {
+) -> Result<ResolvedSessionPr> {
     let forge_kind_name = match crate::forge::kind_for(root) {
         Some(ForgeKind::Github) => "github".to_string(),
         Some(ForgeKind::Gitlab) => "gitlab".to_string(),

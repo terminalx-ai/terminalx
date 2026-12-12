@@ -39,6 +39,7 @@ import { useAccount } from "@/lib/account";
 import { api, errorMessage, experimental, type FileInput, type ImageInput, type Issue, type PullRequest } from "@/lib/api";
 import { issuePrompt, issuePromptWithComments, issueWorktreeName } from "@/lib/issueSession";
 import { worktreeNameFromPrompt } from "@/lib/worktreeNames";
+import { initialSessionTitle } from "@/lib/sessionNames";
 import { clearNewSessionPreset, createChat, createQuickChat, linkSessionIssue, refreshHarnesses, runNewSessionHere, startSessionIn, startCloudSessionIn, selectProject, selectProjectInSidebar, selectSession, takeNewSessionPrompt, upsertSession, useSessionStore } from "@/lib/sessions";
 import { dropOptimisticTabLog, reconcileOptimisticTabLog, showFirstMessage } from "@/lib/agentEvents";
 import {
@@ -1078,7 +1079,7 @@ export function NewSessionView({
         const about = read ? await issuePromptWithComments(read, issue) : issuePrompt(issue);
         prompt = [draftText.trim(), about].filter(Boolean).join("\n\n");
       }
-      const title = (issue ? `${issue.identifier} ${issue.title}` : draftText.trim().split("\n")[0] ?? "").slice(0, 80);
+      const title = issue ? `${issue.identifier} ${issue.title}`.slice(0, 80) : initialSessionTitle(draftText, 80);
       const nativeCodex = (await experimental.nativeCodexFor(harness.id)) || undefined;
       const made = await createMachineSession(client, {
         machineId: machine.machineId,
@@ -1134,7 +1135,7 @@ export function NewSessionView({
     setSwarmError(null);
     if (dictation.dictating) await stopDictation();
     const promptText = draftText;
-    const title = promptText.trim().split("\n")[0].slice(0, 60);
+    const title = initialSessionTitle(parsedSwarm?.goal ?? promptText);
     const images = [...attach.images];
     const files = [...attach.files];
     const chosenQuickCwd = quickCwd;
@@ -1292,7 +1293,7 @@ export function NewSessionView({
     const promptText = draftText;
     // The backend names an untitled session itself, so an image-only prompt
     // sends an empty title rather than inventing one here.
-    const title = (promptText.trim().split("\n")[0] || issue?.title || pullRequest?.title || "").slice(0, 60);
+    const title = initialSessionTitle(parsedSwarm?.goal ?? promptText) || (issue?.title || pullRequest?.title || "").slice(0, 60);
     const images = [...attach.images];
     const files = [...attach.files];
     // Named for the work: the issue's name when there is one, else the prompt's words; the drawn name when they say nothing.

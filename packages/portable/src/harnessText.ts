@@ -1,3 +1,12 @@
+/** The task used for a session title, matching store/conversation_titles.rs.
+ * Keep a bare command's name and leave paths such as /tmp/file intact. */
+export function sessionTitleLine(prompt: string): string {
+  const text = prompt.trim();
+  const command = /^\/[\p{L}\p{N}_][\p{L}\p{N}_.:-]*(?:\s+|$)/u.exec(text);
+  const task = command ? text.slice(command[0].length) || text.slice(1) : text;
+  return task.split("\n", 1)[0];
+}
+
 /** Hide harness context from prompts, including old event logs lacking meta
  * flags. Leave quoted code and unrelated XML as the reader typed them. */
 export function withoutHarnessBlocks(text: string): string {

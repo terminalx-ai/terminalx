@@ -358,9 +358,10 @@ pub(crate) fn voice_start(
     let barge_in_enabled = params.barge_in_enabled.unwrap_or(true);
     let voice_session_id = Uuid::new_v4().to_string();
 
-    let mut cfg = VadConfig::default();
-    cfg.sample_rate_hz = sample_rate_hz;
-    let vad = VadEndpointDetector::new(cfg);
+    let vad = VadEndpointDetector::new(VadConfig {
+        sample_rate_hz,
+        ..VadConfig::default()
+    });
 
     let tab_id = params
         .tab_id
