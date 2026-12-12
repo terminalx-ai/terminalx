@@ -7,7 +7,6 @@ import type { PaletteScope } from "./commandPalette";
  */
 export type PaletteSubview =
   | { kind: "move"; sessionIds: string[]; returnScope: PaletteScope; returnQuery: string }
-  | { kind: "status"; sessionId: string; returnScope: PaletteScope; returnQuery: string }
   | { kind: "confirm-remove"; sessionId: string; returnScope: PaletteScope; returnQuery: string };
 
 /** Push a sub-view onto the top of the stack. */

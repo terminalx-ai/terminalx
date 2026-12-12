@@ -11,7 +11,6 @@ import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/R
 import { RowTime } from "@/components/layout/SidebarRows";
 import { useFold } from "@/components/layout/useFold";
 import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
-import { manualStatusLabel } from "@terminalx/portable/manualStatus";
 import { errorMessage } from "@/lib/api";
 import { machineSessionStatus, updateMachineSession, type MachineProjectNode, type MachineSessionRow } from "@/lib/machineCatalog";
 import { machineConnection, useMachineConnections } from "@/lib/machineConnections";
@@ -228,7 +227,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
           >
             <StatusMarkIcon status={status} decorative />
             <span id={statusDescriptionId} hidden>
-              {statusText(status)}. Status: {manualStatusLabel(row.manualStatus)}
+              {statusText(status)}
             </span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" aria-label="Pinned" />}
             <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint")}>{row.title}</span>

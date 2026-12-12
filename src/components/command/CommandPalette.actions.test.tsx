@@ -94,7 +94,7 @@ describe("the Actions tab (design 07.04)", () => {
     // The whole list, scrolled: nothing is behind a "more" button.
     expect(screen.queryByRole("button", { name: /^\d+ more$/ })).toBeNull();
     const own = optionNames(screen.getByRole("group", { name: /^This session/ }));
-    expect(own).toContain("Set status…Backlog");
+    expect(own.some((name) => /Set status/.test(name ?? ""))).toBe(false);
     expect(own).toContain("Move to section…In Bugs");
   });
 

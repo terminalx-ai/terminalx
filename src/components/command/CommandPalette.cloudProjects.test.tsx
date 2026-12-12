@@ -72,52 +72,19 @@ beforeEach(async () => {
 });
 
 describe("cloud status commands", () => {
-  async function selectCloud(authority: "manage" | "participate" = "manage", capabilities = ["session/2", "session-status/1"], role: "manager" | "driver" = "manager") {
+  it("does not offer Set status for a selected cloud session", async () => {
     const item = blank("w1", "org-share", "accone");
-    item.workspace.authority = authority;
-    item.workspace.you = { role, canApprove: false };
+    item.workspace.authority = "manage";
+    item.workspace.you = { role: "manager", canApprove: false };
     await catalog.ingestCloudList({ workspaces: [item] }, "org-share");
-    catalog.cacheCloudSessions("org-share", "w1", [{ id: "s1", title: "Cloud review", projectPath: "/workspace", cwd: "/workspace", created: "2026-01-01", modified: "2026-01-01", pinned: false, archived: false, tabs: [], manualStatus: "in_progress" }], capabilities);
+    catalog.cacheCloudSessions("org-share", "w1", [{ id: "s1", title: "Cloud review", projectPath: "/workspace", cwd: "/workspace", created: "2026-01-01", modified: "2026-01-01", pinned: false, archived: false, tabs: [], manualStatus: "in_progress" }], ["session/2", "session-status/1"]);
     act(() => store.selectCloudSession("cloud:org-share:w1:s1"));
-  }
-
-  it("routes the selected cloud session through its cloud setter without connecting to populate the chooser", async () => {
-    await selectCloud();
-    const closed = vi.fn();
-    render(<CommandPalette open onOpenChange={closed} onOpenSettings={vi.fn()} onCreated={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText("Command palette search"), { target: { value: "Set status" } });
-    fireEvent.click(await screen.findByRole("option", { name: /Set status…/ }));
-    expect(screen.getByRole("option", { name: /In progress/ }).textContent).toContain("Current status");
-    expect(mocks.api.cloudRemoteAttach).not.toHaveBeenCalled();
-    expect(mocks.api.cloudWorkspaceResume).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("option", { name: "In review" }));
-    await waitFor(() => expect(mocks.updateCloudSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: "cloud:org-share:w1:s1", orgId: "org-share", workspaceId: "w1", sessionId: "s1" }), { manualStatus: "in_review" }));
-    expect(mocks.invoke.mock.calls.some(([command]) => command === "set_session_status")).toBe(false);
-    expect(closed).toHaveBeenCalledWith(false);
-  });
-
-  it.each([
-    ["participate", ["session/2", "session-status/1"], "manager"],
-    ["manage", ["session/2"], "manager"],
-    ["manage", ["session-status/1"], "manager"],
-    ["manage", ["session/2", "session-status/1"], "driver"],
-  ] as const)("omits status for authority %s, capabilities %j, role %s", async (authority, capabilities, role) => {
-    await selectCloud(authority, [...capabilities], role);
     search("status");
     await screen.findByRole("option", { name: /Toggle status bar/ });
     expect(screen.queryByRole("option", { name: /Set status…/ })).toBeNull();
     expect(mocks.updateCloudSession).not.toHaveBeenCalled();
     expect(mocks.api.cloudRemoteAttach).not.toHaveBeenCalled();
     expect(mocks.api.cloudWorkspaceResume).not.toHaveBeenCalled();
-  });
-
-  it("removes the chooser choices when the runtime capability is revoked", async () => {
-    await selectCloud();
-    search("Set status");
-    fireEvent.click(await screen.findByRole("option", { name: /Set status…/ }));
-    act(() => catalog.cacheCloudSessions("org-share", "w1", catalog.getCloudCatalog().orgs["org-share"].sessions.w1.sessions, ["session/2"]));
-    await waitFor(() => expect(screen.queryByRole("option", { name: "Done" })).toBeNull());
-    expect(mocks.updateCloudSession).not.toHaveBeenCalled();
   });
 });
 

@@ -78,10 +78,14 @@ async function boot(list: SessionEntry[]) {
 }
 
 describe("new-chat entry points", () => {
-  it("announces manual status alongside the branch row's accessible name", async () => {
+  it("announces live runtime status without legacy manual status alongside the branch row's accessible name", async () => {
     await boot([session("here", "/repos/web", new Date().toISOString(), { manualStatus: "in_review" })]);
     mount();
-    expect(screen.getByRole("button", { name: "main, Talk here", description: /Status: In review$/ })).toBeTruthy();
+    const row = screen.getByRole("button", { name: "main, Talk here" });
+    const desc = document.getElementById(row.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+    expect(desc).toBeTruthy();
+    expect(desc).not.toContain("Status:");
+    expect(desc).not.toContain("In review");
   });
 
   it("opens the composer from the New session destination and a project's +, without creating a session", async () => {
@@ -563,7 +567,7 @@ describe("the conversation list", () => {
     const descId = main.getAttribute("aria-describedby")!;
     expect(document.getElementById(descId)?.textContent).toContain("Needs you");
     expect(main.querySelector("[data-session-status]")).toBeNull();
-    expect(within(main).queryByText("Needs you")).toBeNull();
+    expect(within(main).queryByText("Needs you", { selector: ":not([hidden])" })).toBeNull();
     fireEvent.click(main);
     expect(within(web).getByRole("button", { name: "main, Talk m1" }).getAttribute("aria-current")).toBe("true");
     expect(within(web).getAllByText(/^Talk m/)).toHaveLength(1);
@@ -1888,7 +1892,7 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     expect(leading("wait1")).toEqual([]);
     expect(leading("i1")).toEqual([]);
     // Screen readers still hear each row's status.
-    expect(row("w1").querySelector("[hidden]")?.textContent).toMatch(/^Working\./);
+    expect(row("w1").querySelector("[hidden]")?.textContent).toBe("Working");
   });
 
   it("extracts Windows backslash basenames in View -> Advanced -> Filters -> Project", async () => {

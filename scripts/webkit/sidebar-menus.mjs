@@ -2,7 +2,7 @@
 // PRO-386: the sidebar's menus, dialogs and toasts, in WebKit at 1440×900,
 // dark and light. With the right panel closed, an error toast stays clear of
 // the composer and its Send button; the session menu is the designed list,
-// fits the window, and clips no item; Set status has its keys and footnote;
+// fits the window, and clips no item; More omits manual Set status;
 // Move to section has its heading, counts and a check; archiving says so
 // with Restore, which puts the session back; the project menu is the
 // designed list; the restore dialog asks "Restore on a new branch?" with the
@@ -109,27 +109,10 @@ try {
     // Move off Copy before opening More > so Radix's submenu safe-triangle doesn't hold Copy open.
     await menu.getByRole("menuitem", { name: "Rename" }).hover();
     await menu.getByRole("menuitem", { name: "More" }).hover();
-    const setStatusItem = page.getByRole("menuitem", { name: "Set status" });
-    await setStatusItem.waitFor();
-    await setStatusItem.hover();
-    const status = page.getByRole("menu").last();
-    await status.getByText("Your own status. The agent and PR state still show on the row.").waitFor();
-    const statusInfo = await status.evaluate((node) => ({
-      keys: [...node.querySelectorAll('[role="menuitemradio"]')].map((item) => item.getAttribute("aria-keyshortcuts")),
-      progress: getComputedStyle(node.querySelectorAll('[role="menuitemradio"]')[1].querySelector("svg")).color,
-    }));
-    // Amber: red over green over blue, well apart.
-    const [r, g, b] = (statusInfo.progress.match(/[\d.]+/g) ?? []).map(Number);
-    checks["Set status has 1–5 and its footnote, In progress in amber"] = statusInfo.keys.join("") === "12345" && r > g && g > b + 40;
-    if (!checks["Set status has 1–5 and its footnote, In progress in amber"]) console.log(JSON.stringify(statusInfo));
-    await shot("set-status");
-
-    await close();
-    await openMenu();
-    // Move to section under More >: a heading, the sections with counts, a check on the current one, Remove from section.
-    await menu.getByRole("menuitem", { name: "More" }).hover();
     const moveItem = page.getByRole("menuitem", { name: "Move to section" });
     await moveItem.waitFor();
+    checks["More submenu omits removed manual Set status"] = (await page.getByRole("menuitem", { name: "Set status" }).count()) === 0;
+    // Move to section under More >: a heading, the sections with counts, a check on the current one, Remove from section.
     await moveItem.hover();
     const move = page.getByRole("menu").last();
     await move.getByRole("menuitemradio", { name: /Bugs/ }).waitFor();

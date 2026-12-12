@@ -286,23 +286,33 @@ describe("swarm and run worker sessions in list layouts", () => {
 });
 
 describe("status grouping and view controls (PRO-164)", () => {
-  it("groups each session independently, updates counts and remembers collapsed headers", async () => {
-    await boot([session("one", "/repos/web", at(1), { manualStatus: "in_review" }), session("two", "/repos/web", at(2), { manualStatus: "in_review" }), session("three", chatsPath, at(3))]);
+  it("groups each session independently by live runtime status, updates counts and remembers collapsed headers", async () => {
+    await boot([
+      session("one", "/repos/web", at(1), {}, "in_progress"),
+      session("two", "/repos/web", at(2), {}, "in_progress"),
+      session("three", chatsPath, at(3)),
+    ]);
     mount();
-    expect(screen.getByRole("button", { name: "Talk one", description: /Status: In review$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Talk one" })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole("button", { name: "View" }), { key: "ArrowDown" });
     fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Status" }));
-    const header = screen.getByRole("button", { name: "In review 2" });
-    expect(screen.getByRole("button", { name: "Backlog 1" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Done/ })).toBeNull();
+    const header = screen.getByRole("button", { name: "Running 2" });
+    expect(screen.getByRole("button", { name: "Idle 1" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Needs attention/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Unread/ })).toBeNull();
     fireEvent.click(header);
     expect(header.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("button", { name: "Talk one" })).toBeNull();
-    expect(prefs.getPrefs().sidebarSections["status:local:in_review"]).toBe("collapsed");
-    await act(async () => { store.upsertSession({ ...sessions[0], manualStatus: "done" }); });
-    expect(screen.getByRole("button", { name: "In review 1" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Done 1" })).toBeTruthy();
+    expect(prefs.getPrefs().sidebarSections["status:local:running"]).toBe("collapsed");
+    await act(async () => {
+      store.upsertSession({
+        ...sessions[0],
+        tabs: sessions[0].tabs.map((tab) => ({ ...tab, status: "completed" as const })),
+      });
+    });
+    expect(screen.getByRole("button", { name: "Running 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unread 1" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Talk one" })).toBeTruthy();
   });
 
@@ -322,7 +332,7 @@ describe("status grouping and view controls (PRO-164)", () => {
     mount();
     expect(screen.queryByRole("button", { name: "Talk other" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Talk read" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Backlog 2" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Needs attention 2" })).toBeTruthy();
     // DOM order follows creation while the older session has newer messages.
     const buttons = screen.getAllByRole("button").map((button) => button.textContent);
     expect(buttons.findIndex((text) => text?.includes("Talk new"))).toBeLessThan(buttons.findIndex((text) => text?.includes("Talk old")));
