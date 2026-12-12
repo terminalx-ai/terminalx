@@ -1,5 +1,35 @@
 # TerminalX changelog
 
+## 0.2.61
+
+- Mobile parity: the phone app gains session and worktree lifecycle
+  controls, pull requests, CI logs, review threads and git sync, diff review
+  and editing, issues and pipelines, a unified agent dashboard, Bots
+  authoring, live swarms and runs, automations and personas, artifacts,
+  machine settings, full-duplex voice and Read Aloud, stats, org admin, and
+  iPad, widget and share-extension support, with the Phone RPCs behind them
+  (PRO-626–PRO-643, #1893, #1895, #1897, #1901, #1902, #1904, #1905, #1906).
+- The phone recovers missing host credentials by itself when signed in to a
+  TerminalX account, and detects the simulator signing team (#1896).
+- Plugins: Build with Google and Design, Creative & Media marketplace
+  shelves, with detail pages, local runtime sync for Claude Code and Codex,
+  and starter prompts that open a chat with the plugin's chip (#1888, #1889).
+- Home polish, AI Edit on Home and local agents, Windows voice, automations
+  for offered agents with drafts, and queued follow-ups (#1890).
+- New sessions keep the default model chosen in Settings › Default models,
+  and the favourite model slots now agree across desktop and phone (#1899,
+  #1900).
+- New sessions are titled by the session's own agent in 3–7 words (#1903).
+- Send stops dictation in the chat composer, a tighter model chevron and a
+  solid TerminalX emblem (#1887).
+- Simulator two-finger scrolling, top controls placement and dictation
+  auto-scroll fixes (#1892).
+- The Projects sidebar hides removed workspaces, Antigravity Claude/GPT
+  limits sit behind an experimental flag, and Antigravity limits show reset
+  countdowns (#1898).
+- A rewritten README with a hero image; reference sections moved to docs
+  (#1894).
+
 ## 0.2.60
 
 - Google Workspace plugins: the Customizations view is now Plugins, with
