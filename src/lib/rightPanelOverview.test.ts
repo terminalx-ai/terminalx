@@ -225,6 +225,25 @@ describe("rightPanelOverview extractors", () => {
     ]);
   });
 
+  it("keeps PR metadata from pretty-printed view, list and status output", () => {
+    const first = { url: "https://github.com/example/project/pull/41", title: "Update {config}", state: "MERGED", mergeCommit: { oid: "abc" } };
+    const second = { url: "https://github.com/example/project/pull/42", title: "Review styles", state: "OPEN", isDraft: true };
+    const rows = (text: string) => extractOverviewPullRequests([
+      { payload: { type: "tool_call_completed", result: { text } } },
+    ] as AgentEvent[], []);
+    const merged = { number: 41, title: first.title, state: "merged" };
+    const draft = { number: 42, title: second.title, state: "draft" };
+
+    expect(rows(JSON.stringify(first, null, 2))).toMatchObject([merged]);
+    expect(rows(JSON.stringify([first, second], null, 2))).toMatchObject([merged, draft]);
+    expect(rows("Command output:\n" + JSON.stringify({ currentBranch: first, needsReview: [second] }, null, 2))).toMatchObject([merged, draft]);
+    expect(rows(JSON.stringify(first) + "\n" + JSON.stringify(second))).toMatchObject([merged, draft]);
+    expect(rows("log: " + JSON.stringify(second, null, 2) + "\nfinished")).toMatchObject([draft]);
+    const reopened = { ...second, isDraft: false, author: { login: "example" } };
+    expect(rows(JSON.stringify(second, null, 2) + "\n" + JSON.stringify(reopened))).toMatchObject([{ ...draft, state: "open" }]);
+    expect(rows("https://github.com.example.org/example/project/pull/42")).toEqual([]);
+  });
+
   it("recognizes nested merge results and Markdown merge summaries without mixing repositories", () => {
     const url = "https://github.com/terminalx-ai/terminalx/pull/1909";
     const other = "https://github.com/other/project/pull/1909";

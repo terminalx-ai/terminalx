@@ -58,29 +58,48 @@ export function humanizeLabel(raw: string): string {
 const PR_CREATE_TITLE_RE = /(?:^|\s)(?:--title|-t)(?:=|\s+)(?:"([^"]+)"|'([^']+)')/;
 const PR_JSON_OBJECT_RE = /\{[^{}]*"url"\s*:\s*"https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+"[^{}]*\}/g;
 
-// gh emits JSON after command output, sometimes with nested mergeCommit
-// fields (view) or separate lists of PRs (status).
+// gh may print a single PR, an array, or the grouped output of "pr status".
+// Parse the whole document before considering individual lines so nested
+// fields and pretty-printed rows survive terminal formatting.
+function parsePrJson(text: string): Record<string, unknown>[] | null {
+  try {
+    const value = JSON.parse(text);
+    const rows = Array.isArray(value) ? value :
+      value?.url ? [value] : [value?.currentBranch, value?.createdBy, value?.needsReview].flat();
+    return rows.filter((row) => row && typeof row === "object");
+  } catch {
+    return null;
+  }
+}
+
 function* prJsonRows(blob: string): Generator<Record<string, unknown>> {
   if (!blob.includes('"url"')) return;
-  for (const line of blob.split("\n")) {
-    if (!line.includes('"url"')) continue;
-    try {
-      const value = JSON.parse(line);
-      const records = Array.isArray(value) ? value :
-        value?.url ? [value] : [value?.currentBranch, value?.createdBy, value?.needsReview].flat();
-      for (const row of records) {
-        if (row && typeof row === "object") yield row;
-      }
-    } catch {
-      // A tool may prefix its JSON with text on the same line.
-      for (const fragment of line.matchAll(PR_JSON_OBJECT_RE)) {
-        try {
-          yield JSON.parse(fragment[0]);
-        } catch {
-          // Malformed fragments still contribute URLs below.
-        }
-      }
-    }
+  // Discard command output labels and trailing diagnostics around the JSON.
+  const start = blob.search(/[\[{]/);
+  if (start < 0) return;
+  const end = Math.max(blob.lastIndexOf("}"), blob.lastIndexOf("]"));
+  const document = parsePrJson(blob.slice(start, end + 1));
+  if (document) {
+    yield* document;
+    return;
+  }
+
+  // Preserve command order in mixed output. Only scan the text between
+  // complete JSON lines for embedded, possibly multi-line flat objects.
+  let offset = 0;
+  for (const line of blob.matchAll(/^.*"url".*$/gm)) {
+    const rows = parsePrJson(line[0]);
+    if (!rows?.length) continue;
+    yield* embeddedPrRows(blob.slice(offset, line.index));
+    yield* rows;
+    offset = line.index + line[0].length;
+  }
+  yield* embeddedPrRows(blob.slice(offset));
+}
+
+function* embeddedPrRows(text: string) {
+  for (const fragment of text.matchAll(PR_JSON_OBJECT_RE)) {
+    yield* (parsePrJson(fragment[0]) ?? []);
   }
 }
 
@@ -167,7 +186,7 @@ export function extractOverviewPullRequests(
 
     const blobs = extractEventTextBlobs(payload);
     for (const blob of blobs) {
-      if (!blob.includes("https://github.com/")) continue;
+      if (!blob.includes("/pull/")) continue;
       for (const row of prJsonRows(blob)) {
         if (typeof row.url !== "string") continue;
         const parts = row.url.matchAll(PR_URL_RE).next().value;
