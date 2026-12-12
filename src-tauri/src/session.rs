@@ -2669,6 +2669,7 @@ impl SessionManager {
             return;
         }
         let mut closed_turn_outcome: Option<crate::swarm_board::SwarmTurnOutcome> = None;
+        let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
         let mut next_queued: Option<PendingMessage> = None;
         {
             let mut rt = rt_arc.lock().unwrap();
@@ -2826,6 +2827,7 @@ impl SessionManager {
                 {
                     self.recovery_cleared(&mut rt, "turn_ended");
                 }
+                let mut turn_done_parts: Option<(TurnStatus, Option<String>, Option<String>)> = None;
                 if let Payload::TurnCompleted {
                     status,
                     ref detail,
@@ -2833,6 +2835,7 @@ impl SessionManager {
                     ..
                 } = payload
                 {
+                    turn_done_parts = Some((status, final_text.clone(), detail.clone()));
                     // A stopped turn arrives as `Aborted`: the person's choice, not a
                     // failure for the coordinator. Workers still see it as the error it
                     // was reported as before.
@@ -2855,6 +2858,8 @@ impl SessionManager {
                 }
                 self.publish(&mut rt, payload, None);
                 if closes_turn {
+                    let turn_was_open = rt.turn_open;
+                    let turn_generation = rt.turn_generation;
                     rt.turn_open = false;
                     rt.open_tool_calls.clear();
                     rt.structured_active_subagents.clear();
@@ -2882,10 +2887,16 @@ impl SessionManager {
                         next_queued = Some(next);
                     } else {
                         self.set_status(&mut rt, TabStatus::Completed);
+                        if turn_was_open {
+                            if let Some((status, final_text, detail)) = turn_done_parts {
+                                automation_turn_done = Some((status, final_text, detail, turn_generation));
+                            }
+                        }
                     }
                 }
             }
         }
+        let mut queued_send_error: Option<String> = None;
         if let Some(next) = next_queued {
             let prompt_images: Vec<crate::structured_chat::provider::PromptImage> = next
                 .message
@@ -2903,12 +2914,13 @@ impl SessionManager {
                 &next.message.text,
                 &prompt_images,
             ) {
+                let message = err.to_string();
                 let mut rt = rt_arc.lock().unwrap();
                 self.publish(
                     &mut rt,
                     Payload::TurnCompleted {
                         status: TurnStatus::Error,
-                        final_text: Some(err.to_string()),
+                        final_text: Some(message.clone()),
                         detail: None,
                         duration_ms: None,
                         usage: None,
@@ -2919,6 +2931,28 @@ impl SessionManager {
                 );
                 rt.turn_open = false;
                 self.set_status(&mut rt, TabStatus::Completed);
+                queued_send_error = Some(message);
+            }
+        }
+        if let Some(message) = queued_send_error {
+            self.observer.automation_failed(session_id, tab_id, &message);
+        } else if let Some((status, final_text, detail, generation)) = automation_turn_done {
+            match status {
+                TurnStatus::Ok => {
+                    self.observer.automation_completed(session_id, tab_id, final_text, generation);
+                }
+                TurnStatus::Error => {
+                    let message = detail
+                        .or(final_text)
+                        .unwrap_or_else(|| "The automation turn failed.".to_string());
+                    self.observer.automation_failed(session_id, tab_id, &message);
+                }
+                TurnStatus::Aborted => {
+                    let message = detail
+                        .or(final_text)
+                        .unwrap_or_else(|| "The automation turn was interrupted.".to_string());
+                    self.observer.automation_failed(session_id, tab_id, &message);
+                }
             }
         }
         if let Some(outcome) = closed_turn_outcome {
@@ -3200,6 +3234,7 @@ impl SessionManager {
             self.set_status(&mut rt, TabStatus::Idle);
             return Err(err);
         }
+        self.observer.automation_running(&session_id, &tab_id);
         if let Some(tx) = receipt {
             let _ = tx.send(Ok(()));
         }
