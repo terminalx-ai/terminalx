@@ -1,29 +1,55 @@
-import type { ReactNode } from "react";
-import { ChevronDown, Plus } from "@/icons";
-import { manualStatusLabel, type ManualStatus } from "@terminalx/portable/manualStatus";
-import { ManualStatusIcon } from "@/components/session/ManualStatus";
+import { useMemo, type ReactNode } from "react";
+import { ChevronDown, Circle, CircleAlert, CircleDot, LoaderCircle, Plus } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { groupSessionsByStatus } from "@/lib/sidebarView";
+import { useSessionRowFacts, type StatusSession } from "@/lib/sessionRowStatus";
+import {
+  groupSessionsByStatus,
+  SIDEBAR_STATUS_GROUP_LABELS,
+  type SidebarStatusGroup,
+  type SidebarStatusSession,
+} from "@/lib/sidebarView";
+import { isLocalKey } from "@/types/target";
 import { RowActions, actionRow } from "./RowActions";
 import { cn } from "@/lib/cn";
 import { useFold } from "./useFold";
 
-/** Sessions under one header per status (02.13). `onAdd` puts a + on each header, shown on hover, that starts a session. */
-export function StatusGroups<T extends { manualStatus?: ManualStatus }>({ sessions, children, scope = "local", renderGroup, onAdd }: { sessions: T[]; children: (session: T) => ReactNode; scope?: string; renderGroup?: (sessions: T[], children: ReactNode) => ReactNode; onAdd?: () => void }) {
-  return <>{groupSessionsByStatus(sessions).map((group) => <StatusGroup key={group.status} status={group.status} count={group.sessions.length} scope={scope} onAdd={onAdd}>
+const STATUS_ICONS: Record<SidebarStatusGroup, { Icon: typeof Circle; colorClass: string }> = {
+  needs_attention: { Icon: CircleAlert, colorClass: "text-warning" },
+  running: { Icon: LoaderCircle, colorClass: "text-accent" },
+  unread: { Icon: CircleDot, colorClass: "text-info" },
+  idle: { Icon: Circle, colorClass: "text-faint" },
+};
+
+/** Status glyph for a live runtime sidebar group header. */
+function StatusGroupIcon({ status }: { status: SidebarStatusGroup }) {
+  const { Icon, colorClass } = STATUS_ICONS[status];
+  return <Icon className={cn("size-3.5 shrink-0", colorClass)} aria-hidden />;
+}
+
+/** Sessions under one header per live runtime status. `onAdd` puts a + on each header, shown on hover, that starts a session. */
+export function StatusGroups<T extends SidebarStatusSession>({ sessions, children, scope = "local", renderGroup, onAdd }: { sessions: T[]; children: (session: T) => ReactNode; scope?: string; renderGroup?: (sessions: T[], children: ReactNode) => ReactNode; onAdd?: () => void }) {
+  const localSessions = useMemo(
+    () =>
+      sessions.filter((session): session is T & StatusSession =>
+        typeof session.id === "string" && isLocalKey(session.id) && Array.isArray(session.tabs),
+      ),
+    [sessions],
+  );
+  const liveFacts = useSessionRowFacts(localSessions);
+  return <>{groupSessionsByStatus(sessions, liveFacts).map((group) => <StatusGroup key={group.status} status={group.status} count={group.sessions.length} scope={scope} onAdd={onAdd}>
     {renderGroup ? renderGroup(group.sessions, group.sessions.map(children)) : group.sessions.map(children)}
   </StatusGroup>)}</>;
 }
 
 /** A status's header, chevron first, then its icon, name and count; its rows below. */
-function StatusGroup({ status, count, scope, onAdd, children }: { status: ManualStatus; count: number; scope: string; onAdd?: () => void; children: ReactNode }) {
+function StatusGroup({ status, count, scope, onAdd, children }: { status: SidebarStatusGroup; count: number; scope: string; onAdd?: () => void; children: ReactNode }) {
   const [open, toggle] = useFold(`status:${scope}:${status}`, true);
-  const label = manualStatusLabel(status);
+  const label = SIDEBAR_STATUS_GROUP_LABELS[status];
   return <li data-status-group={status}>
     <div className={cn(actionRow, "relative mt-2 flex h-8 min-w-0 items-center rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-hover")}>
       <button type="button" data-row-trigger onClick={toggle} aria-expanded={open} aria-label={`${label} ${count}`} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-muted-foreground outline-none">
         <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
-        <ManualStatusIcon status={status} />
+        <StatusGroupIcon status={status} />
         <span className="truncate text-sm font-normal text-muted-foreground transition-colors group-hover/row:text-foreground">{label}</span>
         <span className="font-mono text-xs tabular-nums text-faint">{count}</span>
       </button>

@@ -1,4 +1,5 @@
-import { MANUAL_STATUSES, normalizeManualStatus, type ManualStatus } from "@terminalx/portable/manualStatus";
+import type { AgentActivity, SessionStatusInput } from "@terminalx/portable/sessionStatus";
+import { isUnread, type DashboardTabStatus } from "@/lib/dashboard";
 import { compareMessageActivity } from "@/lib/messageActivity";
 import type { Project, SessionEntry, Workspace } from "@/types/session";
 
@@ -69,8 +70,123 @@ export function compareSidebarSessions(a: SidebarOrderable, b: SidebarOrderable,
     || a.id.localeCompare(b.id);
 }
 
+/** Live runtime sidebar status groups in priority order. */
+export const SIDEBAR_STATUS_GROUPS = ["needs_attention", "running", "unread", "idle"] as const;
+export type SidebarStatusGroup = (typeof SIDEBAR_STATUS_GROUPS)[number];
+
+export const SIDEBAR_STATUS_GROUP_LABELS: Record<SidebarStatusGroup, string> = {
+  needs_attention: "Needs attention",
+  running: "Running",
+  unread: "Unread",
+  idle: "Idle",
+};
+
+export interface SidebarStatusTab {
+  status: DashboardTabStatus;
+  activity?: AgentActivity | null;
+  markedUnread?: boolean;
+  unread?: boolean;
+  pendingApprovals?: number;
+  hasMessages?: boolean;
+  lastMessageAt?: string | null;
+  harness?: string;
+}
+
+export interface SidebarStatusSession {
+  id?: string;
+  tabs?: readonly SidebarStatusTab[];
+  rowStatus?: SessionStatusInput | null;
+  hasMessages?: boolean;
+  lastMessageAt?: string | null;
+}
+
+const ACTIVITY_STATUS_GROUP: Record<AgentActivity, "needs_attention" | "running"> = {
+  needs_permission: "needs_attention",
+  needs_answer: "needs_attention",
+  review_plan: "needs_attention",
+  setup_failed: "needs_attention",
+  setting_up: "running",
+  stopping: "running",
+  background: "running",
+};
+
+/**
+ * Classify a session into its live runtime status group:
+ * Needs attention → Running → Unread → Idle.
+ */
+export function sidebarStatusOf(
+  session: SidebarStatusSession,
+  liveRowStatus?: SessionStatusInput | null,
+): SidebarStatusGroup {
+  const tabs = session.tabs ?? [];
+  const effectiveRowStatus = liveRowStatus ?? session.rowStatus ?? null;
+  const statusTabs = effectiveRowStatus?.tabs ?? [];
+  let running = false;
+
+  for (const tab of tabs) {
+    const activityGroup = tab.activity ? ACTIVITY_STATUS_GROUP[tab.activity] : null;
+    if (tab.status === "waiting" || (tab.pendingApprovals ?? 0) > 0 || activityGroup === "needs_attention") {
+      return "needs_attention";
+    }
+    if (tab.status === "in_progress" || activityGroup === "running") {
+      running = true;
+    }
+  }
+
+  const hasWaitingTab = tabs.some((tab) => tab.status === "waiting");
+  const hasInProgressTab = tabs.some((tab) => tab.status === "in_progress");
+  for (const tab of statusTabs) {
+    // When liveRowStatus comes from the 10s poll and session.tabs has already moved on from
+    // waiting / in_progress (via immediate session_updated), ignore stale polled tab entries.
+    if (liveRowStatus && tabs.length > 0) {
+      if (tab.status === "waiting" && !hasWaitingTab) continue;
+      if (tab.status === "in_progress" && !hasInProgressTab) continue;
+    }
+    const activityGroup = tab.activity ? ACTIVITY_STATUS_GROUP[tab.activity] : null;
+    if ((tabs.length === 0 && tab.status === "waiting") || activityGroup === "needs_attention") {
+      return "needs_attention";
+    }
+    if ((tabs.length === 0 && tab.status === "in_progress") || activityGroup === "running") {
+      running = true;
+    }
+  }
+
+  if (running) return "running";
+
+  if (isUnread({
+    hasMessages: session.hasMessages,
+    lastMessageAt: session.lastMessageAt,
+    rowStatus: effectiveRowStatus,
+    tabs: tabs.map((tab) => ({
+      harness: tab.harness ?? "",
+      status: tab.unread === false && tab.status === "completed" ? "idle" : tab.status,
+      markedUnread: tab.markedUnread ?? tab.unread,
+      hasMessages: tab.hasMessages,
+      lastMessageAt: tab.lastMessageAt,
+    })),
+  })) {
+    return "unread";
+  }
+
+  return "idle";
+}
+
 /** Input is already filtered and sorted; buckets retain that order and omit empty statuses. */
-export function groupSessionsByStatus<T extends { manualStatus?: unknown }>(sessions: readonly T[]): { status: ManualStatus; sessions: T[] }[] {
-  return MANUAL_STATUSES.map((status) => ({ status, sessions: sessions.filter((session) => normalizeManualStatus(session.manualStatus) === status) }))
+export function groupSessionsByStatus<T extends SidebarStatusSession>(
+  sessions: readonly T[],
+  liveRowFacts?: Readonly<Record<string, SessionStatusInput>>,
+): { status: SidebarStatusGroup; sessions: T[] }[] {
+  const buckets: Record<SidebarStatusGroup, T[]> = {
+    needs_attention: [],
+    running: [],
+    unread: [],
+    idle: [],
+  };
+  for (const session of sessions) {
+    const live = session.id ? liveRowFacts?.[session.id] : undefined;
+    buckets[sidebarStatusOf(session, live)].push(session);
+  }
+  return SIDEBAR_STATUS_GROUPS
+    .map((status) => ({ status, sessions: buckets[status] }))
     .filter((group) => group.sessions.length > 0);
 }

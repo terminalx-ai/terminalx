@@ -6,8 +6,6 @@ import { featureFlags, useFeatureFlag } from "@/lib/featureFlags";
 import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizationRoster";
 import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttention";
 import { resolveCloudAttention } from "@/lib/cloudAttention";
-import { ManualStatusMenu } from "@/components/session/ManualStatus";
-import { manualStatusLabel } from "@terminalx/portable/manualStatus";
 import { StatusGroups } from "../StatusGroups";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { AppWindow, Archive, AtSign, BookOpen, Check, ChevronDown, Cloud, Ellipsis, Folder, FolderGit2, FolderInput, FolderPlus, GitBranch, GitPullRequest, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from "@/icons";
@@ -444,6 +442,31 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
   // The tab rows under a session read their statuses from the same projection (#1172).
   const projected = useMemo(() => new Map(dashboard.filter((session) => session.orgId === node.item.workspace.orgId && session.workspaceId === node.item.workspace.id).map((session) => [session.key, session])), [dashboard, node.item.workspace.orgId, node.item.workspace.id]);
   const marks = useMemo(() => new Map([...projected].map(([key, session]) => [key, cloudSessionMark(session)])), [projected]);
+  // Group cloud sessions using the same dashboard projection that drives each row's status mark.
+  const statusSessions = useMemo(
+    () =>
+      sessions.map((row) => {
+        const proj = projected.get(row.key);
+        if (!proj) return { ...row, row };
+        const byId = new Map(row.tabs.map((tab) => [tab.tabId, tab]));
+        return {
+          ...row,
+          rowStatus: proj.rowStatus,
+          tabs: proj.tabs.map((tab) => ({
+            ...byId.get(tab.tabId),
+            tabId: tab.tabId,
+            harness: tab.harness,
+            title: tab.title,
+            status: tab.status,
+            unread: byId.get(tab.tabId)?.unread ?? tab.status === "completed",
+            pendingApprovals: tab.status === "waiting" ? Math.max(byId.get(tab.tabId)?.pendingApprovals ?? 0, 1) : 0,
+            live: tab.from === "live",
+          })),
+          row,
+        };
+      }),
+    [sessions, projected],
+  );
   const connection = useCloudConnection(node.key);
   // What this desktop may do here: the attach result's authority once it has
   // connected, else what the list says opening would grant. A participant is
@@ -456,10 +479,10 @@ export function WorkspaceRows({ node, named, open, onLifecycle, extraActions, fl
   const openable = workspaceOpenable(node.item, activity.tone);
   // Filtered: a workspace with no such session has no rows, unless the server's list alone says it waits for a person.
   if (filter.active && !sessions.length && !filter.showsWorkspace(node.key)) return null;
-  const sessionRow = (row: CloudSessionRow) => <CloudSessionItem key={row.key} row={row} node={node} activity={activity} status={marks.get(row.key) ?? cloudSessionStatus(row)} projectedTabs={projected.get(row.key)?.tabs ?? null} manage={manage} canSetStatus={!!capabilities?.includes("session-status/1")} selected={store.selectedSessionId === row.key} />;
+  const sessionRow = (row: CloudSessionRow) => <CloudSessionItem key={row.key} row={row} node={node} activity={activity} status={marks.get(row.key) ?? cloudSessionStatus(row)} projectedTabs={projected.get(row.key)?.tabs ?? null} manage={manage} selected={store.selectedSessionId === row.key} />;
   const rows = (
     <>
-      {sidebarLayout === "status" ? <StatusGroups sessions={sessions} scope={node.key}>{sessionRow}</StatusGroups> : sessions.map(sessionRow)}
+      {sidebarLayout === "status" ? <StatusGroups sessions={statusSessions} scope={node.key}>{(entry) => sessionRow(entry.row)}</StatusGroups> : sessions.map(sessionRow)}
       {sessions.length === 0 && (
         <li className="truncate py-1 pl-[calc(1rem+var(--indent,0px))] pr-2 text-xs text-faint" data-testid="cloud-workspace-empty" data-workspace={workspace.id} title={workspaceCard(node.item, activity)}>
           {known ? (
@@ -561,7 +584,7 @@ function CloudSessionOwner({ node }: { node: CloudWorkspaceNode }) {
  * manages the workspace, on a runtime with session/2) renames, pins, archives
  * and deletes it, as a local conversation's does.
  */
-function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, canSetStatus, selected }: { row: CloudSessionRow; node: CloudWorkspaceNode; activity: CloudActivity; status: TabStatus; projectedTabs: readonly CloudDashboardTab[] | null; manage: boolean; canSetStatus: boolean; selected: boolean }) {
+function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, selected }: { row: CloudSessionRow; node: CloudWorkspaceNode; activity: CloudActivity; status: TabStatus; projectedTabs: readonly CloudDashboardTab[] | null; manage: boolean; selected: boolean }) {
   const statusDescriptionId = useId();
   // Every agent tab of the session, listed under its row when it holds two or more (#1172).
   const shown = useVisibleSessionTab(row.key);
@@ -652,7 +675,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
             className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
           >
             {/* As local rows (02.04): the status mark leads; the PR number or the time follows the title. */}
-            <StatusMarkIcon status={rowStatus} decorative /><span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(row.manualStatus)}</span>
+            <StatusMarkIcon status={rowStatus} decorative /><span id={statusDescriptionId} hidden>{statusText(rowStatus)}</span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
             <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", mentioned && "font-semibold text-foreground")}>{row.title}</span>
             {mentioned && (
@@ -687,7 +710,6 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs, manage, 
                 >
                   <Pencil /> Rename
                 </DropdownMenuItem>
-                {canSetStatus && <ManualStatusMenu sessionId={row.sessionId} status={row.manualStatus} onChange={(manualStatus) => updateCloudSession(row, { manualStatus })} />}
                 <DropdownMenuItem onSelect={() => void act(() => updateCloudSession(row, { pinned: !row.pinned }))}>
                   <Pin /> {row.pinned ? "Unpin" : "Pin"}
                 </DropdownMenuItem>

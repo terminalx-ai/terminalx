@@ -20,21 +20,21 @@ function setup({ layout }) {
   localStorage.setItem("raccoon.prefs", JSON.stringify({ panelOpen: false, lastAgent: "claude", sidebarLayout: layout, sidebarWidth: 268, branchSessions: "sidebar", animations: false }));
   const now = Date.now();
   const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
-  const session = (id, title, projectPath, branch, minutes, extra = {}) => ({
+  const session = (id, title, projectPath, branch, minutes, extra = {}, tabStatus = "idle") => ({
     id, title, projectPath, cwd: `${projectPath}/.raccoon/worktrees/${id}`, worktreeName: id, branch, worktreeRemoved: false,
     created: at(minutes), modified: at(minutes), lastMessageAt: at(minutes), hasMessages: true, archived: false, pinned: false, activeTab: `${id}-tab`,
-    tabs: [{ id: `${id}-tab`, title, titlePinned: true, harness: "claude", model: "", permissionMode: "default", status: "idle", created: at(minutes), modified: at(minutes) }],
+    tabs: [{ id: `${id}-tab`, title, titlePinned: true, harness: "claude", model: "", permissionMode: "default", status: tabStatus, created: at(minutes), modified: at(minutes) }],
     ...extra,
   });
   answers.list_projects = { projects: [{ path: "/repos/terminalx", name: "terminalx", kind: "git" }, { path: "/repos/server", name: "terminalx-server", kind: "git" }], lastSelected: null };
   answers.list_sessions = [
-    session("s24", "Show the diff inside edit approvals", "/repos/terminalx", "raccoon/approval-diff", 1, { manualStatus: "in_progress" }),
-    session("s23", "Fix duplicate permission cards", "/repos/terminalx", "raccoon/dedupe-permission-cards", 2, { manualStatus: "in_progress" }),
-    session("s22", "Per-project setup and run scripts", "/repos/terminalx", "raccoon/project-scripts", 3, { manualStatus: "in_review" }),
-    session("s21", "Notarize release builds", "/repos/terminalx", "raccoon/notarize-release", 4, { manualStatus: "in_review" }),
-    session("s20", "Session overview table", "/repos/terminalx", "raccoon/session-overview", 5, { manualStatus: "backlog" }),
-    session("s19", "Push org events to the desktop", "/repos/server", "raccoon/org-event-channel", 6, { manualStatus: "in_review", pinned: true }),
-    session("s18", "Seat-based Teams billing", "/repos/server", "raccoon/teams-billing", 7, { manualStatus: "backlog" }),
+    session("s24", "Show the diff inside edit approvals", "/repos/terminalx", "raccoon/approval-diff", 1, {}, "waiting"),
+    session("s23", "Fix duplicate permission cards", "/repos/terminalx", "raccoon/dedupe-permission-cards", 2, {}, "in_progress"),
+    session("s22", "Per-project setup and run scripts", "/repos/terminalx", "raccoon/project-scripts", 3, {}, "completed"),
+    session("s21", "Notarize release builds", "/repos/terminalx", "raccoon/notarize-release", 4, {}, "in_progress"),
+    session("s20", "Session overview table", "/repos/terminalx", "raccoon/session-overview", 5, {}, "idle"),
+    session("s19", "Push org events to the desktop", "/repos/server", "raccoon/org-event-channel", 6, { pinned: true }, "completed"),
+    session("s18", "Seat-based Teams billing", "/repos/server", "raccoon/teams-billing", 7, {}, "idle"),
     session("s17", "Legacy archived migration notes", "/repos/terminalx", "raccoon/archived-notes", 20, { archived: true }),
   ];
   answers.list_workspaces = ({ projectPath }) => answers.list_sessions.filter((s) => s.projectPath === projectPath).map((s) => ({ path: s.cwd, name: s.worktreeName, branch: s.branch, head: "abc", isMain: false, managed: true, uncommitted: 0, additions: 0, deletions: 0, unpushed: 0, ahead: 0, behind: 0 }));

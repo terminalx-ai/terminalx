@@ -96,8 +96,6 @@ import { isPlaceholderBranch } from "@/lib/worktreeNames";
 import { IssueLinkContextItems, IssueLinkMenuItems } from "@/components/session/IssueLinkMenuItems";
 
 import { compareSidebarSessions, quickChatProject, type SidebarSort } from "@/lib/sidebarView";
-import { ManualStatusMenu } from "@/components/session/ManualStatus";
-import { manualStatusLabel } from "@terminalx/portable/manualStatus";
 import { conversationTime } from "@/lib/messageActivity";
 import { helperActivity, legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
 
@@ -2305,7 +2303,6 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
           <Ellipsis /> More
         </SubTrigger>
         <SubContent className="w-56 rounded-xl p-1.5">
-          <ManualStatusMenu sessionId={session.id} status={session.manualStatus} contextMenu={contextMenu} />
           <MoveToLocalSectionItems sessionIds={ids} home={projectName ?? undefined} contextMenu={contextMenu} />
           {onNewSession && (
             <Item onSelect={onNewSession.run}>
@@ -2632,7 +2629,7 @@ export function ConversationRow({
             <span className="flex w-full min-w-0 items-center gap-2">
               {/* Leading status icons stay behind visibility.showStatusMarks; by default a row's status is its one trailing mark, so titles line up. */}
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-              <span id={statusDescriptionId} hidden>{statusText(rowStatus)}. Status: {manualStatusLabel(session.manualStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
+              <span id={statusDescriptionId} hidden>{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               <span data-row-title className={cn("min-w-0 flex-1 truncate", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground")}>{title}</span>
               {worker && <TryMark found={found} />}

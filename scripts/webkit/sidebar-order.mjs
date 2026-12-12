@@ -124,44 +124,44 @@ try {
   const status = await open(browser, server.url, fixture, { width: 1100, height: 900 }, { extra: `
     localStorage.setItem("raccoon.prefs", JSON.stringify({ sidebarLayout: "status", animations: false }));
     const stub = window.__PW_STUB__;
-    stub.answers.list_sessions.forEach((session, i) => { session.manualStatus = i % 2 ? "done" : "backlog"; });
+    stub.answers.list_sessions.forEach((session, i) => { session.tabs[0].status = i % 2 ? "idle" : "waiting"; });
     stub.answers.sidebar_order = { custom: true, sessions: stub.answers.list_sessions.map((session) => session.id), projects: [], revision: 1 };
     window.__PW_ORDER_WRITES__ = [];
     const saveOrder = stub.answers.set_sidebar_order;
     stub.answers.set_sidebar_order = (args) => { window.__PW_ORDER_WRITES__.push(args.patch); return saveOrder(args); };
   ` });
   await sidebar(status);
-  const backlog = status.locator('[data-status-group="backlog"]');
-  const done = status.locator('[data-status-group="done"]');
+  const needs = status.locator('[data-status-group="needs_attention"]');
+  const idle = status.locator('[data-status-group="idle"]');
   const statusRows = (group) => group.locator("[data-row-sessions]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-row-sessions")));
-  await backlog.getByRole("button", { name: "Backlog 3", exact: true }).waitFor();
-  assert.deepEqual(await statusRows(backlog), ["many-s0", "many-s2", "many-s4"]);
-  await drag(status, backlog.getByRole("button", { name: "Reorder Chat 0", exact: true }), done.getByRole("button", { name: "Reorder Chat 5", exact: true }), "Outside the list. Drop to cancel.");
+  await needs.getByRole("button", { name: "Needs attention 3", exact: true }).waitFor();
+  assert.deepEqual(await statusRows(needs), ["many-s0", "many-s2", "many-s4"]);
+  await drag(status, needs.getByRole("button", { name: "Reorder Chat 0", exact: true }), idle.getByRole("button", { name: "Reorder Chat 5", exact: true }), "Outside the list. Drop to cancel.");
   assert.deepEqual(await status.evaluate(() => window.__PW_ORDER_WRITES__), []);
-  assert.deepEqual(await statusRows(backlog), ["many-s0", "many-s2", "many-s4"]);
+  assert.deepEqual(await statusRows(needs), ["many-s0", "many-s2", "many-s4"]);
   await status.getByRole("status").filter({ hasText: "Cancelled. Chat 0. Position 1 of 3." }).waitFor();
-  await drag(status, backlog.getByRole("button", { name: "Reorder Chat 4", exact: true }), backlog.getByRole("button", { name: "Reorder Chat 0", exact: true }), "Moved Chat 4. Position 1 of 3.");
+  await drag(status, needs.getByRole("button", { name: "Reorder Chat 4", exact: true }), needs.getByRole("button", { name: "Reorder Chat 0", exact: true }), "Moved Chat 4. Position 1 of 3.");
   await status.waitForFunction(() => window.__PW_ORDER_WRITES__.length === 1);
   assert.deepEqual(await status.evaluate(() => window.__PW_ORDER_WRITES__[0]), { sessions: ["many-s4", "many-s0", "many-s2"] });
-  assert.deepEqual(await statusRows(done), ["many-s1", "many-s3", "many-s5"]);
-  const statusHandle = backlog.getByRole("button", { name: "Reorder Chat 0", exact: true });
+  assert.deepEqual(await statusRows(idle), ["many-s1", "many-s3", "many-s5"]);
+  const statusHandle = needs.getByRole("button", { name: "Reorder Chat 0", exact: true });
   await statusHandle.focus();
   await status.keyboard.press("Space");
   await pickedUp(status, "Picked up Chat 0. Position 2 of 3.");
   await status.keyboard.press("ArrowDown");
-  await status.keyboard.press("ArrowDown"); // Cannot move into the following Done group.
+  await status.keyboard.press("ArrowDown"); // Cannot move into the following Idle group.
   await status.keyboard.press("Space");
   await status.waitForFunction(() => window.__PW_ORDER_WRITES__.length === 2);
   assert.deepEqual(await status.evaluate(() => window.__PW_ORDER_WRITES__[1]), { sessions: ["many-s4", "many-s2", "many-s0"] });
-  await backlog.getByRole("button", { name: "Backlog 3", exact: true }).click();
+  await needs.getByRole("button", { name: "Needs attention 3", exact: true }).click();
   await status.evaluate(() => {
     const session = window.__PW_STUB__.answers.list_sessions.find((entry) => entry.id === "many-s0");
-    window.__PW_STUB__.emit("session_updated", { ...session, manualStatus: "done" });
+    window.__PW_STUB__.emit("session_updated", { ...session, tabs: session.tabs.map((tab) => ({ ...tab, status: "idle" })) });
   });
-  await backlog.getByRole("button", { name: "Backlog 2", exact: true }).waitFor();
-  await done.getByRole("button", { name: "Done 4", exact: true }).waitFor();
-  assert.equal(await backlog.getByRole("button", { name: "Backlog 2", exact: true }).getAttribute("aria-expanded"), "false");
-  await done.getByRole("button", { name: "Reorder Chat 0", exact: true }).waitFor();
+  await needs.getByRole("button", { name: "Needs attention 2", exact: true }).waitFor();
+  await idle.getByRole("button", { name: "Idle 4", exact: true }).waitFor();
+  assert.equal(await needs.getByRole("button", { name: "Needs attention 2", exact: true }).getAttribute("aria-expanded"), "false");
+  await idle.getByRole("button", { name: "Reorder Chat 0", exact: true }).waitFor();
   assert.equal(await status.evaluate(() => window.__PW_ORDER_WRITES__.length), 2);
   await status.close();
 

@@ -163,7 +163,7 @@ describe("row states from the server's list", () => {
   it("and Needs you while the list says it waits on an approval", async () => {
     await load([item("second", { repositories: [acmeApi], ...online(0, 1) })], { second: { sessions: [session("s1", "Echo hello")], capabilities: ["session/1"] } });
     mount();
-    await waitFor(() => expect(within(sessionRow(`cloud:${ORG}:second:s1`)).getByRole("button", { description: /^Needs you\./ })).toBeTruthy());
+    await waitFor(() => expect(within(sessionRow(`cloud:${ORG}:second:s1`)).getByRole("button", { description: "Needs you" })).toBeTruthy());
   });
 
   it("a cached working tab is not believed without a live connection or the list's word", async () => {
@@ -171,6 +171,25 @@ describe("row states from the server's list", () => {
     mount();
     await screen.findAllByTestId("cloud-session-row");
     expect(within(sessionRow(`cloud:${ORG}:second:s1`)).queryByTestId("status-working")).toBeNull();
+  });
+
+  it("groups unattached cloud sessions by their projected dashboard status, not stale cached tabs", async () => {
+    prefs.setPrefs({ sidebarLayout: "status" });
+    await load(
+      [
+        item("needs-ws", { repositories: [acmeApi], ...online(0, 1) }),
+        item("stale-ws", { repositories: [acmeApi], ...online(0) }),
+      ],
+      {
+        "needs-ws": { sessions: [session("s1", "Approve deploy")], capabilities: ["session/1"] },
+        "stale-ws": { sessions: [session("s2", "Old cached run", { tabs: [tab("s2", "in_progress")] })], capabilities: ["session/1"] },
+      },
+    );
+    mount();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Needs attention 1" })).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Idle 1" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Running/ })).toBeNull();
+    expectNoAttachOrResume();
   });
 
   it("a stopped workspace says Stopped, and its sessions are never Working, whatever the list last said", async () => {

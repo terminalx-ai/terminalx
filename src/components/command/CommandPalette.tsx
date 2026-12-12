@@ -1,7 +1,5 @@
-import { MANUAL_STATUSES, manualStatusLabel, normalizeManualStatus, type ManualStatus } from "@terminalx/portable/manualStatus";
 import { sessionStatus, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { thisComputer } from "@/lib/platform";
-import { ManualStatusIcon } from "@/components/session/ManualStatus";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
 import { archiveSession, conversationTitle, deleteSession, renameConversation, selectCloudWorkspace, setActiveTab, setShowArchived } from "@/lib/sessions";
 import { archiveWithUndo } from "@/lib/archiveNotices";
@@ -174,7 +172,6 @@ import {
 } from "@/lib/sessions";
 import { ORGANIZATION_SHORTCUTS, SHORTCUT_ACTIONS, actionAvailable, defaultBindings, isMac, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
 import { openCloudSession, useCloudDashboard } from "@/lib/cloudDashboard";
-import { updateCloudSession, useCloudSessionForStatus } from "@/lib/cloudSessions";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { useAccount } from "@/lib/account";
 import { defaultOrgId, lastActivity, liveCloudOrgIds } from "@/lib/cloudCatalog";
@@ -252,7 +249,6 @@ const SESSION_ACTIONS_FIRST = [
   "command:shortcut:panel.pullRequests",
   "command:shortcut:session.linkIssue",
   "command:shortcut:session.copyLink",
-  "command:session-status",
   "command:local-section:move",
   "command:shortcut:session.archive",
   "command:shortcut:session.newTab",
@@ -308,7 +304,6 @@ interface FileEntry extends PaletteEntityBase {
 }
 
 interface PaletteRow {
-  manualStatus?: ManualStatus;
   /** Sidebar-equivalent live status for session rows (PRO-197). */
   sessionStatus?: StatusDescription;
   /** Unread dot matching sidebar (PRO-197). */
@@ -511,16 +506,14 @@ export function CommandPalette({
   const localVmTasks = switches?.localVmTasks === true;
   const [fileHits, setFileHits] = useState<FileHit[]>([]);
   const [fileLoading, setFileLoading] = useState(false);
-  // Sub-view stack (PRO-197): Move to section, Set status, and archive/delete confirmation push/pop here.
+  // Sub-view stack (PRO-197): Move to section and archive/delete confirmation push/pop here.
   const [subviewStack, setSubviewStack] = useState<PaletteSubview[]>([]);
   const activeSubview = currentSubview(subviewStack);
-  const statusSessionId = activeSubview?.kind === "status" ? activeSubview.sessionId : null;
   const moveIds = activeSubview?.kind === "move" ? activeSubview.sessionIds : null;
   const confirmRemoveId = activeSubview?.kind === "confirm-remove" ? activeSubview.sessionId : null;
   const movePending = useRef(false);
   const removePending = useRef(false);
   const { sections } = useLocalSections();
-  const [settingStatus, setSettingStatus] = useState(false);
   const [renaming, setRenaming] = useState<{ sessionId: string; value: string; saving: boolean } | null>(null);
   const [selected, setSelected] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -566,19 +559,6 @@ export function CommandPalette({
   }, []);
 
   const selectedSession = store.sessions.find((session) => session.id === store.selectedSessionId) ?? null;
-  const statusLocalSession = store.sessions.find((session) => session.id === (statusSessionId ?? store.selectedSessionId));
-  const statusCloudSession = useCloudSessionForStatus(statusSessionId ?? store.selectedSessionId);
-  const statusTarget = useMemo(() => {
-    if (statusLocalSession) return {
-      key: statusLocalSession.id, title: statusLocalSession.title, manualStatus: statusLocalSession.manualStatus,
-      setStatus: (status: ManualStatus) => api.setSessionStatus(statusLocalSession.id, status),
-    };
-    if (statusCloudSession) return {
-      key: statusCloudSession.key, title: statusCloudSession.title, manualStatus: statusCloudSession.manualStatus,
-      setStatus: (status: ManualStatus) => updateCloudSession(statusCloudSession, { manualStatus: status }),
-    };
-    return null;
-  }, [statusLocalSession, statusCloudSession]);
   const activeProjectPath = selectedSession?.projectPath ?? store.selectedProject ?? store.lastProject ?? store.projects[0]?.path ?? null;
   const activeProject = store.projects.find((project) => project.path === activeProjectPath) ?? null;
   const preset = store.newSessionPreset;
@@ -1002,12 +982,6 @@ export function CommandPalette({
     }
     const inSection = selectedSession ? sections.find((section) => section.sessions.includes(selectedSession.id)) : undefined;
     const extras: CommandEntry[] = [
-      ...(statusTarget ? [indexPaletteItem({
-        id: "command:session-status", group: "commands" as const, primary: "Set status…",
-        secondary: manualStatusLabel(statusTarget.manualStatus),
-        recentAt: 25, icon: CircleDot, keepOpen: true, session: true,
-        run: () => enterSubview({ kind: "status", sessionId: statusTarget.key, returnScope: "actions", returnQuery: "" }),
-      }, [statusTarget.title, "session backlog progress review done canceled workflow"])] : []),
       indexPaletteItem({
         id: "command:open-changelog",
         group: "commands" as const,
@@ -1114,7 +1088,7 @@ export function CommandPalette({
         ]
       : [];
     return [...runEntries, ...gatedSessionEntries, ...shortcutEntries, ...extras];
-  }, [sections, store.projects, store.showArchived, selectedSession, statusTarget, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
+  }, [sections, store.projects, store.showArchived, selectedSession, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
 
   const fileEntries = useMemo<FileEntry[]>(
     () => fileHits.map((hit, index) => indexPaletteItem({
@@ -1297,7 +1271,7 @@ export function CommandPalette({
   );
 
   // The open session's title: what "This session" is, and what Move to section moves.
-  const sessionTitle = selectedSession ? conversationTitle(selectedSession) : (statusTarget?.title ?? null);
+  const sessionTitle = selectedSession ? conversationTitle(selectedSession) : null;
   const movedSession = moveIds?.length === 1 ? store.sessions.find((session) => session.id === moveIds[0]) : undefined;
   const moveTitle = !moveIds ? "" : moveIds.length > 1 ? `${moveIds.length} sessions` : movedSession ? conversationTitle(movedSession) : "this session";
   const confirmRemoveSession = confirmRemoveId ? store.sessions.find((session) => session.id === confirmRemoveId) ?? null : null;
@@ -1459,23 +1433,6 @@ export function CommandPalette({
           ],
         },
       ];
-    }
-    if (statusSessionId) {
-      if (!statusTarget) return [{ id: "statuses", label: "Status is unavailable for this session", rows: [] }];
-      return [{ id: "statuses", label: `Set status · ${statusTarget.title}`, rows: MANUAL_STATUSES
-        .filter((status) => manualStatusLabel(status).toLocaleLowerCase().includes(deferredQuery.toLocaleLowerCase()))
-        .map((status) => ({
-          id: `status:${status}`, kind: "command", layout: "line", primary: manualStatusLabel(status),
-          secondary: status === normalizeManualStatus(statusTarget.manualStatus) ? "Current status" : "", primaryRanges: [], secondaryRanges: [], manualStatus: status,
-          closeBefore: false,
-          run: async () => {
-            if (settingStatus) return;
-            setSettingStatus(true); setError(null);
-            try { await statusTarget.setStatus(status); setOpen(false); }
-            catch (cause) { setError(errorMessage(cause)); }
-            finally { setSettingStatus(false); }
-          },
-        })) }];
     }
     // Settings are found by row (PRO-127): a row opens Settings on that row and
     // highlights it. With nothing typed, the pages are listed instead.
@@ -1795,7 +1752,7 @@ export function CommandPalette({
       { id: "files", label: activeProject ? `Files · ${activeProject.name}` : "Files", rows: fileRows },
       ...(settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup]),
     ].filter((group) => paletteScopeShows(scope, group.id));
-  }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, statusSessionId, statusTarget, settingStatus, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
+  }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
 
   const renderedGroups = useMemo(() => {
     let offset = 0;
@@ -1997,7 +1954,7 @@ export function CommandPalette({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onInputKeyDown}
-            placeholder={subview === "move" ? "Search sections…" : subview === "status" ? "Search statuses…" : subview === "confirm-remove" ? "Choose archive, delete or cancel…" : palettePlaceholder(scope)}
+            placeholder={subview === "move" ? "Search sections…" : subview === "confirm-remove" ? "Choose archive, delete or cancel…" : palettePlaceholder(scope)}
             aria-label="Command palette search"
             aria-controls="command-palette-results"
             aria-activedescendant={selectableRows[selected]?.id}
@@ -2020,14 +1977,12 @@ export function CommandPalette({
               {subview === "confirm-remove" ? "Back" : "Back to actions"}
             </button>
             <span className="shrink-0 text-faint">
-              {subview === "move" ? "Move" : subview === "status" ? "Set status of" : "Remove"}
+              {subview === "move" ? "Move" : "Remove"}
             </span>
             <span className="min-w-0 truncate text-foreground">
               {subview === "move"
                 ? moveTitle
-                : subview === "status"
-                  ? (statusTarget?.title ?? "this session")
-                  : (confirmRemoveSession ? conversationTitle(confirmRemoveSession) : "this session")}
+                : (confirmRemoveSession ? conversationTitle(confirmRemoveSession) : "this session")}
             </span>
             {subview === "move" && <span className="shrink-0 text-faint">to a section</span>}
           </div>
@@ -2191,12 +2146,6 @@ export function CommandPalette({
               <span>↵ {selectableRows[selected]?.current !== undefined ? "switch" : "open"}</span>
               <span>{defaultOrgChords ? `${orgChordHint} switch from anywhere` : "Organization shortcuts switch from anywhere"}</span>
               <span className="sm:ml-auto">Your open sessions keep running</span>
-            </>
-          ) : subview === "status" ? (
-            <>
-              <span>↵ set status</span>
-              <span>{query ? "⌫ edits the query" : "⌫ on an empty query goes back"}</span>
-              <span className="ml-auto">esc goes back</span>
             </>
           ) : subview === "confirm-remove" ? (
             <>
@@ -2382,9 +2331,8 @@ function PaletteResultRow({
           </span>
         ) : busy ? <Loader2 className="size-3.5 shrink-0 animate-spin" />
           : row.emoji ? <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-xs leading-none">{row.emoji}</span>
-            : row.manualStatus ? <ManualStatusIcon status={row.manualStatus} />
-              : row.project ? <ProjectGlyph project={row.project} size={14} />
-                : <Icon className={cn("size-3.5 shrink-0", row.destructive ? "text-destructive" : "text-muted-foreground")} />}
+            : row.project ? <ProjectGlyph project={row.project} size={14} />
+              : <Icon className={cn("size-3.5 shrink-0", row.destructive ? "text-destructive" : "text-muted-foreground")} />}
         <span className={cn("min-w-0 truncate text-sm", row.destructive ? "text-destructive" : "text-foreground", row.layout === "line" && "max-w-[70%] shrink-0")}>
           <HighlightedText text={row.primary} ranges={row.primaryRanges} />
         </span>
@@ -2429,7 +2377,7 @@ function PaletteResultRow({
         {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
       </> : <>
       <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-veil-raised text-muted-foreground">
-        {busy ? <Loader2 className="size-3.5 animate-spin" /> : row.manualStatus ? <ManualStatusIcon status={row.manualStatus} /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
+        {busy ? <Loader2 className="size-3.5 animate-spin" /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium text-foreground">
