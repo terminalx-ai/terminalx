@@ -4413,7 +4413,7 @@ fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usiz
         .ok_or_else(|| anyhow::Error::new(PhoneRpcError(RpcError::invalid(
             "Preview a raster image, MP4, M4V, MOV or WebM video.",
         ))))?;
-    let canonical = crate::paths::canonicalize(&root.join(relative)).map_err(|_| {
+    let canonical = crate::paths::canonicalize(root.join(relative)).map_err(|_| {
         anyhow::Error::new(PhoneRpcError(RpcError::not_found("Media file not found.")))
     })?;
     if !canonical.starts_with(&root) {
@@ -8896,7 +8896,7 @@ mod tests {
         assert!(proc_handle.starts_with("txp_"));
 
         // Clean up the spawned pane through the tracked manager handle.
-        let _ = manager.terminals().kill(&format!("{session_id}:{shell_tab}"));
+        manager.terminals().kill(&format!("{session_id}:{shell_tab}"));
 
         // 3. `ports.list` expands configured previewUrls with `$TERMINALX_PORT` and leaks zero paths.
         let ports = dispatch_req(&host, &conn_d, &driver, "ports.list", json!({ "sessionId": session_id })).unwrap();

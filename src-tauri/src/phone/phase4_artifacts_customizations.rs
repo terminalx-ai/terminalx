@@ -10,7 +10,7 @@
 //!   `cwd`, `originalPath`, full filesystem `path`), env var values, API keys,
 //!   OAuth tokens, Bearer tokens, or header secret values.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
@@ -120,7 +120,7 @@ fn sanitize_error_text(raw: &str) -> String {
 }
 
 fn estimate_tokens(chars: usize) -> u64 {
-    ((chars as u64) + 3) / 4
+    (chars as u64).div_ceil(4)
 }
 
 // ---------------------------------------------------------------------------
@@ -1254,12 +1254,10 @@ pub(crate) fn mcp_probe(connection: &MobileConnection, params: Value) -> Result<
 
     let force = params.force_refresh.unwrap_or(true);
     let snapshot = crate::mcp::status(&cwd, harness, force);
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut seen = HashSet::new();
     let mut servers: Vec<Value> = Vec::with_capacity(snapshot.servers.len());
     for info in snapshot.servers {
-        let key = info.name.clone();
-        if !seen.contains_key(&key) {
-            seen.insert(key, servers.len());
+        if seen.insert(info.name.clone()) {
             servers.push(sanitize_probed_server(info));
         }
     }

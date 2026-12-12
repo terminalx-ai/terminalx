@@ -632,13 +632,7 @@ fn rate_limit_for_account(
         .iter()
         .find(|a| a.agent == provider && a.usage.account_id == account.id)
         .map(|a| a.usage.windows.as_slice())
-        .or_else(|| {
-            if account.local {
-                Some(snap.windows.as_slice())
-            } else {
-                None
-            }
-        });
+        .or(account.local.then_some(snap.windows.as_slice()));
     let Some(windows) = windows else {
         return ("unknown", None, None);
     };

@@ -414,11 +414,8 @@ impl TransferManager {
                         offset.saturating_add(packed.chunk_size as u64).min(packed.total_bytes)
                     };
                     offset = next_offset;
-                    let pct = if packed.total_bytes > 0 {
-                        (45 + (offset.saturating_mul(50) / packed.total_bytes)).min(95) as u8
-                    } else {
-                        95
-                    };
+                    // The loop condition guarantees a nonzero total.
+                    let pct = (45 + (offset.saturating_mul(50) / packed.total_bytes)).min(95) as u8;
                     self.update_job(transfer_id, |job| {
                         job.status.bytes_transferred = offset;
                         job.status.percent = pct;

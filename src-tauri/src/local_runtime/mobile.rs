@@ -1491,7 +1491,7 @@ fn lifecycle_and_tools(
                 let (session, tab) = (string("sessionId")?, string("tabId")?);
                 let entry = crate::store::index::get(session)?;
                 if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
-                let _ = manager.flush_checkpoints();
+                manager.flush_checkpoints();
                 checkpoints_for_tab(session, tab)
             }
             "undoTurn" => {
@@ -1500,7 +1500,7 @@ fn lifecycle_and_tools(
                 if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
                 let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
                 let confirmed = params.get("confirmed").and_then(Value::as_str);
-                let _ = manager.flush_checkpoints();
+                manager.flush_checkpoints();
                 let res = crate::checkpoints::undo(session, tab, seq, confirmed)?;
                 Ok(serde_json::json!({
                     "overlap": res.overlap,
@@ -1514,7 +1514,7 @@ fn lifecycle_and_tools(
                 let entry = crate::store::index::get(session)?;
                 if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
                 let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
-                let _ = manager.flush_checkpoints();
+                manager.flush_checkpoints();
                 crate::checkpoints::keep(session, tab, seq)?;
                 Ok(serde_json::json!({ "sessionId": session, "tabId": tab, "seq": seq, "reviewed": true }))
             }
@@ -1524,7 +1524,7 @@ fn lifecycle_and_tools(
                 if entry.tab(tab).is_none() { bail!("The tab does not belong to this session."); }
                 let seq = params["seq"].as_u64().context("seq must be a positive integer")?;
                 let confirmed = params.get("confirmed").and_then(Value::as_str);
-                let _ = manager.flush_checkpoints();
+                manager.flush_checkpoints();
                 let res = crate::checkpoints::restore_undo(session, tab, seq, confirmed)?;
                 Ok(serde_json::json!({
                     "overlap": res.overlap,
