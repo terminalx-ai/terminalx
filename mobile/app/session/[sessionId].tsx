@@ -66,6 +66,8 @@ import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
 import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
 import { LinkedIssueChip } from "@mobile/components/issues/LinkedIssueChip";
 import { SessionSwarmRunPills } from "@mobile/components/swarm/SessionSwarmRunPills";
+import { RunActionsSetupSheet } from "@mobile/components/host-admin/RunActionsSetupSheet";
+import { PreviewsSnapshotsSheet } from "@mobile/components/stats-previews/PreviewsSnapshotsSheet";
 import { SessionNotificationsSheet, useSessionOverride } from "@mobile/ui/notifications/SessionNotifications";
 import { LinkedText } from "@mobile/ui/LinkedText";
 import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow, TranscriptToolsContext } from "@mobile/ui/transcript";
@@ -163,6 +165,9 @@ export default function SessionScreen() {
   const hasShellTerminals = features?.shellTerminals === 1 && typeof app.api?.hasShellTerminals === "function";
   const hasIssuesPipeline = features?.issuesPipeline === 1 && typeof app.api?.hasIssuesPipeline === "function";
   const hasSwarmOrchestration = features?.swarmOrchestration === 1 && typeof app.api?.hasSwarmOrchestration === "function";
+  const hasArtifacts = features?.artifacts === 1 && typeof app.api?.hasArtifacts === "function";
+  const hasHostAdmin = features?.hostAdmin === 1 && typeof app.api?.hasHostAdmin === "function";
+  const hasPreviewsSnapshots = features?.previewsSnapshots === 1 && typeof app.api?.hasPreviewsSnapshots === "function";
   const hasVoiceDuplex =
     features?.voiceDuplex === 1
     && typeof app.api?.hasVoiceDuplex === "function"
@@ -183,6 +188,8 @@ export default function SessionScreen() {
   const [shellMenuTabId, setShellMenuTabId] = useState<string | null>(null);
   const [notifying, setNotifying] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [runActionsOpen, setRunActionsOpen] = useState(false);
+  const [previewsOpen, setPreviewsOpen] = useState(false);
   const [pipelineDrawerOpen, setPipelineDrawerOpen] = useState(false);
   const [deviceScope, setDeviceScope] = useState<DeviceScope | null>(null);
   const override = useSessionOverride(app.activeHost?.id ?? "", sessionId);
@@ -416,6 +423,86 @@ export default function SessionScreen() {
       activeTabId={tabId}
       onClose={() => setChangesOpen(false)}
     />
+    {hasArtifacts || hasHostAdmin || hasPreviewsSnapshots ? (
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingTop: 6, paddingBottom: 2 }}>
+        {hasArtifacts ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Artifacts"
+            onPress={() => {
+              router.push({ pathname: "/artifacts/[sessionId]", params: { sessionId, hostId } });
+            }}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Artifacts</Text>
+          </Pressable>
+        ) : null}
+        {hasHostAdmin ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Run actions and setup"
+            onPress={() => setRunActionsOpen(true)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Actions</Text>
+          </Pressable>
+        ) : null}
+        {hasPreviewsSnapshots ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Previews and snapshots"
+            onPress={() => setPreviewsOpen(true)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: pressed ? palette.raised : palette.card,
+            })}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "600", color: palette.ink }}>Previews</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    ) : null}
+    {hasHostAdmin ? (
+      <RunActionsSetupSheet
+        visible={runActionsOpen}
+        hostApi={app.api}
+        sessionId={sessionId}
+        deviceScope={deviceScope}
+        sessionTitle={named}
+        onSendToAgent={tabId && canDrive ? async (prompt) => {
+          await app.api?.sendSession(tabId, prompt);
+        } : undefined}
+        onClose={() => setRunActionsOpen(false)}
+      />
+    ) : null}
+    {hasPreviewsSnapshots ? (
+      <PreviewsSnapshotsSheet
+        visible={previewsOpen}
+        hostApi={app.api}
+        sessionId={sessionId}
+        sessionTitle={named}
+        hostName={machineName ?? hostDisplayName(app.activeHost)}
+        onClose={() => setPreviewsOpen(false)}
+      />
+    ) : null}
     {/* Named by the session's own title, as its notifications name it (22.07), not by the branch the header shows. */}
     <SessionNotificationsSheet visible={notifying} hostId={hostId} sessionId={sessionId} name={summary?.title?.trim() || named} onClose={() => setNotifying(false)} />
     {useEnhancedStrip ? (
