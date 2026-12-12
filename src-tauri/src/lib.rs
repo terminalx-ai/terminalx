@@ -1414,6 +1414,7 @@ pub fn run() {
             commands::pr_attach,
             commands::pr_associations,
             commands::pr_associations_batch,
+            commands::pr_overview,
             commands::pr_link_candidates,
             commands::pr_link,
             commands::pr_unlink,

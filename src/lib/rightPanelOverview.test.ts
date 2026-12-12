@@ -213,14 +213,32 @@ describe("rightPanelOverview extractors", () => {
         title: "chore: dummy PR (bump api version)",
         url: "https://github.com/dudhatparesh/terminalx-saas/pull/420",
         state: "draft",
+        source: "created",
       },
       {
         number: 1858,
         title: "terminalx-ai/terminalx",
         url: "https://github.com/terminalx-ai/terminalx/pull/1858",
-        state: "open",
+        state: undefined,
+        source: "mentioned",
       },
     ]);
+  });
+
+  it("recognizes nested merge results and Markdown merge summaries without mixing repositories", () => {
+    const url = "https://github.com/terminalx-ai/terminalx/pull/1909";
+    const other = "https://github.com/other/project/pull/1909";
+    const transcript = (text: string) => [{ payload: { type: "assistant_text", text } }] as AgentEvent[];
+    const output = `Command output:\n${JSON.stringify({ mergeCommit: { oid: "14788c6b0" }, state: "MERGED", url })}`;
+    expect(extractOverviewPullRequests(transcript(output), [{ number: 1909, url: other }])).toMatchObject([
+      { url: other, source: "linked" }, { url, state: "merged", source: "mentioned" },
+    ]);
+    expect(extractOverviewPullRequests(transcript(`Merged [PR #1909](${url}) into main.`), [])[0].state).toBe("merged");
+    expect(extractOverviewPullRequests(transcript(url), [])[0].state).toBeUndefined();
+    const status = JSON.stringify({ currentBranch: null, createdBy: [{ url, state: "OPEN", title: "Original" }] });
+    expect(extractOverviewPullRequests(transcript(status), [])[0]).toMatchObject({
+      title: "Original", state: "open", source: "mentioned",
+    });
   });
 
   it("extracts scheduled cron watchers, normalized execute daemons, and marks killed tasks done", () => {

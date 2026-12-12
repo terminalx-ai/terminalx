@@ -58,7 +58,7 @@ import type { SwarmWorker } from "@/lib/swarmBoard";
 import { openTarget, setActiveTab } from "@/lib/sessions";
 import { openSwarmWorkerTab } from "@/lib/tabActions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
-import { api, gh, type PullRequest } from "@/lib/api";
+import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
@@ -76,12 +76,12 @@ import {
   useEditors,
   type FileEditorEntry,
 } from "@/lib/editors";
+import { useOverviewPullRequests } from "@/lib/useOverviewPullRequests";
 import { useLocalArtifacts } from "@/lib/localArtifacts";
 import {
   extractOverviewArtifacts,
   extractOverviewBackgroundTasks,
   extractOverviewGoals,
-  extractOverviewPullRequests,
   extractOverviewSubagents,
   extractOverviewUploads,
 } from "@/lib/rightPanelOverview";
@@ -488,7 +488,6 @@ export const RightPanel = memo(function RightPanel({
     }
   }, [prefs.panelTerminalOpen, prefs.panelTerminalDock, hasRunningSetup]);
   const [modifiedFiles, setModifiedFiles] = useState<RightPanelModifiedFile[]>([]);
-  const [linkedPrs, setLinkedPrs] = useState<RightPanelPullRequestSummary[]>([]);
   const [swarmWorkers, setSwarmWorkers] = useState<SwarmWorker[]>([]);
   const [selectedDiffRequest, setSelectedDiffRequest] = useState<{ path: string; seq: number } | null>(null);
   const tabListRef = useRef<HTMLDivElement | null>(null);
@@ -1072,32 +1071,6 @@ export const RightPanel = memo(function RightPanel({
     };
   }, [optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
 
-  // Refresh live PR links and swarm workers lazily when the + launcher is open.
-  useEffect(() => {
-    if (activeAuxTab !== "hub" || !isGit || !sessionId || gitSource?.cloud) return;
-    if (typeof gh?.associationsBatch !== "function") return;
-    let cancelled = false;
-    void gh
-      .associationsBatch([sessionId])
-      .then((bySession) => {
-        if (cancelled) return;
-        const rows = bySession?.[sessionId] ?? [];
-        setLinkedPrs(
-          rows.map((row) => ({
-            number: row.number,
-            title: row.head,
-            url: row.url,
-          })),
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setLinkedPrs([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeAuxTab, isGit, sessionId, gitSource?.cloud, focusPr, refreshTick]);
-
   useEffect(() => {
     if (activeAuxTab !== "hub" || !effectiveSwarmId) {
       if (!effectiveSwarmId) setSwarmWorkers([]);
@@ -1268,9 +1241,12 @@ export const RightPanel = memo(function RightPanel({
     activeAuxTab === "hub" && hasLocalArtifacts,
   );
 
-  const overviewPullRequests = useMemo(
-    () => extractOverviewPullRequests(events, linkedPrs),
-    [events, linkedPrs, version],
+  const overviewPullRequests = useOverviewPullRequests(
+    cwd,
+    activeAuxTab === "hub" && isGit && !optimistic && !gitSource?.cloud ? sessionId : undefined,
+    events,
+    version,
+    `${focusPr}:${refreshTick}:${statusKey}`,
   );
   const overviewSubagents = useMemo(
     () => extractOverviewSubagents(events, hubSubagents),
@@ -1394,12 +1370,7 @@ export const RightPanel = memo(function RightPanel({
 
   const handleOpenPullRequestFromHub = useCallback(
     (pr: RightPanelPullRequestSummary) => {
-      const isLocalBranchPr = linkedPrs.some(
-        (linked) =>
-          (pr.url && linked.url && linked.url.toLowerCase() === pr.url.toLowerCase()) ||
-          (!pr.url && linked.number === pr.number),
-      );
-      if (pr.url && !isLocalBranchPr) {
+      if (pr.url && pr.source !== "linked") {
         if (browser && sessionId) {
           handleOpenUrlFromHub(pr.url);
         } else {
@@ -1411,7 +1382,7 @@ export const RightPanel = memo(function RightPanel({
       }
       openCoreTab("branch");
     },
-    [linkedPrs, browser, sessionId, handleOpenUrlFromHub, openCoreTab],
+    [browser, sessionId, handleOpenUrlFromHub, openCoreTab],
   );
 
   useEffect(() => {
