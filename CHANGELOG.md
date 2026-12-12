@@ -1,5 +1,15 @@
 # TerminalX changelog
 
+## 0.2.62
+
+- Sidebar sessions are grouped by live runtime status (#1908).
+- One live Steps checklist works across Codex, Claude and Antigravity (#1909).
+- Automations run non-PTY offered agents with structured input/output and lifecycle hooks (#1907).
+- Chat activity stays aligned; long prompts and command histories scroll independently, and dictation keeps the composer border neutral (#1910).
+- The Overview panel refreshes linked pull request titles and states and preserves multiline GitHub metadata (#1910).
+- Mobile transcripts open session images and videos, including resolved attachment paths (#1910).
+- Session titles describe the task behind slash commands, terminal snapshot warnings omit session identifiers, and CI selection and Rust Clippy issues are fixed (#1911).
+
 ## 0.2.61
 
 - Mobile parity: the phone app gains session and worktree lifecycle
