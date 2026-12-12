@@ -1,8 +1,9 @@
 import { createContext, createElement, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactElement } from "react";
-import { FlatList, StyleSheet, View, type FlatListProps } from "react-native";
-import { ArrowDown } from "lucide-react-native";
+import { FlatList, Pressable, StyleSheet, Text, View, type FlatListProps, type ListRenderItemInfo } from "react-native";
+import { ArrowDown, Pause, Volume2 } from "lucide-react-native";
 import { keyboardDismissMode } from "./keyboard";
 import { GlassIconButton } from "./glass";
+import { paletteTint } from "./lifecycle/tint";
 import { useTheme } from "./theme";
 
 const LATEST_THRESHOLD = 80;
@@ -33,6 +34,94 @@ const RevealContext = createContext<(target: Measurable) => void>(() => undefine
 export function useTranscriptReveal(): (target: Measurable) => void { return useContext(RevealContext); }
 const MAINTAIN_POSITION = { minIndexForVisible: 0 };
 
+type ReadAloudTarget = { id: string; text: string };
+
+/**
+ * Extracts speakable assistant message targets from chronological transcript items.
+ * Supports paired-session `ConversationItem` rows (grouping multi-block markdown
+ * messages onto their final row), cloud-workspace `Turn` objects, and generic
+ * `{ role: "assistant", text }` items.
+ */
+export function resolveReadAloudTargets<Item>(
+  items: readonly Item[],
+  keyExtractor?: (item: Item, index: number) => string,
+): Map<string, ReadAloudTarget> {
+  const targets = new Map<string, ReadAloudTarget>();
+  let pendingGroup: { prefix: string; lastRowKey: string; parts: string[] } | null = null;
+
+  const flushGroup = () => {
+    if (!pendingGroup) return;
+    const text = pendingGroup.parts.join("\n\n").trim();
+    if (text) targets.set(pendingGroup.lastRowKey, { id: pendingGroup.prefix, text });
+    pendingGroup = null;
+  };
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index] as Record<string, unknown> | null | undefined;
+    const rowKey = keyExtractor ? keyExtractor(items[index]!, index) : String(index);
+    if (!item || typeof item !== "object") {
+      flushGroup();
+      continue;
+    }
+
+    // 1. Paired Session `ConversationItem` (`{ kind: "turn", row: TurnRow }`)
+    if (item.kind === "turn" && item.row && typeof item.row === "object") {
+      const row = item.row as Record<string, unknown>;
+      if (row.kind === "markdown" && row.token && typeof row.token === "object") {
+        const token = row.token as Record<string, unknown>;
+        const raw = typeof token.raw === "string" ? token.raw : typeof token.text === "string" ? token.text : "";
+        const keyStr = typeof row.key === "string" ? row.key : rowKey;
+        const prefix = keyStr.replace(/:\d+$/, "");
+        if (pendingGroup && pendingGroup.prefix === prefix) {
+          pendingGroup.lastRowKey = rowKey;
+          if (raw.trim()) pendingGroup.parts.push(raw.trim());
+        } else {
+          flushGroup();
+          pendingGroup = { prefix, lastRowKey: rowKey, parts: raw.trim() ? [raw.trim()] : [] };
+        }
+        continue;
+      }
+
+      flushGroup();
+      if (row.kind === "work" && row.item && typeof row.item === "object") {
+        const workItem = row.item as Record<string, unknown>;
+        if (workItem.kind === "text" && typeof workItem.text === "string" && workItem.text.trim()) {
+          const id = typeof row.key === "string" ? row.key : rowKey;
+          targets.set(rowKey, { id, text: workItem.text.trim() });
+        }
+      }
+      continue;
+    }
+
+    flushGroup();
+
+    // 2. Cloud Workspace `Turn` (`{ key, work: WorkItem[], finalText? }`)
+    if (typeof item.key === "string" && Array.isArray(item.work)) {
+      const parts: string[] = [];
+      for (const entry of item.work as Array<Record<string, unknown>>) {
+        if (entry?.kind === "text" && typeof entry.text === "string" && entry.text.trim()) {
+          parts.push(entry.text.trim());
+        }
+      }
+      if (typeof item.finalText === "string" && item.finalText.trim()) {
+        parts.push(item.finalText.trim());
+      }
+      const text = parts.join("\n\n").trim();
+      if (text) targets.set(rowKey, { id: item.key, text });
+      continue;
+    }
+
+    // 3. Generic assistant item (`{ role: "assistant", text: string }`)
+    if (item.role === "assistant" && typeof item.text === "string" && item.text.trim()) {
+      const id = typeof item.id === "string" ? item.id : typeof item.key === "string" ? item.key : rowKey;
+      targets.set(rowKey, { id, text: item.text.trim() });
+    }
+  }
+
+  flushGroup();
+  return targets;
+}
+
 type Props<Item> = Pick<FlatListProps<Item>, "data" | "renderItem" | "keyExtractor" | "ListEmptyComponent" | "onScroll" | "contentContainerStyle"> & {
   earlier?: ReactElement | null;
   latest?: ReactElement | null;
@@ -40,12 +129,18 @@ type Props<Item> = Pick<FlatListProps<Item>, "data" | "renderItem" | "keyExtract
   inset?: number;
   /** Optional scroll target (`ChatFind` active match or `PromptMap` jump); `nonce` forces re-scroll to same item. */
   scrollTarget?: { key: string; nonce: number } | null;
+  /** Optional callback to trigger per-message Read Aloud (TTS) for assistant messages (PRO-642). */
+  onReadAloud?: (itemId: string, text: string) => void;
+  /** Currently playing/paused message id for highlighting the active Read aloud action (PRO-642). */
+  readingItemId?: string | null;
+  /** Whether the currently active Read aloud item is paused. */
+  readingPaused?: boolean;
 };
 
 // Give this component a conversation key (or remount its parent) when switching
 // agents. Data stays chronological at the call site; native offset zero is the
 // latest edge, even before cache/host data or variable-height rows finish layout.
-export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentContainerStyle, ListEmptyComponent, inset = 0, scrollTarget = null, keyExtractor, ...props }: Props<Item>) {
+export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentContainerStyle, ListEmptyComponent, inset = 0, scrollTarget = null, keyExtractor, renderItem, onReadAloud, readingItemId = null, readingPaused = false, ...props }: Props<Item>) {
   const { palette } = useTheme();
   const list = useRef<FlatList<Item>>(null);
   const container = useRef<ComponentRef<typeof View>>(null);
@@ -54,7 +149,65 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
   const following = useRef(true);
   const dragging = useRef(false);
   const [awayFromLatest, setAwayFromLatest] = useState(false);
-  const newestFirst = useMemo(() => Array.from(data ?? []).reverse(), [data]);
+  const chronological = useMemo(() => Array.from(data ?? []), [data]);
+  const newestFirst = useMemo(() => [...chronological].reverse(), [chronological]);
+  const readAloudTargets = useMemo(
+    () => (onReadAloud ? resolveReadAloudTargets(chronological, keyExtractor) : null),
+    [onReadAloud, chronological, keyExtractor],
+  );
+  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
+  const infoBorder = paletteTint(palette.info, "57") ?? palette.border;
+  const wrappedRenderItem = useCallback(
+    (info: ListRenderItemInfo<Item>) => {
+      const rendered = renderItem ? renderItem(info) : null;
+      if (!onReadAloud || !readAloudTargets) return rendered;
+      const chronologicalIndex =
+        typeof info.index === "number"
+          ? Math.max(0, chronological.length - 1 - info.index)
+          : Math.max(0, chronological.indexOf(info.item));
+      const rowKey = keyExtractor ? keyExtractor(info.item, chronologicalIndex) : String(chronologicalIndex);
+      const target = readAloudTargets.get(rowKey);
+      if (!target) return rendered;
+      const isReading = Boolean(readingItemId && readingItemId === target.id);
+      return (
+        <View
+          style={[
+            isReading && styles.readingRow,
+            isReading && { borderColor: infoBorder, backgroundColor: infoSoft },
+          ]}
+        >
+          {rendered}
+          <View style={[styles.readAloudRow, { borderTopColor: palette.border }]}>
+            <Pressable
+              testID={`read-aloud-action-${target.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={isReading ? (readingPaused ? "Resume reading aloud" : "Reading aloud") : "Read aloud"}
+              accessibilityState={{ selected: isReading }}
+              hitSlop={6}
+              onPress={() => onReadAloud(target.id, target.text)}
+              style={[
+                styles.readAloudBtn,
+                {
+                  backgroundColor: isReading ? infoSoft : palette.raised,
+                  borderColor: isReading ? infoBorder : palette.border,
+                },
+              ]}
+            >
+              {isReading && !readingPaused ? (
+                <Pause size={12} color={palette.info} />
+              ) : (
+                <Volume2 size={13} color={palette.info} />
+              )}
+              <Text style={[styles.readAloudText, { color: isReading ? palette.info : palette.ink }]}>
+                {isReading ? (readingPaused ? "Paused" : "Reading aloud") : "Read aloud"}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      );
+    },
+    [renderItem, onReadAloud, readAloudTargets, chronological.length, keyExtractor, readingItemId, readingPaused, infoBorder, infoSoft, palette.border, palette.raised, palette.info, palette.ink],
+  );
   // An inverted list counter-flips its empty state through a `style` prop on the
   // element. Host it on a View so components that ignore `style` stay upright.
   const empty = ListEmptyComponent ? <View>{isValidElement(ListEmptyComponent) ? ListEmptyComponent : createElement(ListEmptyComponent as ComponentType)}</View> : undefined;
@@ -86,6 +239,7 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
   return <RevealContext.Provider value={reveal}><View ref={container} style={styles.container}>
     <FlatList
       {...props}
+      renderItem={onReadAloud ? wrappedRenderItem : renderItem}
       keyExtractor={keyExtractor}
       ref={list}
       testID="conversation-transcript"
@@ -144,4 +298,8 @@ const styles = StyleSheet.create({
   // Inversion swaps the physical top/bottom padding as well as header/footer.
   content: { paddingHorizontal: 20, paddingVertical: 16, paddingTop: 28, gap: 16 },
   jump: { position: "absolute", bottom: 12, alignSelf: "center" },
+  readingRow: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6 },
+  readAloudRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6, paddingTop: 6, borderTopWidth: 1 },
+  readAloudBtn: { minHeight: 32, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9, borderWidth: 1, flexDirection: "row", alignItems: "center", gap: 5 },
+  readAloudText: { fontSize: 12.5, fontWeight: "600" },
 });

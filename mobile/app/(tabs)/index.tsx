@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { useCameraPermissions } from "expo-camera";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Keyboard, Plus, QrCode, X } from "lucide-react-native";
+import { Cpu, Keyboard, Plus, QrCode, X } from "lucide-react-native";
 import type { PairingProgress } from "@mobile/pairing/pair";
 import { useApp } from "@mobile/state/AppProvider";
 import { TERMINAL_PAIRING, type Machine, type MachineTone, type PairedMachine } from "@mobile/state/machines";
@@ -22,6 +22,7 @@ import { DeviceOptionsButton, MachineGlyph, useDeviceMenu } from "@mobile/ui/Dev
 import { takePairingRequest } from "@mobile/state/pairing-request";
 import { SshFleetSection } from "@mobile/components/fleet/SshFleetSection";
 import { TransferWorkspaceSheet } from "@mobile/components/fleet/TransferWorkspaceSheet";
+import { HostResourcesSheet } from "@mobile/components/stats-previews/HostResourcesSheet";
 
 /**
  * Machines (#987): one list of every machine this phone knows, paired ones
@@ -35,6 +36,8 @@ function MachinesScreen() {
   const [pairing, setPairing] = useState<"general" | "server" | null>(null);
   const [showHidden, setShowHidden] = useState(false);
   const [canDrive, setCanDrive] = useState(false);
+  const [hasStatsResources, setHasStatsResources] = useState(false);
+  const [resourcesSheetOpen, setResourcesSheetOpen] = useState(false);
   const [transferSheet, setTransferSheet] = useState<{ visible: boolean; targetId: string | null }>({
     visible: false,
     targetId: null,
@@ -60,13 +63,23 @@ function MachinesScreen() {
 
   useEffect(() => {
     const hostApi = app.api;
-    if (!hostApi || typeof hostApi.canDrive !== "function") {
+    if (!hostApi) {
       setCanDrive(false);
+      setHasStatsResources(false);
       return;
     }
     let cancelled = false;
     const probe = () => {
-      void hostApi.canDrive().then((ok) => { if (!cancelled) setCanDrive(ok); }).catch(() => { if (!cancelled) setCanDrive(false); });
+      if (typeof hostApi.canDrive === "function") {
+        void hostApi.canDrive().then((ok) => { if (!cancelled) setCanDrive(ok); }).catch(() => { if (!cancelled) setCanDrive(false); });
+      } else {
+        setCanDrive(false);
+      }
+      if (typeof hostApi.hasStatsResources === "function") {
+        void hostApi.hasStatsResources().then((ok) => { if (!cancelled) setHasStatsResources(ok); }).catch(() => { if (!cancelled) setHasStatsResources(false); });
+      } else {
+        setHasStatsResources(false);
+      }
     };
     probe();
     const unsub = typeof hostApi.onFeaturesChanged === "function" ? hostApi.onFeaturesChanged(probe) : undefined;
@@ -120,6 +133,28 @@ function MachinesScreen() {
 
       {paired.length ? <Text style={[styles.note, { color: palette.muted }]}>The phone talks to one machine at a time. Tap another one to switch.</Text> : null}
 
+      {/* PRO-643 Host Resources Monitor trigger (capability-gated on statsResources: 1) */}
+      {app.activeHost && hasStatsResources ? (
+        <Card style={styles.resourcesCard}>
+          <View style={styles.resourcesRow}>
+            <View style={styles.rowCopy}>
+              <Text style={[styles.rowTitle, { color: palette.ink }]}>Host resources</Text>
+              <Text style={[styles.rowDetail, { color: palette.muted }]}>
+                {`Monitor CPU, RAM, and orphaned processes on ${menu.nameOf(app.activeHost)}.`}
+              </Text>
+            </View>
+            <Button
+              testID="machines-host-resources-trigger"
+              label="Monitor"
+              kind="secondary"
+              size="small"
+              icon={(color) => <Cpu size={14} color={color} />}
+              onPress={() => setResourcesSheetOpen(true)}
+            />
+          </View>
+        </Card>
+      ) : null}
+
       {/* PRO-637 SSH Fleet & Workspace Transfer section (capability-gated on multiMachineTransfer: 1) */}
       {app.activeHost ? (
         <SshFleetSection
@@ -133,6 +168,12 @@ function MachinesScreen() {
     </Screen>
     {menu.element}
     {sheet}
+    <HostResourcesSheet
+      visible={resourcesSheetOpen}
+      api={app.activeHost && hasStatsResources ? app.api : null}
+      hostName={app.activeHost ? menu.nameOf(app.activeHost) : "This computer"}
+      onClose={() => setResourcesSheetOpen(false)}
+    />
     <TransferWorkspaceSheet
       visible={transferSheet.visible}
       api={app.api}
@@ -321,6 +362,8 @@ const styles = StyleSheet.create({
   // The same characters, the same size as on the Mac, so they are compared at a glance.
   fingerprint: { fontSize: 30, lineHeight: 38, fontWeight: "700", letterSpacing: 2, fontVariant: ["tabular-nums"] },
   codeInput: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, textAlignVertical: "top", fontSize: 15 },
+  resourcesCard: { padding: 14 },
+  resourcesRow: { flexDirection: "row", alignItems: "center", gap: 12 },
 });
 
 // Signed out, the heading and its sentence stop growing at a set size, so Sign in stays in sight on an SE (PRO-601).

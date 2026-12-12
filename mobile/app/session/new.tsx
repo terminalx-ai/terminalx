@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Image, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Image, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { File as ExpoFile } from "expo-file-system";
@@ -734,7 +734,10 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
             value={choices.text}
             onFocus={() => { messageFocused.current = true; }}
             onBlur={() => { messageFocused.current = false; }}
-            onChangeText={(text) => change({ text })}
+            onChangeText={(text) => {
+              if (dictation.error) dictation.clearError();
+              change({ text });
+            }}
             placeholder={dictation.listening ? "Listening…" : "What should the agent do?"}
             placeholderTextColor={palette.faint}
             multiline
@@ -785,12 +788,43 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
             </Text>
           ) : null}
           {dictation.error ? (
-            <Text accessibilityLiveRegion="polite" style={[styles.detail, { color: palette.danger }]}>
-              {dictation.error}
-            </Text>
+            <View
+              testID="new-session-dictation-error"
+              accessibilityRole="alert"
+              style={[
+                styles.dictationErrorRow,
+                {
+                  backgroundColor: paletteTint(palette.danger, "1a") ?? palette.raised,
+                  borderColor: paletteTint(palette.danger, "4d") ?? palette.border,
+                },
+              ]}
+            >
+              <Text accessibilityLiveRegion="polite" style={[styles.flex, styles.detail, { color: palette.danger }]}>
+                {dictation.error}
+              </Text>
+              {/settings|microphone|permission/i.test(dictation.error) ? (
+                <Pressable
+                  testID="new-session-dictation-settings"
+                  accessibilityRole="button"
+                  accessibilityLabel="Open Settings"
+                  onPress={() => { if (typeof Linking?.openSettings === "function") void Linking.openSettings(); }}
+                  style={[styles.toolBtn, { backgroundColor: palette.card, borderColor: palette.border }]}
+                >
+                  <Text style={[styles.toolLabel, { color: palette.ink }]}>Settings</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss dictation error"
+                hitSlop={8}
+                onPress={dictation.clearError}
+              >
+                <X size={14} color={palette.muted} />
+              </Pressable>
+            </View>
           ) : null}
 
-          {/* Initial Attachments & Live OS Dictation Bar (PRO-629, 29.04) */}
+          {/* Initial Attachments & Live OS Dictation Bar (PRO-629 / PRO-642 · 42.02b) */}
           {dictation.listening ? (
             <View testID="new-session-dictation-bar" style={[styles.toolbar, { borderTopColor: palette.border }]}>
               <Pressable
@@ -801,6 +835,9 @@ export function NewSessionForm({ title, onStarted }: { title?: string; onStarted
               >
                 <X size={16} color={palette.ink} />
               </Pressable>
+              <View style={[styles.liveDictationBadge, { backgroundColor: paletteTint(palette.danger, "24") ?? palette.raised }]}>
+                <Text style={[styles.liveDictationText, { color: palette.danger }]}>Listening</Text>
+              </View>
               <Waveform levels={dictation.levels} height={26} />
               <Pressable
                 accessibilityRole="button"
@@ -976,4 +1013,19 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   dictateLabel: { fontSize: 12.5, fontWeight: "600" },
+  dictationErrorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  liveDictationBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  liveDictationText: { fontSize: 11, fontWeight: "700" },
 });

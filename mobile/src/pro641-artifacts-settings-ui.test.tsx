@@ -1,0 +1,1292 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AccountsListResult,
+  ActionRunState,
+  ActionsListResult,
+  ArtifactContent,
+  ArtifactSummary,
+  CustomizationsListResult,
+  DeviceScope,
+  DevicesListResult,
+  MacSettings,
+  NewSessionOptions,
+  SetupStatusResult,
+  TeamArtifactContent,
+  TeamArtifactSummary,
+  UpdaterStatusResult,
+} from "@mobile/data/host-api";
+import { themePalette } from "@mobile/ui/theme";
+import { defaultSettings } from "@mobile/notifications/model";
+import {
+  hostAdminTone,
+  mcpHealthMeta,
+  sanitizeDisplayText,
+} from "@mobile/components/host-admin/format";
+
+const waitFor = <T,>(cb: () => T | Promise<T>, opts?: { timeout?: number; interval?: number }) =>
+  vi.waitFor(cb, { interval: 1, ...opts });
+
+const mocks = vi.hoisted(() => ({
+  app: {} as any,
+  theme: { name: "Den" as const, palette: {} as any, setName: vi.fn() },
+  params: {} as Record<string, string | undefined>,
+  push: vi.fn(),
+  replace: vi.fn(),
+  back: vi.fn(),
+  copy: vi.fn(async () => undefined),
+  share: vi.fn(async () => ({ action: "sharedAction" })),
+  notifications: null as any,
+}));
+
+vi.mock("@mobile/state/AppProvider", () => ({ useApp: () => mocks.app }));
+vi.mock("@mobile/cloud/CloudProvider", () => ({
+  useCloudCatalog: () => null,
+  useCatalogSnapshot: () => ({ organizations: [] }),
+}));
+vi.mock("@mobile/ui/theme", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@mobile/ui/theme")>();
+  return {
+    ...actual,
+    useTheme: () => ({
+      palette: mocks.theme.palette,
+      name: mocks.theme.name,
+      setName: mocks.theme.setName,
+    }),
+  };
+});
+vi.mock("expo-router", async () => {
+  const { useEffect } = await import("react");
+  return {
+    Stack: {
+      Screen: ({ options }: { options?: { title?: string } }) => (
+        <div data-testid="stack-screen-title">{options?.title ?? ""}</div>
+      ),
+    },
+    useLocalSearchParams: () => mocks.params,
+    useRouter: () => ({
+      push: mocks.push,
+      replace: mocks.replace,
+      back: mocks.back,
+    }),
+    useFocusEffect: (cb: () => void) => {
+      useEffect(() => {
+        cb();
+      }, []);
+    },
+  };
+});
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("expo-clipboard", () => ({ setStringAsync: mocks.copy }));
+vi.mock("expo-constants", () => ({
+  default: { expoConfig: { version: "0.2.32", ios: { buildNumber: "118" } } },
+}));
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: {
+    getItem: vi.fn(async () => null),
+    setItem: vi.fn(async () => undefined),
+    removeItem: vi.fn(async () => undefined),
+  },
+}));
+vi.mock("@mobile/notifications/store", () => ({
+  useNotificationSettings: () => mocks.notifications,
+}));
+vi.mock("@mobile/ui/text-size", () => ({
+  useLargeText: () => false,
+  withTextSizePage: <T,>(Component: T) => Component,
+  HEADING_MAX_POINTS: 28,
+  HEADING_SENTENCE_MAX_POINTS: 22,
+  LARGE_TITLE_MAX_SCALE: 1.4,
+  maxScaleFor: () => 1.4,
+}));
+vi.mock("@mobile/ui/glass", () => ({
+  Glass: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  GlassIconButton: ({ label, onPress, disabled, testID }: any) => (
+    <button
+      type="button"
+      data-testid={testID}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {label}
+    </button>
+  ),
+  LargeTitle: ({ title }: { title: string }) => <h1>{title}</h1>,
+}));
+vi.mock("@mobile/ui/Markdown", () => ({
+  Markdown: ({ text }: { text: string }) => <div data-testid="native-markdown">{text}</div>,
+}));
+vi.mock("@mobile/ui/primitives", () => ({
+  Button: ({ label, onPress, disabled, testID }: any) => (
+    <button type="button" data-testid={testID} disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+  Card: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>,
+  EmptyState: ({ title, detail, busy }: any) => (
+    <div data-busy={busy ? "true" : undefined}>
+      <span>{title}</span>
+      <span>{detail}</span>
+    </div>
+  ),
+  Screen: ({ children }: any) => <div>{children}</div>,
+  SectionTitle: ({ children }: { children: string }) => <h2>{children}</h2>,
+  StatusDot: () => null,
+}));
+vi.mock("react-native", () => {
+  const View = ({ children, testID, accessibilityRole }: any) => (
+    <div data-testid={testID} role={accessibilityRole}>
+      {children}
+    </div>
+  );
+  return {
+    View,
+    ScrollView: View,
+    ActivityIndicator: () => <span data-testid="spinner" />,
+    RefreshControl: () => null,
+    Image: ({ source, accessibilityLabel }: any) => (
+      <img src={source?.uri ?? ""} alt={accessibilityLabel ?? ""} />
+    ),
+    Modal: ({ visible, children }: any) =>
+      visible ? <div data-testid="modal-root">{children}</div> : null,
+    Text: ({ children, testID }: any) => <span data-testid={testID}>{children}</span>,
+    TextInput: ({ testID, accessibilityLabel, value, onChangeText, placeholder }: any) => (
+      <input
+        data-testid={testID}
+        aria-label={accessibilityLabel}
+        value={value ?? ""}
+        placeholder={placeholder}
+        onChange={(event) => onChangeText?.(event.currentTarget.value)}
+      />
+    ),
+    Pressable: ({ children, onPress, disabled, testID, accessibilityLabel, accessibilityState }: any) => (
+      <button
+        type="button"
+        data-testid={testID}
+        aria-label={accessibilityLabel}
+        aria-pressed={accessibilityState?.selected}
+        disabled={disabled}
+        onClick={onPress}
+      >
+        {typeof children === "function" ? children({ pressed: false }) : children}
+      </button>
+    ),
+    Switch: ({ testID, accessibilityLabel, value, disabled, onValueChange }: any) => (
+      <input
+        type="checkbox"
+        role="switch"
+        data-testid={testID}
+        aria-label={accessibilityLabel}
+        checked={Boolean(value)}
+        disabled={Boolean(disabled)}
+        onChange={(event) => onValueChange?.(event.currentTarget.checked)}
+      />
+    ),
+    Share: { share: mocks.share },
+    Platform: { OS: "ios", select: (obj: any) => obj.ios ?? obj.default },
+    useColorScheme: () => "dark",
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
+    StyleSheet: {
+      create: (styles: unknown) => styles,
+      hairlineWidth: 1,
+      absoluteFill: {},
+    },
+  };
+});
+
+import ArtifactsBrowserScreen from "../app/artifacts/[sessionId]";
+import CustomizationsScreen from "../app/customizations";
+import ConnectedMachineSettingsScreen from "../app/machine-settings";
+import SettingsScreen from "../app/(tabs)/settings";
+import { RunActionsSetupSheet } from "@mobile/components/host-admin/RunActionsSetupSheet";
+
+const localArtifactsFixture: ArtifactSummary[] = [
+  {
+    id: "art-md",
+    slug: "architecture-spec",
+    title: "Architecture Spec",
+    sessionId: "sess-1",
+    kind: "markdown",
+    contentType: "text/markdown",
+    latestVersion: 3,
+    updatedAt: new Date(Date.now() - 120_000).toISOString(),
+    versions: [
+      {
+        version: 3,
+        filename: "architecture-spec.md",
+        relativePath: "architecture-spec.md",
+        sizeBytes: 14500,
+        contentType: "text/markdown",
+        createdAt: new Date(Date.now() - 120_000).toISOString(),
+      },
+      {
+        version: 2,
+        filename: "architecture-spec.md",
+        relativePath: "architecture-spec.md",
+        sizeBytes: 11200,
+        contentType: "text/markdown",
+        createdAt: new Date(Date.now() - 3600_000).toISOString(),
+      },
+    ],
+  },
+  {
+    id: "art-img",
+    slug: "latency-flamegraph",
+    title: "Latency Flamegraph",
+    sessionId: "sess-1",
+    kind: "image",
+    contentType: "image/png",
+    latestVersion: 2,
+    updatedAt: new Date(Date.now() - 300_000).toISOString(),
+    versions: [
+      {
+        version: 2,
+        filename: "latency-flamegraph.png",
+        relativePath: "latency-flamegraph.png",
+        sizeBytes: 38400,
+        contentType: "image/png",
+        createdAt: new Date(Date.now() - 300_000).toISOString(),
+      },
+    ],
+  },
+  {
+    id: "art-pdf",
+    slug: "q4-security-audit",
+    title: "Q4 Security Audit",
+    sessionId: "sess-1",
+    kind: "pdf",
+    contentType: "application/pdf",
+    latestVersion: 1,
+    updatedAt: new Date(Date.now() - 600_000).toISOString(),
+    versions: [
+      {
+        version: 1,
+        filename: "q4-security-audit.pdf",
+        relativePath: "q4-security-audit.pdf",
+        sizeBytes: 1_400_000,
+        contentType: "application/pdf",
+        createdAt: new Date(Date.now() - 600_000).toISOString(),
+      },
+    ],
+  },
+  {
+    id: "art-html",
+    slug: "waveform-prototype",
+    title: "Waveform Prototype",
+    sessionId: "sess-1",
+    kind: "html",
+    contentType: "text/html",
+    latestVersion: 4,
+    updatedAt: new Date(Date.now() - 900_000).toISOString(),
+    versions: [
+      {
+        version: 4,
+        filename: "waveform-prototype.html",
+        relativePath: "waveform-prototype.html",
+        sizeBytes: 28000,
+        contentType: "text/html",
+        createdAt: new Date(Date.now() - 900_000).toISOString(),
+      },
+    ],
+  },
+];
+
+const teamArtifactsFixture: TeamArtifactSummary[] = [
+  {
+    id: "team-tpl-1",
+    slug: "mobile-parity-audit",
+    title: "Mobile Parity Audit Template",
+    orgId: "org-1",
+    kind: "markdown",
+    contentType: "text/markdown",
+    latestVersion: 4,
+    isTemplate: true,
+    authorName: "Paresh",
+    updatedAt: new Date(Date.now() - 1800_000).toISOString(),
+    versions: [
+      {
+        version: 4,
+        sizeBytes: 4200,
+        note: "Seeds a fresh worktree with theme tokens and verification checklists.",
+        createdAt: new Date(Date.now() - 1800_000).toISOString(),
+      },
+    ],
+  },
+];
+
+const customizationsFixture = (): CustomizationsListResult => ({
+  skills: [
+    {
+      id: "skill-parity",
+      name: "mobile-parity-review",
+      description: "Checks theme parity and never leaks /Users/alice/secret.txt",
+      source: "repo",
+      sourceLabel: "Workspace skill",
+      agents: ["claude", "codex"],
+      enabled: true,
+      hasExecutables: false,
+      estimatedTokens: 1140,
+      updatedAt: new Date().toISOString(),
+    },
+  ],
+  plugins: [
+    {
+      id: "plug-devtools",
+      name: "Chrome DevTools Bridge",
+      source: "marketplace",
+      enabled: true,
+      description: "Browser inspection bridge",
+      estimatedTokens: 2640,
+    },
+  ],
+  mcpServers: [
+    {
+      id: "mcp-linear",
+      name: "linear-mcp",
+      transport: "http",
+      targetDisplay: "mcp.linear.app",
+      auth: "oauth",
+      enabled: true,
+      builtIn: false,
+      sharedByOrg: "Procyonlabs",
+      hasSecret: true,
+      agents: { claudeCode: true, codex: true },
+      health: "connected",
+      toolCount: 24,
+      estimatedTokens: 3420,
+      lastCheckedAt: new Date(Date.now() - 15_000).toISOString(),
+      error: null,
+    },
+    {
+      id: "mcp-pg",
+      name: "postgres-readonly",
+      transport: "stdio",
+      targetDisplay: "postgres-mcp (token sk-live-secret1234567890)",
+      auth: "headers",
+      enabled: true,
+      builtIn: false,
+      sharedByOrg: null,
+      hasSecret: true,
+      agents: { claudeCode: true, codex: false },
+      health: "degraded",
+      toolCount: 8,
+      estimatedTokens: 1960,
+      lastCheckedAt: new Date(Date.now() - 30_000).toISOString(),
+      error: "Schema sync timed out at /Users/dev/.config/pg",
+    },
+    {
+      id: "mcp-sentry",
+      name: "sentry-errors",
+      transport: "http",
+      targetDisplay: "mcp.sentry.io",
+      auth: "oauth",
+      enabled: false,
+      builtIn: false,
+      sharedByOrg: null,
+      hasSecret: false,
+      agents: { claudeCode: true, codex: false },
+      health: "disabled",
+      toolCount: 0,
+      estimatedTokens: 0,
+      lastCheckedAt: null,
+      error: null,
+    },
+  ],
+  tokenBudget: {
+    skillsTokens: 3200,
+    pluginsTokens: 4100,
+    mcpTokens: 7520,
+    totalTokens: 14820,
+    budgetLimitTokens: 32000,
+  },
+});
+
+const macSettingsFixture = (overrides: Partial<MacSettings> = {}): MacSettings => ({
+  nativeCodex: true,
+  defaultAgent: "claude",
+  defaultModel: "claude-opus-4-6",
+  defaultEffort: "high",
+  dataPrivacyMode: true,
+  dataPrivacyManaged: false,
+  ...overrides,
+});
+
+const accountsFixture = (): AccountsListResult => ({
+  providers: [
+    {
+      provider: "claude",
+      defaultAccountId: "acct-work",
+      autoSwitch: {
+        offered: true,
+        enabled: true,
+        threshold: 95,
+        order: "mostRoom",
+        notifySwitch: true,
+        notifyNoneLeft: true,
+      },
+      accounts: [
+        {
+          id: "acct-work",
+          provider: "claude",
+          kind: "subscription",
+          label: "Work · Anthropic Max",
+          email: "work@procyonlabs.io",
+          organization: "Procyonlabs",
+          plan: "Max",
+          isDefault: true,
+          isLocal: true,
+          missing: false,
+          autoSwitchIncluded: true,
+          rateLimitStatus: "ok",
+          highestUsedPercent: 26,
+          nextResetAt: Date.now() + 7_800_000,
+        },
+        {
+          id: "acct-personal",
+          provider: "claude",
+          kind: "subscription",
+          label: "Personal · Claude Pro",
+          email: "personal@example.com",
+          organization: null,
+          plan: "Pro",
+          isDefault: false,
+          isLocal: true,
+          missing: false,
+          autoSwitchIncluded: true,
+          rateLimitStatus: "ok",
+          highestUsedPercent: 0,
+          nextResetAt: null,
+        },
+      ],
+    },
+  ],
+});
+
+const devicesFixture = (): DevicesListResult => ({
+  currentDeviceId: "dev-iphone",
+  devices: [
+    {
+      id: "dev-iphone",
+      name: "iPhone 16 Pro",
+      platform: "ios",
+      scope: "driver",
+      provenance: "explicit",
+      fingerprint: "fp-1",
+      pairedAt: new Date(Date.now() - 86_400_000).toISOString(),
+      lastSeenAt: new Date().toISOString(),
+      lastSeenTransport: "direct",
+      isCurrent: true,
+    },
+    {
+      id: "dev-pixel",
+      name: "Pixel 9 Pro",
+      platform: "android",
+      scope: "driver",
+      provenance: "explicit",
+      fingerprint: "fp-2",
+      pairedAt: new Date(Date.now() - 172_800_000).toISOString(),
+      lastSeenAt: new Date(Date.now() - 14_400_000).toISOString(),
+      lastSeenTransport: "relay",
+      isCurrent: false,
+    },
+  ],
+});
+
+const updaterFixture = (overrides: Partial<UpdaterStatusResult> = {}): UpdaterStatusResult => ({
+  currentVersion: "0.42.0",
+  channel: "stable",
+  platform: "macos",
+  supported: true,
+  state: "ready",
+  availableVersion: "0.43.0",
+  updateId: "upd-0430",
+  lastCheckedAt: new Date(Date.now() - 60_000).toISOString(),
+  error: null,
+  ...overrides,
+});
+
+const sessionOptionsFixture = (): NewSessionOptions => ({
+  projects: [],
+  agents: [
+    {
+      id: "claude",
+      name: "Claude Code",
+      available: true,
+      installHint: "",
+      effort: true,
+      permissionModes: true,
+      models: [
+        {
+          id: "claude-opus-4-6",
+          label: "Claude Opus 4.6",
+          isDefault: true,
+          efforts: ["low", "medium", "high"],
+          defaultEffort: "high",
+        },
+        {
+          id: "claude-sonnet-4-6",
+          label: "Claude Sonnet 4.6",
+          isDefault: false,
+          efforts: ["low", "medium", "high"],
+          defaultEffort: "medium",
+        },
+      ],
+    },
+    {
+      id: "codex",
+      name: "Codex",
+      available: true,
+      installHint: "",
+      effort: true,
+      permissionModes: true,
+      models: [
+        {
+          id: "gpt-5.3-codex",
+          label: "GPT-5.3 Codex",
+          isDefault: true,
+          efforts: ["low", "medium", "high"],
+        },
+      ],
+    },
+  ],
+  modes: [],
+  defaultMode: "auto",
+  nativeCodex: true,
+});
+
+function makeHostApi(opts: {
+  scope?: DeviceScope;
+  macSettings?: MacSettings;
+  truncatedHtml?: boolean;
+  updater?: UpdaterStatusResult;
+} = {}) {
+  const scope: DeviceScope = opts.scope ?? "driver";
+  let currentSettings = opts.macSettings ?? macSettingsFixture();
+
+  return {
+    onSettingsChanged: () => () => {},
+    onFeaturesChanged: () => () => {},
+    features: vi.fn(async () => ({
+      macSettings: 1,
+      artifacts: 1,
+      customizations: 1,
+      hostAdmin: 1,
+    })),
+    deviceScope: vi.fn(async () => scope),
+    hasArtifacts: vi.fn(async () => true),
+    hasCustomizations: vi.fn(async () => true),
+    hasHostAdmin: vi.fn(async () => true),
+    hasAutomations: vi.fn(async () => false),
+    artifactsList: vi.fn(async () => ({
+      sessionId: "sess-1",
+      artifacts: localArtifactsFixture,
+    })),
+    artifactsGet: vi.fn(async ({ slug, version }: { sessionId: string; slug: string; version?: number }): Promise<ArtifactContent> => {
+      if (slug === "latency-flamegraph") {
+        return {
+          sessionId: "sess-1",
+          id: "art-img",
+          slug,
+          title: "Latency Flamegraph",
+          version: version ?? 2,
+          latestVersion: 2,
+          kind: "image",
+          contentType: "image/png",
+          filename: "latency-flamegraph.png",
+          relativePath: "latency-flamegraph.png",
+          sizeBytes: 38400,
+          createdAt: new Date().toISOString(),
+          truncated: false,
+          inlineLimitBytes: 512_000,
+          text: null,
+          dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          sandboxCsp: null,
+        };
+      }
+      if (slug === "q4-security-audit") {
+        return {
+          sessionId: "sess-1",
+          id: "art-pdf",
+          slug,
+          title: "Q4 Security Audit",
+          version: version ?? 1,
+          latestVersion: 1,
+          kind: "pdf",
+          contentType: "application/pdf",
+          filename: "q4-security-audit.pdf",
+          relativePath: "q4-security-audit.pdf",
+          sizeBytes: 1_400_000,
+          createdAt: new Date().toISOString(),
+          truncated: true,
+          inlineLimitBytes: 512_000,
+          text: null,
+          dataBase64: null,
+          sandboxCsp: null,
+        };
+      }
+      if (slug === "waveform-prototype") {
+        return {
+          sessionId: "sess-1",
+          id: "art-html",
+          slug,
+          title: "Waveform Prototype",
+          version: version ?? 4,
+          latestVersion: 4,
+          kind: "html",
+          contentType: "text/html",
+          filename: "waveform-prototype.html",
+          relativePath: "waveform-prototype.html",
+          sizeBytes: 28000,
+          createdAt: new Date().toISOString(),
+          truncated: Boolean(opts.truncatedHtml),
+          inlineLimitBytes: 256_000,
+          text: opts.truncatedHtml ? null : "<html><body><h1>Waveform</h1></body></html>",
+          dataBase64: null,
+          sandboxCsp: "default-src 'none'; style-src 'unsafe-inline'",
+        };
+      }
+      return {
+        sessionId: "sess-1",
+        id: "art-md",
+        slug,
+        title: "Architecture Spec",
+        version: version ?? 3,
+        latestVersion: 3,
+        kind: "markdown",
+        contentType: "text/markdown",
+        filename: "architecture-spec.md",
+        relativePath: "architecture-spec.md",
+        sizeBytes: version === 2 ? 11200 : 14500,
+        createdAt: new Date().toISOString(),
+        truncated: false,
+        inlineLimitBytes: 256_000,
+        text: `# Voice Duplex Contract (v${version ?? 3})\n\nFrames stream over paired tunnel.`,
+        dataBase64: null,
+        sandboxCsp: null,
+      };
+    }),
+    teamArtifactsList: vi.fn(async () => ({
+      available: true,
+      publishEnabled: true,
+      orgId: "org-1",
+      reason: null,
+      artifacts: teamArtifactsFixture,
+    })),
+    teamArtifactsGet: vi.fn(async ({ artifactId, version }: { artifactId: string; version?: number }): Promise<TeamArtifactContent> => ({
+      id: artifactId,
+      slug: "mobile-parity-audit",
+      title: "Mobile Parity Audit Template",
+      orgId: "org-1",
+      version: version ?? 4,
+      latestVersion: 4,
+      kind: "markdown",
+      contentType: "text/markdown",
+      isTemplate: true,
+      sizeBytes: 4200,
+      createdAt: new Date().toISOString(),
+      note: "Seeds a fresh worktree with theme tokens and verification checklists.",
+      truncated: false,
+      inlineLimitBytes: 256_000,
+      text: "## Checklist\n- Verify Dark & Light Den palettes",
+      sandboxCsp: null,
+    })),
+    customizationsList: vi.fn(async () => customizationsFixture()),
+    customizationsSetEnabled: vi.fn(async (params: { kind: "skill" | "plugin" | "mcp"; id: string; enabled: boolean }) => ({
+      ok: true as const,
+      value: { ...params, updated: true },
+    })),
+    mcpProbe: vi.fn(async ({ id }: { id?: string }) => ({
+      ok: true as const,
+      value: {
+        checkedAt: new Date().toISOString(),
+        source: "host",
+        probeError: null,
+        servers: [
+          {
+            id: id ?? "mcp-pg",
+            name: id === "mcp-linear" ? "linear-mcp" : "postgres-readonly",
+            health: "connected" as const,
+            toolCount: 12,
+            transport: "stdio" as const,
+            builtIn: false,
+            error: null,
+          },
+        ],
+      },
+    })),
+    macSettings: vi.fn(async () => currentSettings),
+    setNativeCodex: vi.fn(async (nativeCodex: boolean) => {
+      currentSettings = { ...currentSettings, nativeCodex };
+      return currentSettings;
+    }),
+    setMacSettings: vi.fn(async (patch: Partial<MacSettings>) => {
+      currentSettings = { ...currentSettings, ...patch };
+      return currentSettings;
+    }),
+    newSessionOptions: vi.fn(async () => sessionOptionsFixture()),
+    accountsList: vi.fn(async () => accountsFixture()),
+    accountsSetDefault: vi.fn(async ({ provider, accountId }: { provider: "claude" | "codex"; accountId: string | null }) => ({
+      ok: true as const,
+      value: { provider, defaultAccountId: accountId ?? "", projectId: null },
+    })),
+    accountsSetAutoSwitch: vi.fn(async ({ provider, enabled }: { provider: "claude" | "codex"; enabled: boolean }) => ({
+      ok: true as const,
+      value: {
+        provider,
+        autoSwitch: {
+          offered: true,
+          enabled,
+          threshold: 95,
+          order: "mostRoom" as const,
+          notifySwitch: true,
+          notifyNoneLeft: true,
+        },
+      },
+    })),
+    devicesList: vi.fn(async () => devicesFixture()),
+    devicesRevoke: vi.fn(async ({ deviceId }: { deviceId: string }) => ({
+      ok: true as const,
+      value: { deviceId, revoked: true },
+    })),
+    updaterStatus: vi.fn(async () => opts.updater ?? updaterFixture()),
+    updaterInstall: vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        started: true,
+        state: "installing",
+        availableVersion: "0.43.0",
+        message: "Installing v0.43.0 and restarting host.",
+      },
+    })),
+    actionsList: vi.fn(async (): Promise<ActionsListResult> => ({
+      projectId: "proj-1",
+      projectName: "terminalx",
+      actions: [
+        {
+          id: "act-dev",
+          name: "Mobile Dev Server (Expo)",
+          icon: "radio",
+          commandPreview: "pnpm --dir mobile start",
+          runAfterSetup: false,
+          concurrent: true,
+          hidden: false,
+        },
+        {
+          id: "act-test",
+          name: "Typecheck & Unit Tests",
+          icon: "check",
+          commandPreview: "pnpm --dir mobile test",
+          runAfterSetup: false,
+          concurrent: false,
+          hidden: false,
+        },
+      ],
+    })),
+    actionsStates: vi.fn(async (): Promise<{ sessionId: string; runs: ActionRunState[] }> => ({
+      sessionId: "sess-1",
+      runs: [
+        {
+          sessionId: "sess-1",
+          actionId: "act-dev",
+          name: "Mobile Dev Server (Expo)",
+          runId: "run-1",
+          state: "running",
+          exitCode: null,
+          started: new Date(Date.now() - 600_000).toISOString(),
+          ended: null,
+        },
+      ],
+    })),
+    actionsRun: vi.fn(async ({ sessionId, actionId }: { sessionId: string; actionId: string; restart?: boolean }) => ({
+      ok: true as const,
+      value: {
+        sessionId,
+        started: true,
+        run: {
+          sessionId,
+          actionId,
+          name: actionId === "act-test" ? "Typecheck & Unit Tests" : "Mobile Dev Server (Expo)",
+          runId: `run-new-${actionId}`,
+          state: "running" as const,
+          exitCode: null,
+          started: new Date().toISOString(),
+          ended: null,
+        },
+      },
+    })),
+    setupStatus: vi.fn(async (): Promise<SetupStatusResult> => ({
+      sessionId: "sess-1",
+      hasScript: true,
+      scriptPreview: "./scripts/worktree-setup.sh",
+      status: "failed",
+      exitCode: 1,
+      error: "pod install exited with code 1",
+      hasPane: true,
+      canRerun: true,
+      logTail: "✗ CocoaPods 1.15 required (found 1.14.3)",
+    })),
+    setupRerun: vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        sessionId: "sess-1",
+        hasScript: true,
+        scriptPreview: "./scripts/worktree-setup.sh",
+        status: "running" as const,
+        exitCode: null,
+        error: null,
+        hasPane: true,
+        canRerun: false,
+        logTail: "Starting worktree setup…",
+      },
+    })),
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+const render = (node: ReactNode) =>
+  act(async () => {
+    root.render(node);
+  });
+
+beforeEach(() => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  mocks.push.mockReset();
+  mocks.replace.mockReset();
+  mocks.back.mockReset();
+  mocks.copy.mockReset();
+  mocks.share.mockReset();
+  mocks.params = { sessionId: "sess-1", title: "feat/voice-pipeline" };
+  mocks.theme = {
+    name: "Den",
+    palette: themePalette("Den", "dark"),
+    setName: vi.fn(),
+  };
+  mocks.notifications = { ...defaultSettings(), allow: true };
+
+  const activeHost = {
+    id: "host-studio",
+    label: "Mac Studio",
+    customName: "Mac Studio",
+    hostName: "Mac Studio",
+    publicKeyB64: "pk-1",
+    endpoint: "ws://local",
+    lastConnectedAt: 1,
+    provenance: { kind: "explicit" },
+  };
+  mocks.app = {
+    session: { user: { displayName: "Alex", email: "alex@example.com" } },
+    hosts: [activeHost],
+    accountHosts: [],
+    accountMachinePrefs: {},
+    activeHost,
+    connectionStage: "connected",
+    connectionAttempt: 0,
+    logs: [],
+    api: makeHostApi(),
+  };
+
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+});
+
+describe("PRO-641 formatting, sanitization & Dark/Light theme helpers", () => {
+  it("sanitizes raw host paths and credential tokens and resolves Dark/Light Den tones", () => {
+    const cleaned = sanitizeDisplayText(
+      "Failed reading /Users/alice/.env with key sk-abcdef1234567890 and C:\\Users\\bob\\creds",
+    );
+    expect(cleaned).not.toContain("/Users/alice");
+    expect(cleaned).not.toContain("sk-abcdef1234567890");
+    expect(cleaned).not.toContain("C:\\Users\\bob");
+    expect(cleaned).toContain("[host path]");
+    expect(cleaned).toContain("[credential on host]");
+
+    expect(mcpHealthMeta("connected", true).label).toBe("Healthy");
+    expect(mcpHealthMeta("degraded", true).label).toBe("Degraded");
+    expect(mcpHealthMeta("unknown", true).label).toBe("Offline");
+    expect(mcpHealthMeta("connected", false).label).toBe("Offline");
+
+    const darkTone = hostAdminTone(themePalette("Den", "dark"), "accent");
+    const lightTone = hostAdminTone(themePalette("Den", "light"), "accent");
+    expect(darkTone.fg).toBe("#e3b45e");
+    expect(lightTone.fg).toBe("#a96f27");
+  });
+});
+
+describe("PRO-641 Artifacts Browser & Viewer (41.01)", () => {
+  it("supports Local/Team switching, version switching, Markdown, Image zoom, PDF, CSP-locked HTML, and Team Template CTA", async () => {
+    await render(<ArtifactsBrowserScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifact-markdown-preview']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("v3 · Latest");
+    expect(container.textContent).toContain("Voice Duplex Contract (v3)");
+
+    // Switch artifact version to v2
+    await act(async () => {
+      (container.querySelector("[data-testid='artifact-version-button']") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='artifact-version-option-2']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(mocks.app.api.artifactsGet).toHaveBeenCalledWith({
+        sessionId: "sess-1",
+        slug: "architecture-spec",
+        version: 2,
+      });
+    });
+
+    // Image preview & fullscreen zoom modal
+    await act(async () => {
+      (container.querySelector("[data-testid='local-artifact-row-latency-flamegraph']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifact-image-preview']")).not.toBeNull();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='artifact-image-open-fullscreen']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='artifact-fullscreen-modal']")).not.toBeNull();
+    await act(async () => {
+      (container.querySelector("[data-testid='artifact-fullscreen-close']") as HTMLButtonElement).click();
+    });
+
+    // PDF preview metadata
+    await act(async () => {
+      (container.querySelector("[data-testid='local-artifact-row-q4-security-audit']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifact-pdf-preview']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("q4-security-audit.pdf");
+
+    // HTML preview strictly obeys buildHtmlArtifactSandboxGuard (CSP locked, never injected)
+    await act(async () => {
+      (container.querySelector("[data-testid='local-artifact-row-waveform-prototype']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifact-html-sandbox']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("CSP locked · No host privileges");
+    expect(container.textContent).toContain("default-src 'none'");
+    expect(container.querySelector("iframe")).toBeNull();
+
+    // Switch to Team tab and start session from Team Template
+    await act(async () => {
+      (container.querySelector("[data-testid='artifacts-scope-team']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='team-artifact-row-team-tpl-1']")).not.toBeNull();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='start-session-from-template-button']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(mocks.push).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pathname: "/session/new",
+          params: expect.objectContaining({
+            templateId: "team-tpl-1",
+            templateTitle: "Mobile Parity Audit Template",
+          }),
+        }),
+      );
+    });
+  });
+
+  it("blocks truncated HTML artifacts cleanly via buildHtmlArtifactSandboxGuard", async () => {
+    mocks.app.api = makeHostApi({ truncatedHtml: true });
+    await render(<ArtifactsBrowserScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='local-artifact-row-waveform-prototype']")).not.toBeNull();
+    });
+    await act(async () => {
+      (container.querySelector("[data-testid='local-artifact-row-waveform-prototype']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='artifact-html-blocked']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("exceeds the mobile inline preview limit");
+  });
+});
+
+describe("PRO-641 Customizations — Skills, Plugins & MCP Servers (41.02)", () => {
+  it("renders token budget, health badges, strips secrets/paths, and supports Driver Re-probe & toggles", async () => {
+    await render(<CustomizationsScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='customizations-token-budget']")).not.toBeNull();
+    });
+
+    const text = container.textContent!;
+    expect(text).toContain("14,820");
+    expect(text).toContain("46%");
+    expect(text).toContain("Healthy");
+    expect(text).toContain("Degraded");
+    expect(text).toContain("Offline");
+
+    // Secrets & raw host paths must NEVER be displayed
+    expect(text).not.toContain("sk-live-secret1234567890");
+    expect(text).not.toContain("/Users/alice/secret.txt");
+    expect(text).not.toContain("/Users/dev/.config/pg");
+
+    // Driver Re-probe on degraded MCP server
+    await act(async () => {
+      (container.querySelector("[data-testid='mcp-reprobe-mcp-pg']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(mocks.app.api.mcpProbe).toHaveBeenCalledWith({
+        sessionId: "sess-1",
+        id: "mcp-pg",
+        forceRefresh: true,
+      });
+    });
+
+    // Driver enable/disable switches
+    await act(async () => {
+      (container.querySelector("[data-testid='skill-toggle-skill-parity']") as HTMLInputElement).click();
+    });
+    expect(mocks.app.api.customizationsSetEnabled).toHaveBeenCalledWith({
+      kind: "skill",
+      id: "skill-parity",
+      enabled: false,
+    });
+
+    // Filter chips work
+    await act(async () => {
+      (container.querySelector("[data-testid='customizations-filter-plugins']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='customizations-plugins-section']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='customizations-mcp-section']")).toBeNull();
+  });
+
+  it("disables Re-probe and toggles for Viewer scope", async () => {
+    mocks.app.api = makeHostApi({ scope: "viewer" });
+    await render(<CustomizationsScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='customizations-reprobe-all']")).not.toBeNull();
+    });
+    expect(
+      (container.querySelector("[data-testid='customizations-reprobe-all']") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (container.querySelector("[data-testid='mcp-toggle-mcp-linear']") as HTMLInputElement).disabled,
+    ).toBe(true);
+  });
+});
+
+describe("PRO-641 Connected Machine Settings (41.03a)", () => {
+  it("edits defaults, privacy, accounts, revokes other paired device (never self), confirms host update, and links to Customizations", async () => {
+    mocks.theme.palette = themePalette("Den", "light");
+    await render(<ConnectedMachineSettingsScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='machine-defaults-section']")).not.toBeNull();
+    });
+
+    // Default Effort picker -> Low
+    await act(async () => {
+      (container.querySelector("[data-testid='machine-effort-low']") as HTMLButtonElement).click();
+    });
+    expect(mocks.app.api.setMacSettings).toHaveBeenCalledWith({ defaultEffort: "low" });
+
+    // Local Agent Accounts: Set Default + Auto-Switch toggle
+    await act(async () => {
+      (container.querySelector("[data-testid='account-row-acct-personal']") as HTMLButtonElement).click();
+    });
+    expect(mocks.app.api.accountsSetDefault).toHaveBeenCalledWith({
+      provider: "claude",
+      accountId: "acct-personal",
+    });
+
+    await act(async () => {
+      (container.querySelector("[data-testid='account-autoswitch-claude']") as HTMLInputElement).click();
+    });
+    expect(mocks.app.api.accountsSetAutoSwitch).toHaveBeenCalledWith({
+      provider: "claude",
+      enabled: false,
+    });
+
+    // Data Privacy Mode toggle (unmanaged -> editable)
+    await act(async () => {
+      (container.querySelector("[data-testid='machine-data-privacy-switch']") as HTMLInputElement).click();
+    });
+    expect(mocks.app.api.setMacSettings).toHaveBeenCalledWith({ dataPrivacyMode: false });
+
+    // Customizations link
+    await act(async () => {
+      (container.querySelector("[data-testid='machine-open-customizations-row']") as HTMLButtonElement).click();
+    });
+    expect(mocks.push).toHaveBeenCalledWith("/customizations");
+
+    // Paired Devices: current phone has 'This phone' badge and NO revoke button
+    expect(container.querySelector("[data-testid='device-current-badge-dev-iphone']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='device-revoke-button-dev-iphone']")).toBeNull();
+
+    // Revoke other paired device with confirmation
+    await act(async () => {
+      (container.querySelector("[data-testid='device-revoke-button-dev-pixel']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='device-revoke-confirm-dev-pixel']")).not.toBeNull();
+    expect(mocks.app.api.devicesRevoke).not.toHaveBeenCalled();
+
+    await act(async () => {
+      (container.querySelector("[data-testid='device-revoke-submit-dev-pixel']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(mocks.app.api.devicesRevoke).toHaveBeenCalledWith({ deviceId: "dev-pixel" });
+    });
+
+    // Host App Update install requires confirmation
+    await act(async () => {
+      (container.querySelector("[data-testid='updater-install-button']") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("[data-testid='updater-install-confirm']")).not.toBeNull();
+    expect(mocks.app.api.updaterInstall).not.toHaveBeenCalled();
+
+    await act(async () => {
+      (container.querySelector("[data-testid='updater-install-submit']") as HTMLButtonElement).click();
+    });
+    await waitFor(() => {
+      expect(mocks.app.api.updaterInstall).toHaveBeenCalledWith({
+        updateId: "upd-0430",
+        channel: "stable",
+      });
+    });
+  });
+
+  it("respects dataPrivacyManaged read-only state on Data Privacy Mode toggle", async () => {
+    mocks.app.api = makeHostApi({
+      macSettings: macSettingsFixture({ dataPrivacyMode: true, dataPrivacyManaged: true }),
+    });
+    await render(<ConnectedMachineSettingsScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='data-privacy-managed-badge']")).not.toBeNull();
+    });
+    const privacySwitch = container.querySelector(
+      "[data-testid='machine-data-privacy-switch']",
+    ) as HTMLInputElement;
+    expect(privacySwitch.disabled).toBe(true);
+  });
+});
+
+describe("PRO-641 RunActionsSetupSheet (41.03b)", () => {
+  it("shows running action, triggers Driver action, reruns setup script, and triggers Ask agent to fix", async () => {
+    const api = makeHostApi();
+    const onSendToAgent = vi.fn();
+    const onClose = vi.fn();
+
+    await render(
+      <RunActionsSetupSheet
+        visible
+        hostApi={api}
+        sessionId="sess-1"
+        deviceScope="driver"
+        onSendToAgent={onSendToAgent}
+        onClose={onClose}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='run-action-row-act-dev']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("1 running");
+    expect(container.textContent).toContain("Exit 1");
+    expect(container.textContent).toContain("CocoaPods 1.15 required");
+
+    // Run non-running action
+    await act(async () => {
+      (container.querySelector("[data-testid='run-action-trigger-act-test']") as HTMLButtonElement).click();
+    });
+    expect(api.actionsRun).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      actionId: "act-test",
+    });
+
+    // Ask agent to fix failed setup script
+    await act(async () => {
+      (container.querySelector("[data-testid='setup-ask-agent-fix-button']") as HTMLButtonElement).click();
+    });
+    expect(onSendToAgent).toHaveBeenCalledWith(expect.stringContaining("Exit code: 1"));
+    expect(onSendToAgent).toHaveBeenCalledWith(expect.stringContaining("CocoaPods 1.15 required"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Rerun setup script
+    await act(async () => {
+      (container.querySelector("[data-testid='setup-rerun-button']") as HTMLButtonElement).click();
+    });
+    expect(api.setupRerun).toHaveBeenCalledWith({ sessionId: "sess-1" });
+  });
+
+  it("disables Run, Rerun, and Ask agent to fix for view-only scope", async () => {
+    const api = makeHostApi({ scope: "viewer" });
+    await render(
+      <RunActionsSetupSheet
+        visible
+        hostApi={api}
+        sessionId="sess-1"
+        deviceScope="viewer"
+        onSendToAgent={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='run-action-trigger-act-test']")).not.toBeNull();
+    });
+    expect(
+      (container.querySelector("[data-testid='run-action-trigger-act-test']") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (container.querySelector("[data-testid='setup-rerun-button']") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (container.querySelector("[data-testid='setup-ask-agent-fix-button']") as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+});
+
+describe("PRO-641 Settings tab drill-down rows", () => {
+  it("routes to Connected Machine, Customizations, and Stats & Usage while preserving Native Codex", async () => {
+    await render(<SettingsScreen />);
+
+    await waitFor(() => {
+      expect(container.querySelector("[data-testid='settings-machine-settings-row']")).not.toBeNull();
+    });
+    expect(container.textContent).toContain("Native Codex");
+
+    await act(async () => {
+      (container.querySelector("[data-testid='settings-machine-settings-row']") as HTMLButtonElement).click();
+    });
+    expect(mocks.push).toHaveBeenCalledWith("/machine-settings");
+
+    await act(async () => {
+      (container.querySelector("[data-testid='settings-customizations-row']") as HTMLButtonElement).click();
+    });
+    expect(mocks.push).toHaveBeenCalledWith("/customizations");
+
+    await act(async () => {
+      (container.querySelector("[data-testid='settings-stats-row']") as HTMLButtonElement).click();
+    });
+    expect(mocks.push).toHaveBeenCalledWith("/stats");
+  });
+});
