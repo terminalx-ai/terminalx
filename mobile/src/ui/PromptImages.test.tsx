@@ -34,6 +34,14 @@ describe("a prompt's images in its bubble", () => {
     expect(container.querySelector("[role='dialog'] img")).not.toBeNull();
   });
 
+  it("resolves a file URL against the conversation attachment source", async () => {
+    const load = vi.fn(async () => ({ uri: "data:image/png;base64,cG5n" }));
+    await act(async () => root.render(<PromptImageContext.Provider value={{ scope: "file-url", load }}>
+      <PromptImages images={[{ url: "file:///mac/attachments/s/test%20image.png" }]} />
+    </PromptImageContext.Provider>));
+    expect(load).toHaveBeenCalledWith("/mac/attachments/s/test image.png");
+  });
+
   it("draws an https image itself, and leaves a plain http one to the computer", async () => {
     const load = vi.fn(async () => ({ error: "The image is not on the computer." }));
     const images = [{ url: "https://example.com/a.png", name: "a.png" }, { url: "http://example.com/b.png", name: "b.png" }];

@@ -9,6 +9,7 @@
  * All host RPCs are capability-gated on `sync.capabilities.transcriptTools === 1`,
  * and mutating actions are strictly Driver-gated (`canDrive`).
  */
+import { isSessionMediaPath } from "./media-path";
 import * as Crypto from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEvent } from "@terminalx/portable/events";
@@ -35,7 +36,7 @@ export const TRANSCRIPT_TOOLS_FORBIDDEN_MESSAGE = "This paired device is view-on
 export const MAX_TRANSCRIPT_SEARCH_HITS = 5_000;
 export const DEFAULT_SIDE_QUESTION_CONTEXT_CHARS = 12_000;
 export const MAX_MEDIA_PREVIEW_CACHE_ENTRIES = 32;
-/** 5 MiB raw image limit matching Rust `session.mediaPreview`. */
+/** 5 MiB raw media limit matching Rust `session.mediaPreview`. */
 export const MAX_MEDIA_PREVIEW_BYTES = 5 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -994,7 +995,7 @@ export type MediaPreviewEntry =
 
 export interface MediaPreviewLoader {
   supported: boolean;
-  /** Read current cached state for a worktree-relative media path. */
+  /** Read current cached state for a session media path. */
   get(path: string): MediaPreviewEntry;
   /** Lazily fetch `session.mediaPreview` for `path`, deduplicating in-flight requests and caching results. */
   load(path: string, options?: { force?: boolean }): Promise<MediaPreviewEntry>;
@@ -1014,11 +1015,11 @@ export function useMediaPreviewLoader(
   entriesRef.current = entries;
   const inFlightRef = useRef<Map<string, Promise<MediaPreviewEntry>>>(new Map());
 
-  // Clear cache when switching sessions.
+  // A reply from the previous computer or session must not populate the new cache.
   useEffect(() => {
-    inFlightRef.current.clear();
+    inFlightRef.current = new Map();
     setEntries(new Map());
-  }, [sessionId]);
+  }, [api, sessionId]);
 
   const setEntry = useCallback(
     (path: string, entry: MediaPreviewEntry) => {
@@ -1044,10 +1045,10 @@ export function useMediaPreviewLoader(
   const load = useCallback(
     async (rawPath: string, loadOptions: { force?: boolean } = {}): Promise<MediaPreviewEntry> => {
       const path = rawPath.trim();
-      if (!isSafeWorktreeRelativePath(path)) {
+      if (!isSessionMediaPath(path)) {
         const forbidden: MediaPreviewEntry = {
           status: "forbidden",
-          message: "Media preview is only available for files inside this session's worktree.",
+          message: "Preview a file in this session’s workspace or attachments.",
         };
         setEntry(rawPath, forbidden);
         return forbidden;
@@ -1063,7 +1064,8 @@ export function useMediaPreviewLoader(
         return cached;
       }
 
-      const existingPromise = inFlightRef.current.get(path);
+      const requests = inFlightRef.current;
+      const existingPromise = requests.get(path);
       if (existingPromise) return existingPromise;
 
       setEntry(path, { status: "loading" });
@@ -1074,7 +1076,7 @@ export function useMediaPreviewLoader(
           let nextEntry: MediaPreviewEntry;
           if (res.ok) {
             if (res.sizeBytes > MAX_MEDIA_PREVIEW_BYTES) {
-              nextEntry = { status: "oversized", message: "Image exceeds the 5 MB mobile preview limit. View it on your computer." };
+              nextEntry = { status: "oversized", message: "Media exceeds the 5 MB mobile preview limit. View it on your computer." };
             } else {
               nextEntry = {
                 status: "loaded",
@@ -1091,28 +1093,28 @@ export function useMediaPreviewLoader(
           } else {
             nextEntry = { status: "error", message: res.message };
           }
-          setEntry(path, nextEntry);
+          if (requests === inFlightRef.current) setEntry(path, nextEntry);
           return nextEntry;
         } catch (cause) {
           const message = cause instanceof Error ? cause.message : "Could not load media preview.";
           const nextEntry: MediaPreviewEntry = isOversizedMediaCode(undefined, message)
             ? { status: "oversized", message }
             : { status: "error", message };
-          setEntry(path, nextEntry);
+          if (requests === inFlightRef.current) setEntry(path, nextEntry);
           return nextEntry;
         } finally {
-          inFlightRef.current.delete(path);
+          requests.delete(path);
         }
       })();
 
-      inFlightRef.current.set(path, task);
+      requests.set(path, task);
       return task;
     },
     [api, supported, sessionId, setEntry],
   );
 
   const clear = useCallback(() => {
-    inFlightRef.current.clear();
+    inFlightRef.current = new Map();
     setEntries(new Map());
   }, []);
 

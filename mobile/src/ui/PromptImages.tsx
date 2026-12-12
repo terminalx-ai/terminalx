@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { ImageIcon } from "lucide-react-native";
+import { mediaLinkPath } from "../data/media-path";
 import { useTheme } from "./theme";
 
 type Loaded = { uri: string } | { error: string };
@@ -46,7 +47,7 @@ function Thumbnail({ image, size, onOpen }: { image: { url: string; name?: strin
     // Looked at again, an image is among the latest held.
     if (pending) hold(key, pending);
     if (!pending) {
-      pending = source.load(image.url).catch((cause: unknown) => ({ error: cause instanceof Error ? cause.message : String(cause) }));
+      pending = source.load(/^file:/i.test(image.url) ? mediaLinkPath(image.url) ?? image.url : image.url).catch((cause: unknown) => ({ error: cause instanceof Error ? cause.message : String(cause) }));
       hold(key, pending);
       // A refusal is not kept: the next look asks again.
       void pending.then((result) => { if ("error" in result) loaded.delete(key); });
