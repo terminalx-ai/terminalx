@@ -4388,8 +4388,13 @@ fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usiz
     // A file:// link from the desktop can name a full path. Strip a known root
     // before resolving it, so arbitrary host paths are never probed.
     let attachments = store::attachments_dir(&session.id)?;
-    let (root, relative) = if let Ok(relative) = path.strip_prefix(&attachments) {
-        (crate::paths::canonicalize(&attachments)?, relative)
+    // Desktop attachment links use the resolved session folder, even when
+    // the data directory itself was reached through a symlink.
+    let attachment_root = crate::paths::canonicalize(&attachments)?;
+    let (root, relative) = if let Ok(relative) = path.strip_prefix(&attachment_root)
+        .or_else(|_| path.strip_prefix(&attachments))
+    {
+        (attachment_root, relative)
     } else {
         let root = map_rpc(canonical_session_root(&session))?;
         let relative = if path.is_absolute() {
@@ -7225,6 +7230,36 @@ mod tests {
         assert_eq!(slots[2], json!({ "slot": 3, "agent": "codex", "model": "gpt-5.4", "effort": "medium", "fast": false }));
         assert!(slots[3].is_null());
         assert!(slots[4].is_null());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_preview_accepts_both_spellings_of_a_symlinked_attachment_root() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(storage.path(), store::root().unwrap().join("attachments")).unwrap();
+        index::save(&[session_entry("s-media", "t-media", workspace.path(), None, None)]).unwrap();
+
+        let folder = store::attachments_dir("s-media").unwrap();
+        let original = folder.join("photo.png");
+        std::fs::write(&original, b"picture").unwrap();
+        let resolved = crate::paths::canonicalize(&original).unwrap();
+        assert_ne!(original, resolved);
+        for path in [original, resolved] {
+            let reply = read_session_media_preview("s-media", path.to_str().unwrap(), 4096).unwrap();
+            assert_eq!(general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap(), b"picture");
+        }
+
+        let other = store::attachments_dir("other").unwrap().join("photo.png");
+        std::fs::write(&other, b"other").unwrap();
+        let other = crate::paths::canonicalize(&other).unwrap();
+        let escape = folder.join("escape.png");
+        std::os::unix::fs::symlink(&other, &escape).unwrap();
+        for path in [other, escape] {
+            let err = read_session_media_preview("s-media", path.to_str().unwrap(), 4096).unwrap_err();
+            assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden");
+        }
     }
 
     #[test]
