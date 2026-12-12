@@ -21,9 +21,11 @@ const store = vi.hoisted(() => {
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@/lib/transcriptionInput", () => ({ useTranscriptionInput: () => ({ saving: false }) }));
 vi.mock("./TranscriptionInputPicker", () => ({ TranscriptionInputPicker: () => null }));
-vi.mock("@/lib/dictation", async () => {
+vi.mock("@/lib/dictation", async (importOriginal) => {
+  const { formatDictationElapsed } = await importOriginal<typeof import("@/lib/dictation")>();
   const { useSyncExternalStore } = await import("react");
   return {
+    formatDictationElapsed,
     useDictation: () =>
       useSyncExternalStore(
         (cb) => {
