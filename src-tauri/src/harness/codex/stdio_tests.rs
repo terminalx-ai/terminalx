@@ -475,3 +475,16 @@ fn usage_model_follows_sent_overrides_and_null_keeps_the_threads_latest_model() 
     client.prompt("continue again".into(), vec![]).unwrap();
     assert!(matches!(&emitted(turn(&mut client))[..], [Payload::TurnStarted { model: Some(model), .. }] if model == "gpt-5.4"));
 }
+
+#[test]
+fn codex_plan_updates_emit_a_finished_checklist_and_ignore_other_turns() {
+    let (mut client, _) = ready("work");
+    turn(&mut client);
+    let update = |id: &str| json!({"method":"turn/plan/updated","params":{"threadId":"thread","turnId":id,
+        "plan":[{"step":"Verify","status":"inProgress"}]}}).to_string();
+    assert!(client.handle(&update("old")).unwrap().is_empty());
+    assert!(matches!(client.handle(&update("turn")).unwrap().as_slice(), [
+        Action::Emit(Payload::ToolCallStarted { name, input, .. }),
+        Action::Emit(Payload::ToolCallCompleted { .. })
+    ] if name == "update_plan" && input["plan"][0]["step"] == "Verify"));
+}

@@ -785,6 +785,11 @@ impl CodexProtocol {
                     model: self.model.clone(),
                 });
             }
+            "turn/plan/updated" => {
+                if let Some(events) = crate::harness::codex::plan::notification(p, self.active_turn_id.as_deref()) {
+                    out.events.extend(events);
+                }
+            }
             "item/agentMessage/delta" => {
                 let item_id = p["itemId"].as_str().unwrap_or("assistant").to_string();
                 let delta = p["delta"].as_str().unwrap_or("");
@@ -1740,6 +1745,27 @@ mod tests {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["threadId"], "th-fresh");
         assert_eq!(interrupt["params"]["turnId"], "turn-7");
+    }
+
+    #[test]
+    fn codex_plan_snapshots_follow_only_the_active_turn() {
+        let mut cfg = identity_cfg("s", "t", "token", "1", "/tmp");
+        cfg.provider_session_id = Some("thread".into());
+        let mut proto = CodexProtocol::new(&cfg);
+        proto.parse_frame(&json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"current"}}}), 1);
+        let plan = |thread: &str, turn: &str| json!({"method":"turn/plan/updated","params":{
+            "threadId":thread,"turnId":turn,"plan":[{"step":"Write tests","status":"inProgress"}]
+        }});
+        assert!(proto.parse_frame(&plan("other", "current"), 2).events.is_empty());
+        assert!(proto.parse_frame(&plan("thread", "stale"), 3).events.is_empty());
+        let snapshot = plan("thread", "current");
+        let first = proto.parse_frame(&snapshot, 4);
+        let second = proto.parse_frame(&snapshot, 5);
+        assert!(matches!(first.events.as_slice(), [
+            StructuredEvent::ToolUse { name, input, call_id, .. },
+            StructuredEvent::ToolResult { call_id: finished, is_error: false, .. }
+        ] if name == "update_plan" && input["plan"][0]["step"] == "Write tests" && call_id == finished));
+        assert_ne!(first.events, second.events);
     }
 
     fn identity_cfg(

@@ -640,3 +640,18 @@ describe("rightPanelOverview extractors", () => {
     expect(fromTranscript.filter((t) => t.status === "running")).toHaveLength(2);
   });
 });
+
+it("replays Claude task events into the same checklist as the live turn", () => {
+  const payloads: AgentEvent["payload"][] = [
+    { type: "user_message", text: "Investigate and test", queued: false },
+    { type: "tool_call_started", callId: "a", name: "TaskCreate", toolType: "other", input: {} },
+    { type: "tool_call_started", callId: "a", name: "TaskCreate", toolType: "other", input: { subject: "Inspect" } },
+    { type: "tool_call_completed", callId: "a", result: { text: "", isError: false, structured: { task: { id: "42" } } } },
+    { type: "tool_call_started", callId: "b", name: "TaskUpdate", toolType: "other", input: { taskId: "42", status: "completed" } },
+    { type: "tool_call_completed", callId: "b", result: { text: "Updated task", isError: false } },
+  ];
+  const events = payloads.map((payload, seq) => ({
+    id: String(seq), sessionId: "s", tabId: "t", harness: "claude", ts: "2026-12-08T10:00:00Z", seq, payload,
+  }));
+  expect(extractOverviewGoals(events)).toEqual([{ title: "Inspect", status: "done", id: "step:0:Inspect" }]);
+});

@@ -191,13 +191,13 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(body.textContent).not.toContain("update_focus");
   });
 
-  it("renders RunningStepsBox cleanly with contextual headers for Steps, Tasks (TodoWrite), and Plan (update_plan)", () => {
+  it("renders progress and the active title under the shared Steps heading", () => {
     const items = [
       { title: "Done step", status: "done" as const },
       { title: "Active step", activeTitle: "Running active step", status: "in_progress" as const },
       { title: "Pending step", status: "pending" as const },
     ];
-    const { rerender } = render(<RunningStepsBox steps={items} />);
+    render(<RunningStepsBox steps={items} />);
     const doneEl = screen.getByText("Done step");
     expect(doneEl.className).not.toContain("line-through");
     expect(screen.getByRole("region", { name: "Running steps" })).toBeTruthy();
@@ -205,28 +205,6 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(screen.getByTestId("running-steps-progress").textContent).toBe("1/3 done");
     expect(screen.getByText("Running active step")).toBeTruthy();
     expect(screen.getByText("Pending step")).toBeTruthy();
-
-    rerender(<RunningStepsBox steps={items} kind="tasks" />);
-    expect(screen.getByTestId("running-steps-header").textContent).toContain("Tasks");
-
-    rerender(<RunningStepsBox steps={items} kind="plan" />);
-    expect(screen.getByTestId("running-steps-header").textContent).toContain("Plan");
-
-    expect(
-      extractTurnSteps([
-        { kind: "tool", key: "t1", call: { seq: 1, callId: "c1", name: "TodoWrite", toolType: "other", input: { todos: [{ content: "A", status: "in_progress" }] } } },
-      ])?.kind,
-    ).toBe("tasks");
-    expect(
-      extractTurnSteps([
-        { kind: "tool", key: "t2", call: { seq: 2, callId: "c2", name: "update_plan", toolType: "other", input: { plan: [{ step: "B", status: "in_progress" }] } } },
-      ])?.kind,
-    ).toBe("plan");
-    expect(
-      extractTurnSteps([
-        { kind: "tool", key: "t3", call: { seq: 3, callId: "c3", name: "update_steps", toolType: "other", input: { steps: [{ title: "C", status: "in_progress" }] } } },
-      ])?.kind,
-    ).toBe("steps");
   });
 
   it("exposes accessible list/status semantics and wraps long unbreakable step labels", () => {
@@ -502,5 +480,42 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
     expect(within(insideBox).getByText("Inspect transcript")).toBeTruthy();
     expect(within(insideBox).getByText("Run tests")).toBeTruthy();
     expect(body.textContent).toContain("run unit tests");
+  });
+});
+
+describe("provider checklists", () => {
+  function tool(key: string, name: string, input: object, text = "", isError = false): Turn["work"][number] {
+    return { kind: "tool", key, call: { seq: 1, callId: key, name, toolType: "other", input, result: { text, isError } } };
+  }
+
+  it.each([
+    ["Run update_steps", { steps: [{ title: "Check", status: "in_progress" }] }],
+    ["mcp__terminalx__update_steps", { steps: [{ title: "Check", status: "in_progress" }] }],
+    ["TodoWrite", { todos: [{ content: "Check", status: "in_progress" }] }],
+    ["update_plan", { plan: [{ step: "Check", status: "inProgress" }] }],
+  ])("pins one Steps card for %s", (name, input) => {
+    const turn = makeTurn([tool("1", name, input), tool("2", name, input)]);
+    render(<TurnBlock turn={turn} sessionId="s" stream={[]} working progressing />);
+    expect(screen.getByTestId("running-steps-header").textContent).toContain("Steps");
+    expect(screen.getByTestId("running-steps-progress").textContent).toBe("0/1 done");
+    expect(screen.getByTestId("running-dots-icon")).toBeTruthy();
+  });
+
+  it("joins Claude tasks by returned ID, preserving order and ignoring unrelated or failed changes", () => {
+    const work = [
+      tool("a", "TaskCreate", { subject: "Inspect" }, "Task #7 created successfully: Inspect"),
+      tool("b", "TaskCreate", { subject: "Test", activeForm: "Testing" }, "Task #12 created successfully: Test"),
+      tool("c", "TaskUpdate", { taskId: "12", status: "in_progress" }),
+      tool("d", "TaskUpdate", { taskId: "7", status: "completed" }),
+      tool("e", "TaskUpdate", { taskId: "12", status: "completed" }, "failed", true),
+      tool("f", "TaskUpdate", { taskId: "3", status: "completed" }),
+    ];
+    expect(extractTurnSteps(work)?.allKeys).toEqual(new Set(["a", "b", "c", "d"]));
+    render(<TurnBlock turn={makeTurn(work)} sessionId="s" stream={[]} working progressing />);
+    expect(screen.getByTestId("running-steps-progress").textContent).toBe("1/2 done");
+    expect(screen.getByTestId("running-dots-icon")).toBeTruthy();
+    expect(extractTurnSteps([...work, tool("g", "TaskUpdate", { taskId: "7", status: "deleted" })])?.items)
+      .toEqual([{ title: "Test", activeTitle: "Testing", status: "in_progress" }]);
+    expect(extractTurnSteps(work.slice(2))).toBeNull();
   });
 });
