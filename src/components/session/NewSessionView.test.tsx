@@ -13,11 +13,12 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialog }));
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonScene: () => null }));
+const dictating = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/components/chat/Dictation", () => ({
   DictationStatus: () => null,
   MicButton: () => null,
   NEW_SESSION_TARGET: "new-session",
-  useDictationInto: () => ({ dictating: false, state: { phase: "idle" }, toggle: vi.fn() }),
+  useDictationInto: () => ({ dictating: dictating(), state: { phase: "idle" }, toggle: vi.fn() }),
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("@/lib/dictation", () => ({ stopDictation: vi.fn() }));
@@ -158,6 +159,14 @@ const openStartFromMenu = async () => {
   await openPlus();
   fireEvent.click(screen.getByTestId("start-from-menu-item"));
 };
+
+it("keeps the normal prompt border while dictating a new session", () => {
+  dictating.mockReturnValueOnce(true);
+  const { container } = renderView();
+  const box = container.querySelector("textarea")?.closest(".bg-composer");
+  expect(box?.className).toContain("border-hairline");
+  expect(box?.className).not.toContain("border-destructive");
+});
 
 describe("new session attachments", () => {
   it("retains the draft and attachment when fresh login preflight refuses creation, then sends once after login", async () => {

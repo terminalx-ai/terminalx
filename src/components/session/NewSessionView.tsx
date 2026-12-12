@@ -1840,7 +1840,6 @@ export function NewSessionView({
             <div
               className={cn(
                 "relative rounded-[16px] border-[0.5px] border-hairline bg-composer transition-[border-color,box-shadow] focus-within:border-foreground/20",
-                dictation.dictating && "border-destructive/40 focus-within:border-destructive/50",
                 currentSwarmProblem && "border-destructive/70 focus-within:border-destructive/70",
               )}
             >

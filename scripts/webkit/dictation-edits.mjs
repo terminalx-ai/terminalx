@@ -152,6 +152,11 @@ for (const [name, surface] of Object.entries(SURFACES)) {
   await page.keyboard.press("Delete");
   const afterDelete = await settled(page, field);
 
+  const border = () => field.evaluate((node) => {
+    const style = getComputedStyle(node.closest(".bg-composer"));
+    return [style.borderColor, style.boxShadow].join("|");
+  });
+  const idleBorder = await border();
   await openMic(page);
   await hear(page, "Fix");
   await hear(page, "Fix the build");
@@ -164,9 +169,11 @@ for (const [name, surface] of Object.entries(SURFACES)) {
   const afterSettled = await settled(page, field);
   await hear(page, "Then run the tests", 1);
   const afterSpeech = await settled(page, field);
+  const listeningBorder = await border();
   failed += report(
     name,
     {
+      "listening keeps the focused composer's border and shadow": listeningBorder === idleBorder,
       "with no dictation, Backspace removes a selection": afterBackspace === "Fix the",
       "with no dictation, Delete removes everything selected": afterDelete === "",
       "words are dictated into it": dictated === "Fix the build",
@@ -275,8 +282,8 @@ try {
 
 // Sending a dictated message, with the mic open and with it closed.
 for (const close of [false, true]) {
-  const { page, field } = shared;
-  await resetComposer(page, field);
+  // Each send queues a turn, so the second case needs its own idle session.
+  const { page, field } = await sessionComposer();
   await openMic(page);
   await hear(page, "Fix the build");
   if (close) await closeMic(page);
@@ -289,15 +296,18 @@ for (const close of [false, true]) {
   };
   const detail = { dictated, afterSend };
   if (!close) {
-    // The sent utterance settles, and the next message is dictated into the empty composer.
+    // Send closes the mic. Late speech must stay out of the next draft until it is reopened.
+    checks["sending stops dictation"] = await page.getByText(/^Listening\./).count() === 0;
     await hear(page, "Fix the build.");
     detail.afterSettled = await settled(page, field);
-    await hear(page, "Then run the tests", 1);
+    await openMic(page);
+    await hear(page, "Then run the tests");
     detail.afterSpeech = await settled(page, field);
     checks["the sent utterance settling does not bring it back"] = detail.afterSettled === "";
     checks["the next message is dictated into the empty composer"] = detail.afterSpeech === "Then run the tests";
   }
   failed += report(`sending a dictated message, mic ${close ? "closed" : "still open"}`, checks, detail);
+  await page.close();
 }
 
 // A local model that streams (#754): the deleted word stays deleted through

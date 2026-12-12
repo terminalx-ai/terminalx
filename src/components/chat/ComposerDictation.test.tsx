@@ -192,6 +192,9 @@ it("starts live voice transcription directly from the toolbar Mic button and sto
   expect(mic.getAttribute("aria-label")).toBe("Stop dictating");
   expect(mic.getAttribute("aria-pressed")).toBe("true");
   expect(mic.getAttribute("data-dictation-phase")).toBe("listening");
+  const composer = box().closest("[data-composer-box]");
+  expect(composer?.className).toContain("border-hairline");
+  expect(composer?.className).not.toContain("border-destructive");
   expect(screen.getByTestId("dictation-status").textContent).toContain("Listening. Speak, then press the mic again.");
 
   await event({ kind: "partial", text: "deploy the fix", raw: "deploy the fix", segment: 0 });
