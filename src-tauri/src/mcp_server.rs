@@ -19,8 +19,8 @@ use serde_json::{json, Value};
 /// Registered MCP server name shown in Claude Code, Codex, and the MCP popover.
 pub const SERVER_NAME: &str = "terminalx";
 
-/// Number of built-in tools exposed by `raccoon mcp` (11 core + 4 swarm + 7 browser + 6 simulator).
-pub const TOOL_COUNT: u32 = 28;
+/// Number of built-in tools exposed by `raccoon mcp` (12 core + 4 swarm + 7 browser + 6 simulator).
+pub const TOOL_COUNT: u32 = TOOL_NAMES.len() as u32;
 
 /// Canonical names of the 4 Swarm MCP tools.
 pub const SWARM_TOOL_NAMES: [&str; 4] = [
@@ -30,8 +30,8 @@ pub const SWARM_TOOL_NAMES: [&str; 4] = [
     "swarm_wait",
 ];
 
-/// Canonical names of the 28 built-in TerminalX MCP tools.
-pub const TOOL_NAMES: [&str; 28] = [
+/// Canonical names of the built-in TerminalX MCP tools.
+pub const TOOL_NAMES: [&str; 29] = [
     "workspace_diff",
     "terminal_output",
     "diff_comments",
@@ -60,6 +60,7 @@ pub const TOOL_NAMES: [&str; 28] = [
     "simulator_screenshot",
     "simulator_interact",
     "simulator_app",
+    "update_steps",
 ];
 
 /// The tools that only read what `terminalx` lists: each is one control
@@ -869,6 +870,30 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "update_steps",
+            "description": "Show a live checklist for multi-step work in TerminalX when no native plan or task tool is available. Send the full list at the start and whenever progress changes. Keep titles short and mark only current work in progress.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "required": ["steps"],
+                "properties": {
+                    "steps": {
+                        "type": "array", "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["title", "status"],
+                            "properties": {
+                                "title": { "type": "string", "minLength": 1 },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "done", "skipped", "failed"] }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -958,6 +983,19 @@ impl ControlExecutor {
 
 impl ToolExecutor for ControlExecutor {
     fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, ToolError> {
+        // The provider already records the full input on the calling turn.
+        // No control socket or second copy of the checklist is needed.
+        if name == "update_steps" {
+            let valid = arguments["steps"].as_array().is_some_and(|steps| !steps.is_empty() && steps.iter().all(|step| {
+                step["title"].as_str().is_some_and(|title| !title.trim().is_empty())
+                    && matches!(step["status"].as_str(), Some("pending" | "in_progress" | "done" | "skipped" | "failed"))
+            }));
+            return if valid {
+                Ok(json!({"ok": true}))
+            } else {
+                Err(ToolError::new("invalid_arguments", "Send a non-empty steps list with a title and status for each step."))
+            };
+        }
         let timeout = match name {
             "ask_user_question" => QUESTION_CALL_TIMEOUT,
             // As `terminalx sessions create --issue` allows: the tracker is read
@@ -1237,6 +1275,7 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "simulator_screenshot", "arguments": {"platform": "ios"}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "simulator_interact", "arguments": {"action": "tap", "x": 0.5, "y": 0.5}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "simulator_app", "arguments": {"action": "open_url", "url": "https://example.com"}}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "update_steps", "arguments": {"steps": [{"title":"Check","status":"in_progress"}]}}}).to_string(),
         ]
         .join("\n")
             + "\n";
@@ -1251,8 +1290,8 @@ mod tests {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
 
-        // Notification produces no line, so 31 responses total.
-        assert_eq!(lines.len(), 31);
+        // Notification produces no line, so one response per request.
+        assert_eq!(lines.len(), 3 + TOOL_NAMES.len());
 
         // 1. initialize
         assert_eq!(lines[0]["id"], 1);
@@ -1271,7 +1310,7 @@ mod tests {
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, TOOL_NAMES.to_vec());
 
-        // 4..14. tools/call for every tool
+        // tools/call for every tool
         for (idx, expected) in TOOL_NAMES.iter().enumerate() {
             let resp = &lines[3 + idx];
             assert_eq!(resp["id"], (4 + idx) as i64);
@@ -1285,6 +1324,16 @@ mod tests {
         assert_eq!(recorded[3].0, "update_progress");
         assert_eq!(recorded[3].1["step_index"], 2);
         assert_eq!(recorded[3].1["step_total"], 4);
+    }
+
+    #[test]
+    fn update_steps_validates_snapshots_without_contacting_the_control_socket() {
+        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None };
+        for input in [json!({}), json!({"steps":[]}), json!({"steps":[{"title":" ", "status":"done"}]}),
+            json!({"steps":[{"title":"Test","status":"unknown"}]})] {
+            assert!(exec.call_tool("update_steps", input).is_err());
+        }
+        assert!(exec.call_tool("update_steps", json!({"steps":[{"title":"Test","status":"in_progress"}]})).is_ok());
     }
 
     #[test]

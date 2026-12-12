@@ -104,6 +104,10 @@ fn computer_launch(
     Ok((guest.env, crate::container_vm::VmLaunch { args: guest.args, note: None }))
 }
 
+// Apply only to agent conversations. Title generation and other one-shot
+// helpers must not start planning or call a tool to announce their work.
+const STEP_GUIDANCE: &str = "For work with multiple meaningful steps, use your native checklist tool (update_plan, TaskCreate and TaskUpdate, or TodoWrite) if available. Otherwise use TerminalX's update_steps tool if available. Start with a short checklist, mark the active step in progress, and update the same list as steps finish. Skip this for simple requests. Use only one checklist tool.";
+
 /// The one appended prompt a terminal launch of `tab` gives its agent: the
 /// workspace's prompts, the desktop tools' note, a sparse checkout's folders
 /// and, in a bot's chat, the bot's rules, role and memory as they are now.
@@ -2464,7 +2468,10 @@ impl SessionManager {
             }
         }
 
-        let mut extra_args = Vec::new();
+        let mut extra_args = crate::cloud_config::prompt_argv(provider.as_str(), &[Some(STEP_GUIDANCE)]);
+        if *provider == ProviderKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
+            env.entry("CLAUDE_CODE_ENABLE_TODO_TOOLS".to_owned()).or_insert_with(|| "1".into());
+        }
         let loaded_settings = store::settings::load_arc();
         if loaded_settings.experimental.agent_tools_mcp {
             match provider {
@@ -9136,6 +9143,9 @@ impl SessionManager {
         // binding, else the computer the tab chose, else the Local VM while
         // the reader has it on (`container_vm.rs`).
         let (guest_env, computer) = computer_launch(guest, || crate::computer_targets::launch_args(&rt.session_id, tab))?;
+        if kind == CliKind::Claude && std::env::var_os("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none() {
+            env.push(("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into()));
+        }
         env.extend(config.env);
         env.extend(guest_env);
         // The agent credentials read above; names to unset are dropped after
@@ -9160,7 +9170,8 @@ impl SessionManager {
         // The text itself travels in a variable the shell expands as one
         // word, never on its command line, and the agent is not left with it.
         crate::bots::chat::look_before_launch(self.sink().as_ref(), entry);
-        let prompt = cli_prompt(entry, tab, config.prompt.as_deref(), computer.note)?;
+        let workspace = crate::bots::chat::join_notes(&[config.prompt.as_deref(), Some(STEP_GUIDANCE)]);
+        let prompt = cli_prompt(entry, tab, workspace.as_deref(), computer.note)?;
         if let Some(value) = prompt.value {
             env.push((crate::cloud_config::APPENDED_PROMPT_ENV.to_string(), value));
             unset.push(crate::cloud_config::APPENDED_PROMPT_ENV.to_string());

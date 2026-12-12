@@ -10,13 +10,10 @@ export interface RunningStepItem {
   status: RunningStepStatus;
 }
 
-export type RunningStepsKind = "plan" | "tasks" | "steps";
-
 export interface TurnStepsState {
   items: RunningStepItem[];
   latestKey: string;
   allKeys: Set<string>;
-  kind: RunningStepsKind;
 }
 
 export interface TurnFocusState {
@@ -61,13 +58,6 @@ export function isStepListToolName(name: string): boolean {
   return STEP_TOOL_NAMES.has(normalizeToolName(name));
 }
 
-export function stepListKindForToolName(name: string): RunningStepsKind {
-  const normalized = normalizeToolName(name);
-  if (normalized === "update_plan" || normalized === "plan") return "plan";
-  if (normalized === "TodoWrite") return "tasks";
-  return "steps";
-}
-
 export function isFocusToolName(name: string): boolean {
   return FOCUS_TOOL_NAMES.has(normalizeToolName(name));
 }
@@ -75,7 +65,7 @@ export function isFocusToolName(name: string): boolean {
 function normalizeStepStatus(raw: unknown): RunningStepStatus {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if (s === "done" || s === "completed" || s === "complete") return "done";
-  if (s === "in_progress" || s === "in-progress" || s === "running" || s === "active") return "in_progress";
+  if (s === "inprogress" || s === "in_progress" || s === "in-progress" || s === "running" || s === "active") return "in_progress";
   if (s === "failed" || s === "error") return "failed";
   if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
   return "pending";
@@ -83,7 +73,7 @@ function normalizeStepStatus(raw: unknown): RunningStepStatus {
 
 /** Extract normalized checklist items from `update_steps`, `TodoWrite`, `update_plan`, or ACP `plan`. */
 export function extractStepsFromToolCall(call: ToolCall): RunningStepItem[] | null {
-  if (!isStepListToolName(call.name)) return null;
+  if (call.result?.isError || !isStepListToolName(call.name)) return null;
   if (!call.input || typeof call.input !== "object") return null;
   const input = call.input as Record<string, unknown>;
   const rawList = Array.isArray(input.steps)
@@ -123,25 +113,58 @@ export function extractStepsFromToolCall(call: ToolCall): RunningStepItem[] | nu
   return items.length > 0 ? items : null;
 }
 
+// Claude creates tasks individually. Only join updates to a confirmed ID in
+// this turn, never to a position in the list or a background command's ID.
+function applyClaudeTask(tasks: Map<string, RunningStepItem>, call: ToolCall): boolean {
+  if (call.name !== "TaskCreate" && call.name !== "TaskUpdate") return false;
+  if (!call.result || call.result.isError || call.abandoned || !call.input || typeof call.input !== "object") return false;
+  const input = call.input as Record<string, unknown>;
+  const subject = typeof input.subject === "string" ? input.subject.trim() : "";
+  const activeTitle = typeof input.activeForm === "string" ? input.activeForm.trim() || undefined : undefined;
+  if (call.name === "TaskCreate") {
+    const result = call.result.structured as { task?: { id?: string | number } } | undefined;
+    const id = result?.task?.id ?? call.result.text.match(/^\s*(?:Task|Created(?: task)?)\s+#(\d+)\b/i)?.[1];
+    if (!id || !subject) return false;
+    tasks.set(String(id), { title: subject, activeTitle, status: "pending" });
+    return true;
+  }
+  const id = String(input.taskId ?? input.task_id ?? "");
+  const task = tasks.get(id);
+  if (!task) return false;
+  if (input.status === "deleted") return tasks.delete(id);
+  if (!subject && !activeTitle && !input.status) return false;
+  if (subject) task.title = subject;
+  if (activeTitle) task.activeTitle = activeTitle;
+  if (input.status) task.status = normalizeStepStatus(input.status);
+  return true;
+}
+
 /** Extract the latest live step checklist across all step/plan tools in a turn. */
 export function extractTurnSteps(work: WorkItem[]): TurnStepsState | null {
   const allKeys = new Set<string>();
+  const tasks = new Map<string, RunningStepItem>();
   let latestItems: RunningStepItem[] | null = null;
   let latestKey: string | null = null;
-  let latestKind: RunningStepsKind = "steps";
 
   for (const item of work) {
     if (item.kind !== "tool") continue;
+    if (applyClaudeTask(tasks, item.call)) {
+      allKeys.add(item.key);
+      latestKey = item.key;
+      latestItems = null;
+      continue;
+    }
     const extracted = extractStepsFromToolCall(item.call);
     if (!extracted) continue;
     allKeys.add(item.key);
     latestItems = extracted;
     latestKey = item.key;
-    latestKind = stepListKindForToolName(item.call.name);
   }
 
-  if (!latestItems || !latestKey) return null;
-  return { items: latestItems, latestKey, allKeys, kind: latestKind };
+  if (!latestKey) return null;
+  latestItems ??= Array.from(tasks.values());
+  if (!latestItems.length) return null;
+  return { items: latestItems, latestKey, allKeys };
 }
 
 /** Extract the latest `update_focus` label in a turn so the live activity header shows it cleanly. */
@@ -186,24 +209,22 @@ export function RunningDotsIcon({ active = true, className }: { active?: boolean
 
 /**
  * Calm bordered checklist card pinned above the live activity fold while an agent
- * carries out multi-step work (`update_steps`, `TodoWrite`, `update_plan`, or ACP `plan`).
+ * carries out multi-step work with a plan snapshot or individual Claude tasks.
  */
 export function RunningStepsBox({
   steps,
   active = true,
-  kind = "steps",
   label,
   className,
 }: {
   steps: RunningStepItem[];
   active?: boolean;
-  kind?: RunningStepsKind;
   label?: string;
   className?: string;
 }) {
   if (!steps.length) return null;
   const summary = summarizeTurnSteps(steps);
-  const heading = label ?? (kind === "plan" ? "Plan" : kind === "tasks" ? "Tasks" : "Steps");
+  const heading = label ?? "Steps";
   return (
     <div
       role="region"

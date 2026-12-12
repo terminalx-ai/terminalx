@@ -532,7 +532,7 @@ function TurnBody({
   const showWorkingLine =
     working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveToolSpinner;
   const runningStepsNode = turnSteps ? (
-    <RunningStepsBox steps={turnSteps.items} active={turn.live && isLiveActivelyWorking} kind={turnSteps.kind} />
+    <RunningStepsBox steps={turnSteps.items} active={turn.live && isLiveActivelyWorking} />
   ) : null;
 
   // Collapse the live timeline automatically when steps finish and the reply starts streaming, or when the turn completes.

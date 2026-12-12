@@ -20,6 +20,7 @@ pub(crate) mod owned_transport;
 // Dormant typed journal admission; no launch, engine or subscriber opts in.
 #[allow(dead_code)]
 pub(crate) mod lifecycle_admission;
+pub(crate) mod plan;
 pub mod pty;
 pub mod rollout;
 pub mod stdio;

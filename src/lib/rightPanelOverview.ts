@@ -1,4 +1,4 @@
-import { extractStepsFromToolCall } from "@/components/chat/RunningStepsBox";
+import { extractTurnSteps, type RunningStepItem } from "@/components/chat/RunningStepsBox";
 import type { LocalArtifactRecord } from "@/lib/localArtifacts";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { buildTranscript, type ToolCall, type Transcript, type WorkItem } from "@/lib/transcript";
@@ -495,7 +495,7 @@ export function extractOverviewBackgroundTasks(
 
 /**
  * Extract Goals from `/goal` prompts and the latest live checklist/plan steps
- * (`update_steps`, `TodoWrite`, `update_plan`, or ACP `plan`).
+ * using the same snapshots and task updates as the chat card.
  */
 export function extractOverviewGoals(events: readonly AgentEvent[]): RightPanelGoalSummary[] {
   if (events.length === 0) return [];
@@ -531,12 +531,9 @@ export function extractOverviewGoals(events: readonly AgentEvent[]): RightPanelG
   }
 
   const transcript = buildTranscript(events as AgentEvent[], false);
-  let latestSteps: ReturnType<typeof extractStepsFromToolCall> = null;
+  let latestSteps: RunningStepItem[] | undefined;
   for (const turn of transcript.turns) {
-    for (const call of iterWorkToolCalls(turn.work)) {
-      const steps = extractStepsFromToolCall(call);
-      if (steps && steps.length > 0) latestSteps = steps;
-    }
+    latestSteps = extractTurnSteps(turn.work)?.items ?? latestSteps;
   }
 
   if (latestSteps) {
