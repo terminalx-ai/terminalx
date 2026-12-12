@@ -2127,7 +2127,7 @@ fn create_session(manager: &crate::session::SessionManager, params: &Value) -> R
     crate::session_ops::prefer_native_codex(&mut tab, false);
     // The title a session started from the window gets: the prompt's first line.
     let title = p.title.filter(|title| !title.trim().is_empty())
-        .or_else(|| p.prompt.trim().lines().next().map(|line| line.chars().take(60).collect()));
+        .or_else(|| crate::store::conversation_titles::initial_title(&p.prompt));
     let account = p.account.as_deref().filter(|id| !id.trim().is_empty());
     let entry = match (p.quick, p.project_id) {
         (true, None) => crate::session_ops::create_quick_chat_blocking_on(&**manager.sink(), NewQuickChat { parent: None, section_id: None, title, cwd: None, tab: Some(tab) }, account)

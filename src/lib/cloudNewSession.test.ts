@@ -207,6 +207,13 @@ describe("a member's new session only uses a workspace they manage (PRO-73)", ()
 });
 
 describe("new session in a cloud project", () => {
+  it("uses the command arguments for the title and sends the full command", async () => {
+    await place([item("commands", { repositories: [api] })]);
+    const prompt = "/review check the login redirect";
+    await flow.startInWorkspace(flow.planCloudStart(project("github.com/acme/api")) as never, { ...request, prompt });
+    expect(runtimes.get("commands")!.created[0]).toMatchObject({ prompt, title: "check the login redirect" });
+  });
+
   it("sends the first prompt while preserving Issues when selection is disabled", async () => {
     await place([item("issue-workspace", { repositories: [api] })]);
     sessions.openIssues();

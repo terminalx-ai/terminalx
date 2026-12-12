@@ -168,6 +168,20 @@ it("keeps the normal prompt border while dictating a new session", () => {
   expect(box?.className).not.toContain("border-destructive");
 });
 
+it.each([
+  ["/review check the login redirect", "check the login redirect"],
+  ["/plugin:review-pr\nAudit the release build\nInclude docs", "Audit the release build"],
+  ["/compact", "compact"],
+  ["/tmp/file.rs needs changes", "/tmp/file.rs needs changes"],
+  ["Discuss /review here", "Discuss /review here"],
+])("names the session from the task and sends %s unchanged", async (prompt, title) => {
+  const { onCreated } = renderView();
+  fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: prompt } });
+  fireEvent.click(screen.getByTestId("new-session-create"));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("session-1", "tab-1", prompt, []));
+  expect(invoke).toHaveBeenCalledWith("create_session", { req: expect.objectContaining({ title }) });
+});
+
 describe("new session attachments", () => {
   it("retains the draft and attachment when fresh login preflight refuses creation, then sends once after login", async () => {
     let signedIn = true;

@@ -2167,7 +2167,7 @@ impl ControlService {
         let entry = match p.project.as_deref() {
             None => {
                 // The title a quick chat started from the window gets: the prompt's first line.
-                let title = p.title.or_else(|| p.prompt.trim().lines().next().map(|line| line.chars().take(60).collect()));
+                let title = p.title.or_else(|| crate::store::conversation_titles::initial_title(&p.prompt));
                 let quick = crate::session_ops::NewQuickChat { section_id: None, title, cwd: p.cwd, tab: Some(first_tab), parent };
                 crate::session_ops::create_quick_chat_blocking_on(&*self.sink, quick, account.as_deref()).map_err(ControlError::invalid)?
             }

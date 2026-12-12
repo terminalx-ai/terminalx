@@ -1,5 +1,6 @@
 import { api, experimental, type AccountStatus, type CloudWorkspaceLaunchInput, type CloudWorkspaceProviderId, type CloudWorkspaceQuota, type CloudWorkspaceQuote, type CloudWorkspaceSetup, type CloudWorkspaceSnapshot } from "@/lib/api";
 import { primeSharedPrompts, withNewChatPrompts } from "@/lib/sharedSetups";
+import { initialSessionTitle } from "@/lib/sessionNames";
 import { getAccount } from "@/lib/account";
 import { isMultiOrg } from "@/lib/multiOrg";
 import { getCloudAgents, newCloudAgentTab } from "@/lib/cloudAgents";
@@ -132,9 +133,9 @@ export function planCloudStart(project: CloudProject): CloudStartPlan {
   return { kind: "create" };
 }
 
-/** The session's title: the prompt's first line, as local sessions do. */
+/** Use the same provisional title as the local composer. */
 export function titleOf(prompt: string): string {
-  return prompt.trim().split("\n")[0].slice(0, 60);
+  return initialSessionTitle(prompt);
 }
 
 const WAKE_WITHIN_MS = 5 * 60 * 1000;

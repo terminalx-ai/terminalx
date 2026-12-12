@@ -291,7 +291,7 @@ pub(crate) fn spawn(session_id: &str, fresh: bool, sink: Arc<dyn EventSink>) {
     let session_id = session_id.to_string();
     let spawned = std::thread::Builder::new()
         .name("session-title".into())
-        .spawn(move || match name(&session_id) {
+        .spawn(move || match name(&session_id, generate) {
             Ok(Some(session)) => sink.emit("session_updated", &session),
             Ok(None) => {}
             Err(error) => log::info!("session title for {session_id}: {error}"),
@@ -313,7 +313,10 @@ fn wants_title(session: &SessionEntry) -> bool {
 
 /// Write a title for `session_id` and give it to the session (and to its only
 /// tab). `None` when there was nothing to name or the reader named it meanwhile.
-fn name(session_id: &str) -> Result<Option<SessionEntry>, String> {
+fn name(
+    session_id: &str,
+    generate: impl FnOnce(&SessionEntry, &str) -> Result<String, String>,
+) -> Result<Option<SessionEntry>, String> {
     // Waits its turn first, so what is read below is current.
     let _slot = Slot::take();
     let session = index::get(session_id).map_err(|error| error.to_string())?;
@@ -601,6 +604,41 @@ mod tests {
 
     fn tab(harness: &str, model: &str) -> TabEntry {
         serde_json::from_value(serde_json::json!({"id": "t", "harness": harness, "model": model, "created": "", "modified": ""})).unwrap()
+    }
+
+    #[test]
+    fn commands_generate_the_session_title_from_the_task_once() {
+        let goal = "fix non-test related CI build on main";
+        let launch = format!(
+            "You are `@coordinator` for swarm `swarm-123` (Release readiness). [Open Swarm](terminalx://swarm/swarm-123)\n\nGoal: {goal}\n\nLaunch configuration:\n- Target worker count: 2\n\nCoordinator policy:\n1. Inspect the project."
+        );
+        check_generated_title(&launch, goal);
+        check_generated_title("/review check the login redirect", "check the login redirect");
+        check_generated_title("/plugin:check-pr\nAudit the release build", "Audit the release build");
+    }
+
+    fn check_generated_title(launch: &str, goal: &str) {
+        use crate::store::{self, conversation_titles};
+        let _home = store::temp_home();
+        let session: SessionEntry = serde_json::from_value(serde_json::json!({
+            "id": "s", "projectPath": "/project", "cwd": "/project", "title": goal,
+            "created": "", "modified": "", "tabs": [tab("codex", "")]
+        })).unwrap();
+        index::save(&[session]).unwrap();
+        let event = serde_json::json!({"payload": {"type": "user_message", "text": launch}});
+        store::append_line(&store::log_path("s", "t").unwrap(), &event.to_string()).unwrap();
+        let fresh = conversation_titles::name_tab("s", "t").unwrap().unwrap();
+        assert!(wants_title(&fresh));
+        assert_eq!(conversation_titles::first_request(&fresh).as_deref(), Some(launch));
+        let generated = "Generated session title";
+        let named = name("s", |_, message| {
+            assert_eq!(message, goal);
+            Ok(generated.into())
+        }).unwrap().unwrap();
+        assert_eq!(named.title, generated);
+        assert_eq!(named.tabs[0].title.as_deref(), Some(generated));
+        assert_eq!(named.unknown[GENERATED_KEY], generated);
+        assert!(!wants_title(&index::get("s").unwrap()));
     }
 
     #[test]
