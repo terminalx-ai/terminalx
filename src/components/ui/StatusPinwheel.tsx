@@ -36,6 +36,7 @@ export function StatusPinwheel({
   state,
   label,
   decorative = false,
+  active = true,
   className,
   ...data
 }: {
@@ -44,6 +45,8 @@ export function StatusPinwheel({
   label?: string;
   /** Inside something that already names the state, the glyph is hidden from assistive tech. */
   decorative?: boolean;
+  /** Hold the still frame for a historical or paused activity. */
+  active?: boolean;
   className?: string;
 } & { [key: `data-${string}`]: string | undefined }) {
   const reduced = useReducedMotion();
@@ -56,7 +59,7 @@ export function StatusPinwheel({
       viewBox="0 0 16 16"
       focusable="false"
       data-status-pinwheel={state}
-      data-motion={reduced ? "still" : "live"}
+      data-motion={!active || reduced ? "still" : "live"}
       className={cn("status-pinwheel size-3.5 shrink-0 overflow-visible", TONE[state], className)}
     >
       <g className="status-pinwheel-rotor">

@@ -101,8 +101,7 @@ describe("Appearance font size and Advanced Settings controls", () => {
     const srSection = css.slice(css.indexOf("/* ---------- Screen reader mode"));
     expect(srSection).toContain("transition-duration: 0s !important;");
     expect(srSection).not.toContain("transition-duration: 0.01ms !important;");
-    expect(srSection).toContain('[data-screen-reader-mode="true"] .running-dot-1');
-    expect(srSection).toContain("opacity: 0.75 !important;");
+    expect(srSection).toContain('[data-screen-reader-mode="true"] .status-pinwheel .status-pinwheel-dot');
     expect(srSection).toContain('[data-screen-reader-mode="true"] [data-turn] button.opacity-0');
     expect(srSection).toContain('[data-screen-reader-mode="true"] [data-testid="conversation-list"] button.opacity-0');
     expect(srSection).toContain('[data-screen-reader-mode="true"] [data-right-panel] [role="tablist"] button.opacity-0');

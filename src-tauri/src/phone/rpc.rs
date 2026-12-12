@@ -4374,37 +4374,50 @@ fn session_media_preview(connection: &MobileConnection, params: &MediaPreviewPar
     read_session_media_preview(&params.session_id, &params.path, limit)
 }
 
-fn read_session_media_preview(session_id: &str, rel_path_raw: &str, wire_limit: usize) -> Result<Value> {
+fn read_session_media_preview(session_id: &str, raw_path: &str, wire_limit: usize) -> Result<Value> {
     use crate::remote::protocol::RpcError;
     use std::io::Read;
 
-    let rel_path_trimmed = rel_path_raw.trim();
-    if !is_strictly_relative_path(rel_path_trimmed) {
-        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
-            "path_forbidden",
-            "Media path must be relative to the session worktree.",
-        ))));
-    }
-    let rel_path = Path::new(rel_path_trimmed);
-    let media_type = crate::media_types::media_type(rel_path)
-        .filter(|mt| mt.mime.starts_with("image/") && mt.mime != "image/svg+xml")
-        .ok_or_else(|| {
-            anyhow::Error::new(PhoneRpcError(RpcError::invalid(
-                "Unsupported media preview format; only raster images are supported.",
-            )))
-        })?;
+    let path = Path::new(raw_path.trim());
+    let forbidden = || anyhow::Error::new(PhoneRpcError(RpcError::new(
+        "path_forbidden",
+        "Only media inside this session’s workspace or attachments can be previewed.",
+    )));
     let session = index::get(session_id)
         .map_err(|_| anyhow::Error::new(PhoneRpcError(RpcError::not_found("session not found"))))?;
-    let root = map_rpc(canonical_session_root(&session))?;
-    let candidate = root.join(rel_path);
-    let canonical = crate::paths::canonicalize(&candidate).map_err(|_| {
+    // A file:// link from the desktop can name a full path. Strip a known root
+    // before resolving it, so arbitrary host paths are never probed.
+    let attachments = store::attachments_dir(&session.id)?;
+    // Desktop attachment links use the resolved session folder, even when
+    // the data directory itself was reached through a symlink.
+    let attachment_root = crate::paths::canonicalize(&attachments)?;
+    let (root, relative) = if let Ok(relative) = path.strip_prefix(&attachment_root)
+        .or_else(|_| path.strip_prefix(&attachments))
+    {
+        (attachment_root, relative)
+    } else {
+        let root = map_rpc(canonical_session_root(&session))?;
+        let relative = if path.is_absolute() {
+            path.strip_prefix(&root).or_else(|_| path.strip_prefix(&session.cwd)).map_err(|_| forbidden())?
+        } else {
+            path
+        };
+        (root, relative)
+    };
+    if !is_strictly_relative_path(relative.to_str().unwrap_or_default()) {
+        return Err(forbidden());
+    }
+    let media_type = crate::media_types::media_type(relative)
+        .filter(|mt| (mt.mime.starts_with("image/") && mt.mime != "image/svg+xml")
+            || matches!(mt.mime.as_str(), "video/mp4" | "video/quicktime" | "video/webm"))
+        .ok_or_else(|| anyhow::Error::new(PhoneRpcError(RpcError::invalid(
+            "Preview a raster image, MP4, M4V, MOV or WebM video.",
+        ))))?;
+    let canonical = crate::paths::canonicalize(&root.join(relative)).map_err(|_| {
         anyhow::Error::new(PhoneRpcError(RpcError::not_found("Media file not found.")))
     })?;
     if !canonical.starts_with(&root) {
-        return Err(anyhow::Error::new(PhoneRpcError(RpcError::new(
-            "path_forbidden",
-            "Media path escapes the session worktree.",
-        ))));
+        return Err(forbidden());
     }
     let file = crate::workspace_file::open(&root, &canonical).map_err(|_| {
         anyhow::Error::new(PhoneRpcError(RpcError::new(
@@ -4432,7 +4445,7 @@ fn read_session_media_preview(session_id: &str, rel_path_raw: &str, wire_limit: 
     }
     let data = general_purpose::STANDARD.encode(&bytes);
     let reply = json!({
-        "path": rel_path_trimmed,
+        "path": raw_path.trim(),
         "mediaType": media_type.mime,
         "sizeBytes": bytes.len(),
         "data": data,
@@ -7219,6 +7232,36 @@ mod tests {
         assert!(slots[4].is_null());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn media_preview_accepts_both_spellings_of_a_symlinked_attachment_root() {
+        let _home = store::temp_home();
+        let workspace = tempfile::tempdir().unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(storage.path(), store::root().unwrap().join("attachments")).unwrap();
+        index::save(&[session_entry("s-media", "t-media", workspace.path(), None, None)]).unwrap();
+
+        let folder = store::attachments_dir("s-media").unwrap();
+        let original = folder.join("photo.png");
+        std::fs::write(&original, b"picture").unwrap();
+        let resolved = crate::paths::canonicalize(&original).unwrap();
+        assert_ne!(original, resolved);
+        for path in [original, resolved] {
+            let reply = read_session_media_preview("s-media", path.to_str().unwrap(), 4096).unwrap();
+            assert_eq!(general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap(), b"picture");
+        }
+
+        let other = store::attachments_dir("other").unwrap().join("photo.png");
+        std::fs::write(&other, b"other").unwrap();
+        let other = crate::paths::canonicalize(&other).unwrap();
+        let escape = folder.join("escape.png");
+        std::os::unix::fs::symlink(&other, &escape).unwrap();
+        for path in [other, escape] {
+            let err = read_session_media_preview("s-media", path.to_str().unwrap(), 4096).unwrap_err();
+            assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden");
+        }
+    }
+
     #[test]
     fn phase1_media_preview_enforces_path_confinement_and_wire_limits() {
         let _home = store::temp_home();
@@ -7244,7 +7287,25 @@ mod tests {
         assert_eq!(ok["sizeBytes"], png.len());
         assert_eq!(general_purpose::STANDARD.decode(ok["data"].as_str().unwrap()).unwrap(), png);
 
-        // Traversal, absolute path, and symlink escape are rejected with `path_forbidden`.
+        // Desktop links can name workspace files and this session's own attachments.
+        let attachments = store::attachments_dir("s-media").unwrap();
+        for (path, mime) in [
+            (repo.join("out/demo.MP4"), "video/mp4"),
+            (repo.join("out/demo.mov"), "video/quicktime"),
+            (attachments.join("demo.webm"), "video/webm"),
+            (attachments.join("photo.jpg"), "image/jpeg"),
+        ] {
+            std::fs::write(&path, b"media").unwrap();
+            let reply = read_session_media_preview("s-media", path.to_str().unwrap(), 4096).unwrap();
+            assert_eq!(reply["mediaType"], mime);
+            assert_eq!(reply["sizeBytes"], 5);
+        }
+        let other = store::attachments_dir("other-session").unwrap().join("clip.mp4");
+        std::fs::write(&other, b"private").unwrap();
+        assert!(read_session_media_preview("s-media", other.to_str().unwrap(), 4096).is_err());
+        assert!(read_session_media_preview("s-media", "out/demo.MP4", 128).is_err());
+
+        // Traversal, unrelated absolute paths, and symlink escape are rejected.
         for bad in ["../outside/secret.png", "/etc/passwd", outside.join("secret.png").to_str().unwrap()] {
             let err = dispatch_req(&host, &conn, &viewer, "session.mediaPreview", json!({ "sessionId": "s-media", "path": bad })).unwrap_err();
             assert_eq!(super::super::error_response("1", &err)["error"]["code"], "path_forbidden", "bad={bad}");

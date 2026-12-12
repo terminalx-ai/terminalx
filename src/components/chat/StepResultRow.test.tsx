@@ -41,12 +41,12 @@ describe("StepResultRow", () => {
     expect(raw.textContent).not.toContain("b15f8ee2");
   });
 
-  it("shows a spinner while the step runs and a check when it worked, with its screenshot", () => {
+  it("shows a text status while the step runs and a check when it worked, with its screenshot", () => {
     const ok = parseStepResult(JSON.stringify({ ok: true, action: "screenshot", url: "https://example.com/", screenshot: "data:image/png;base64,AAAA" }))!;
     const { rerender } = render(<StepResultRow result={ok} running />);
-    expect(screen.getByTestId("step-result-running")).toBeTruthy();
+    expect(screen.getByTestId("step-result-summary").textContent).toBe("Running…");
+    expect(screen.getByTestId("step-result").querySelector(".animate-spin")).toBeNull();
     rerender(<StepResultRow result={ok} />);
-    expect(screen.queryByTestId("step-result-running")).toBeNull();
     expect(screen.getByTestId("step-result").getAttribute("data-ok")).toBe("true");
     expect(screen.getByTestId("step-result-summary").textContent).toBe("Screenshot taken");
     fireEvent.click(screen.getByRole("button", { name: /Take screenshot/ }));

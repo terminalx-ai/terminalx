@@ -1,5 +1,6 @@
 import { fileName } from "@/lib/paths";
-import { callTarget, type ToolCall } from "@/lib/transcript";
+import { shellCommandInput, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
+import type { ToolCall } from "@/lib/transcript";
 
 const LEADING_CD = /^cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*/;
 
@@ -27,8 +28,6 @@ const PROPER_NOUN_PREFIXES = new Set([
   "Postgres",
   "SQLite",
 ]);
-
-const SHELL_TOOL_NAMES = new Set(["Bash", "shell", "commandExecution", "exec_command", "execute"]);
 
 /**
  * A shell command's first logical line (joining `\` + newline continuations)
@@ -569,6 +568,9 @@ function humanizeStage(stageTokens: string[], fullPipeline: string[][]): string 
         return "switch git branch";
       case "branch":
         return "check git branches";
+      case "remote":
+        return !rest.length || rest[0].startsWith("-") || rest[0] === "get-url" || rest[0] === "show"
+          ? "inspect git remotes" : "manage git remotes";
       case "commit":
         return "create git commit";
       case "push":
@@ -601,17 +603,26 @@ function humanizeStage(stageTokens: string[], fullPipeline: string[][]): string 
     }
   }
 
+  if (cmd === "terminalx" || cmd === "tnx") {
+    if (args[0] === "skills" && args[1] === "get") return "read TerminalX skill";
+    if (args[0] === "status") return "check TerminalX status";
+  }
+
   // `gh` (GitHub CLI)
   if (cmd === "gh") {
     const [group, action, ...rest] = args.filter((a) => !a.startsWith("-"));
     if (group === "pr") {
       if (action === "list") return "list pull requests";
-      if (action === "diff") return "fetch pull request diff";
+      const prUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\/?(?:[?#].*)?$/i;
+      const prNum = rest[0]?.match(prUrl)?.[1] ?? rest.find((arg) => /^#?\d+$/.test(arg))?.replace(/^#/, "");
+      const target = prNum ? `pull request #${prNum}` : "pull request";
+      if (action === "diff") return `fetch ${target} diff`;
       if (action === "create") return "create pull request";
-      if (action === "merge") return "merge pull request";
-      if (action === "comment" || action === "review") return "review pull request";
-      const prNum = rest.find((t) => /^#?\d+$/.test(t));
-      return prNum ? `check pull request #${prNum.replace(/^#/, "")}` : "check pull request";
+      if (action === "merge") return `merge ${target}`;
+      if (action === "edit") return `update ${target}${args.includes("--title") ? " title" : ""}`;
+      if (action === "checks") return `check ${target} CI status`;
+      if (action === "comment" || action === "review") return `review ${target}`;
+      return `check ${target}`;
     }
     if (group === "run" || group === "workflow") return "inspect CI run";
     if (group === "issue") return "check GitHub issue";
@@ -883,8 +894,9 @@ export function humanizeShellCommand(rawCommand: string): string {
  * Priority 2: deterministic `humanizeShellCommand(command)`.
  */
 export function shellSummaryOf(call: ToolCall): string {
-  const rawCommand = callTarget(call) ?? "";
+  const rawCommand = shellCommandInput(call.input);
   const described = extractShellDescription(call, rawCommand);
-  if (described) return described;
-  return humanizeShellCommand(rawCommand);
+  const summary = described || (rawCommand.trim() ? humanizeShellCommand(rawCommand) : "shell command");
+  // The row already supplies "Ran" or "Running".
+  return summary.replace(/^run\s+(?=\S)/i, "");
 }

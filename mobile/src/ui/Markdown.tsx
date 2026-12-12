@@ -234,7 +234,11 @@ function inline(tokens: Token[] | undefined, palette: Palette, linkify = true): 
         if (/^(javascript|data|vbscript|blob):/i.test(token.href)) return <Text key={index}>{token.text}</Text>;
         return <ChatLink key={index} href={token.href} label={token.text}>{inline(token.tokens, palette, false)}</ChatLink>;
       }
-      case "image": return <Text key={index} style={{ color: palette.muted }}>{token.text || "Image"}</Text>;
+      case "image": {
+        const label = token.text || "Image";
+        if (!linkify || /^(javascript|data|vbscript|blob):/i.test(token.href)) return <Text key={index}>{label}</Text>;
+        return <ChatLink key={index} href={token.href} label={label}>{label}</ChatLink>;
+      }
       case "codexFileCitation": {
         // Inside a link's text it stays the text it was: a link cannot hold another.
         if (!linkify) return <Text key={index}>{token.raw}</Text>;

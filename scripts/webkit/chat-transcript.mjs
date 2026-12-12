@@ -138,8 +138,13 @@ try {
     if (await liveFold.getAttribute('aria-expanded') === 'false') await liveFold.click();
     assert.match(await chat.innerText(), /Committed\s+ede0b4d Make slugify collapse punctuation and trim dashes/);
     const pushing = chat.getByTestId('tool-row').filter({ hasText: 'Pushing' });
-    const amber = await pushing.getByText('Pushing').evaluate((el) => getComputedStyle(el).color);
-    assert.equal(amber, await pushing.getByTestId('tool-running').evaluate((el) => getComputedStyle(el).color), 'spinner and verb share the amber');
+    assert.ok(await pushing.getByText('Pushing').evaluate((el) => el.classList.contains('text-warning')), 'running verb stays amber');
+    assert.equal(await pushing.locator('.animate-spin').count(), 0, 'no spinner before a running verb');
+    const commandStarts = await chat.getByTestId('turn-fold-body').last().getByTestId('tool-row').evaluateAll(
+      (rows) => rows.map((row) => row.querySelector('button > span').getBoundingClientRect().left),
+    );
+    assert.equal(commandStarts.length, 3);
+    assert.ok(Math.max(...commandStarts) - Math.min(...commandStarts) < 1, 'Ran, Committed and Pushing labels line up');
     assert.match(await chat.getByTestId('tool-exit').first().innerText(), /^exit 0 · 1\.0s$/);
     await page.screenshot({ path: join(shots, `${theme}-folded.png`), fullPage: false });
 

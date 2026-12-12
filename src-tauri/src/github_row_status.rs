@@ -18,16 +18,45 @@ pub(crate) struct Poll {
     pub limited: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View { Sidebar, Overview }
+
 // Direct PR lookups have no pullRequests connection. Only one last-commit
 // connection per known PR is charged; cleanup keeps its lightweight query.
-fn query(count: usize) -> String {
+fn query(count: usize, view: View) -> String {
     let variables: String = (0..count).map(|i| format!(",$p{i}:Int!")).collect();
-    let fields = "number title url state headRefName isCrossRepository headRefOid baseRefName isDraft mergeable mergeStateStatus mergeQueueEntry{id} commits(last:1){nodes{commit{statusCheckRollup{state}}}}";
+    let fields = match view {
+        View::Overview => "number title url state headRefName headRefOid isDraft",
+        View::Sidebar => "number title url state headRefName isCrossRepository headRefOid baseRefName isDraft mergeable mergeStateStatus mergeQueueEntry{id} commits(last:1){nodes{commit{statusCheckRollup{state}}}}",
+    };
     let aliases: String = (0..count).map(|i| format!("p{i}:pullRequest(number:$p{i}){{{fields}}}")).collect();
     format!("query($owner:String!,$name:String!{variables}){{repository(owner:$owner,name:$name){{{aliases}}} rateLimit{{cost limit remaining resetAt}}}}")
 }
 
 pub(crate) fn poll(cwd: &Path, urls: &[String]) -> Poll {
+    poll_view(cwd, urls, View::Sidebar)
+}
+
+/// Only read PRs in the checkout's own repository. Transcript links are
+/// untrusted and never select the host, owner or repository for this query.
+pub(crate) fn overview(cwd: &Path, urls: &[String]) -> Result<Vec<BranchPr>> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static PAUSED: Mutex<Option<Instant>> = Mutex::new(None);
+    if urls.is_empty() || crate::forge::kind_for(cwd) != Some(crate::forge::ForgeKind::Github) {
+        return Ok(Vec::new());
+    }
+    if PAUSED.lock().unwrap().is_some_and(|until| until > Instant::now()) {
+        bail!("GitHub PR status is rate limited");
+    }
+    let result = poll_view(cwd, urls, View::Overview);
+    if result.limited {
+        *PAUSED.lock().unwrap() = Some(Instant::now() + result.retry_after);
+    }
+    Ok(result.prs?.into_values().map(|row| row.pr).collect())
+}
+
+fn poll_view(cwd: &Path, urls: &[String], view: View) -> Poll {
     #[cfg(test)]
     let result: Result<(std::process::Output, Vec<String>)> = {
         let _ = (cwd, urls);
@@ -37,26 +66,30 @@ pub(crate) fn poll(cwd: &Path, urls: &[String]) -> Poll {
     let result: Result<(std::process::Output, Vec<String>)> = (|| {
         let repo = repo_ref(cwd)?;
         let prefix = format!("https://{}/{}/{}/pull/", repo.host, repo.owner, repo.name).to_lowercase();
-        let urls: Vec<_> = urls.iter().filter_map(|url| crate::pr_associations::identity(url).ok()).filter(|url| url.starts_with(&prefix)).collect::<BTreeSet<_>>().into_iter().collect();
+        let mut seen = BTreeSet::new();
+        let limit = if view == View::Overview { 100 } else { usize::MAX };
+        let urls: Vec<_> = urls.iter().filter_map(|url| crate::pr_associations::identity(url).ok())
+            .filter(|url| url.starts_with(&prefix) && seen.insert(url.clone()))
+            .take(limit).collect();
         // Foreign/unavailable associations stay unknown to the row reader.
         if urls.is_empty() { return Err(anyhow!("No associated PR in this repository")); }
         let mut command = gh()?;
         command.current_dir(cwd).args(["api", "graphql", "--include", "--hostname", &repo.host])
-            .args(["-f", &format!("query={}", query(urls.len())), "-f", &format!("owner={}", repo.owner), "-f", &format!("name={}", repo.name)])
+            .args(["-f", &format!("query={}", query(urls.len(), view)), "-f", &format!("owner={}", repo.owner), "-f", &format!("name={}", repo.name)])
             .env("GH_NO_UPDATE_NOTIFIER", "1");
         for (i, url) in urls.iter().enumerate() { command.args(["-F", &format!("p{i}={}", url.rsplit('/').next().unwrap())]); }
         Ok((output_within(command, BOUNDED)?, urls))
     })();
     match result {
-        Ok((out, urls)) => parse(&String::from_utf8_lossy(&out.stdout), out.status.success(), chrono::Utc::now(), &urls),
+        Ok((out, urls)) => parse(&String::from_utf8_lossy(&out.stdout), out.status.success(), chrono::Utc::now(), &urls, view),
         Err(error) => Poll { prs: Err(error), retry_after: POLL_INTERVAL, limited: false },
     }
 }
 
-fn parse_prs(value: &Value, urls: &[String]) -> Result<HashMap<String, RowPr>> {
+fn parse_prs(value: &Value, urls: &[String], view: View) -> Result<HashMap<String, RowPr>> {
     let repository = &value["data"]["repository"];
     if !repository.is_object() { bail!("GitHub did not return the repository"); }
-    urls.iter().enumerate().map(|(i, url)| {
+    let rows = urls.iter().enumerate().map(|(i, url)| {
         let value = &repository[format!("p{i}")];
         // The association proves ownership, including a PR from a fork. The
         // cross-repository filter belongs only to branch-name discovery.
@@ -64,10 +97,13 @@ fn parse_prs(value: &Value, urls: &[String]) -> Result<HashMap<String, RowPr>> {
         if crate::pr_associations::identity(&pr.url)? != *url { bail!("GitHub returned a different PR"); }
         let branch = value["headRefName"].as_str().context("GitHub did not return the PR branch")?.to_string();
         Ok((url.clone(), RowPr { branch, pr }))
-    }).collect()
+    });
+    // A mention can point at a deleted or inaccessible PR. Keep independent
+    // verified rows, while the sidebar still requires a complete response.
+    if view == View::Overview { Ok(rows.flatten().collect()) } else { rows.collect() }
 }
 
-fn parse(out: &str, success: bool, now: chrono::DateTime<chrono::Utc>, urls: &[String]) -> Poll {
+fn parse(out: &str, success: bool, now: chrono::DateTime<chrono::Utc>, urls: &[String], view: View) -> Poll {
     let normalized = out.replace("\r\n", "\n");
     let (headers, body) = normalized.split_once("\n\n").unwrap_or(("", &normalized));
     let status = headers.lines().next().and_then(|line| line.split_whitespace().nth(1)).and_then(|code| code.parse::<u16>().ok());
@@ -89,9 +125,13 @@ fn parse(out: &str, success: bool, now: chrono::DateTime<chrono::Utc>, urls: &[S
     let budget_low = remaining.is_some_and(|left| left <= reserve);
     let budget_wait = if budget_low { reset.map(|at| at.saturating_sub(now.timestamp()).saturating_add(1).max(0) as u64).unwrap_or(3600) } else { 0 };
     let retry_after = Duration::from_secs(retry.max(budget_wait).max(POLL_INTERVAL.as_secs()).min(7 * 24 * 3600));
+    let partial = view == View::Overview && !limited && errors.is_some_and(|errors| !errors.is_empty());
+    if partial && status.is_none_or(|code| code < 400) {
+        return Poll { prs: parse_prs(&value, urls, view), retry_after, limited: budget_low };
+    }
     let prs = if !success || status.is_some_and(|code| code >= 400) || errors.is_some_and(|errors| !errors.is_empty()) {
         Err(anyhow!("GitHub PR status is temporarily unavailable"))
-    } else { parse_prs(&value, urls) };
+    } else { parse_prs(&value, urls, view) };
     Poll { prs, retry_after, limited: limited || budget_low }
 }
 
@@ -105,7 +145,7 @@ mod tests {
 
     #[test]
     fn exact_pr_batch_has_only_one_connection_per_pr_and_cleanup_has_no_checks() {
-        let text = query(100);
+        let text = query(100, View::Sidebar);
         assert!(text.contains("$p99:Int!") && text.contains("p99:pullRequest(number:$p99)"));
         assert!(!text.contains("pullRequests(") && !text.contains("first:"));
         assert_eq!(text.matches("commits(last:1)").count(), 100);
@@ -116,8 +156,23 @@ mod tests {
     }
 
     #[test]
+    fn overview_keeps_verified_rows_when_another_mention_is_missing_or_mismatched() {
+        assert!(!query(3, View::Overview).contains("commits("));
+        let mut body = response(pr());
+        body["data"]["repository"]["p1"] = Value::Null;
+        body["data"]["repository"]["p2"] = pr();
+        body["errors"] = json!([{"type":"NOT_FOUND"}]);
+        let urls = [url(), url().replace("/7", "/8"), url().replace("/7", "/9")];
+        let result = parse(&body.to_string(), false, chrono::Utc::now(), &urls, View::Overview);
+        let rows = result.prs.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[&url()].pr.draft);
+        assert!(parse(&body.to_string(), false, chrono::Utc::now(), &urls, View::Sidebar).prs.is_err());
+    }
+
+    #[test]
     fn successful_titles_do_not_limit_polling_and_head_facts_are_parsed() {
-        let result = parse(&response(pr()).to_string(), true, chrono::Utc::now(), &[url()]);
+        let result = parse(&response(pr()).to_string(), true, chrono::Utc::now(), &[url()], View::Sidebar);
         assert!(!result.limited);
         assert_eq!(result.retry_after, POLL_INTERVAL);
         let parsed = &result.prs.unwrap()[&url()];
@@ -127,10 +182,10 @@ mod tests {
         assert_eq!(parsed.pr.checks.as_deref(), Some("FAILURE"));
         let mut without = pr();
         without["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = Value::Null;
-        assert_eq!(parse_prs(&response(without.clone()), &[url()]).unwrap()[&url()].pr.checks, None);
+        assert_eq!(parse_prs(&response(without.clone()), &[url()], View::Sidebar).unwrap()[&url()].pr.checks, None);
         without["commits"]["nodes"] = json!([]);
-        assert_eq!(parse_prs(&response(without), &[url()]).unwrap()[&url()].pr.checks.as_deref(), Some("UNKNOWN"));
-        assert!(parse_prs(&response(Value::Null), &[url()]).is_err());
+        assert_eq!(parse_prs(&response(without), &[url()], View::Sidebar).unwrap()[&url()].pr.checks.as_deref(), Some("UNKNOWN"));
+        assert!(parse_prs(&response(Value::Null), &[url()], View::Sidebar).is_err());
     }
 
     #[test]
@@ -145,7 +200,7 @@ mod tests {
         other["url"] = Value::String(other_url.clone());
         let mut body = response(fork);
         body["data"]["repository"]["p1"] = other;
-        let result = parse_prs(&body, &[url(), other_url.clone()]).unwrap();
+        let result = parse_prs(&body, &[url(), other_url.clone()], View::Sidebar).unwrap();
         assert_eq!(result.len(), 2);
         assert_eq!(result[&url()].pr.number, 7);
         assert_eq!(result[&other_url].pr.number, 8);
@@ -155,18 +210,18 @@ mod tests {
     fn only_structured_limits_pause_and_reserve_is_shared_with_other_tools() {
         let now = chrono::Utc::now();
         for out in ["HTTP/2.0 429 Too Many Requests\n\n{}", "HTTP/2.0 403 Forbidden\nRetry-After: 150\n\n{}", r#"{"errors":[{"type":"RATE_LIMITED","message":"limited"}]}"#] {
-            let result = parse(out, false, now, &[]);
+            let result = parse(out, false, now, &[], View::Sidebar);
             assert!(result.limited && result.prs.is_err());
         }
-        assert!(!parse("HTTP/2.0 403 Forbidden\n\n{}", false, now, &[]).limited);
+        assert!(!parse("HTTP/2.0 403 Forbidden\n\n{}", false, now, &[], View::Sidebar).limited);
         let mut body = response(pr());
         body["data"]["rateLimit"]["remaining"] = json!(1001);
         body["data"]["rateLimit"]["resetAt"] = json!((now + chrono::Duration::minutes(20)).to_rfc3339());
-        let low = parse(&body.to_string(), true, now, &[url()]);
+        let low = parse(&body.to_string(), true, now, &[url()], View::Sidebar);
         assert!(low.prs.is_ok() && low.limited);
         assert_eq!(low.retry_after, Duration::from_secs(1201));
         body["data"]["rateLimit"]["resetAt"] = json!((now - chrono::Duration::seconds(5)).to_rfc3339());
-        let skewed = parse(&body.to_string(), true, now, &[url()]);
+        let skewed = parse(&body.to_string(), true, now, &[url()], View::Sidebar);
         assert!(skewed.limited);
         assert_eq!(skewed.retry_after, POLL_INTERVAL);
     }

@@ -1,14 +1,17 @@
+import { ActivityList } from "./ActivityList";
 import { useEffect, useMemo, useState } from "react";
 import { parseStepResult, prettyJson } from "@/lib/stepResult";
 import { FoldedJson, StepResultRow } from "./StepResultRow";
-import { ArrowUpFromLine, Check, ChevronRight, CircleAlert, Clock, Copy, FileCode2, FilePen, FolderSearch, GitCommitHorizontal, Globe, ListChecks, Loader2, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
+import { Check, ChevronRight, CircleAlert, Clock, Copy, FileCode2, FilePen, FolderSearch, Globe, ListChecks, Puzzle, ShieldCheck, ShieldX, Terminal, Users } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/time";
+import { isShell, shellCommandInput, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import { callTarget, groupTargets, type ToolCall } from "@/lib/transcript";
 import { fileName, shortPath } from "@/lib/paths";
 import { DiffBlock, UnifiedBlock } from "./DiffBlock";
 import { LinkedText } from "./LinkedText";
+import { ShellCommandText } from "./Markdown";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { useDisclosure, useSearchRevealed, useSearchSection } from "./disclosures";
 import { editLineCounts } from "@/lib/turnChanges";
@@ -125,6 +128,7 @@ export function toolVerb(name: string, done: boolean): string {
     commandExecution: ["Running", "Ran"],
     exec_command: ["Running", "Ran"],
     execute: ["Running", "Ran"],
+    run_command: ["Running", "Ran"],
     apply_patch: ["Editing", "Edited"],
     fileChange: ["Editing", "Edited"],
     edit: ["Editing", "Edited"],
@@ -152,8 +156,6 @@ export function toolVerb(name: string, done: boolean): string {
   }
   return name;
 }
-
-const STREAMING_SHELL_TOOLS = new Set(["Bash", "shell", "commandExecution", "exec_command", "execute"]);
 
 function extractPartialStringField(partialJson: string, keys: readonly string[]): string {
   for (const key of keys) {
@@ -184,7 +186,7 @@ export function humanizeStreamingTool(
     const { verb, target } = humanizeToolSearchQuery(preview, false);
     return { verb, preview: target };
   }
-  if (STREAMING_SHELL_TOOLS.has(toolName)) {
+  if (SHELL_TOOL_NAMES.has(toolName)) {
     const described = extractPartialStringField(partialJson, ["description", "toolSummary", "summary", "title"]);
     if (described) {
       return { verb: "Running", preview: formatShellDescription(described) };
@@ -208,24 +210,13 @@ export function humanizeStreamingTool(
   return { verb: toolVerb(toolName, false), preview };
 }
 
-function isShell(call: ToolCall): boolean {
-  return (
-    call.toolType === "shell" ||
-    call.name === "Bash" ||
-    call.name === "shell" ||
-    call.name === "commandExecution" ||
-    call.name === "exec_command" ||
-    call.name === "execute"
-  );
-}
-
 function targetOf(call: ToolCall, cwd?: string): string {
   const input = (call.input ?? {}) as Record<string, unknown>;
   // A search names what it looked for first, then where: "tool_use_id" in src-tauri/src.
   if (call.toolType === "search" && typeof input.pattern === "string" && input.pattern) return `"${input.pattern}"`;
+  if (isShell(call)) return shellSummaryOf(call);
   const t = callTarget(call);
   if (!t) return "";
-  if (isShell(call)) return shellSummaryOf(call);
   if (call.toolType === "file_read" || call.toolType === "file_edit" || call.toolType === "file_write") return shortPath(t, cwd);
   return t;
 }
@@ -440,15 +431,15 @@ function ShellLeafCard({
         className="flex min-w-0 items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed select-text"
         data-testid="shell-leaf-command"
       >
-        <span className="shrink-0 text-faint select-none">
+        <span className="max-w-[35%] shrink-0 truncate text-faint select-none" title={promptPath}>
           {promptPath ? `${promptPath} $` : "$"}
         </span>
         <code
           {...commandSection}
           data-chat-search-tool
-          className="min-w-0 flex-1 whitespace-pre-wrap break-all sm:break-words text-foreground/90"
+          className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-foreground/90"
         >
-          <LinkedText text={command} context={linkContext} />
+          <ShellCommandText command={command} context={linkContext} />
         </code>
         <div className="flex shrink-0 items-center gap-1.5 pl-1">
           {exit != null && (
@@ -509,12 +500,12 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
     [shell, resultText, call.edits?.length, call.name, call.input, failed],
   );
   const prettyOutput = useMemo(() => (step || shell || !resultText ? null : prettyJson(resultText)), [step, shell, resultText]);
-  const command = shell ? callTarget(call) ?? "" : "";
+  const command = shell ? shellCommandInput(call.input) : "";
   const cleanedCommand = shell ? cleanShellCommandLabel(command) : "";
   const describedShell = shell ? extractShellDescription(call, command) : null;
   const git = shell && !describedShell ? gitStep(cleanedCommand) : null;
   const mcpCall = parseMcpToolName(call.name);
-  const Icon = git?.kind === "commit" ? GitCommitHorizontal : git?.kind === "push" ? ArrowUpFromLine : iconFor(call.toolType);
+  const Icon = iconFor(call.toolType);
   const rawInputJson =
     call.toolType === "other" && !shell && !call.edits?.length && call.input && typeof call.input === "object" && Object.keys(call.input as Record<string, unknown>).length > 0
       ? JSON.stringify(call.input, null, 2)
@@ -543,7 +534,6 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
   const verb = call.abandoned && !call.result ? "Interrupted" : git ? (done ? git.done : git.running) : toolVerb(call.name, done);
   // Calm settled shell rows omit noisy icons (even on non-zero exits, where the inline exit note explains it).
   const shellNonZeroExit = shell && exit != null && exit !== 0;
-  const showLeadingIcon = pending || (failed && !shellNonZeroExit) || !shell || !!git;
   const isHumanizedShellTarget = shell && !committed && !pushTarget;
   // The agent's own safety check held this call for a person (#775): which one, and whether it was let past.
   const safetyCheck = call.result?.safetyCheck;
@@ -551,17 +541,13 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
 
   if (step) return <StepResultRow result={step} durationMs={callDuration(call)} linkContext={linkContext} className="-mx-2" />;
 
-  const leadingVisual = pending ? (
-    paused ? (
-      <Clock className="size-3.5 shrink-0 text-warning" data-testid="tool-paused" />
-    ) : (
-      <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" data-testid="tool-running" />
-    )
+  const rowIcon = pending ? (
+    paused && <Clock className="size-3.5 shrink-0 text-warning" data-testid="tool-paused" />
   ) : failed && !shellNonZeroExit ? (
     <CircleAlert className="size-3.5 shrink-0 text-destructive" />
   ) : mcpCall ? (
     <McpServerBadge name={mcpCall.server} className="size-3.5" />
-  ) : showLeadingIcon ? (
+  ) : !shell ? (
     <Icon className={cn("size-3.5 shrink-0", toneFor(call.toolType))} />
   ) : null;
 
@@ -574,6 +560,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
           isHumanizedShellTarget ? "gap-1" : "gap-1.5",
           expandable && "cursor-pointer hover:bg-surface-hover",
         )}
+        aria-busy={pending && !paused}
         data-testid="tool-row"
       >
         {expandable ? (
@@ -584,7 +571,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
             aria-label={`${open ? "Collapse" : "Expand"} ${verb}${target ? ` ${target}` : ""}`}
             className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
-            {leadingVisual}
+            {!shell && rowIcon}
             <span
               className={cn(
                 "shrink-0",
@@ -602,7 +589,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
           </button>
         ) : (
           <span className="flex shrink-0 items-center gap-1.5">
-            {leadingVisual}
+            {!shell && rowIcon}
             <span
               className={cn(
                 "shrink-0",
@@ -650,6 +637,8 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
             · Exited with code {exit}
           </span>
         )}
+        {/* Keep shell verbs aligned across running, paused and finished commands. */}
+        {shell && rowIcon}
         {expandable && <RowChevron open={open} />}
         {/* Quiet exit 0 timing stays hidden at rest to avoid green clutter on collapsed rows, revealing gently on hover. */}
         {exit === 0 && (
@@ -662,7 +651,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
         )}
       </div>
       {open && hasBody && (
-          <div className={cn("mb-1.5 min-w-0", shell ? "" : "ml-5")}>
+        <div className="mb-1.5 min-w-0 pl-4">
           {call.edits?.length ? (
             <InlineEditDiffs key={rowKey} edits={call.edits} cwd={cwd} resultText={call.result?.text} />
           ) : null}
@@ -780,23 +769,19 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
         ...calls.filter((c) => !!c.result || !!c.abandoned),
         ...calls.filter((c) => !c.result && !c.abandoned),
       ];
-  const isShellGroup =
-    name === "Bash" ||
-    name === "shell" ||
-    name === "commandExecution" ||
-    name === "exec_command" ||
-    name === "execute";
+  const isShellGroup = calls.every(isShell);
   const isToolSearch = name === "ToolSearch" || name === "tool_search";
   const targets = isToolSearch ? [] : groupTargets(calls);
   const noun = isShellGroup ? "command" : isToolSearch ? "tool lookup" : "file";
   const verb = toolVerb(name, done);
-  const single = targets.length === 1 ? (isShellGroup ? shellSummaryOf(calls[0]) : shortPath(targets[0], cwd)) : null;
-  const count = targets.length || calls.length;
+  const single = isShellGroup
+    ? calls.length === 1 ? shellSummaryOf(calls[0]) : null
+    : targets.length === 1 ? shortPath(targets[0], cwd) : null;
+  const count = isShellGroup ? calls.length : targets.length || calls.length;
   const label = single ? `${verb} ${single}` : `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`;
   const Icon = iconFor(calls[0].toolType);
   // Red only while the group ended on a failure: one the agent got past is marked on its own row inside, not on the whole group.
   const endedFailed = !!calls[calls.length - 1]?.result?.isError;
-  const showGroupIcon = (!done && !open) || endedFailed || !isShellGroup;
   // Never pass shell command strings through fileName(): `/dev/null` or regex slashes produce
   // raw fragments like `null, src -name ...` on the group header.
   const names = isShellGroup
@@ -811,18 +796,15 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
       <div
         onClick={() => setOpen((o) => !o)}
         className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-control -mx-2 px-2 py-1 text-left text-xs transition-colors hover:bg-surface-hover"
+        aria-busy={!done && !paused}
         data-testid="tool-group-row"
       >
         <button type="button" onClick={(event) => { event.stopPropagation(); setOpen((o) => !o); }} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${label}`} className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
-          {!done && !open ? (
-            paused ? (
-              <Clock className="size-3.5 shrink-0 text-warning" />
-            ) : (
-              <Loader2 className="size-3.5 shrink-0 animate-spin text-warning" />
-            )
+          {!done ? (
+            paused && !open && <Clock className="size-3.5 shrink-0 text-warning" />
           ) : endedFailed ? (
             <CircleAlert className="size-3.5 shrink-0 text-destructive" />
-          ) : showGroupIcon ? (
+          ) : !isShellGroup ? (
             <Icon className={cn("size-3.5 shrink-0", toneFor(calls[0].toolType))} />
           ) : null}
           <span className={cn("shrink-0", !done ? "text-warning" : isShellGroup ? "text-muted-foreground transition-colors group-hover/tool:text-foreground" : "text-foreground/85")}>
@@ -843,11 +825,11 @@ export function ToolGroupRow({ name, calls, cwd, sessionId, tabId, linkContext, 
         <RowChevron open={open} />
       </div>
       {open && (
-          <div className="ml-1.5 min-w-0 border-l border-border-subtle/50 pl-3">
+        <ActivityList className="min-w-0 pl-4" testId="tool-group-body" liveCount={!done && !paused ? calls.length : undefined}>
           {orderedCalls.map((c) => (
             <ToolCallRow key={`${c.callId}:${c.seq}`} call={c} cwd={cwd} sessionId={sessionId} tabId={tabId} linkContext={linkContext} paused={paused} />
           ))}
-        </div>
+        </ActivityList>
       )}
     </div>
   );

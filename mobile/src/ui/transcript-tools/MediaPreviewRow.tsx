@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { lazy, Suspense, useContext, useEffect, useState, type ReactNode } from "react";
+import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AlertTriangle, FileImage, RefreshCw, X } from "lucide-react-native";
-import type { MediaPreviewLoader } from "@mobile/data/use-transcript-tools";
+import { AlertTriangle, FileImage, Play, RefreshCw, X } from "lucide-react-native";
+import type { MediaPreviewEntry, MediaPreviewLoader } from "@mobile/data/use-transcript-tools";
+import { mediaLinkPath } from "@mobile/data/media-path";
+import { MediaLinkContext } from "../mediaLink";
 import { useTheme } from "@mobile/ui/theme";
 
 export interface MediaPreviewRowProps {
@@ -10,28 +12,81 @@ export interface MediaPreviewRowProps {
   loader: MediaPreviewLoader;
 }
 
-/**
- * Inline host media thumbnails for agent-generated media files (`session.mediaPreview`,
- * PRO-631 `31.03`), with lazy loading, full-screen tap zoom, and oversized (> 5 MB)
- * or forbidden path fallbacks.
- */
+const VideoPreview = lazy(() => import("./VideoPreview"));
+
+/** One viewer per conversation so a virtualized row can scroll away without closing it. */
+export function MediaPreviewProvider({ children, loader }: { children: ReactNode; loader: MediaPreviewLoader }) {
+  const insets = useSafeAreaInsets();
+  const [path, setPath] = useState<string | null>(null);
+  const { load, supported } = loader;
+  useEffect(() => {
+    if (path && supported) void load(path);
+  }, [load, path, supported]);
+  const entry = path && supported ? loader.get(path) : null;
+  const close = () => setPath(null);
+  return <MediaLinkContext.Provider value={supported ? setPath : null}>
+    {children}
+    {path && entry ? (
+      <Modal visible animationType="fade" onRequestClose={close}>
+        <View style={[styles.lightbox, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 16 }]}>
+          <View style={styles.lightboxBar}>
+            <View style={styles.flex}>
+              <Text numberOfLines={1} style={styles.lightboxTitle}>{path.split("/").pop()}</Text>
+              {entry.status === "loaded" && <Text style={styles.lightboxMeta}>{formatBytes(entry.sizeBytes)}</Text>}
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close media preview" hitSlop={10} onPress={close} style={styles.closeBtn}>
+              <X size={20} color="#ffffff" />
+            </Pressable>
+          </View>
+          <View style={styles.content}>
+            <MediaContent key={path} entry={entry} retry={() => void load(path, { force: true })} />
+          </View>
+        </View>
+      </Modal>
+    ) : null}
+  </MediaLinkContext.Provider>;
+}
+
+function MediaContent({ entry, retry }: { entry: MediaPreviewEntry; retry: () => void }) {
+  const [broken, setBroken] = useState(false);
+  if ("message" in entry) {
+    return <>
+      <Text style={styles.lightboxTitle}>{entry.message}</Text>
+      {entry.status === "error" && <Pressable accessibilityRole="button" onPress={retry}>
+        <Text style={styles.lightboxTitle}>Retry</Text>
+      </Pressable>}
+    </>;
+  }
+  const spinner = <ActivityIndicator color="white" accessibilityLabel="Loading preview" />;
+  if (entry.status !== "loaded") return spinner;
+  if (entry.mediaType.startsWith("video/")) {
+    return <Suspense fallback={spinner}><VideoPreview uri={entry.uri} mediaType={entry.mediaType} /></Suspense>;
+  }
+  if (broken) return <Text style={styles.lightboxTitle}>This device couldn’t display the image.</Text>;
+  return (
+    <ScrollView maximumZoomScale={5} centerContent style={styles.lightboxImage} contentContainerStyle={styles.flex}>
+      <Image source={{ uri: entry.uri }} onError={() => setBroken(true)} resizeMode="contain" style={styles.lightboxImage} />
+    </ScrollView>
+  );
+}
+
+/** Tool results show image thumbnails. A video opens its native player on tap. */
 export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
   const { palette } = useTheme();
-  const insets = useSafeAreaInsets();
-  const [expanded, setExpanded] = useState<{ uri: string; name: string; meta: string } | null>(null);
-
+  const preview = useContext(MediaLinkContext);
   const { supported, load } = loader;
   useEffect(() => {
     if (!supported) return;
     for (const path of paths) {
-      void load(path);
+      void load(mediaLinkPath(path) ?? path);
     }
   }, [paths, supported, load]);
 
   return (
     <View testID="media-preview-row" style={styles.wrap}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
-        {paths.map((path) => {
+        {paths.map((raw) => {
+          const path = mediaLinkPath(raw) ?? raw;
           const entry = loader.get(path);
           const fileName = path.split(/[\\/]/).pop() || path;
           const ext = fileName.includes(".") ? fileName.split(".").pop()!.toUpperCase().slice(0, 5) : "IMG";
@@ -40,13 +95,15 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
             const sizeLabel = formatBytes(entry.sizeBytes);
             return (
               <Pressable
-                key={path}
+                key={raw}
                 accessibilityRole="button"
                 accessibilityLabel={`Preview ${fileName} (${sizeLabel})`}
-                onPress={() => setExpanded({ uri: entry.uri, name: fileName, meta: `${ext} · ${sizeLabel}` })}
+                onPress={() => preview?.(path)}
                 style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
               >
-                <Image source={{ uri: entry.uri }} accessibilityLabel={fileName} style={[styles.thumb, { backgroundColor: palette.raised }]} />
+                {entry.mediaType.startsWith("video/") ? (
+                  <View style={[styles.thumb, styles.play, { backgroundColor: palette.raised }]}><Play color={palette.accent} size={28} /></View>
+                ) : <Image source={{ uri: entry.uri }} accessibilityLabel={fileName} style={[styles.thumb, { backgroundColor: palette.raised }]} />}
                 <View style={styles.cardFoot}>
                   <View style={[styles.extBadge, { backgroundColor: palette.raised }]}>
                     <Text style={[styles.extText, { color: palette.accent }]}>{ext}</Text>
@@ -61,7 +118,7 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
           if (entry.status === "oversized") {
             return (
               <View
-                key={path}
+                key={raw}
                 testID={`media-oversized-${fileName}`}
                 style={[styles.card, styles.fallbackCard, { backgroundColor: palette.card, borderColor: `${palette.warning}55` }]}
               >
@@ -77,7 +134,7 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
           if (entry.status === "forbidden") {
             return (
               <View
-                key={path}
+                key={raw}
                 style={[styles.card, styles.fallbackCard, { backgroundColor: palette.card, borderColor: palette.border }]}
               >
                 <FileImage size={18} color={palette.muted} />
@@ -90,7 +147,7 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
           if (entry.status === "error") {
             return (
               <Pressable
-                key={path}
+                key={raw}
                 accessibilityRole="button"
                 accessibilityLabel={`Retry preview for ${fileName}`}
                 onPress={() => void loader.load(path, { force: true })}
@@ -107,7 +164,7 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
 
           return (
             <View
-              key={path}
+              key={raw}
               style={[styles.card, styles.fallbackCard, { backgroundColor: palette.card, borderColor: palette.border }]}
             >
               <FileImage size={18} color={palette.faint} />
@@ -117,29 +174,6 @@ export function MediaPreviewRow({ paths, loader }: MediaPreviewRowProps) {
           );
         })}
       </ScrollView>
-
-      {expanded ? (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setExpanded(null)}>
-          <View style={[styles.lightbox, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 16 }]}>
-            <View style={styles.lightboxBar}>
-              <View style={styles.flex}>
-                <Text numberOfLines={1} style={styles.lightboxTitle}>{expanded.name}</Text>
-                <Text style={styles.lightboxMeta}>{expanded.meta}</Text>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Close image preview"
-                hitSlop={10}
-                onPress={() => setExpanded(null)}
-                style={styles.closeBtn}
-              >
-                <X size={20} color="#ffffff" />
-              </Pressable>
-            </View>
-            <Image source={{ uri: expanded.uri }} resizeMode="contain" style={styles.lightboxImage} />
-          </View>
-        </Modal>
-      ) : null}
     </View>
   );
 }
@@ -155,6 +189,7 @@ const styles = StyleSheet.create({
   wrap: { paddingVertical: 4 },
   row: { gap: 10 },
   card: { width: 148, borderRadius: 13, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", padding: 7, gap: 5 },
+  play: { alignItems: "center", justifyContent: "center" },
   thumb: { width: "100%", height: 96, borderRadius: 8 },
   cardFoot: { flexDirection: "row", alignItems: "center", gap: 5 },
   extBadge: { borderRadius: 5, paddingHorizontal: 5, paddingVertical: 1 },
@@ -163,7 +198,8 @@ const styles = StyleSheet.create({
   sizeText: { fontSize: 11 },
   fallbackCard: { minHeight: 118, justifyContent: "center", alignItems: "flex-start", padding: 10, gap: 6 },
   fallbackMsg: { fontSize: 11, lineHeight: 15 },
-  lightbox: { flex: 1, backgroundColor: "rgba(0,0,0,0.92)", paddingHorizontal: 16, gap: 12 },
+  content: { flex: 1, justifyContent: "center", alignItems: "center", gap: 20 },
+  lightbox: { flex: 1, backgroundColor: "#080808", paddingHorizontal: 16, gap: 12 },
   lightboxBar: { flexDirection: "row", alignItems: "center", gap: 12 },
   lightboxTitle: { color: "#ffffff", fontSize: 15, fontWeight: "600" },
   lightboxMeta: { color: "rgba(255,255,255,0.65)", fontSize: 12 },

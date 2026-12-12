@@ -101,6 +101,7 @@ import { canResizeTerminalTab, useShellTerminals } from "@mobile/terminal/shell-
 import { useTerminalViewportResize, type TerminalSize } from "@mobile/terminal/viewport-resize";
 import { evictConversationKey, holdSend, releaseSend, showConversation, takeHeldSend, useConversationState } from "@mobile/state/conversation-state";
 import { addPasteImageListener, type PastedImage } from "../../modules/paste-image";
+import { MediaPreviewProvider } from "@mobile/ui/transcript-tools/MediaPreviewRow";
 import { PromptImageContext } from "@mobile/ui/PromptImages";
 import { useHostFeatures } from "@mobile/state/host-features";
 import { BotQuestionOver } from "@mobile/ui/BotQuestionSheet";
@@ -1035,7 +1036,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   // The view makes room for the keyboard with padding, which a floating composer ignores: the inner view is what shrinks, and the composer floats at its foot.
   const latestTurnSeq = promptMap.entries.length > 0 ? promptMap.entries[promptMap.entries.length - 1].seq : null;
 
-  return <PromptImageContext.Provider value={imageSource}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? (
+  return <PromptImageContext.Provider value={imageSource}><MediaPreviewProvider key={`${hostId}:${sessionId}`} loader={mediaLoader}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? (
     <View testID="transcript-tools-bar" style={[styles.toolsStrip, { borderBottomColor: palette.border }]}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.toolsStripContent}>
         <Pressable
@@ -1164,7 +1165,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     onNotePosted={addNote}
     onOpenTab={openTab}
     onSendingChange={setSending}
-  /></View></KeyboardAvoidingView></TranscriptToolsContext.Provider></PromptImageContext.Provider>;
+  /></View></KeyboardAvoidingView></TranscriptToolsContext.Provider></MediaPreviewProvider></PromptImageContext.Provider>;
 }
 
 /**

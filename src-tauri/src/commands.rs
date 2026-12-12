@@ -4954,6 +4954,11 @@ pub async fn pr_associations_batch(session_keys: Vec<String>) -> CmdResult<std::
 }
 
 #[tauri::command]
+pub async fn pr_overview(cwd: String, urls: Vec<String>) -> CmdResult<Vec<crate::github::BranchPr>> {
+    github_work(move || crate::github::rows::overview(Path::new(&cwd), &urls).map_err(err)).await.map_err(err)?
+}
+
+#[tauri::command]
 pub async fn pr_list(cwd: String, branch: String, authority: Option<crate::data_privacy::Ticket>) -> CmdResult<Vec<crate::github::PullRequest>> {
     github_action_work(authority, move || crate::forge::for_project(Some(Path::new(&cwd))).and_then(|forge| forge.prs_for_branch(Path::new(&cwd), &branch)).map_err(err)).await.map_err(err)?
 }
