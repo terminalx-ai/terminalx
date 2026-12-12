@@ -6,12 +6,12 @@ import * as ImagePicker from "expo-image-picker";
 import { File as ExpoFile } from "expo-file-system";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ArrowUp, ArrowUpRight, Bookmark, CornerDownLeft, FileText, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, Mic, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
+import { ArrowUp, ArrowUpRight, AudioLines, Bookmark, CornerDownLeft, FileText, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, Mic, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import type { PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
-import { mergeEvents, type AddTabInput, type AttachmentInput, type ChatNote, type DeviceScope, type HostSnippet, type ShellTerminalTab, type TurnCheckpointSummary } from "@mobile/data/host-api";
+import { mergeEvents, type AddTabInput, type AttachmentInput, type ChatNote, type DeviceScope, type HostSnippet, type ShellTerminalTab, type TurnCheckpointSummary, type VoiceVadMode } from "@mobile/data/host-api";
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
 import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "@mobile/data/local-crypto";
 import { retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "@mobile/data/transcript-sync";
@@ -50,6 +50,11 @@ import { Glass } from "@mobile/ui/glass";
 import { EdgeFade } from "@mobile/ui/EdgeFade";
 import { useDictation } from "@mobile/ui/useDictation";
 import { useTwoWayVoice } from "@mobile/ui/useTwoWayVoice";
+import { useDuplexVoiceTransport } from "@mobile/voice/duplex-transport";
+import { useReadAloud } from "@mobile/voice/read-aloud";
+import type { MobilePlatformInfo } from "@mobile/voice/twoWayVoice";
+import { ReadingAloudBar } from "@mobile/ui/voice/ReadingAloudBar";
+import { VoiceModeBar } from "@mobile/ui/voice/VoiceModeBar";
 import { clipboardImage, pasteFromMenu } from "@mobile/ui/clipboard-image";
 import { Waveform } from "@mobile/ui/Waveform";
 import { conversationKey, providerName } from "@mobile/data/conversations";
@@ -158,6 +163,14 @@ export default function SessionScreen() {
   const hasShellTerminals = features?.shellTerminals === 1 && typeof app.api?.hasShellTerminals === "function";
   const hasIssuesPipeline = features?.issuesPipeline === 1 && typeof app.api?.hasIssuesPipeline === "function";
   const hasSwarmOrchestration = features?.swarmOrchestration === 1 && typeof app.api?.hasSwarmOrchestration === "function";
+  const hasVoiceDuplex =
+    features?.voiceDuplex === 1
+    && typeof app.api?.hasVoiceDuplex === "function"
+    && typeof app.api?.voiceStart === "function"
+    && typeof app.api?.voiceStop === "function"
+    && typeof app.api?.voiceInterrupt === "function"
+    && typeof app.api?.voiceSendAudioChunk === "function"
+    && typeof app.api?.voiceStatus === "function";
   // Whether this Mac takes an answer to an agent's question from a phone (#979): null until it has said.
   const answersQuestions = features ? features.questions === 1 : null;
   const [adding, setAdding] = useState(false);
@@ -513,6 +526,7 @@ export default function SessionScreen() {
         deviceScope={deviceScope}
         hasComposerExtras={hasComposerExtras}
         hasTranscriptTools={hasTranscriptTools}
+        hasVoiceDuplex={hasVoiceDuplex}
       />
     ) : (
       <TerminalPane
@@ -581,7 +595,7 @@ function findRowKeyForSearchHit(items: readonly ConversationItem[], hit: Transcr
   return null;
 }
 
-function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools }: {
+function ChatPane({ hostId, sessionId, tabId, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasVoiceDuplex }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -595,6 +609,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
   deviceScope: DeviceScope | null;
   hasComposerExtras: boolean;
   hasTranscriptTools: boolean;
+  hasVoiceDuplex: boolean;
 }) {
   const app = useApp();
   const words = useHostWords();
@@ -793,6 +808,21 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
 
   const agentLabel = harness ? providerName(harness) : "Agent";
 
+  // PRO-642: Per-message Read Aloud (TTS) controller with host synthesis + on-device fallback.
+  // Pass `app.api` on initial mount because `useReadAloud` creates its controller once; `play()` itself checks `api.hasVoiceDuplex()`.
+  const readAloudApi = useMemo(
+    () => (typeof app.api?.hasVoiceDuplex === "function" && typeof app.api?.voiceTtsSynthesize === "function" ? app.api : null),
+    [app.api],
+  );
+  const readAloud = useReadAloud({ api: readAloudApi });
+  const handleReadAloud = useCallback((itemId: string, text: string) => {
+    if (readAloud.activeMessageId === itemId && (readAloud.isPlaying || readAloud.isPaused)) {
+      void readAloud.togglePause();
+      return;
+    }
+    void readAloud.play(itemId, text);
+  }, [readAloud]);
+
   const promoteNote = useCallback(async (note: ChatNote) => {
     if (!canDrive || !connected || promotingNoteId !== null || typeof app.api?.promoteNotes !== "function") return;
     setPromotingNoteId(note.id);
@@ -977,7 +1007,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
         ) : null}
       </ScrollView>
     </View>
-  ) : null}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
+  ) : null}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={handleReadAloud} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
   ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
   : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} />{hasTranscriptTools ? (
@@ -1040,6 +1070,9 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     canDrive={canDrive}
     deviceScope={deviceScope}
     hasComposerExtras={hasComposerExtras}
+    hasVoiceDuplex={hasVoiceDuplex}
+    agentLabel={agentLabel}
+    readAloud={readAloud}
     onHeightChange={setComposerHeight}
     onNotePosted={addNote}
     onOpenTab={openTab}
@@ -1052,7 +1085,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
  * re-render `ChatPane` or `TranscriptList`. Draft writes to `AsyncStorage`
  * are debounced and flushed on unmount.
  */
-const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
+const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -1068,6 +1101,9 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   canDrive: boolean;
   deviceScope: DeviceScope | null;
   hasComposerExtras: boolean;
+  hasVoiceDuplex: boolean;
+  agentLabel: string;
+  readAloud: ReturnType<typeof useReadAloud>;
   onHeightChange(height: number): void;
   onNotePosted(note: ChatNote): void;
   onOpenTab(tabId: string): void;
@@ -1166,6 +1202,49 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   // Speaking into the composer: what is said goes after what was already typed.
   const typedBefore = useRef("");
   const twoWayVoice = useTwoWayVoice();
+  const voicePlatform = useMemo<MobilePlatformInfo>(() => {
+    const rawOs = Platform?.OS;
+    const os: MobilePlatformInfo["os"] =
+      rawOs === "ios" || rawOs === "android" || rawOs === "web" ? rawOs : "unknown";
+    return { os, osVersion: Platform?.Version ?? 0 };
+  }, []);
+  const duplexVoiceApi = useMemo(
+    () =>
+      typeof app.api?.hasVoiceDuplex === "function"
+      && typeof app.api?.voiceStart === "function"
+      && typeof app.api?.voiceStop === "function"
+      && typeof app.api?.voiceInterrupt === "function"
+      && typeof app.api?.voiceSendAudioChunk === "function"
+      && typeof app.api?.voiceStatus === "function"
+        ? app.api
+        : null,
+    [app.api],
+  );
+  const duplexVoice = useDuplexVoiceTransport({
+    api: duplexVoiceApi,
+    sessionId,
+    tabId,
+    platform: voicePlatform,
+    onTranscript: (spoken, isFinal) => {
+      if (!isFinal || !spoken.trim()) return;
+      draftEdited.current = true;
+      setHeld(false);
+      setDraft((current) => {
+        const next = current.trim() ? `${current.trimEnd()} ${spoken.trim()}` : spoken.trim();
+        scheduleDraftSave(next);
+        return next;
+      });
+    },
+  });
+  const [voiceLevels, setVoiceLevels] = useState<number[]>(() => Array<number>(20).fill(0));
+  const [pttPressed, setPttPressed] = useState(false);
+  const [voiceErrorDismissed, setVoiceErrorDismissed] = useState(false);
+  useEffect(() => {
+    if (!duplexVoice.snapshot.active) return;
+    const level = Math.max(duplexVoice.snapshot.inputLevel, duplexVoice.snapshot.rms);
+    setVoiceLevels((prev) => [...prev.slice(1), Math.max(0, Math.min(1, level))]);
+  }, [duplexVoice.snapshot.active, duplexVoice.snapshot.inputLevel, duplexVoice.snapshot.rms]);
+
   const dictation = useDictation((said) => {
     draftEdited.current = true;
     setHeld(false);
@@ -1176,15 +1255,57 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   }, {
     onVolumeLevel: (level) => {
       if (twoWayVoice.active) twoWayVoice.handleInputVolume(level);
+      if (duplexVoice.snapshot.active) duplexVoice.transport.handleInputVolume(level);
     },
   });
-  const beginDictation = async () => { typedBefore.current = draft.trimEnd(); await dictation.start(); };
+  const beginDictation = async () => {
+    if (readAloud.state !== "idle") void readAloud.stop();
+    typedBefore.current = draft.trimEnd();
+    await dictation.start();
+  };
   // Cancelled, what was said goes: the draft is what it was before.
   const cancelDictation = () => {
     dictation.cancel();
     if (twoWayVoice.active) twoWayVoice.interrupt(true);
     setDraft(typedBefore.current);
     scheduleDraftSave(typedBefore.current);
+  };
+
+  const startVoiceMode = async () => {
+    if (!hasVoiceDuplex || !canDrive || !available || !connected || isViewer) return;
+    if (readAloud.state !== "idle") void readAloud.stop();
+    if (dictation.listening) dictation.cancel();
+    setVoiceErrorDismissed(false);
+    setPttPressed(false);
+    await duplexVoice.start({
+      vadMode: duplexVoice.snapshot.vadMode,
+      bargeInEnabled: true,
+    });
+  };
+  const stopVoiceMode = async () => {
+    setPttPressed(false);
+    await duplexVoice.stop(true);
+  };
+  const toggleVoiceMode = () => {
+    if (duplexVoice.snapshot.active || duplexVoice.snapshot.starting) {
+      void stopVoiceMode();
+    } else {
+      void startVoiceMode();
+    }
+  };
+  const handleChangeVadMode = (mode: VoiceVadMode) => {
+    duplexVoice.setVadMode(mode);
+    setPttPressed(false);
+    duplexVoice.transport.setMuted(mode === "push_to_talk");
+  };
+  const handlePttPressIn = () => {
+    setPttPressed(true);
+    duplexVoice.transport.setMuted(false);
+  };
+  const handlePttPressOut = () => {
+    setPttPressed(false);
+    duplexVoice.transport.setMuted(true);
+    void duplexVoice.transport.sendPcmFrame(new Uint8Array(2), { isFinal: true });
   };
 
   /** `released`: the held message, now that the phone is connected (from this screen or from the app, if it was left). */
@@ -1565,6 +1686,34 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       {dictation.error ? <Text accessibilityLiveRegion="polite" style={[styles.attachmentError, { color: palette.danger }]}>{dictation.error}</Text> : null}
       {/* What the agent is doing now, right under the latest card and over the composer (22.03). Not connected, the line would only repeat what was true when the phone last heard: it goes, and the connection says why (22.01). */}
       {connected ? <StatusLine state={status} onStop={controls && !isViewer ? controls.interrupt : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
+      {/* PRO-642: Active Full-Duplex Voice Mode bar (phases, waveform, barge-in, PTT, recovery). */}
+      {hasVoiceDuplex && canDrive ? (
+        <VoiceModeBar
+          snapshot={voiceErrorDismissed ? { ...duplexVoice.snapshot, lastError: null } : duplexVoice.snapshot}
+          levels={voiceLevels}
+          agentName={agentLabel}
+          pttPressed={pttPressed}
+          onStart={() => void startVoiceMode()}
+          onStop={() => void stopVoiceMode()}
+          onInterrupt={() => void duplexVoice.interrupt("user_interrupt", true)}
+          onToggleMute={() => { duplexVoice.toggleMute(); }}
+          onChangeVadMode={handleChangeVadMode}
+          onPushToTalkPressIn={handlePttPressIn}
+          onPushToTalkPressOut={handlePttPressOut}
+          onResume={() => void startVoiceMode()}
+          onDismissError={() => setVoiceErrorDismissed(true)}
+        />
+      ) : null}
+      {/* PRO-642: Per-message Read Aloud (TTS) playback bar. */}
+      {readAloud.state !== "idle" ? (
+        <ReadingAloudBar
+          snapshot={readAloud.snapshot}
+          speakerLabel={agentLabel}
+          onTogglePause={() => void readAloud.togglePause()}
+          onStop={() => void readAloud.stop()}
+          onChangeRate={readAloud.setRate}
+        />
+      ) : null}
       {/* A held message is still to go, so the line says so until it does (#983); nothing else about a send is kept. */}
       {available && held && !sendFailure ? <View style={styles.feedbackLine}><Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.muted }]}>Sends when connected.</Text></View> : null}
       {sendFailure ? <View style={styles.feedbackLine}><Text accessibilityLiveRegion="polite" style={[styles.sendFeedback, { color: palette.danger }]}>{sendFailure.message}</Text>{sendFailure.resend ? <Button label="Resend" kind="secondary" disabled={sendDisabled} onPress={() => void send()} style={styles.resend} /> : null}</View> : null}
@@ -1609,6 +1758,30 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
             </> : null}
           </ScrollView>
           {dictation.available ? <IconButton label="Dictate" icon={<Mic size={20} color={palette.muted} />} disabled={!available || sending || isViewer} onPress={() => void beginDictation()} /> : null}
+          {hasVoiceDuplex && canDrive ? (
+            <Pressable
+              testID="composer-voice-mode-button"
+              accessibilityRole="button"
+              accessibilityLabel={duplexVoice.snapshot.active ? "Voice Mode active" : "Start Voice Mode"}
+              accessibilityState={{ selected: duplexVoice.snapshot.active, disabled: !available || !connected || sending || isViewer }}
+              disabled={!available || !connected || sending || isViewer}
+              hitSlop={6}
+              onPress={toggleVoiceMode}
+              style={[
+                duplexVoice.snapshot.active ? styles.voiceLivePill : styles.voiceToggleBtn,
+                {
+                  backgroundColor: duplexVoice.snapshot.active ? palette.accent : palette.raised,
+                  borderColor: duplexVoice.snapshot.active ? palette.accent : palette.border,
+                  opacity: !available || !connected || sending || isViewer ? 0.4 : 1,
+                },
+              ]}
+            >
+              <AudioLines size={duplexVoice.snapshot.active ? 15 : 17} color={duplexVoice.snapshot.active ? palette.accentInk : palette.ink} />
+              {duplexVoice.snapshot.active ? (
+                <Text style={[styles.voiceLiveText, { color: palette.accentInk }]}>Live</Text>
+              ) : null}
+            </Pressable>
+          ) : null}
           {action}
         </View>}
       </Glass>
@@ -2126,6 +2299,9 @@ const styles = StyleSheet.create({
   attachmentError: { fontSize: 13, lineHeight: 18, paddingHorizontal: 6 },
   disabled: { opacity: 0.4 },
   composeInput: { minHeight: 22, maxHeight: 150, padding: 0, fontSize: 16, lineHeight: 21 },
+  voiceToggleBtn: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  voiceLivePill: { minHeight: 32, paddingHorizontal: 10, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center", gap: 5 },
+  voiceLiveText: { fontSize: 12, fontWeight: "700" },
   send: { width: 32, height: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
   detail: { fontSize: 12, marginTop: 2 },
   terminalOutput: { paddingHorizontal: 11, paddingVertical: 13 },

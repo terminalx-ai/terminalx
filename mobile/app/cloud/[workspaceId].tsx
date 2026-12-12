@@ -58,6 +58,8 @@ import { CloudBotQuestions } from "@mobile/ui/CloudBotQuestions";
 import { SessionChangesModal } from "@mobile/components/SessionChangesModal";
 import { useDictation } from "@mobile/ui/useDictation";
 import { Waveform } from "@mobile/ui/Waveform";
+import { useReadAloud } from "@mobile/voice/read-aloud";
+import { ReadingAloudBar } from "@mobile/ui/voice/ReadingAloudBar";
 import { CloudControlsSheet } from "@mobile/ui/cloud/CloudControlsSheet";
 import { CloudTerminalPane } from "@mobile/ui/cloud/CloudTerminalPane";
 import { CloudWakeSheet } from "@mobile/ui/cloud/CloudWakeSheet";
@@ -602,6 +604,16 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
       : offlineAttachmentSizeGuidance(draft, attachments);
   }, [attachments, draft, session, stopped]);
 
+  // PRO-642: Per-message Read Aloud (TTS) in Cloud Workspaces (on-device TTS with progress/pause/stop).
+  const readAloud = useReadAloud();
+  const handleReadAloud = useCallback((itemId: string, text: string) => {
+    if (readAloud.activeMessageId === itemId && (readAloud.isPlaying || readAloud.isPaused)) {
+      void readAloud.togglePause();
+      return;
+    }
+    void readAloud.play(itemId, text);
+  }, [readAloud]);
+
   // OS Speech-to-Text Dictation (`useDictation` + `Waveform`, PRO-632, board 32.01).
   const typedBefore = useRef("");
   const dictation = useDictation((said) => {
@@ -611,6 +623,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
     session.typingIn(tabId);
   });
   const beginDictation = async () => {
+    if (readAloud.state !== "idle") void readAloud.stop();
     typedBefore.current = draft.trimEnd();
     await dictation.start();
   };
@@ -810,6 +823,9 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
       earlier={tab?.truncated ? <Text style={[styles.notice, { color: palette.muted }]}>Earlier messages are not in the saved conversation.</Text> : null}
       ListEmptyComponent={tab?.noKey ? <EmptyState title="Not readable on this phone yet" detail={codeText("no-key")!} /> : <EmptyState title="No conversation yet" detail={live ? "This tab has not published any turns." : "Nothing has been saved for this tab."} />}
       renderItem={renderCloudTurn}
+      onReadAloud={handleReadAloud}
+      readingItemId={readAloud.activeMessageId}
+      readingPaused={readAloud.isPaused}
       latest={<>
         {transcript.compacting ? <CompactingLine /> : null}
         {transcript.pendingAsks.map((ask) => ask.kind === "questions"
@@ -833,6 +849,17 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
         {held.length && mayWrite ? <Button label={held.length === 1 ? "Send it and start the workspace" : `Send ${held.length} messages and start the workspace`} kind="secondary" disabled={sending} onPress={sendHeld} style={styles.held} /> : null}
       </>} />
     {failure ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{failure}</Text> : null}
+    {readAloud.state !== "idle" ? (
+      <View style={styles.readAloudWrap}>
+        <ReadingAloudBar
+          snapshot={readAloud.snapshot}
+          speakerLabel={tab?.title ?? "Assistant"}
+          onTogglePause={() => void readAloud.togglePause()}
+          onStop={() => void readAloud.stop()}
+          onChangeRate={readAloud.setRate}
+        />
+      </View>
+    ) : null}
     {promptNotSent && draft.trim() ? <View style={styles.promptNotice}><Notice testID="prompt-not-sent" tone="warning" text={START_WORDS.promptNotSent} /></View> : null}
     {startBarShown(listedState, starting, live, stop) && (!sendStarts || stop !== null)
       ? <StartBar catalog={catalog} orgId={orgId} workspaceId={workspaceId} role={roleHere} creatorId={catalog.workspace(orgId, workspaceId)?.createdBy ?? null} starting={starting} />
@@ -1092,6 +1119,7 @@ const styles = StyleSheet.create({
   held: { marginTop: 10 },
   emptyAction: { paddingHorizontal: 24, marginTop: 4 },
   goneHelp: { maxWidth: "88%", textAlign: "right" },
+  readAloudWrap: { paddingHorizontal: 12, paddingBottom: 6 },
   promptNotice: { paddingHorizontal: 12, paddingBottom: 8 },
   viewToggle: {
     minHeight: 38,
