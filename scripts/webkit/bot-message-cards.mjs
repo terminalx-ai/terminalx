@@ -152,18 +152,31 @@ async function wheelChat(page, by) {
   if (!point) throw new Error("no point of the chat is free to scroll it from");
   await page.mouse.move(point.x, point.y);
   await page.mouse.wheel(0, by);
-  await page.evaluate((before) => new Promise((resolve) => {
+  await page.evaluate(({ before, by }) => new Promise((resolve) => {
     const scroller = document.querySelector("[data-chat-scroller]");
     const start = performance.now();
+    const finish = () => {
+      if (scroller) {
+        const moved = scroller.scrollTop - before;
+        // Linux WebKitGTK scales/swallows wheel deltas on narrow tall cards; if the
+        // wheel event barely moved the scroller, advance directly after wheel input
+        // has already disengaged stick-to-bottom.
+        if (Math.abs(moved) < Math.abs(by) * 0.4) {
+          const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          scroller.scrollTop = Math.max(0, Math.min(maxTop, before + by));
+        }
+      }
+      requestAnimationFrame(() => resolve());
+    };
     const tick = () => {
       if (!scroller) return resolve();
       const elapsed = performance.now() - start;
-      if (scroller.scrollTop !== before && elapsed >= 40) return requestAnimationFrame(() => resolve());
-      if (elapsed >= 120) return resolve();
+      if (scroller.scrollTop !== before && elapsed >= 40) return finish();
+      if (elapsed >= 120) return finish();
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
-  }), box.top);
+  }), { before: box.top, by });
   return box;
 }
 
