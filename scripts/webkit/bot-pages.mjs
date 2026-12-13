@@ -400,6 +400,7 @@ async function botHandoffs() {
       const briefDrawer = page.getByTestId("bot-drawer-brief");
       const brief = briefDrawer.getByTestId("bot-team-brief");
       await brief.getByTestId("bot-team-brief-outside").waitFor();
+      await briefDrawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
       if (shots) await page.screenshot({ path: `${shots}/bot-brief-${viewport.width}-${colorScheme}.png` });
       const briefProblems = await measure(page, "[data-testid=bot-drawer-brief]");
       failed += report(`team brief ${name}`, { "fits the drawer": briefProblems.length === 0, "no page errors": errors.length === 0 }, { briefProblems, errors });
