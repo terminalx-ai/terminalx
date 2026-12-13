@@ -69,7 +69,7 @@ import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostics } from "@/components/cloud/CloudDiagnosticsDialog";
 import { CloudMirrorChip, CloudMirrorDialog, CloudMirrorMenuItem } from "@/components/cloud/CloudMirrorDialog";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
-import { OPEN_CLOUD_DESKTOP_EVENT, useCloudDesktopAgent } from "@/lib/cloudBrowser";
+import { consumePendingCloudDesktop, OPEN_CLOUD_DESKTOP_EVENT, peekPendingCloudDesktop, useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PortForwardChip } from "@/components/cloud/PortForwardChip";
@@ -873,21 +873,29 @@ export const SessionView = memo(function SessionView({
   const [pieceColumn, setPieceColumn] = useState<HTMLDivElement | null>(null);
   const prefs = usePrefs();
   const zenMode = !compact && prefs.zenMode;
+  const cloudPanelReady = !!desktopScope && !!cloud?.fileSource;
   useEffect(() => {
     if (!desktopScope) return;
-    const open = (event: Event) => {
-      const detail = (event as CustomEvent<{ sideBySide?: boolean } | undefined>).detail;
+    const apply = (detail?: { sideBySide?: boolean }) => {
       if (detail?.sideBySide && !compact && !zenMode) {
+        if (!cloudPanelReady) return false;
         setDesktopView(null);
         setPrefs({ panelOpen: true });
         showPanelTab("computer");
-        return;
+        return true;
       }
       setDesktopView({ scope: desktopScope, shown: true });
+      return true;
+    };
+    const pending = peekPendingCloudDesktop();
+    if (pending && apply(pending)) consumePendingCloudDesktop();
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<{ sideBySide?: boolean } | undefined>).detail;
+      if (apply(detail)) consumePendingCloudDesktop();
     };
     window.addEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
     return () => window.removeEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
-  }, [desktopScope, compact, zenMode]);
+  }, [desktopScope, cloudPanelReady, compact, zenMode]);
   const store = useSessionStore();
   // A cloud workspace session's tabs in the strip and panes (#1325): the runtime's agent tabs and shells, laid out per
   // viewer on this computer. A machine session keeps its own strip and terminal dock (21.08), the floating window its

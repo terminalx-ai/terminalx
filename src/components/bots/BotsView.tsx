@@ -311,7 +311,7 @@ function TeamBriefDrawer({ onClose }: { onClose: () => void }) {
         </div>
         <div className="flex min-h-0 flex-1 flex-col">
           <ErrorBoundary label="the team brief">
-            <TeamBriefEditor />
+            <TeamBriefEditor hideHeading />
           </ErrorBoundary>
         </div>
       </aside>
@@ -411,6 +411,8 @@ function BotCard({
   const botDuties = useMemo(() => dutiesOf(automations, bot.id), [automations, bot.id]);
   const lastActive = useMemo(() => botLastActive(sessions, botDuties, bot.id), [sessions, botDuties, bot.id]);
   const worksIn = worksInLabel(bot.worksIn, orgs);
+  const worksInParts = worksIn.split(", ");
+  const worksInShort = worksInParts.length > 3 ? `${worksInParts.slice(0, 2).join(", ")} +${worksInParts.length - 2} more` : worksIn;
   const reportsTo = bot.reportsTo !== "owner" ? reportsToLabel(bot.reportsTo, bots, unreadable) : null;
 
   const toggle = () => {
@@ -478,7 +480,7 @@ function BotCard({
             </span>
             <span aria-hidden className="text-hairline-strong">·</span>
             <span className="truncate" title={worksIn} data-testid="bot-works-in">
-              {worksIn}
+              {worksInShort}
             </span>
             {reportsTo && (
               <>
@@ -529,14 +531,16 @@ function BotCard({
           </Button>
         </WithTooltip>
         <WithTooltip label={bot.paused ? `Resume ${bot.name}` : `Pause ${bot.name}`}>
-          <Switch
-            size="sm"
-            checked={!bot.paused}
-            disabled={busy}
-            onCheckedChange={toggle}
-            aria-label={bot.paused ? `Resume ${bot.name}` : `Pause ${bot.name}`}
-            data-testid="bot-pause-toggle"
-          />
+          <span className="inline-flex items-center">
+            <Switch
+              size="sm"
+              checked={!bot.paused}
+              disabled={busy}
+              onCheckedChange={toggle}
+              aria-label={bot.paused ? `Resume ${bot.name}` : `Pause ${bot.name}`}
+              data-testid="bot-pause-toggle"
+            />
+          </span>
         </WithTooltip>
       </div>
     </article>

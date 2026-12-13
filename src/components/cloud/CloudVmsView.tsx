@@ -56,8 +56,8 @@ import { openCloudSetup, type CloudSetupTarget } from "@/lib/cloudSetupFlow";
 import { errorCode } from "@/lib/cloudTerminals";
 import { workspaceLabel, workspaceOwner, workspaceWebUrl } from "@/lib/cloudWorkspaceLinks";
 import { cn } from "@/lib/cn";
-import { showPanelTab } from "@/lib/panelTab";
 import { setPrefs } from "@/lib/prefs";
+import { showPanelTab } from "@/lib/panelTab";
 import { selectCloudSession, startCloudSessionIn } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import { cloudProjectKey, cloudWorkspaceKey } from "@/types/target";
@@ -144,7 +144,6 @@ function openVmChatWithDesktop(
   setPrefs({ panelOpen: true });
   showPanelTab("computer");
   openCloudDesktop({ sideBySide: true });
-  setTimeout(() => openCloudDesktop({ sideBySide: true }), 0);
 }
 
 /**

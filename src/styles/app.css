@@ -913,7 +913,6 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
   font-size: 0.84em;
   color: color-mix(in oklab, var(--accent) 55%, var(--foreground));
   background: var(--veil-raised);
-  border: 1px solid var(--hairline);
   border-radius: 5px;
   padding: 0.12em 0.38em;
   /* Its own line box is no taller than the text's, so a pill on a line does not open it up. */
