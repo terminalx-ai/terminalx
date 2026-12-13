@@ -69,7 +69,7 @@ import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostics } from "@/components/cloud/CloudDiagnosticsDialog";
 import { CloudMirrorChip, CloudMirrorDialog, CloudMirrorMenuItem } from "@/components/cloud/CloudMirrorDialog";
 import { CloudDesktopPane } from "@/components/cloud/CloudDesktopPane";
-import { OPEN_CLOUD_DESKTOP_EVENT, useCloudDesktopAgent } from "@/lib/cloudBrowser";
+import { consumePendingCloudDesktop, OPEN_CLOUD_DESKTOP_EVENT, useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { PortForwardChip } from "@/components/cloud/PortForwardChip";
@@ -875,8 +875,7 @@ export const SessionView = memo(function SessionView({
   const zenMode = !compact && prefs.zenMode;
   useEffect(() => {
     if (!desktopScope) return;
-    const open = (event: Event) => {
-      const detail = (event as CustomEvent<{ sideBySide?: boolean } | undefined>).detail;
+    const apply = (detail?: { sideBySide?: boolean }) => {
       if (detail?.sideBySide && !compact && !zenMode) {
         setDesktopView(null);
         setPrefs({ panelOpen: true });
@@ -884,6 +883,12 @@ export const SessionView = memo(function SessionView({
         return;
       }
       setDesktopView({ scope: desktopScope, shown: true });
+    };
+    const pending = consumePendingCloudDesktop();
+    if (pending) apply(pending);
+    const open = (event: Event) => {
+      consumePendingCloudDesktop();
+      apply((event as CustomEvent<{ sideBySide?: boolean } | undefined>).detail);
     };
     window.addEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
     return () => window.removeEventListener(OPEN_CLOUD_DESKTOP_EVENT, open);
