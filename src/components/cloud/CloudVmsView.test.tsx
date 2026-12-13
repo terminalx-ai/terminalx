@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => {
     openCloudSetup: vi.fn(),
     selectCloudSession: vi.fn(),
     selectCloudWorkspace: vi.fn(),
+    startCloudSessionIn: vi.fn(),
     showPanelTab: vi.fn(),
     openCloudDesktop: vi.fn(),
     setPrefs: vi.fn(),
@@ -104,6 +105,7 @@ vi.mock("@/components/cloud/NewCloudWorkspaceDialog", () => ({
 vi.mock("@/lib/sessions", () => ({
   selectCloudSession: mocks.selectCloudSession,
   selectCloudWorkspace: mocks.selectCloudWorkspace,
+  startCloudSessionIn: mocks.startCloudSessionIn,
 }));
 
 vi.mock("@/lib/panelTab", () => ({
@@ -444,9 +446,9 @@ describe("CloudVmsView", () => {
     fireEvent.click(within(runningCard).getByTestId("cloud-vm-open-chat"));
     expect(mocks.selectCloudSession).toHaveBeenCalledWith("cloud:org-1:ws-1:newest");
 
-    // Open Chat on VM with 0 sessions -> opens workspace
+    // Open Chat on VM with 0 sessions -> opens structured NewSessionView composer for its project
     fireEvent.click(within(suspendedCard).getByTestId("cloud-vm-open-chat"));
-    expect(mocks.selectCloudWorkspace).toHaveBeenCalledWith("cloud:org-1:ws-2");
+    expect(mocks.startCloudSessionIn).toHaveBeenCalledWith("cloud:org-1:github.com/acme/web");
 
     // Desktop button opens inline drawer and retains connection
     fireEvent.click(within(runningCard).getByTestId("cloud-vm-desktop"));

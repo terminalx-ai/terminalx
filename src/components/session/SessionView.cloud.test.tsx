@@ -504,6 +504,15 @@ describe("cloud desktop center tab", () => {
     expect(runtime.sent.some(({ method }) => method === "desktop.open")).toBe(false);
   });
 
+  it("shows Desktop when the connected runtime advertises cloud-desktop/1 even without org phase2 readiness", async () => {
+    mocks.privacyReady = true;
+    mocks.readiness = {};
+    runtime.pendingDesktopOpen = true;
+    await openConnected();
+    expect(screen.getByRole("tab", { name: "Desktop" })).toBeTruthy();
+    expect(screen.getByTestId("cloud-desktop-side-by-side-btn")).toBeTruthy();
+  });
+
   it("keeps the pending Desktop stream across center-tab switches", async () => {
     mocks.privacyReady = true;
     mocks.readiness = { [ORG]: ["cloud.desktop.v1"] };

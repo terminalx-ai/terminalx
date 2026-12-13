@@ -84,7 +84,7 @@ pub(super) fn selected(tab: &TabEntry) -> bool {
 /// `cloud_grants` quote for a terminal launch: split on unquoted whitespace,
 /// `'…'` taken literally, `"…"` with `\` escaping `"`, `\`, `$` and a
 /// backquote, and `\` escaping any one character outside quotes.
-fn shell_words(text: &str) -> Vec<String> {
+pub(crate) fn shell_words(text: &str) -> Vec<String> {
     let (mut words, mut word, mut started) = (Vec::new(), String::new(), false);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

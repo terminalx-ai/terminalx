@@ -1981,6 +1981,7 @@ export const RightPanel = memo(function RightPanel({
               hasPorts={!!ports}
               portsCount={portsCount}
               hasComputer={computer || !!cloudDesktop}
+              isCloudDesktop={!!cloudDesktop}
               hasTerminals={Boolean(terminals || dock)}
               canOpenLocalShell={canOpenLocalShell}
               showLegacyBottomDock={showBottomDock}

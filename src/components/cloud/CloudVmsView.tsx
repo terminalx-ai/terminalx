@@ -30,6 +30,7 @@ import { useAccount } from "@/lib/account";
 import type { CloudWorkspaceListItem, OrganizationSummary } from "@/lib/api";
 import { openCloudDesktop, useCloudDesktopAgent } from "@/lib/cloudBrowser";
 import {
+  blankIdentity,
   defaultOrgId,
   lastActivity,
   liveCloudOrgIds,
@@ -57,9 +58,9 @@ import { workspaceLabel, workspaceOwner, workspaceWebUrl } from "@/lib/cloudWork
 import { cn } from "@/lib/cn";
 import { showPanelTab } from "@/lib/panelTab";
 import { setPrefs } from "@/lib/prefs";
-import { selectCloudSession, selectCloudWorkspace } from "@/lib/sessions";
+import { selectCloudSession, startCloudSessionIn } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
-import { cloudWorkspaceKey } from "@/types/target";
+import { cloudProjectKey, cloudWorkspaceKey } from "@/types/target";
 
 type VmFilter = "all" | "running" | "shared" | "suspended";
 
@@ -120,17 +121,26 @@ function latestActiveSession(sessions: readonly CloudDashboardSession[]): CloudD
   return sorted[0] ?? null;
 }
 
-function openVmChat(item: CloudWorkspaceListItem, sessions: readonly CloudDashboardSession[]): void {
+function openVmChat(
+  item: CloudWorkspaceListItem,
+  sessions: readonly CloudDashboardSession[],
+  createMemory: Record<string, CreateMemoryEntry>,
+): void {
   const latest = latestActiveSession(sessions);
   if (latest) {
     selectCloudSession(latest.key);
     return;
   }
-  selectCloudWorkspace(cloudWorkspaceKey(item.workspace.orgId, item.workspace.id));
+  const repo = repositoryOf(item, createMemory);
+  startCloudSessionIn(cloudProjectKey(item.workspace.orgId, repo?.identity ?? blankIdentity(item.workspace.name)));
 }
 
-function openVmChatWithDesktop(item: CloudWorkspaceListItem, sessions: readonly CloudDashboardSession[]): void {
-  openVmChat(item, sessions);
+function openVmChatWithDesktop(
+  item: CloudWorkspaceListItem,
+  sessions: readonly CloudDashboardSession[],
+  createMemory: Record<string, CreateMemoryEntry>,
+): void {
+  openVmChat(item, sessions, createMemory);
   setPrefs({ panelOpen: true });
   showPanelTab("computer");
   openCloudDesktop();
@@ -343,8 +353,8 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
       <header className="shrink-0 border-b border-hairline px-6 py-2.5" data-testid="cloud-vms-header">
         <div className="mx-auto flex min-h-8 w-full max-w-4xl flex-wrap items-center gap-x-3 gap-y-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <h1 className="text-sm font-semibold text-foreground">Cloud VMs</h1>
-            <p className="min-w-0 truncate text-xs text-faint">
+            <h1 className="shrink-0 text-sm font-semibold text-foreground">Cloud VMs</h1>
+            <p className="text-xs text-faint">
               Interactive Linux desktops, agents, and multiplayer workspaces
             </p>
           </div>
@@ -558,7 +568,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
                           desktopTarget?.orgId === item.workspace.orgId &&
                           desktopTarget?.workspaceId === item.workspace.id
                         }
-                        onOpenChat={() => openVmChat(item, wsSessions)}
+                        onOpenChat={() => openVmChat(item, wsSessions, catalog.createMemory)}
                         onOpenDesktop={() => handleOpenDesktop(item)}
                         onShare={() => setShareItem(item)}
                         onWake={() => void handleWake(item)}
@@ -584,7 +594,7 @@ export function CloudVmsView({ onOpenSettings }: { onOpenSettings?: (tab?: Setti
             const targetSessions =
               sessionsByWorkspace.get(`${activeDesktopItem.workspace.orgId}:${activeDesktopItem.workspace.id}`) ?? [];
             setDesktopTarget(null);
-            openVmChatWithDesktop(activeDesktopItem, targetSessions);
+            openVmChatWithDesktop(activeDesktopItem, targetSessions, catalog.createMemory);
           }}
         />
       )}

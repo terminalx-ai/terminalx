@@ -459,7 +459,7 @@ export interface AgentTabInfo {
   title: string | null;
   harness: string;
   /** Native Codex (#644): absent for an agent run in the tab's terminal. Its terminal view moves it there (`moveAgentTabToTerminal`). */
-  transport?: "experimentalCodexStdio";
+  transport?: "experimentalCodexStdio" | "structuredStdio";
   /** What the agent is running. */
   model: string;
   effort: string | null;

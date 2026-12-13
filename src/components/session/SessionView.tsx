@@ -784,8 +784,12 @@ export const SessionView = memo(function SessionView({
   const { status: desktopAccount } = useAccount();
   const privacy = useDataPrivacy();
   const desktopTabsId = useId();
+  const cloudDesktopReady = !!cloud && (
+    phase2Ready(desktopAccount, cloud.orgId, "cloudDesktop")
+    || (cloud.connected && !!cloud.client?.hasCapability("cloud-desktop/1"))
+  );
   const desktopScope = cloud && !machine && !compact && !start && !cloud.locked
-    && privacy.ready && !privacy.enabled && phase2Ready(desktopAccount, cloud.orgId, "cloudDesktop")
+    && privacy.ready && !privacy.enabled && cloudDesktopReady
     ? `${desktopAccount.context?.account ?? desktopAccount.identity?.email}:${cloud.orgId}:${cloud.workspaceId}:${session.id}` : null;
   const [desktopView, setDesktopView] = useState<{ scope: string; shown: boolean } | null>(null);
   const desktopMounted = !!desktopScope && desktopView?.scope === desktopScope;

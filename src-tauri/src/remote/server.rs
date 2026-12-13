@@ -4030,10 +4030,15 @@ impl WorkspaceRpc {
             effort: p.effort,
             permission_mode: p.mode,
         };
-        // The desktop's Native Codex setting, under the same rules as a Mac's:
-        // a session that carries a pipeline keeps the terminal engine.
+        // Follow the same structured-default transport rules as local TerminalX (PRO-606):
+        // explicit Native Codex keeps Codex's app-server path where supported, and all other
+        // interactive tabs default to StructuredStdio unless Legacy PTY agent mode is enabled.
+        let background = p.issue.is_some() || p.pipeline == Some(true);
         if p.native_codex {
-            crate::session_ops::native_codex(&mut first_tab, p.issue.is_some() || p.pipeline == Some(true));
+            crate::session_ops::native_codex(&mut first_tab, background);
+        }
+        if first_tab.transport == crate::store::index::AgentTransport::Pty {
+            crate::session_ops::select_default_chat_transport(&mut first_tab, background);
         }
         let entry = crate::session_ops::create_session_blocking(
             &*self.sink,
@@ -4898,6 +4903,9 @@ impl WorkspaceRpc {
         self.check_new_tab(&p.agent, &p.model, mode.as_deref())?;
         let mut new_tab = crate::session_ops::NewTab { transport: Default::default(), harness: p.agent, model: p.model, effort: p.effort, permission_mode: mode };
         if p.native_codex { crate::session_ops::native_codex(&mut new_tab, false); }
+        if new_tab.transport == crate::store::index::AgentTransport::Pty {
+            crate::session_ops::select_default_chat_transport(&mut new_tab, false);
+        }
         // Through the session manager where there is one, which checks the caller's configuration permit again. It refuses no
         // mode: `allowed_while_shared` takes every one. A participate caller's Bypass is refused in `participant_start`.
         let tab = match &self.sessions {
@@ -6038,6 +6046,9 @@ impl WorkspaceRpc {
         self.check_new_tab(&p.agent, &p.model, mode.as_deref())?;
         let mut new_tab = crate::session_ops::NewTab { transport: Default::default(), harness: p.agent, model: p.model, effort: p.effort, permission_mode: mode };
         if p.native_codex { crate::session_ops::native_codex(&mut new_tab, false); }
+        if new_tab.transport == crate::store::index::AgentTransport::Pty {
+            crate::session_ops::select_default_chat_transport(&mut new_tab, false);
+        }
         // The session manager refuses a Bypass tab in a shared session, as for `session.addTab`.
         let tab = manager.add_tab(&session.id, &new_tab).map_err(|error| RpcError::new("refused", error.to_string()))?;
         let updated = index::get(&session.id).map_err(RpcError::internal)?;

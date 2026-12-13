@@ -468,7 +468,8 @@ fn a_claimed_launch_without_a_mode_starts_in_bypass() {
 /// desktop), a terminal tab, as before.
 #[test]
 fn a_launch_created_with_native_codex_starts_a_native_codex_tab_where_it_can() {
-    use crate::store::index::AgentTransport::{ExperimentalCodexStdio as Native, Pty};
+    use crate::store::index::AgentTransport::{ExperimentalCodexStdio as Native, Pty, StructuredStdio};
+    let _home = crate::store::temp_home();
     let parsed = |extra: Value| {
         let mut body = json!({ "launchId": "launch_1", "state": "deliver", "workBranch": "terminalx/x", "agent": "codex" });
         body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -478,9 +479,17 @@ fn a_launch_created_with_native_codex_starts_a_native_codex_tab_where_it_can() {
     assert!(!parsed(json!({})).native_codex, "a server from before the field");
     assert_eq!(transport(parsed(json!({ "nativeCodex": true }))), Native);
     assert_eq!(transport(parsed(json!({ "nativeCodex": true, "mode": "auto" }))), Native);
-    assert_eq!(transport(parsed(json!({}))), Pty, "the setting off, or an older server or desktop");
+    assert_eq!(transport(parsed(json!({}))), StructuredStdio, "default structured stdio for cloud launches");
+    assert_eq!(transport(parsed(json!({ "nativeCodex": false }))), StructuredStdio);
+    assert_eq!(transport(parsed(json!({ "nativeCodex": true, "mode": "manual" }))), StructuredStdio, "Ask every time uses structured stdio");
+    assert_eq!(transport(parsed(json!({ "nativeCodex": true, "agent": "claude" }))), StructuredStdio);
+
+    let mut settings = crate::store::settings::load();
+    settings.experimental.experimental_legacy_pty_agent = true;
+    crate::store::settings::save(&settings).unwrap();
+    assert_eq!(transport(parsed(json!({}))), Pty, "legacy PTY opt-out");
     assert_eq!(transport(parsed(json!({ "nativeCodex": false }))), Pty);
-    assert_eq!(transport(parsed(json!({ "nativeCodex": true, "mode": "manual" }))), Pty, "Ask every time");
+    assert_eq!(transport(parsed(json!({ "nativeCodex": true, "mode": "manual" }))), Pty, "Ask every time under legacy PTY opt-out");
     assert_eq!(transport(parsed(json!({ "nativeCodex": true, "agent": "claude" }))), Pty);
 }
 

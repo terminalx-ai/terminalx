@@ -4385,7 +4385,12 @@ export const experimental = {
   nativeCodexFor: async (agent: string): Promise<boolean> => {
     if (agent !== "codex") return false;
     try {
-      return (await invoke<ExperimentalSettings>("experimental_settings"))?.nativeCodex === true;
+      const settings = await invoke<ExperimentalSettings>("experimental_settings");
+      if (!settings) return false;
+      if (settings.nativeCodex === true) return true;
+      // PRO-606: when structured stdio is the default (Legacy PTY agent mode is explicitly off),
+      // request native Codex on remote/cloud runtimes so older runtimes avoid legacy PTY Codex too.
+      return settings.experimentalLegacyPtyAgent === false;
     } catch {
       return false;
     }
