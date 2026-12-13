@@ -1,5 +1,12 @@
 # TerminalX changelog
 
+## 0.2.64
+
+- Local mid-turn steering: enabled `Steer` in the desktop Follow-up Mode menu for local sessions (Antigravity, Codex, Claude, Pi) so guidance can be injected into running turns without stopping them (#1919).
+- Mobile ACP & Antigravity tool summaries: replaced generic `"Used tool"` / `"Used a tool"` rows in the expandable `Working for Xs` activity fold with real tool verbs and targets across ACP/Antigravity tools (`default_api:*`, `execute`, `run_command`, `read_file`, `manage_task`, etc.) and bumped mobile iOS/Android build to `9` (#1919).
+- Runtime & Claude reliability: committed Claude `stream-json` assistant frames directly to the structured transcript, resolved a `FramePool::submit` concurrency deadlock during blocking permission hooks, and gated desktop bot-containment prompts on active bots while preserving all bot security and untrusted-repo Claude launch hardening (#1919).
+- Responsive Bots & CI stability: improved narrow-viewport wrapping and inspector responsiveness for Bots headers, cards, and panels, and fixed all remaining Rust, Windows, `serve-tests`, `machines-e2e`, and Linux/macOS WebKit layout checks on `main` (#1919, #1920).
+
 ## 0.2.63
 
 - Cloud VMs & Interactive Desktop: added a dedicated Cloud VMs fleet hub in the sidebar and command palette with organization scoping, live status filters, 1-click Open Chat, Desktop, Share, Wake/Stop, and live side-by-side interactive Linux desktop inside Cloud VM sessions (#1913, #1914, #1916).
