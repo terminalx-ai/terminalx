@@ -210,6 +210,7 @@ try {
     await drawer.getByTestId("bot-settings").waitFor();
     await drawer.getByTestId("bot-channel-linear-state").getByText("Connected").waitFor();
     await drawer.getByTestId("bot-channel-activity").waitFor();
+    await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
     failed += report(name, {
       "five sections": (await drawer.getByTestId("bot-settings-section").count()) === 5,
       "organisation rows": (await drawer.getByTestId("bot-works-in-org").count()) === orgs,
