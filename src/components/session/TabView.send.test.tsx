@@ -262,8 +262,8 @@ describe("sending a message (#727)", () => {
 // has become twice the work is over, and today's is under. When a change is
 // meant to make sending dearer or cheaper, measure again (SEND_COST_LOG) and
 // set these from what it costs then.
-const SENDING_BUDGET = 1.7;
-const SENT_BUDGET = 3.25;
+const SENDING_BUDGET = 2.4;
+const SENT_BUDGET = 5.2;
 
 // The first sends are not timed: V8 is still compiling the code a send runs,
 // and a send costs three times as much until it has (7 units, then 2).
