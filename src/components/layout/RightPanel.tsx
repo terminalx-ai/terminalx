@@ -373,8 +373,14 @@ export const RightPanel = memo(function RightPanel({
   const initialCoreTabRef = useRef<PanelTab | null | undefined>(undefined);
   if (initialCoreTabRef.current === undefined) {
     const asked = takePanelTab();
+    const remembered = sessionId ? rememberedPanelTab(sessionId) : null;
     const candidate =
-      asked ?? (ports && sessionId && rememberedPanelTab(sessionId) === "ports" ? "ports" : null);
+      asked ??
+      (ports && remembered === "ports"
+        ? "ports"
+        : cloudDesktop && remembered === "computer"
+          ? "computer"
+          : null);
     initialCoreTabRef.current = candidate && isCoreTabAvailable(candidate) ? candidate : null;
   }
   const initialCoreTab = initialCoreTabRef.current;

@@ -128,6 +128,13 @@ export function openCloudDesktop(options?: { sideBySide?: boolean }): void {
   window.dispatchEvent(new CustomEvent(OPEN_CLOUD_DESKTOP_EVENT, { detail: options }));
 }
 
+/** Inspect a recent pending `openCloudDesktop` request without consuming it. */
+export function peekPendingCloudDesktop(): { sideBySide?: boolean } | null {
+  const current = pendingCloudDesktop;
+  if (!current || Date.now() - current.at > PENDING_CLOUD_DESKTOP_TTL_MS) return null;
+  return { sideBySide: current.sideBySide };
+}
+
 /** Consume a recent `openCloudDesktop` request queued while the cloud session was mounting or connecting. */
 export function consumePendingCloudDesktop(): { sideBySide?: boolean } | null {
   const current = pendingCloudDesktop;
