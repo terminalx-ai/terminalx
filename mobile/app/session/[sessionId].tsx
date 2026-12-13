@@ -74,7 +74,9 @@ import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow, Transcript
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { SessionControls } from "@mobile/ui/SessionControls";
 import { StatusLine, statusLineState } from "@mobile/ui/StatusLine";
+import { ComposerStepsPanel, latestTurnSteps, type RunningStepItem } from "@mobile/ui/RunningStepsBox";
 import { useMessageQueue } from "@mobile/ui/useMessageQueue";
+import { pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
 import { conversationItems, queuedRows, type ConversationItem } from "@mobile/ui/conversation-items";
 import { TranscriptList } from "@mobile/ui/TranscriptList";
 import {
@@ -836,7 +838,23 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
 
   const history = useMemo(() => conversationItems(transcript.turns, notes, tabId), [notes, tabId, transcript.turns]);
   const queue = useMessageQueue(sessionId, tabId, events, connected && features?.messageQueue === 1, epoch);
-  const items = useMemo(() => queue.length ? history.concat(queuedRows(queue)) : history, [history, queue]);
+  const resendQueued = useCallback(
+    (entry: PendingQueuedSend) => app.api.sendSession(tabId, entry.text, entry.inputs, entry.id),
+    [app.api, tabId],
+  );
+  const { pendingSends, recordQueued } = usePendingSends({
+    stateKey,
+    connected,
+    epoch,
+    events,
+    serverQueue: queue,
+    resend: resendQueued,
+  });
+  const items = useMemo(() => {
+    const extra = queuedRows(queue).concat(pendingSendRows(pendingSends, queue, connected));
+    return extra.length ? history.concat(extra) : history;
+  }, [history, queue, pendingSends, connected]);
+  const activeSteps = useMemo(() => latestTurnSteps(transcript.turns), [transcript.turns]);
   const tabStatus = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId)?.status;
   const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
 
@@ -1095,7 +1113,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
         ) : null}
       </ScrollView>
     </View>
-  ) : null}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={handleReadAloud} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
+  ) : null}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
   ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
   : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} />{hasTranscriptTools ? (
@@ -1161,6 +1179,8 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
     hasVoiceDuplex={hasVoiceDuplex}
     agentLabel={agentLabel}
     readAloud={readAloud}
+    activeSteps={activeSteps}
+    onQueuedSend={recordQueued}
     onHeightChange={setComposerHeight}
     onNotePosted={addNote}
     onOpenTab={openTab}
@@ -1173,7 +1193,7 @@ function ChatPane({ hostId, sessionId, tabId, available, connected, state, machi
  * re-render `ChatPane` or `TranscriptList`. Draft writes to `AsyncStorage`
  * are debounced and flushed on unmount.
  */
-const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
+const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, activeSteps, onQueuedSend, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -1192,6 +1212,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   hasVoiceDuplex: boolean;
   agentLabel: string;
   readAloud: ReturnType<typeof useReadAloud>;
+  activeSteps: { turnKey: string; steps: RunningStepItem[]; active: boolean } | null;
+  onQueuedSend(entry: PendingQueuedSend): Promise<void>;
   onHeightChange(height: number): void;
   onNotePosted(note: ChatNote): void;
   onOpenTab(tabId: string): void;
@@ -1440,6 +1462,9 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         const inputs = attachments.map(({ mediaType, data, name }) => ({ mediaType, data, name }));
         const sent = await app.api.sendSession(tabId, text, inputs, sendId.id);
         if (!sent.sent) return showError(sent.message);
+        if (sent.queued) {
+          await onQueuedSend({ id: sendId.id, text, inputs, createdAt: Date.now() });
+        }
       } else {
         const posted = await app.api.postNote(sessionId, text, sendId.id);
         if (!posted.sent) return showError(posted.message);
@@ -1772,6 +1797,10 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       {attachments.length ? <View style={styles.attachments}>{attachments.map((attachment) => <View key={attachment.id} style={styles.attachment}>{attachment.mediaType.startsWith("image/") ? <Image source={{ uri: attachment.uri }} accessibilityLabel={attachment.name} style={styles.attachmentImage} /> : <View accessibilityLabel={attachment.name} style={[styles.attachmentImage, styles.fileAttachment, { backgroundColor: palette.raised }]}><FileText size={22} color={palette.muted} /><Text numberOfLines={1} style={[styles.fileAttachmentName, { color: palette.muted }]}>{attachment.name}</Text></View>}<Pressable accessibilityRole="button" accessibilityLabel={`Remove ${attachment.name}`} hitSlop={11} onPress={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))} style={styles.removeAttachment}><X size={13} color="#fff" /></Pressable></View>)}</View> : null}
       {attachmentError ? <Text style={[styles.attachmentError, { color: palette.danger }]}>{attachmentError}</Text> : null}
       {dictation.error ? <Text accessibilityLiveRegion="polite" style={[styles.attachmentError, { color: palette.danger }]}>{dictation.error}</Text> : null}
+      {/* Pinned collapsible tasks checklist above the composer, mirroring desktop's running steps panel. */}
+      {activeSteps ? (
+        <ComposerStepsPanel turnKey={activeSteps.turnKey} steps={activeSteps.steps} active={activeSteps.active} />
+      ) : null}
       {/* What the agent is doing now, right under the latest card and over the composer (22.03). Not connected, the line would only repeat what was true when the phone last heard: it goes, and the connection says why (22.01). */}
       {connected ? <StatusLine state={status} onStop={controls && !isViewer ? controls.interrupt : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
       {/* PRO-642: Active Full-Duplex Voice Mode bar (phases, waveform, barge-in, PTT, recovery). */}

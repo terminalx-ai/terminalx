@@ -3222,10 +3222,16 @@ impl SessionManager {
             rt.structured_active_subagents.clear();
         }
 
-        // Queue follow-ups sent while a StructuredStdio turn is still open so the
-        // previous turn's TurnCompleted attaches to the previous turn before the
-        // follow-up starts (preserving transcript order and live progress status).
-        if !needs_start && rt.turn_open {
+        // When the provider natively supports mid-turn steering (Antigravity,
+        // Codex `turn/steer`, Claude `stream-json`, Pi) and no permission ask is
+        // blocking, deliver the follow-up directly to the agent immediately
+        // instead of holding it in our local `rt.queued` buffer.
+        let steering_mid_turn = !needs_start
+            && rt.turn_open
+            && rt.pending.is_empty()
+            && self.structured_chat.supports_steering(&session_id, &tab_id);
+
+        if !needs_start && rt.turn_open && !steering_mid_turn {
             let user_ev = self.publish_prompt(
                 &mut rt,
                 Payload::UserMessage {
@@ -3289,11 +3295,13 @@ impl SessionManager {
             },
             prompt.request_id,
         );
-        rt.open_turn();
-        rt.turn_started_at = Some(Instant::now());
+        if !steering_mid_turn {
+            rt.open_turn();
+            rt.turn_started_at = Some(Instant::now());
+        }
         drop(rt);
 
-        if !needs_start {
+        if !needs_start && !steering_mid_turn {
             if had_no_ui_pending
                 && !self
                     .structured_chat
@@ -6202,7 +6210,10 @@ impl SessionManager {
         if let Some(left) = self.left_the_terminal(&rt) {
             return Err(follow::Refusal(left).into());
         }
-        if prompt.mobile.is_some() && (rt.turn_open || !rt.pending.is_empty()) {
+        let can_steer_structured = tab.transport == index::AgentTransport::StructuredStdio
+            && rt.pending.is_empty()
+            && self.structured_chat.supports_steering(session_id, tab_id);
+        if prompt.mobile.is_some() && !can_steer_structured && (rt.turn_open || !rt.pending.is_empty()) {
             return Err(crate::local_runtime::mobile::Busy.into());
         }
         let maybe_codex_fallback = codex_stdio::selected(&tab)

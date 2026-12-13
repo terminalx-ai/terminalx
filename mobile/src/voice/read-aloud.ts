@@ -255,6 +255,21 @@ export function tryLoadDeviceSpeechAdapter(): DeviceSpeechAdapter | null {
   return null;
 }
 
+/**
+ * Whether any local TTS playback path is available on this device (native
+ * `expo-speech`, Web `speechSynthesis`, an injected `speechAdapter`, or a
+ * native `audioPlayer` for host-synthesized audio). When false (e.g. iOS/Android
+ * without a local speech model installed), Read Aloud controls should be hidden.
+ */
+export function hasLocalTtsSupport(
+  options: Pick<ReadAloudOptions, "speechAdapter" | "audioPlayer"> = {},
+): boolean {
+  if (options.audioPlayer) return true;
+  const speech =
+    options.speechAdapter !== undefined ? options.speechAdapter : tryLoadDeviceSpeechAdapter();
+  return speech !== null;
+}
+
 const INITIAL_SNAPSHOT: ReadAloudSnapshot = {
   state: "idle",
   messageId: null,
@@ -652,6 +667,11 @@ export function useReadAloud(options: ReadAloudOptions = {}) {
   const stop = useCallback(() => controller.stop(), [controller]);
   const setRate = useCallback((rate: number) => controller.setRate(rate), [controller]);
 
+  const canReadAloud = hasLocalTtsSupport({
+    speechAdapter: options.speechAdapter,
+    audioPlayer: options.audioPlayer,
+  });
+
   return {
     snapshot,
     state: snapshot.state,
@@ -659,6 +679,7 @@ export function useReadAloud(options: ReadAloudOptions = {}) {
     isPlaying: snapshot.state === "playing",
     isPaused: snapshot.state === "paused",
     progress: snapshot.progress,
+    canReadAloud,
     play,
     pause,
     resume,

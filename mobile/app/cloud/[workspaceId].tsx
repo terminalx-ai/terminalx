@@ -52,6 +52,7 @@ import { TranscriptList } from "@mobile/ui/TranscriptList";
 import { useLargeText } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
 import { CompactingLine, PermissionCard, QuestionCard, ReaderBubble, TurnCard } from "@mobile/ui/transcript";
+import { ComposerStepsPanel, latestTurnSteps } from "@mobile/ui/RunningStepsBox";
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { linkedText } from "@mobile/ui/LinkedText";
 import { CloudBotQuestions } from "@mobile/ui/CloudBotQuestions";
@@ -539,7 +540,7 @@ function StartBar({ catalog, orgId, workspaceId, role, creatorId, starting }: { 
 
 const EMPTY_EVENTS: readonly AgentEvent[] = [];
 const keyOfTurn = (turn: Turn) => turn.key;
-const renderCloudTurn = ({ item }: { item: Turn }) => <TurnCard turn={item} deliveredTo="workspace" />;
+const renderCloudTurn = ({ item }: { item: Turn }) => <TurnCard turn={item} deliveredTo="workspace" richFold />;
 
 function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live, listedState, stop, goneHelp, promptNotSent, onRequestWake }: { catalog: CloudCatalog; session: CloudWorkspaceSession; scope: string; orgId: string; workspaceId: string; tabId: string; live: boolean; listedState: string | null; stop: "stopping" | "failed" | null; goneHelp: GoneHelp; promptNotSent: boolean; onRequestWake(actionLabel: string, confirmLabel: string): void }) {
   const { palette } = useTheme();
@@ -823,7 +824,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
       earlier={tab?.truncated ? <Text style={[styles.notice, { color: palette.muted }]}>Earlier messages are not in the saved conversation.</Text> : null}
       ListEmptyComponent={tab?.noKey ? <EmptyState title="Not readable on this phone yet" detail={codeText("no-key")!} /> : <EmptyState title="No conversation yet" detail={live ? "This tab has not published any turns." : "Nothing has been saved for this tab."} />}
       renderItem={renderCloudTurn}
-      onReadAloud={handleReadAloud}
+      onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined}
       readingItemId={readAloud.activeMessageId}
       readingPaused={readAloud.isPaused}
       latest={<>
@@ -849,6 +850,14 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
         {held.length && mayWrite ? <Button label={held.length === 1 ? "Send it and start the workspace" : `Send ${held.length} messages and start the workspace`} kind="secondary" disabled={sending} onPress={sendHeld} style={styles.held} /> : null}
       </>} />
     {failure ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{failure}</Text> : null}
+    {(() => {
+      const cloudSteps = latestTurnSteps(transcript.turns);
+      return cloudSteps ? (
+        <View style={styles.readAloudWrap}>
+          <ComposerStepsPanel turnKey={cloudSteps.turnKey} steps={cloudSteps.steps} active={cloudSteps.active} />
+        </View>
+      ) : null;
+    })()}
     {readAloud.state !== "idle" ? (
       <View style={styles.readAloudWrap}>
         <ReadingAloudBar
