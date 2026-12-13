@@ -11,8 +11,9 @@ import { Button, Card } from "./primitives";
 import { useTheme } from "./theme";
 import { Markdown, MarkdownBlock } from "./Markdown";
 import { LinkedText, linkedText } from "./LinkedText";
-import { deliveryNote, messageDelivery, turnRows, type MessageDelivery, type TurnRow } from "./transcript-rows";
+import { deliveryNote, messageDelivery, richTurnRows, turnRows, type MessageDelivery, type TurnRow } from "./transcript-rows";
 import { WorkGroup } from "./WorkGroup";
+import { TurnActivityFold } from "./TurnActivityFold";
 import { ShellBlock } from "./ShellBlock";
 import { PromptImages } from "./PromptImages";
 import { CheckpointBadge } from "./transcript-tools/CheckpointActionSheet";
@@ -207,8 +208,8 @@ function DeliveryMark({ delivery }: { delivery: MessageDelivery }) {
  * A whole turn, drawn row by row as the transcript list draws it: a cloud workspace's tab draws its turns this way.
  * `deliveredTo` is what a delivered message's tick says aloud took it.
  */
-export const TurnCard = memo(function TurnCard({ turn, deliveredTo = "mac" }: { turn: Turn; deliveredTo?: MessagePlace }) {
-  const rows = useMemo(() => turnRows(turn), [turn]);
+export const TurnCard = memo(function TurnCard({ turn, deliveredTo = "mac", richFold = false }: { turn: Turn; deliveredTo?: MessagePlace; richFold?: boolean }) {
+  const rows = useMemo(() => (richFold ? richTurnRows(turn) : turnRows(turn)), [turn, richFold]);
   return <DeliveredTo.Provider value={deliveredTo}><View>{rows.map((row) => <TranscriptRow key={row.key} row={row} />)}</View></DeliveredTo.Provider>;
 });
 
@@ -239,7 +240,13 @@ export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow
       </>
     ) : (
       <View style={styles.work}>
-        {row.kind === "markdown" ? <View><MarkdownBlock token={row.token} /><MessageTime ts={row.ts} /></View> : row.kind === "calls" ? <WorkGroup calls={row.calls} /> : <WorkRow item={row.item} />}
+        {row.kind === "markdown"
+          ? <View><MarkdownBlock token={row.token} /><MessageTime ts={row.ts} /></View>
+          : row.kind === "calls"
+            ? <WorkGroup calls={row.calls} />
+            : row.kind === "activity_fold"
+              ? <TurnActivityFold turn={row.turn} items={row.items} steps={row.steps} focus={row.focus} />
+              : <WorkRow item={row.item} />}
       </View>
     )}
   </View>;

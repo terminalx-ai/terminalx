@@ -337,10 +337,13 @@
       scrollbar-color: var(--scrollbar-thumb) transparent;
     }
   }
-  /* Long prompts and tool histories scroll within the transcript at their existing width. */
+  /* Long prompts scroll at 500px; expanded work/activity blocks stay tighter at 360px. */
   .prompt-bubble,
   [data-chat-scrollbox] {
     max-height: min(500px, 50dvh);
+  }
+  [data-chat-scrollbox="activity"] {
+    max-height: min(360px, 45dvh);
   }
   [data-chat-scrollbox] {
     overflow-y: auto;

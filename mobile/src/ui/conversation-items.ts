@@ -1,7 +1,7 @@
 import type { Turn } from "@terminalx/portable/transcript";
 import type { ChatNote, QueuedMessage } from "@mobile/data/host-api";
 import { textChunks } from "./markdown-blocks";
-import { turnRows, type TurnRow } from "./transcript-rows";
+import { richTurnRows, type TurnRow } from "./transcript-rows";
 
 export type ConversationItem = { key: string; kind: "turn"; row: TurnRow } | { key: string; kind: "note"; note: ChatNote; first: boolean };
 
@@ -26,7 +26,7 @@ export function conversationItems(turns: Turn[], notes: ChatNote[], tabId: strin
     ...notes.filter((note) => !sentToAgent(note, tabId, prompts)).map((note) => ({ kind: "note" as const, note })),
   ].sort((left, right) => itemTime(left) - itemTime(right));
   return groups.flatMap<ConversationItem>((group) => group.kind === "turn"
-    ? turnRows(group.turn).map((row) => ({ key: row.key, kind: "turn" as const, row }))
+    ? richTurnRows(group.turn).map((row) => ({ key: row.key, kind: "turn" as const, row }))
     : textChunks(group.note.body).map((body, index) => ({ key: `note-${group.note.id}:${index}`, kind: "note" as const, note: { ...group.note, body }, first: index === 0 })));
 }
 

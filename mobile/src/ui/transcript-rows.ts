@@ -1,6 +1,7 @@
 import type { Token } from "marked";
 import { callTarget, compactionStatus, type Delivery, type ToolCall, type Turn, type WorkItem } from "@terminalx/portable/transcript";
 import { markdownBlocks, textChunks } from "./markdown-blocks";
+import { extractTurnFocus, extractTurnSteps, type RunningStepItem } from "./turn-steps";
 
 /**
  * Where a message of the reader's is, said under it (design 22.03): `delivered`
@@ -18,6 +19,8 @@ export type TurnRow = { key: string; startsTurn: boolean; ts?: string } & (
   | { kind: "work"; item: WorkItem }
   /** Consecutive tool calls, folded into one line ("Ran 2 commands") that opens to show each. */
   | { kind: "calls"; calls: ToolCall[] }
+  /** Desktop-parity expandable work fold ("Working for 2s >" / "Worked for 13s >") with nested step details. */
+  | { kind: "activity_fold"; turn: Turn; items: WorkItem[]; steps: RunningStepItem[] | null; focus: string | null }
 );
 
 /** What became of a message of the reader's on its way to the agent, in a line (#722). */
@@ -142,12 +145,26 @@ export function commandFirstLine(command: string): { line: string; cut: boolean 
 const runCalls = (item: WorkItem): ToolCall[] | null => item.kind === "tool" ? [item.call] : item.kind === "tool_group" ? item.calls : null;
 
 const turnRowsCache = new WeakMap<Turn, TurnRow[]>();
+const richTurnRowsCache = new WeakMap<Turn, TurnRow[]>();
 
 // A turn is a grouping for transcript semantics, not a virtualization unit.
 // Give the list individual message blocks with stable keys during streaming,
 // tool completion, reconnects, and insertion of earlier turns.
 export function turnRows(turn: Turn): TurnRow[] {
-  const cached = turnRowsCache.get(turn);
+  return buildTurnRows(turn, false);
+}
+
+/**
+ * Desktop-parity transcript rows for a turn: groups tool calls, reasoning,
+ * subagents, and step checklists into a single expandable `activity_fold` row.
+ */
+export function richTurnRows(turn: Turn): TurnRow[] {
+  return buildTurnRows(turn, true);
+}
+
+function buildTurnRows(turn: Turn, richFold: boolean): TurnRow[] {
+  const cache = richFold ? richTurnRowsCache : turnRowsCache;
+  const cached = cache.get(turn);
   if (cached) return cached;
   const rows: TurnRow[] = [];
   const addMarkdown = (key: string, text: string, ts?: string) => {
@@ -164,6 +181,91 @@ export function turnRows(turn: Turn): TurnRow[] {
     const delivery = messageDelivery(message, waiting);
     if (delivery) last.delivery = delivery;
   };
+
+  if (richFold) {
+    const turnSteps = extractTurnSteps(turn.work);
+    const turnFocus = extractTurnFocus(turn.work);
+    const isSuppressedCall = (call: ToolCall, itemKey: string) =>
+      Boolean(
+        turnSteps?.allKeys.has(itemKey) ||
+        turnSteps?.allKeys.has(call.callId) ||
+        turnFocus?.allKeys.has(itemKey) ||
+        turnFocus?.allKeys.has(call.callId),
+      );
+    const activityItems: WorkItem[] = [];
+    const heldSafetyCalls: ToolCall[] = [];
+    const otherWork: WorkItem[] = [];
+    const hasToolOrSteps =
+      turnSteps !== null ||
+      turnFocus !== null ||
+      turn.work.some((item) => item.kind === "tool" || item.kind === "tool_group" || item.kind === "subagent");
+    for (const item of turn.work) {
+      if (item.kind === "compaction" && compactionStatus(item) === null) continue;
+      if (item.kind === "tool") {
+        if (isSuppressedCall(item.call, item.key)) continue;
+        if (!folds(item.call)) {
+          heldSafetyCalls.push(item.call);
+          continue;
+        }
+        activityItems.push(item);
+        continue;
+      }
+      if (item.kind === "tool_group") {
+        const visibleCalls: ToolCall[] = [];
+        for (const call of item.calls) {
+          if (isSuppressedCall(call, `${item.key}:${call.callId}`)) continue;
+          if (!folds(call)) {
+            heldSafetyCalls.push(call);
+            continue;
+          }
+          visibleCalls.push(call);
+        }
+        if (visibleCalls.length > 0) {
+          activityItems.push({ ...item, calls: visibleCalls });
+        }
+        continue;
+      }
+      if (item.kind === "subagent" || (item.kind === "reasoning" && hasToolOrSteps)) {
+        activityItems.push(item);
+        continue;
+      }
+      otherWork.push(item);
+    }
+
+    if (turn.prompt) addMessage(`prompt:${turn.prompt.seq}`, turn.prompt, false);
+
+    const hasFold =
+      activityItems.length > 0 ||
+      turnSteps !== null ||
+      turnFocus !== null;
+    if (hasFold) {
+      rows.push({
+        key: `fold:${turn.key}`,
+        kind: "activity_fold",
+        turn,
+        items: activityItems,
+        steps: turnSteps?.items ?? null,
+        focus: turnFocus?.focus || null,
+        startsTurn: false,
+      });
+    }
+    for (const call of heldSafetyCalls) {
+      rows.push({ key: `calls:${call.callId}`, kind: "calls", calls: [call], startsTurn: false });
+    }
+    for (const item of otherWork) {
+      if (item.kind === "text") addMarkdown(item.key, item.text, item.messageTs);
+      else if (item.kind === "message") addMessage(item.key, item, false);
+      else if (item.kind === "queued") addMessage(item.key, item, true);
+      else if ("text" in item) {
+        for (const [index, text] of textChunks(item.text).entries()) rows.push({ key: `${item.key}:${index}`, kind: "work", item: { ...item, text }, startsTurn: false });
+      } else rows.push({ key: item.key, kind: "work", item, startsTurn: false });
+    }
+    if (turn.finalText) addMarkdown(`final:${turn.key}`, turn.finalText);
+    if (rows.length) rows[0].startsTurn = true;
+    cache.set(turn, rows);
+    return rows;
+  }
+
   /** The run of calls being folded, until something that is not a call ends it. */
   let run: Extract<TurnRow, { kind: "calls" }> | null = null;
   if (turn.prompt) addMessage(`prompt:${turn.prompt.seq}`, turn.prompt, false);
@@ -196,6 +298,6 @@ export function turnRows(turn: Turn): TurnRow[] {
   }
   if (turn.finalText) addMarkdown(`final:${turn.key}`, turn.finalText);
   if (rows.length) rows[0].startsTurn = true;
-  turnRowsCache.set(turn, rows);
+  cache.set(turn, rows);
   return rows;
 }
